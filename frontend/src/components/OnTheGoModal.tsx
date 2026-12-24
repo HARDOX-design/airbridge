@@ -27,6 +27,7 @@ import {
 export type { OnTheGoTab };
 
 const EASE_OUT_EXPO: [number, number, number, number] = [0.22, 1, 0.36, 1];
+const SUCCESS_STEP_ACCENT_CLASS = 'bg-[#047857] dark:bg-[#34D399] text-white dark:text-[#0B0D11]';
 
 interface OnTheGoModalProps {
   isOpen: boolean;
@@ -138,7 +139,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
               <span className="w-5 h-5 rounded-full bg-[#10B981]/15 text-ab-statusSuccess flex items-center justify-center">
                 <Check className="w-3 h-3 stroke-[3]" aria-hidden="true" />
               </span>
-              <span>Devices</span>
+              <span>{t('onTheGo.stepDevices')}</span>
             </button>
           ) : (
             <div className="inline-flex items-center gap-1.5 px-2 py-1">
@@ -146,7 +147,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                 1
               </span>
               <span className="text-sm font-semibold text-[#111827] dark:text-[#FAFAFA]">
-                Devices
+                {t('onTheGo.stepDevices')}
               </span>
             </div>
           )}
@@ -159,7 +160,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                 2
               </span>
               <span className="text-sm font-semibold text-[#111827] dark:text-[#FAFAFA]">
-                Setup
+                {t('onTheGo.stepSetup')}
               </span>
             </div>
           ) : (
@@ -171,7 +172,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
               <span className="w-5 h-5 rounded-full border border-[#D1D5DB] dark:border-white/[0.22] text-ab-textSecondary text-[11px] font-semibold flex items-center justify-center">
                 2
               </span>
-              <span>Setup</span>
+              <span>{t('onTheGo.stepSetup')}</span>
             </button>
           )}
         </div>
@@ -194,13 +195,13 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
               {/* Computer (Host) Selection */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold uppercase tracking-wide text-ab-textSecondary flex items-center gap-1.5">
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-ab-textSecondary flex items-center gap-1.5">
                     <Laptop className="w-3.5 h-3.5" aria-hidden="true" />
-                    Computer (Host)
-                  </span>
+                    {t('onTheGo.computerHost')}
+                  </h3>
                   {detectedDefaults.detectedPlatform === 'desktop' && (
                     <span className="text-xs text-ab-textSecondary">
-                      Auto-detected
+                      {t('onTheGo.autoDetected')}
                     </span>
                   )}
                 </div>
@@ -225,7 +226,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                         <span className="block text-sm">{option.label}</span>
                         {isDetected && (
                           <span className="block text-[11px] text-ab-accent font-medium mt-0.5">
-                            Detected
+                            {t('onTheGo.detected')}
                           </span>
                         )}
                       </button>
@@ -237,10 +238,10 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
               {/* Phone (Receiver) Selection */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold uppercase tracking-wide text-ab-textSecondary flex items-center gap-1.5">
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-ab-textSecondary flex items-center gap-1.5">
                     <Smartphone className="w-3.5 h-3.5" aria-hidden="true" />
-                    Phone (Receiver)
-                  </span>
+                    {t('onTheGo.phoneReceiver')}
+                  </h3>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   {MOBILE_OS_OPTIONS.map((option) => {
@@ -263,7 +264,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                         <span className="block text-sm">{option.label}</span>
                         {isDetected && (
                           <span className="block text-[11px] text-ab-accent font-medium mt-0.5">
-                            Detected
+                            {t('onTheGo.detected')}
                           </span>
                         )}
                       </button>
@@ -274,14 +275,18 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
 
               {/* Connection Mode Selection */}
               <div className="space-y-2">
-                <span className="text-xs font-semibold uppercase tracking-wide text-ab-textSecondary block">
-                  Offline Mode
-                </span>
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-ab-textSecondary block">
+                  {t('onTheGo.offlineMode')}
+                </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   {MODE_OPTIONS.map((option) => {
                     const isSelected = state.mode === option.id;
                     const modeTitle =
-                      option.id === 'install' ? t('onTheGo.installTab') : option.label;
+                      option.id === 'install'
+                        ? t('onTheGo.installTab')
+                        : option.id === 'hotspot'
+                          ? t('onTheGo.hotspotTab')
+                          : t('onTheGo.usbTab');
                     return (
                       <button
                         key={option.id}
@@ -329,7 +334,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                   onClick={confirmDevicesAndContinue}
                   className="ab-btn ab-btn-primary !h-10 px-5 text-xs sm:text-sm"
                 >
-                  <span>Continue to Setup</span>
+                  <span>{t('onTheGo.continueToSetup')}</span>
                   <ArrowRight className="w-4 h-4" aria-hidden="true" />
                 </button>
               </div>
@@ -356,7 +361,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                   onClick={goToDeviceSelection}
                   className="text-xs sm:text-sm font-medium text-ab-accent hover:underline whitespace-nowrap py-1 px-2 -me-1 rounded-md min-h-[28px] transition-colors"
                 >
-                  Change devices
+                  {t('onTheGo.changeDevices')}
                 </button>
               </div>
 
@@ -365,14 +370,17 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                 {/* 1. Linear Progress Row */}
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span
+                    <h3
                       id={progressLabelId}
                       className="text-sm font-semibold text-[#111827] dark:text-[#FAFAFA]"
                     >
-                      Setup progress
-                    </span>
+                      {t('onTheGo.setupProgress')}
+                    </h3>
                     <span className="text-xs text-ab-textSecondary tabular-nums">
-                      {completedCount} of {totalCount} steps complete &middot; Saved automatically
+                      {t('onTheGo.stepsCompleteSaved', {
+                        completed: completedCount,
+                        total: totalCount,
+                      })}
                     </span>
                   </div>
                   <div
@@ -405,12 +413,12 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                       />
                     )}
                     <span>
-                      Mobile web app status:{' '}
+                      {t('onTheGo.mobileWebAppStatus')}{' '}
                       <span className="font-semibold text-[#111827] dark:text-[#FAFAFA]">
-                        {pwaStatus === 'installed' && 'Installed'}
-                        {pwaStatus === 'installable' && 'Available for one-tap install'}
-                        {pwaStatus === 'manual-ios' && 'Manual Safari install needed'}
-                        {pwaStatus === 'manual-android' && 'Manual browser steps'}
+                        {pwaStatus === 'installed' && t('onTheGo.statusInstalled')}
+                        {pwaStatus === 'installable' && t('onTheGo.statusInstallable')}
+                        {pwaStatus === 'manual-ios' && t('onTheGo.statusManualIos')}
+                        {pwaStatus === 'manual-android' && t('onTheGo.statusManualAndroid')}
                       </span>
                     </span>
                   </div>
@@ -443,7 +451,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                         <span
                           className={`mt-0.5 w-5 h-5 rounded-full flex items-center justify-center shrink-0 text-[11px] font-semibold transition-colors ${
                             isChecked
-                              ? 'text-ab-statusSuccess'
+                              ? SUCCESS_STEP_ACCENT_CLASS
                               : isNextActive
                                 ? 'border-2 border-[#1D4ED8] dark:border-[#60A5FA] text-ab-accent'
                                 : 'border border-[#D1D5DB] dark:border-white/[0.22] text-ab-textSecondary'
@@ -451,7 +459,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                           aria-hidden="true"
                         >
                           {isChecked ? (
-                            <CheckCircle2 className="w-5 h-5" />
+                            <Check className="w-3 h-3 stroke-[3]" />
                           ) : (
                             index + 1
                           )}
@@ -491,7 +499,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                     disabled={completedCount === 0}
                     className="text-xs sm:text-sm font-medium text-ab-textSecondary hover:text-[#111827] dark:hover:text-[#FAFAFA] disabled:opacity-45 disabled:pointer-events-none px-2 py-1.5 rounded-lg transition-colors min-h-[32px]"
                   >
-                    Reset progress
+                    {t('onTheGo.resetProgress')}
                   </button>
                 </div>
               </div>
@@ -503,7 +511,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                   onClick={goToDeviceSelection}
                   className="ab-btn ab-btn-ghost !h-10 px-4 text-xs sm:text-sm"
                 >
-                  Back to Devices
+                  {t('onTheGo.backToDevices')}
                 </button>
                 <button
                   type="button"

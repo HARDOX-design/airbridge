@@ -197,9 +197,37 @@ async function testLanguagePickerAndEscapeFocus(browser, baseUrl) {
     const leftToggle = toggleButtons.nth(0);
     const rightToggle = toggleButtons.nth(1);
 
-    // 1. Open Dynamic Island via the left toggle button and switch to Customize tab
+    // 0. Collapsed Dynamic Island triggers must omit aria-controls until the panel mounts
+    assert.equal(await leftToggle.getAttribute('aria-expanded'), 'false');
+    assert.equal(await leftToggle.getAttribute('aria-controls'), null, 'Collapsed left toggle must omit aria-controls');
+    assert.equal(await rightToggle.getAttribute('aria-expanded'), 'false');
+    assert.equal(await rightToggle.getAttribute('aria-controls'), null, 'Collapsed right toggle must omit aria-controls');
+
+    // 1. Open Dynamic Island via the left toggle button and verify aria-controls resolves to mounted panel
     await leftToggle.click();
     assert.equal(await leftToggle.getAttribute('aria-expanded'), 'true', 'Dynamic Island must expand');
+    const leftControlsId = await leftToggle.getAttribute('aria-controls');
+    const rightControlsId = await rightToggle.getAttribute('aria-controls');
+    assert.ok(leftControlsId, 'Expanded left toggle must expose aria-controls');
+    assert.equal(rightControlsId, leftControlsId, 'Both Dynamic Island toggles must reference the same mounted panel ID');
+    const islandPanelExists = await page.evaluate((id) => Boolean(document.getElementById(id)), leftControlsId);
+    assert.equal(islandPanelExists, true, 'Expanded Dynamic Island aria-controls must resolve to a mounted DOM element');
+
+    // Quick QR disclosure on Overview tab must omit aria-controls when closed and resolve when open
+    const quickQrToggle = page.getByRole('button', { name: 'Quick QR' });
+    assert.equal(await quickQrToggle.getAttribute('aria-expanded'), 'false');
+    assert.equal(await quickQrToggle.getAttribute('aria-controls'), null, 'Collapsed Quick QR toggle must omit aria-controls');
+    await quickQrToggle.click();
+    const hideQrToggle = page.getByRole('button', { name: 'Hide QR' });
+    assert.equal(await hideQrToggle.getAttribute('aria-expanded'), 'true');
+    const qrControlsId = await hideQrToggle.getAttribute('aria-controls');
+    assert.ok(qrControlsId, 'Expanded Quick QR toggle must expose aria-controls');
+    const qrPanelExists = await page.evaluate((id) => Boolean(document.getElementById(id)), qrControlsId);
+    assert.equal(qrPanelExists, true, 'Expanded Quick QR aria-controls must resolve to a mounted DOM element');
+    await hideQrToggle.click();
+    assert.equal(await quickQrToggle.getAttribute('aria-expanded'), 'false');
+    assert.equal(await quickQrToggle.getAttribute('aria-controls'), null, 'Re-collapsed Quick QR toggle must omit aria-controls');
+
     await page.getByRole('tab', { name: 'Customize' }).click();
 
     const languageFieldset = page.locator('fieldset', { has: page.locator('legend', { hasText: 'Language' }) });
@@ -332,14 +360,18 @@ async function testLanguagePickerAndEscapeFocus(browser, baseUrl) {
     // 6. Escape restores focus to the left toggle button (which opened Dynamic Island)
     await page.keyboard.press('Escape');
     assert.equal(await leftToggle.getAttribute('aria-expanded'), 'false', 'Escape must collapse Dynamic Island');
+    assert.equal(await leftToggle.getAttribute('aria-controls'), null, 'Collapsed left toggle must omit aria-controls after Escape');
+    assert.equal(await rightToggle.getAttribute('aria-controls'), null, 'Collapsed right toggle must omit aria-controls after Escape');
     const focusedLeftToggle = await leftToggle.evaluate((el) => document.activeElement === el);
     assert.equal(focusedLeftToggle, true, 'Escape must restore focus to the activating left toggle button');
 
     // 7. Opening via the right toggle button and pressing Escape restores focus to the right toggle button
     await rightToggle.click();
     assert.equal(await rightToggle.getAttribute('aria-expanded'), 'true', 'Right toggle must expand Dynamic Island');
+    assert.equal(await rightToggle.getAttribute('aria-controls'), leftControlsId, 'Expanded right toggle must bind aria-controls');
     await page.keyboard.press('Escape');
     assert.equal(await rightToggle.getAttribute('aria-expanded'), 'false', 'Escape must collapse Dynamic Island');
+    assert.equal(await rightToggle.getAttribute('aria-controls'), null, 'Collapsed right toggle must omit aria-controls');
     const focusedRightToggle = await rightToggle.evaluate((el) => document.activeElement === el);
     assert.equal(focusedRightToggle, true, 'Escape must restore focus to the activating right toggle button');
 

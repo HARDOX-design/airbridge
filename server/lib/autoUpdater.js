@@ -101,6 +101,47 @@ function isAllowedDownloadUrl(rawUrl) {
   }
 }
 
+function buildReleasesBaseUrl(repo = DEFAULT_REPO) {
+  const safeRepo =
+    typeof repo === 'string' && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)
+      ? repo
+      : DEFAULT_REPO;
+  return `https://github.com/${safeRepo}/releases`;
+}
+
+function isAllowedReleaseNotesUrl(rawUrl, repo = DEFAULT_REPO) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+  const safeRepo =
+    typeof repo === 'string' && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)
+      ? repo
+      : DEFAULT_REPO;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.hostname.toLowerCase() !== 'github.com') return false;
+    const expectedBase = `/${safeRepo}/releases`;
+    return (
+      parsed.pathname === expectedBase ||
+      parsed.pathname.startsWith(`${expectedBase}/`)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function resolveReleaseNotesUrl(rawUrl, version, repo = DEFAULT_REPO) {
+  if (isAllowedReleaseNotesUrl(rawUrl, repo)) {
+    return rawUrl;
+  }
+  const baseUrl = buildReleasesBaseUrl(repo);
+  const parsed = parseSemver(version);
+  if (parsed) {
+    const cleanVer = String(version).trim().replace(/^v/, '');
+    return `${baseUrl}/tag/v${cleanVer}`;
+  }
+  return baseUrl;
+}
+
 function parseSha256Sums(text) {
   const map = new Map();
   if (typeof text !== 'string') return map;
@@ -316,6 +357,7 @@ function createAutoUpdater(options = {}) {
     env.AIRBRIDGE_DISABLE_AUTO_UPDATE === '1' ||
     env.AIRBRIDGE_AUTO_UPDATE === '0';
   const enabled = Boolean(isStandalone && !disabled);
+  const canCheckMetadata = Boolean(!disabled);
 
   const state = {
     currentVersion,
@@ -324,6 +366,8 @@ function createAutoUpdater(options = {}) {
     assetName: resolvePlatformAssetName(currentVersion, platform, arch),
     status: enabled ? 'idle' : 'disabled',
     enabled,
+    isStandalone: Boolean(isStandalone),
+    releaseUrl: buildReleasesBaseUrl(repo),
     checkedAt: null,
   };
 
@@ -333,16 +377,22 @@ function createAutoUpdater(options = {}) {
     return { ...state };
   }
 
-  async function performCheckAndUpdate() {
-    if (!enabled || typeof fetchImpl !== 'function') {
+  async function performCheckAndUpdate({ allowMetadataOnly = false } = {}) {
+    if (typeof fetchImpl !== 'function') {
       return getStatus();
     }
+    const canDownload = enabled;
+    if (!canDownload && !(allowMetadataOnly && canCheckMetadata)) {
+      return getStatus();
+    }
+
     const target = resolvePlatformTarget(platform, arch);
-    if (!target) {
+    if (canDownload && !target) {
       state.status = 'unsupported';
       return getStatus();
     }
 
+    const previousStatus = state.status;
     state.status = 'checking';
     state.checkedAt = new Date().toISOString();
 
@@ -360,7 +410,7 @@ function createAutoUpdater(options = {}) {
         fetchImpl,
       );
       if (!releaseRes.ok) {
-        state.status = 'idle';
+        state.status = previousStatus === 'ready' ? 'ready' : 'idle';
         return getStatus();
       }
       const releaseData = JSON.parse(
@@ -372,13 +422,31 @@ function createAutoUpdater(options = {}) {
         typeof releaseData?.tag_name === 'string' ? releaseData.tag_name : '';
       const latestVersion = rawTag.trim().replace(/^v/, '');
       if (!parseSemver(latestVersion)) {
-        state.status = 'idle';
+        state.status = previousStatus === 'ready' ? 'ready' : 'idle';
         return getStatus();
       }
       state.latestVersion = latestVersion;
+      state.releaseUrl = resolveReleaseNotesUrl(
+        releaseData?.html_url,
+        latestVersion,
+        repo,
+      );
 
       if (compareSemver(latestVersion, currentVersion) <= 0) {
         state.status = 'up_to_date';
+        return getStatus();
+      }
+
+      if (
+        state.downloadedVersion &&
+        compareSemver(latestVersion, state.downloadedVersion) <= 0
+      ) {
+        state.status = 'ready';
+        return getStatus();
+      }
+
+      if (!canDownload) {
+        state.status = 'available';
         return getStatus();
       }
 
@@ -499,7 +567,7 @@ function createAutoUpdater(options = {}) {
       );
       return getStatus();
     } catch (err) {
-      state.status = 'error';
+      state.status = previousStatus === 'ready' ? 'ready' : 'error';
       if (env.AIRBRIDGE_DEBUG_UPDATE === '1') {
         logger.warn(
           '[AirBridge Update] Update check skipped:',
@@ -516,31 +584,36 @@ function createAutoUpdater(options = {}) {
     }
   }
 
-  function checkAndUpdate() {
+  function checkAndUpdate(checkOptions = {}) {
     if (!inFlight) {
-      inFlight = performCheckAndUpdate().finally(() => {
+      inFlight = performCheckAndUpdate(checkOptions).finally(() => {
         inFlight = null;
       });
     }
     return inFlight;
   }
 
+  function checkForUpdates() {
+    return checkAndUpdate({ allowMetadataOnly: true });
+  }
+
   return {
     getStatus,
     checkAndUpdate,
+    checkForUpdates,
   };
 }
 
 module.exports = {
-  DEFAULT_REPO,
-  ALLOWED_UPDATE_HOSTS,
   MAX_DOWNLOAD_BYTES,
   isStandaloneSea,
   parseSemver,
   compareSemver,
-  resolvePlatformTarget,
   resolvePlatformAssetName,
   isAllowedDownloadUrl,
+  buildReleasesBaseUrl,
+  isAllowedReleaseNotesUrl,
+  resolveReleaseNotesUrl,
   parseSha256Sums,
   cleanupOldBinary,
   createAutoUpdater,

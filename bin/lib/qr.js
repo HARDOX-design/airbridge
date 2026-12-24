@@ -1,6 +1,7 @@
 'use strict';
 
 const path = require('node:path');
+const { buildAuthHeaders, parseJsonResponse } = require('./httpHelpers');
 const { isLoopbackHost } = require('./serverControl');
 
 const DEFAULT_SERVER_QR_PATH = path.resolve(
@@ -47,14 +48,6 @@ function renderQrString(text, options = {}) {
     return null;
   }
   return output;
-}
-
-function buildAuthHeaders(pin, extraHeaders = {}) {
-  const headers = { ...extraHeaders };
-  if (pin) {
-    headers['X-AirBridge-Pin'] = pin;
-  }
-  return headers;
 }
 
 async function resolveLanOrigin(options = {}) {
@@ -168,21 +161,10 @@ async function createShareLinkForUpload(options = {}) {
     body: JSON.stringify(body),
   });
 
-  let payload = null;
-  try {
-    payload = await response.json();
-  } catch {
-    payload = null;
-  }
-
-  if (!response.ok) {
-    const reason =
-      (payload && payload.error) ||
-      `Failed to create share link (HTTP ${response.status})`;
-    const err = new Error(reason);
-    err.statusCode = response.status;
-    throw err;
-  }
+  const payload = await parseJsonResponse(
+    response,
+    'Failed to create share link',
+  );
 
   const sharePath =
     payload && typeof payload.sharePath === 'string'
