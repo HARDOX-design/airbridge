@@ -2355,6 +2355,102 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
     );
   });
 
+  it('defers WebAssembly.Module compilation until first SerializableSha256 instantiation and matches JS fallback digests', () => {
+    const crypto = require('node:crypto');
+    const modulePath = require.resolve('../lib/serializableSha256');
+    const originalCacheEntry = require.cache[modulePath];
+    const OriginalWebAssemblyModule = WebAssembly.Module;
+
+    const payload = makeDeterministicPayload(2048 + 37, 0x55aa1234);
+    const expectedDigest = crypto
+      .createHash('sha256')
+      .update(payload)
+      .digest('hex');
+
+    try {
+      // 1. Wasm path: require() must not compile Wasm; first instantiation compiles once and caches.
+      let wasmCompileCalls = 0;
+      WebAssembly.Module = function SpyWebAssemblyModule(bytes) {
+        wasmCompileCalls += 1;
+        return new OriginalWebAssemblyModule(bytes);
+      };
+
+      delete require.cache[modulePath];
+      const { SerializableSha256: LazyWasmSha256 } = require(modulePath);
+      assert.equal(
+        wasmCompileCalls,
+        0,
+        'require() must not invoke WebAssembly.Module eagerly',
+      );
+
+      const firstWasmHasher = new LazyWasmSha256();
+      assert.equal(
+        wasmCompileCalls,
+        1,
+        'first instantiation should compile Wasm once',
+      );
+
+      const secondWasmHasher = new LazyWasmSha256();
+      assert.equal(
+        wasmCompileCalls,
+        1,
+        'subsequent instantiations must reuse cached compressor',
+      );
+
+      const wasmDigest1 = firstWasmHasher.update(payload).digest('hex');
+      const wasmDigest2 = secondWasmHasher.update(payload).digest('hex');
+      assert.equal(wasmDigest1, expectedDigest);
+      assert.equal(wasmDigest2, expectedDigest);
+
+      // Verify SerializableSha256.fromState() also triggers lazy initialization cleanly.
+      const savedState = firstWasmHasher.exportState();
+      delete require.cache[modulePath];
+      wasmCompileCalls = 0;
+      const { SerializableSha256: FromStateSha256 } = require(modulePath);
+      assert.equal(wasmCompileCalls, 0);
+      const restored = FromStateSha256.fromState(savedState);
+      assert.equal(wasmCompileCalls, 1);
+      assert.equal(restored.digest('hex'), expectedDigest);
+
+      // 2. JS fallback path: when WebAssembly.Module throws, silently fall back to JS and cache it.
+      let fallbackAttempts = 0;
+      WebAssembly.Module = function ThrowingWebAssemblyModule() {
+        fallbackAttempts += 1;
+        throw new Error('WebAssembly disabled in test');
+      };
+
+      delete require.cache[modulePath];
+      const { SerializableSha256: FallbackJsSha256 } = require(modulePath);
+      assert.equal(
+        fallbackAttempts,
+        0,
+        'require() must not attempt Wasm compilation before instantiation',
+      );
+
+      const jsHasher1 = new FallbackJsSha256();
+      assert.equal(fallbackAttempts, 1);
+      const jsHasher2 = new FallbackJsSha256();
+      assert.equal(
+        fallbackAttempts,
+        1,
+        'JS fallback compressor must be cached without retrying Wasm',
+      );
+
+      const jsDigest1 = jsHasher1.update(payload).digest('hex');
+      const jsDigest2 = jsHasher2.update(payload).digest('hex');
+      assert.equal(jsDigest1, expectedDigest);
+      assert.equal(jsDigest2, expectedDigest);
+      assert.equal(jsDigest1, wasmDigest1);
+    } finally {
+      WebAssembly.Module = OriginalWebAssemblyModule;
+      if (originalCacheEntry) {
+        require.cache[modulePath] = originalCacheEntry;
+      } else {
+        delete require.cache[modulePath];
+      }
+    }
+  });
+
   it('completes fresh 200 OK --resume downloads with 0 disk reads and no sidecar file', async () => {
     const crypto = require('node:crypto');
     const outDir = fs.mkdtempSync(
