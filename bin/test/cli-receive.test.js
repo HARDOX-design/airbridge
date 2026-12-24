@@ -844,6 +844,119 @@ describe('Streaming ZIP extraction and bounded multi-file concurrency', () => {
     }
   });
 
+  it('falls back to DEFAULT_CONCURRENCY for invalid or sub-1 concurrency values', async () => {
+    const invalidValues = [0, -3, 0.5, Number.NaN, 'invalid', Infinity];
+    const targets = Array.from(
+      { length: DEFAULT_CONCURRENCY + 4 },
+      (_, idx) => `fallback_${String(idx).padStart(2, '0')}.txt`,
+    );
+
+    for (const badConcurrency of invalidValues) {
+      const outDir = fs.mkdtempSync(
+        path.join(TEST_ROOT_DIR, 'invalid-conc-fallback-'),
+      );
+      let inFlight = 0;
+      let maxInFlight = 0;
+      const mockFetch = async (url) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        inFlight -= 1;
+        const name = decodeURIComponent(url.split('/api/files/')[1]);
+        return createFakeResponse(200, `body:${name}`, {
+          'content-type': 'text/plain',
+        });
+      };
+
+      const result = await downloadTargets({
+        baseUrl: 'http://127.0.0.1:5050',
+        targets,
+        outDir,
+        concurrency: badConcurrency,
+        fetchImpl: mockFetch,
+      });
+
+      assert.equal(result.files.length, targets.length);
+      assert.deepEqual(
+        result.files.map((f) => f.remotePath),
+        targets,
+      );
+      assert.equal(
+        maxInFlight,
+        DEFAULT_CONCURRENCY,
+        `Expected fallback concurrency=${DEFAULT_CONCURRENCY} for input ${String(badConcurrency)}, got ${maxInFlight}`,
+      );
+    }
+  });
+
+  it('aborts scheduling on first error, drains active downloads, and rethrows the first error', async () => {
+    const outDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'abort-drain-'));
+    const targets = ['slow.txt', 'fail.txt', 'queued-1.txt', 'queued-2.txt'];
+    const started = [];
+    const finished = [];
+    let releaseSlow;
+    const slowGate = new Promise((resolve) => {
+      releaseSlow = resolve;
+    });
+
+    const firstError = new Error('first download error');
+    const secondError = new Error('second download error');
+
+    const mockFetch = async (url) => {
+      const name = decodeURIComponent(url.split('/api/files/')[1]);
+      started.push(name);
+      if (name === 'slow.txt') {
+        await slowGate;
+        finished.push(name);
+        throw secondError;
+      }
+      if (name === 'fail.txt') {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        finished.push(name);
+        throw firstError;
+      }
+      finished.push(name);
+      return createFakeResponse(200, `body:${name}`, {
+        'content-type': 'text/plain',
+      });
+    };
+
+    const promise = downloadTargets({
+      baseUrl: 'http://127.0.0.1:5050',
+      targets,
+      outDir,
+      concurrency: 2,
+      fetchImpl: mockFetch,
+    });
+
+    let settled = false;
+    promise.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(
+      settled,
+      false,
+      'downloadTargets must drain in-flight workers before rejecting',
+    );
+    assert.deepEqual(
+      started,
+      ['slow.txt', 'fail.txt'],
+      'Workers must not start queued targets after the first error',
+    );
+
+    releaseSlow();
+    await assert.rejects(promise, (err) => err === firstError);
+    assert.deepEqual(started, ['slow.txt', 'fail.txt']);
+    assert.deepEqual(finished, ['fail.txt', 'slow.txt']);
+  });
+
   it('uses a single ?compress=0 archive request for folders and --all, and falls back when unsupported or disabled', async () => {
     const outDir1 = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'folder-stream-'));
     const outDir2 = fs.mkdtempSync(
