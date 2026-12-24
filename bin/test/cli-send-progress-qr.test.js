@@ -1252,3 +1252,213 @@ describe('CLI end-to-end parallel uploads, abort cleanup, exclude staging, stdin
     }
   });
 });
+
+describe('CLI connection target and transfer abort helpers', () => {
+  it('handles pre-aborted io.signal in get and send without leaking SIGINT or abort listeners', async () => {
+    const workDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'cli-abort-cleanup-'),
+    );
+    const sampleFile = path.join(workDir, 'sample.txt');
+    fs.writeFileSync(sampleFile, 'hello abort');
+
+    const readyProbe = async () => ({
+      status: 'ready',
+      info: { hostname: 'test-host' },
+    });
+
+    const createTrackedPreAbortedSignal = () => {
+      const controller = new AbortController();
+      controller.abort();
+      let addCount = 0;
+      let removeCount = 0;
+      const origAdd = controller.signal.addEventListener.bind(
+        controller.signal,
+      );
+      const origRemove = controller.signal.removeEventListener.bind(
+        controller.signal,
+      );
+      controller.signal.addEventListener = (...args) => {
+        addCount += 1;
+        return origAdd(...args);
+      };
+      controller.signal.removeEventListener = (...args) => {
+        removeCount += 1;
+        return origRemove(...args);
+      };
+      return {
+        signal: controller.signal,
+        getAddCount: () => addCount,
+        getRemoveCount: () => removeCount,
+      };
+    };
+
+    // 1. Pre-aborted signal in `get`
+    const getSignalTracker = createTrackedPreAbortedSignal();
+    const getSigIntBefore = process.listenerCount('SIGINT');
+    let getObservedSignal = null;
+    const getStdout = createCaptureStream();
+    const getStderr = createCaptureStream();
+    const getCode = await runCli(
+      ['get', '--url', 'http://127.0.0.1:5050', '--no-autostart', 'sample.txt'],
+      {
+        stdout: getStdout,
+        stderr: getStderr,
+        cwd: workDir,
+        probeImpl: readyProbe,
+        signal: getSignalTracker.signal,
+        fetchImpl: async (_url, init) => {
+          getObservedSignal = init && init.signal;
+          if (init && init.signal && init.signal.aborted) {
+            const err = new Error('The operation was aborted');
+            err.name = 'AbortError';
+            throw err;
+          }
+          return new Response(JSON.stringify({ files: [] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        },
+      },
+    );
+    assert.equal(getCode, 1);
+    assert.equal(process.listenerCount('SIGINT'), getSigIntBefore);
+    assert.equal(getSignalTracker.getAddCount(), 0);
+    assert.equal(getSignalTracker.getRemoveCount(), 0);
+    if (getObservedSignal) {
+      assert.equal(getObservedSignal.aborted, true);
+    }
+
+    // 2. Pre-aborted signal in `send`
+    const sendSignalTracker = createTrackedPreAbortedSignal();
+    const sendSigIntBefore = process.listenerCount('SIGINT');
+    const sendStdout = createCaptureStream();
+    const sendStderr = createCaptureStream();
+    const sendCode = await runCli(
+      ['send', '--url', 'http://127.0.0.1:5050', '--no-autostart', sampleFile],
+      {
+        stdout: sendStdout,
+        stderr: sendStderr,
+        cwd: workDir,
+        disableLocalStage: true,
+        probeImpl: readyProbe,
+        signal: sendSignalTracker.signal,
+        fetchImpl: async (_url, init) => {
+          if (init && init.signal && init.signal.aborted) {
+            const err = new Error('The operation was aborted');
+            err.name = 'AbortError';
+            throw err;
+          }
+          return new Response(JSON.stringify({ files: [] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        },
+      },
+    );
+    assert.equal(sendCode, 1);
+    assert.equal(process.listenerCount('SIGINT'), sendSigIntBefore);
+    assert.equal(sendSignalTracker.getAddCount(), 0);
+    assert.equal(sendSignalTracker.getRemoveCount(), 0);
+  });
+
+  it('removes SIGINT and external abort listeners after get and send complete or fail', async () => {
+    const workDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'cli-sigint-cleanup-'),
+    );
+    const sampleFile = path.join(workDir, 'hello.txt');
+    fs.writeFileSync(sampleFile, 'hello world');
+
+    const readyProbe = async () => ({
+      status: 'ready',
+      info: { hostname: 'test-host' },
+    });
+
+    const controller = new AbortController();
+    let activeAbortListeners = 0;
+    const origAdd = controller.signal.addEventListener.bind(controller.signal);
+    const origRemove = controller.signal.removeEventListener.bind(
+      controller.signal,
+    );
+    controller.signal.addEventListener = (...args) => {
+      activeAbortListeners += 1;
+      return origAdd(...args);
+    };
+    controller.signal.removeEventListener = (...args) => {
+      activeAbortListeners -= 1;
+      return origRemove(...args);
+    };
+
+    const sigIntBefore = process.listenerCount('SIGINT');
+    const getCode = await runCli(
+      ['get', '--url', 'http://127.0.0.1:5050', '--no-autostart', '--all'],
+      {
+        stdout: createCaptureStream(),
+        stderr: createCaptureStream(),
+        cwd: workDir,
+        probeImpl: readyProbe,
+        signal: controller.signal,
+        fetchImpl: async () =>
+          new Response(JSON.stringify({ files: [] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+      },
+    );
+    assert.equal(getCode, 0);
+    assert.equal(process.listenerCount('SIGINT'), sigIntBefore);
+    assert.equal(activeAbortListeners, 0);
+
+    const sendCode = await runCli(
+      ['send', '--url', 'http://127.0.0.1:5050', '--no-autostart', sampleFile],
+      {
+        stdout: createCaptureStream(),
+        stderr: createCaptureStream(),
+        cwd: workDir,
+        disableLocalStage: true,
+        probeImpl: readyProbe,
+        signal: controller.signal,
+        fetchImpl: async () => {
+          throw new Error('simulated upload failure');
+        },
+      },
+    );
+    assert.equal(sendCode, 1);
+    assert.equal(process.listenerCount('SIGINT'), sigIntBefore);
+    assert.equal(activeAbortListeners, 0);
+  });
+
+  it('validates clipboard push and send inputs before ensuring the server is running', async () => {
+    let probeCalls = 0;
+    const countingProbe = async () => {
+      probeCalls += 1;
+      return { status: 'ready', info: { hostname: 'test-host' } };
+    };
+
+    // clipboard push with empty text fails before probing/starting the server
+    const clipStderr = createCaptureStream();
+    const clipCode = await runCli(
+      ['clipboard', '--url', 'http://127.0.0.1:5050', '-t', ''],
+      {
+        stdout: createCaptureStream(),
+        stderr: clipStderr,
+        stdin: Object.assign(Readable.from([]), { isTTY: true }),
+        probeImpl: countingProbe,
+      },
+    );
+    assert.equal(clipCode, 1);
+    assert.match(clipStderr.getText(), /Clipboard text is required/i);
+    assert.equal(probeCalls, 0);
+
+    // send with no paths on TTY fails before probing/starting the server
+    const sendStderr = createCaptureStream();
+    const sendCode = await runCli(['send', '--url', 'http://127.0.0.1:5050'], {
+      stdout: createCaptureStream(),
+      stderr: sendStderr,
+      stdin: Object.assign(Readable.from([]), { isTTY: true }),
+      probeImpl: countingProbe,
+    });
+    assert.equal(sendCode, 1);
+    assert.match(sendStderr.getText(), /At least one file or folder path/i);
+    assert.equal(probeCalls, 0);
+  });
+});

@@ -546,15 +546,19 @@ async function testPeerRenameInRoomDirectory(browser, baseUrl) {
     const page = await context.newPage();
     await page.goto(`${baseUrl}/stacked-modal-peer-rename.html?mode=room-directory`);
 
-    const renameBtn = page.getByRole('button', { name: 'Rename Desk Phone' });
-    await renameBtn.waitFor({ state: 'visible', timeout: 5000 });
+    const moreBtn = page.getByRole('button', { name: 'More options for Desk Phone' });
+    await moreBtn.waitFor({ state: 'visible', timeout: 5000 });
+    await moreBtn.click();
+
+    const renameMenuItem = page.getByRole('menuitem', { name: 'Edit personal nickname' });
+    await renameMenuItem.waitFor({ state: 'visible', timeout: 5000 });
 
     // Verify aria-haspopup="dialog" and absence of aria-expanded
-    assert.equal(await renameBtn.getAttribute('aria-haspopup'), 'dialog', 'Rename button must have aria-haspopup="dialog"');
-    assert.equal(await renameBtn.getAttribute('aria-expanded'), null, 'Rename button must not have aria-expanded');
+    assert.equal(await renameMenuItem.getAttribute('aria-haspopup'), 'dialog', 'Edit personal nickname menuitem must have aria-haspopup="dialog"');
+    assert.equal(await renameMenuItem.getAttribute('aria-expanded'), null, 'Edit personal nickname menuitem must not have aria-expanded');
 
     // Open rename modal
-    await renameBtn.click();
+    await renameMenuItem.click();
     const dialog = page.getByRole('dialog', { name: 'Rename iPhone 15' });
     await dialog.waitFor({ state: 'visible', timeout: 5000 });
     assert.equal(await dialog.getAttribute('aria-modal'), 'true', 'PeerRenamePopover must have aria-modal="true"');
@@ -595,17 +599,19 @@ async function testPeerRenameInRoomDirectory(browser, baseUrl) {
     await page.keyboard.press('Shift+Tab');
     assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), 'Save', 'Shift+Tab from input must wrap to Save');
 
-    // Pressing Escape while focused on Save button must close the dialog and restore focus to Rename button
+    // Pressing Escape while focused on Save button must close the dialog and restore focus to More trigger
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'detached', timeout: 5000 });
     assert.equal(
       await page.evaluate(() => document.activeElement?.getAttribute('aria-label')),
-      'Rename Desk Phone',
-      'Escape from Save button must restore focus to triggering Rename button'
+      'More options for Desk Phone',
+      'Escape from Save button must restore focus to triggering More button'
     );
 
-    // Reopen, edit nickname, and Save -> closes and restores focus to the triggering Rename button
-    await renameBtn.click();
+    // Reopen, edit nickname, and Save -> closes and restores focus to the triggering More button
+    await moreBtn.click();
+    await renameMenuItem.waitFor({ state: 'visible', timeout: 5000 });
+    await renameMenuItem.click();
     await dialog.waitFor({ state: 'visible', timeout: 5000 });
     const input = dialog.locator('input[type="text"]');
     await input.fill('Studio Phone');
@@ -614,8 +620,8 @@ async function testPeerRenameInRoomDirectory(browser, baseUrl) {
 
     assert.equal(
       await page.evaluate(() => document.activeElement?.getAttribute('aria-label')),
-      'Rename Studio Phone',
-      'Saving nickname must restore focus to triggering Rename button'
+      'More options for Studio Phone',
+      'Saving nickname must restore focus to triggering More button'
     );
 
     console.log('  [PASS] PeerRenamePopover modal semantics & keyboard flows in RoomDirectoryCard');

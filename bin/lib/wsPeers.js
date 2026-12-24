@@ -38,8 +38,9 @@ function resolveWebSocketCtor(options = {}) {
     // Fall through to actionable runtime error
   }
 
+  const commandLabel = options.commandName || 'airbridge peers';
   throw new Error(
-    'WebSocket support is unavailable for "airbridge peers". Use Node.js 22+ or install server dependencies (cd server && npm install).',
+    `WebSocket support is unavailable for "${commandLabel}". Use Node.js 22+ or install server dependencies (cd server && npm install).`,
   );
 }
 
@@ -143,7 +144,7 @@ function formatWsErrorMessage(errEvent) {
   return rawMessage || 'WebSocket connection failed while querying peers.';
 }
 
-function closeSocketSafely(ws, force = false) {
+function closeSocketSafely(ws, force = false, reason = 'Peer query complete') {
   if (!ws) return;
   try {
     if (force && typeof ws.terminate === 'function') {
@@ -154,7 +155,7 @@ function closeSocketSafely(ws, force = false) {
       const readyState = typeof ws.readyState === 'number' ? ws.readyState : 1;
       // 0 = CONNECTING, 1 = OPEN
       if (readyState === 0 || readyState === 1) {
-        ws.close(1000, 'Peer query complete');
+        ws.close(1000, reason);
       }
     }
   } catch {
@@ -338,5 +339,9 @@ function fetchPeers(options) {
 module.exports = {
   resolveWebSocketCtor,
   buildPeersWsUrl,
+  attachWsListener,
+  decodeMessageData,
+  formatWsErrorMessage,
+  closeSocketSafely,
   fetchPeers,
 };
