@@ -33,6 +33,72 @@
   --btn-accent-bg: #1D4ED8;
   --btn-accent-hover: #1E40AF;
   --btn-on-solid: #FFFFFF;
+  --ab-radius-card: 16px;
+  --ab-radius-card-sm: 12px;
+  --ab-radius-btn: 10px;
+  --ab-radius-input: 10px;
+  --ab-font-sans: 'Satoshi', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, sans-serif;
+  --ab-font-display: 'Satoshi', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Roboto, sans-serif;
+}
+
+html[data-surface-style="soft"] {
+  --surface: #F7F7F8;
+  --surface-hover: #EFEFF1;
+  --surface-alt: #ECECEF;
+  --border: #DFDFE4;
+  --border-hover: #C8C8D0;
+}
+
+html[data-surface-style="crisp"] {
+  --surface: #FFFFFF;
+  --surface-hover: #F4F4F5;
+  --surface-alt: #F1F5F9;
+  --border: #CBD5E1;
+  --border-hover: #94A3B8;
+}
+
+html.dark[data-surface-style="soft"] {
+  --surface: #151518;
+  --surface-hover: #1D1D22;
+  --surface-alt: #1E1E24;
+  --border: rgba(255, 255, 255, 0.1);
+  --border-hover: rgba(255, 255, 255, 0.17);
+}
+
+html.dark[data-surface-style="crisp"] {
+  --surface: #000000;
+  --surface-hover: #0B0B0D;
+  --surface-alt: #111114;
+  --border: rgba(255, 255, 255, 0.14);
+  --border-hover: rgba(255, 255, 255, 0.24);
+}
+
+html[data-radius="sharp"] {
+  --ab-radius-card: 8px;
+  --ab-radius-card-sm: 6px;
+  --ab-radius-btn: 6px;
+  --ab-radius-input: 6px;
+}
+
+html[data-radius="rounded"] {
+  --ab-radius-card: 22px;
+  --ab-radius-card-sm: 16px;
+  --ab-radius-btn: 9999px;
+  --ab-radius-input: 14px;
+}
+
+html[data-font-family="system"] {
+  --ab-font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, sans-serif;
+  --ab-font-display: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Roboto, sans-serif;
+}
+
+html[data-font-family="mono"] {
+  --ab-font-sans: ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+  --ab-font-display: ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+}
+
+html[data-layout-width="wide"] .ab-main-container {
+  max-width: 82rem;
 }
 
 .dark {
@@ -98,7 +164,7 @@
 
   body {
     @apply antialiased min-h-screen;
-    font-family: 'Satoshi', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, sans-serif;
+    font-family: var(--ab-font-sans);
     font-feature-settings: "cv02", "cv03", "cv04", "cv11", "tnum";
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -107,7 +173,7 @@
   }
 
   h1, h2, h3, .font-display {
-    font-family: 'Satoshi', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Roboto, sans-serif;
+    font-family: var(--ab-font-display);
     letter-spacing: -0.025em;
   }
 
@@ -146,19 +212,19 @@ button, [role="button"], a {
   .ab-card {
     background: var(--surface);
     border: 1px solid var(--border);
-    border-radius: 16px;
+    border-radius: var(--ab-radius-card);
   }
 
   .ab-card-flush {
     background: var(--surface);
     border: 1px solid var(--border);
-    border-radius: 12px;
+    border-radius: var(--ab-radius-card-sm);
   }
 
   /* ── Buttons ── */
   .ab-btn {
     @apply apple-press inline-flex items-center justify-center gap-2 font-semibold text-sm transition-colors duration-150 disabled:opacity-40 disabled:pointer-events-none;
-    border-radius: 10px;
+    border-radius: var(--ab-radius-btn);
     height: 36px;
     padding: 0 16px;
   }
@@ -240,7 +306,7 @@ button, [role="button"], a {
     @apply w-full text-sm transition-colors duration-150 px-3.5 py-2;
     background: var(--surface-alt);
     border: 1px solid var(--border);
-    border-radius: 10px;
+    border-radius: var(--ab-radius-input);
     color: var(--text-primary);
   }
   .ab-input::placeholder {

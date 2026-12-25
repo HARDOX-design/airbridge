@@ -76,7 +76,7 @@ import {
   resolveChatSenderLabel,
 } from '../utils/chatChannels';
 import type { PeerPreference } from '../utils/peerPreferences';
-import type { ChatDensity } from '../utils/uiPreferences';
+import type { ChatBubbleStyle, ChatDensity } from '../utils/uiPreferences';
 
 import { ModalLoadingShell } from './LoadingShells';
 import { LiveStatusRegion } from './LiveStatusRegion';
@@ -190,6 +190,9 @@ interface PeerChatProps {
   chatDensity?: ChatDensity;
   showTimestamps?: boolean;
   sendWithCtrlEnter?: boolean;
+  chatBubbleStyle?: ChatBubbleStyle;
+  showSenderAvatars?: boolean;
+  showKeyboardHints?: boolean;
 }
 
 export const PeerChat: React.FC<PeerChatProps> = ({
@@ -228,8 +231,12 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   chatDensity = 'comfortable',
   showTimestamps = true,
   sendWithCtrlEnter = false,
+  chatBubbleStyle = 'soft',
+  showSenderAvatars = true,
+  showKeyboardHints = true,
 }) => {
   const isCompactChat = chatDensity === 'compact';
+  const isOutlinedBubbles = chatBubbleStyle === 'outlined';
   const { t, locale } = useTranslation();
   const composerInputId = useId();
   const [draftsByChannel, setDraftsByChannel] = useState<Record<string, ChannelChatDraft>>(
@@ -1585,6 +1592,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                       className={`group flex items-end gap-2 ${spacingClass} ${isMine ? 'justify-end' : 'justify-start'}`}
                     >
                       {!isMine &&
+                        showSenderAvatars &&
                         (isGroupedWithNext ? (
                           <div className="w-7 shrink-0" aria-hidden="true" />
                         ) : (
@@ -1608,13 +1616,13 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                           style={
                             isMine
                               ? {
-                                  background: 'var(--surface-alt)',
+                                  background: isOutlinedBubbles ? 'transparent' : 'var(--surface-alt)',
                                   border: '1px solid var(--border-hover)',
                                   color: 'var(--text-primary)',
                                 }
                               : {
-                                  background: 'var(--surface)',
-                                  border: '1px solid var(--border)',
+                                  background: isOutlinedBubbles ? 'transparent' : 'var(--surface)',
+                                  border: `1px solid ${isOutlinedBubbles ? 'var(--border-hover)' : 'var(--border)'}`,
                                   color: 'var(--text-primary)',
                                 }
                           }
@@ -2362,12 +2370,14 @@ export const PeerChat: React.FC<PeerChatProps> = ({
               )}
             </button>
           </form>
-          <p
-            className="hidden sm:block px-1 text-[10px]"
-            style={{ color: 'var(--text-tertiary)' }}
-          >
-            {sendWithCtrlEnter ? t('chat.composerHintModEnter') : t('chat.composerHintEnter')}
-          </p>
+          {showKeyboardHints && (
+            <p
+              className="hidden sm:block px-1 text-[10px]"
+              style={{ color: 'var(--text-tertiary)' }}
+            >
+              {sendWithCtrlEnter ? t('chat.composerHintModEnter') : t('chat.composerHintEnter')}
+            </p>
+          )}
           <LiveStatusRegion
             politeness="polite"
             visuallyHidden

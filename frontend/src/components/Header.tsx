@@ -535,6 +535,8 @@ export const Header: React.FC<HeaderProps> = ({
                         onClick={() => onTabChange(tab.id)}
                         {...createPrefetchHandlers(() => preloadTab(tab.id))}
                         aria-current={active ? 'page' : undefined}
+                        aria-label={uiPrefs.compactHeader ? tab.label : undefined}
+                        title={uiPrefs.compactHeader ? tab.label : undefined}
                         data-sliding-active={active ? 'true' : undefined}
                         className={`relative z-10 flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] transition-colors shrink-0 ${
                           active
@@ -546,7 +548,7 @@ export const Header: React.FC<HeaderProps> = ({
                       >
                         <span className="relative z-10 flex items-center gap-1.5">
                           {tab.icon}
-                          <span>{tab.label}</span>
+                          {!uiPrefs.compactHeader && <span>{tab.label}</span>}
                           {tab.badge && tab.badge > 0 ? (
                             <span
                               className={`inline-flex items-center justify-center text-[9px] px-1.5 py-0.5 leading-none rounded-full font-mono tabular-nums ${
@@ -733,7 +735,7 @@ export const Header: React.FC<HeaderProps> = ({
                 }}
                 className={`overflow-hidden border-t ${islandBorder}`}
               >
-                <div className="p-4 space-y-4">
+                <div className="p-4 space-y-4 max-h-[calc(100dvh-6.5rem)] overflow-y-auto">
                   {/* Dynamic Island Sub-Tabs */}
                   <div className="flex items-center justify-between gap-2 flex-wrap sm:flex-nowrap">
                     <div
@@ -772,7 +774,7 @@ export const Header: React.FC<HeaderProps> = ({
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">
-                      {onOpenCommandPalette && (
+                      {onOpenCommandPalette && uiPrefs.showKeyboardHints !== false && (
                         <button
                           type="button"
                           onClick={() => {

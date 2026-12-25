@@ -2,6 +2,13 @@ import type { LanguagePreference } from '../i18n/types.ts';
 
 export type TabType = 'files' | 'clipboard' | 'chat' | 'tools';
 export type AccentPreset = 'blue' | 'indigo' | 'teal' | 'emerald' | 'violet' | 'amber' | 'rose' | 'slate';
+export type ThemeMode = 'dark' | 'light' | 'system';
+export type SurfaceStyle = 'default' | 'soft' | 'crisp';
+export type CornerRadius = 'sharp' | 'default' | 'rounded';
+export type FontFamilyPreset = 'sans' | 'system' | 'mono';
+export type LayoutWidth = 'normal' | 'wide';
+export type FileViewMode = 'table' | 'grid';
+export type ChatBubbleStyle = 'soft' | 'outlined';
 export type FontScalePreset = 'small' | 'default' | 'large';
 export type ChatDensity = 'comfortable' | 'compact';
 
@@ -13,6 +20,16 @@ export interface UiPreferences {
   language: LanguagePreference;
   desktopNotificationsEnabled: boolean;
   autoClearCompletedTransfers: boolean;
+  themeMode?: ThemeMode;
+  surfaceStyle?: SurfaceStyle;
+  cornerRadius?: CornerRadius;
+  fontFamily?: FontFamilyPreset;
+  layoutWidth?: LayoutWidth;
+  defaultFileView?: FileViewMode;
+  chatBubbleStyle?: ChatBubbleStyle;
+  showSenderAvatars?: boolean;
+  showKeyboardHints?: boolean;
+  compactHeader?: boolean;
   fontScale?: FontScalePreset;
   chatDensity?: ChatDensity;
   showChatTimestamps?: boolean;
@@ -32,6 +49,16 @@ export const DEFAULT_APPEARANCE_PREFS: Omit<UiPreferences, 'language' | 'desktop
   soundEnabled: true,
   compactStage: false,
   autoClearCompletedTransfers: false,
+  themeMode: 'dark',
+  surfaceStyle: 'default',
+  cornerRadius: 'default',
+  fontFamily: 'sans',
+  layoutWidth: 'normal',
+  defaultFileView: 'table',
+  chatBubbleStyle: 'soft',
+  showSenderAvatars: true,
+  showKeyboardHints: true,
+  compactHeader: false,
   fontScale: 'default',
   chatDensity: 'comfortable',
   showChatTimestamps: true,

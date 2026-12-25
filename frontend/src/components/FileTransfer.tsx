@@ -121,6 +121,7 @@ interface FileTransferProps {
   roomSettings?: RoomSettings;
   onUpdateRoomSettings?: (patch: Partial<RoomSettings>) => Promise<boolean>;
   onUpdateVaultDestination?: (destination: string) => Promise<{ ok: boolean; downloadsDir?: string; error?: string }>;
+  defaultFileView?: 'table' | 'grid';
 }
 
 type FilterCategory = VaultFilterCategory;
@@ -733,6 +734,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   roomSettings,
   onUpdateRoomSettings,
   onUpdateVaultDestination,
+  defaultFileView = 'table',
 }) => {
   const { t } = useTranslation();
   const { enqueueDownload, recordCompletedDownload } = useTransferActions();
@@ -765,7 +767,12 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     () => ({ ...transferTimings, ...localDownloadTimings }),
     [transferTimings, localDownloadTimings]
   );
-  const [viewMode, setViewMode] = useState<'table' | 'grid'>('table');
+  const [viewMode, setViewMode] = useState<'table' | 'grid'>(defaultFileView);
+  const [prevDefaultFileView, setPrevDefaultFileView] = useState<'table' | 'grid'>(defaultFileView);
+  if (prevDefaultFileView !== defaultFileView) {
+    setPrevDefaultFileView(defaultFileView);
+    setViewMode(defaultFileView);
+  }
   const [activeCategory, setActiveCategory] = useState<FilterCategory>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<{ name: string; isDirectory?: boolean } | null>(null);

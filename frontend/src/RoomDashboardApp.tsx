@@ -6,8 +6,14 @@ import { SlidingIndicator } from './components/SlidingIndicator';
 import {
   ACCENT_PRESETS,
   FONT_SCALE_VALUES,
+  type ChatBubbleStyle,
   type ChatDensity,
+  type CornerRadius,
+  type FileViewMode,
+  type FontFamilyPreset,
   type FontScalePreset,
+  type LayoutWidth,
+  type SurfaceStyle,
   type UiPreferences,
 } from './utils/uiPreferences';
 import type { OnTheGoTab } from './components/OnTheGoModal';
@@ -211,7 +217,7 @@ const ConnectionStatusBanner: React.FC<ConnectionStatusBannerProps> = ({
 );
 
 const RoomDashboardContent: React.FC = () => {
-  const { theme, toggleTheme } = useTheme();
+  const { theme, themeMode, toggleTheme, setThemeMode } = useTheme();
   const { t, locale, languagePreference, setLanguagePreference } = useTranslation();
   const { announce, announceAssertive, createProgressTracker } = useAnnouncer();
 
@@ -224,6 +230,16 @@ const RoomDashboardContent: React.FC = () => {
           parsed.fontScale === 'small' || parsed.fontScale === 'large' ? parsed.fontScale : 'default';
         const chatDensity: ChatDensity =
           parsed.chatDensity === 'compact' ? 'compact' : 'comfortable';
+        const surfaceStyle: SurfaceStyle =
+          parsed.surfaceStyle === 'soft' || parsed.surfaceStyle === 'crisp' ? parsed.surfaceStyle : 'default';
+        const cornerRadius: CornerRadius =
+          parsed.cornerRadius === 'sharp' || parsed.cornerRadius === 'rounded' ? parsed.cornerRadius : 'default';
+        const fontFamily: FontFamilyPreset =
+          parsed.fontFamily === 'system' || parsed.fontFamily === 'mono' ? parsed.fontFamily : 'sans';
+        const layoutWidth: LayoutWidth = parsed.layoutWidth === 'wide' ? 'wide' : 'normal';
+        const defaultFileView: FileViewMode = parsed.defaultFileView === 'grid' ? 'grid' : 'table';
+        const chatBubbleStyle: ChatBubbleStyle =
+          parsed.chatBubbleStyle === 'outlined' ? 'outlined' : 'soft';
         return {
           accentColor: parsed.accentColor && ACCENT_PRESETS[parsed.accentColor as keyof typeof ACCENT_PRESETS] ? parsed.accentColor : 'blue',
           confettiEnabled: parsed.confettiEnabled !== false,
@@ -232,6 +248,15 @@ const RoomDashboardContent: React.FC = () => {
           language: normalizeLanguagePreference(parsed.language),
           desktopNotificationsEnabled: Boolean(parsed.desktopNotificationsEnabled),
           autoClearCompletedTransfers: Boolean(parsed.autoClearCompletedTransfers),
+          surfaceStyle,
+          cornerRadius,
+          fontFamily,
+          layoutWidth,
+          defaultFileView,
+          chatBubbleStyle,
+          showSenderAvatars: parsed.showSenderAvatars !== false,
+          showKeyboardHints: parsed.showKeyboardHints !== false,
+          compactHeader: Boolean(parsed.compactHeader),
           fontScale,
           chatDensity,
           showChatTimestamps: parsed.showChatTimestamps !== false,
@@ -248,6 +273,15 @@ const RoomDashboardContent: React.FC = () => {
       language: 'auto',
       desktopNotificationsEnabled: false,
       autoClearCompletedTransfers: false,
+      surfaceStyle: 'default',
+      cornerRadius: 'default',
+      fontFamily: 'sans',
+      layoutWidth: 'normal',
+      defaultFileView: 'table',
+      chatBubbleStyle: 'soft',
+      showSenderAvatars: true,
+      showKeyboardHints: true,
+      compactHeader: false,
       fontScale: 'default',
       chatDensity: 'comfortable',
       showChatTimestamps: true,
@@ -259,6 +293,9 @@ const RoomDashboardContent: React.FC = () => {
   const updateUiPrefs = (patch: Partial<UiPreferences>) => {
     if (patch.language !== undefined) {
       setLanguagePreference(patch.language);
+    }
+    if (patch.themeMode !== undefined) {
+      setThemeMode(patch.themeMode);
     }
     setUiPrefs((prev) => {
       const next = { ...prev, ...patch };
@@ -444,7 +481,9 @@ const RoomDashboardContent: React.FC = () => {
   );
 
   const effectiveUiPrefs: UiPreferences =
-    uiPrefs.language === languagePreference ? uiPrefs : { ...uiPrefs, language: languagePreference };
+    uiPrefs.language === languagePreference && uiPrefs.themeMode === themeMode
+      ? uiPrefs
+      : { ...uiPrefs, language: languagePreference, themeMode };
 
   useEffect(() => {
     const preset = ACCENT_PRESETS[uiPrefs.accentColor] || ACCENT_PRESETS.blue;
@@ -472,6 +511,27 @@ const RoomDashboardContent: React.FC = () => {
       document.documentElement.removeAttribute('data-reduced-motion');
     };
   }, [uiPrefs.reducedMotion]);
+
+  useEffect(() => {
+    const html = document.documentElement;
+    const setOrClear = (attr: string, val: string | undefined, defaultVal: string) => {
+      if (val && val !== defaultVal) {
+        html.setAttribute(attr, val);
+      } else {
+        html.removeAttribute(attr);
+      }
+    };
+    setOrClear('data-surface-style', uiPrefs.surfaceStyle, 'default');
+    setOrClear('data-radius', uiPrefs.cornerRadius, 'default');
+    setOrClear('data-font-family', uiPrefs.fontFamily, 'sans');
+    setOrClear('data-layout-width', uiPrefs.layoutWidth, 'normal');
+    return () => {
+      html.removeAttribute('data-surface-style');
+      html.removeAttribute('data-radius');
+      html.removeAttribute('data-font-family');
+      html.removeAttribute('data-layout-width');
+    };
+  }, [uiPrefs.surfaceStyle, uiPrefs.cornerRadius, uiPrefs.fontFamily, uiPrefs.layoutWidth]);
 
   useEffect(() => {
     SoundEffects.setMuted(!uiPrefs.soundEnabled);
@@ -1447,7 +1507,7 @@ const RoomDashboardContent: React.FC = () => {
       <main
         id="main-content"
         tabIndex={-1}
-        className={`relative z-10 flex-1 max-w-5xl w-full mx-auto px-3.5 sm:px-6 pt-16 sm:pt-24 ${transferJobs.length > 0 ? 'pb-48 md:pb-44' : 'pb-28 md:pb-12'} space-y-6 focus:outline-none`}
+        className={`ab-main-container relative z-10 flex-1 max-w-5xl w-full mx-auto px-3.5 sm:px-6 pt-16 sm:pt-24 ${transferJobs.length > 0 ? 'pb-48 md:pb-44' : 'pb-28 md:pb-12'} space-y-6 focus:outline-none`}
       >
         {/* Persistent Removed by Host (4004) Banner */}
         {!isConnected && connectionState === 'kicked' && (
@@ -2035,6 +2095,7 @@ const RoomDashboardContent: React.FC = () => {
               onPreviewFileChange={setPreviewFile}
               pendingFolderToOpen={pendingFolderToOpen}
               onPendingFolderConsumed={handlePendingFolderConsumed}
+              defaultFileView={uiPrefs.defaultFileView || 'table'}
             />
           </m.div>
         )}
@@ -2129,6 +2190,9 @@ const RoomDashboardContent: React.FC = () => {
                 chatDensity={uiPrefs.chatDensity || 'comfortable'}
                 showTimestamps={uiPrefs.showChatTimestamps !== false}
                 sendWithCtrlEnter={Boolean(uiPrefs.sendWithCtrlEnter)}
+                chatBubbleStyle={uiPrefs.chatBubbleStyle || 'soft'}
+                showSenderAvatars={uiPrefs.showSenderAvatars !== false}
+                showKeyboardHints={uiPrefs.showKeyboardHints !== false}
               />
             </Suspense>
           </m.div>

@@ -8,8 +8,15 @@ import {
   ACCENT_PRESETS,
   DEFAULT_APPEARANCE_PREFS,
   type AccentPreset,
+  type ChatBubbleStyle,
   type ChatDensity,
+  type CornerRadius,
+  type FileViewMode,
+  type FontFamilyPreset,
   type FontScalePreset,
+  type LayoutWidth,
+  type SurfaceStyle,
+  type ThemeMode,
   type UiPreferences,
 } from '../utils/uiPreferences';
 
@@ -30,6 +37,66 @@ export interface HeaderCustomizeTabProps {
   tabPanelProps: React.HTMLAttributes<HTMLDivElement>;
 }
 
+interface RadioOption<T extends string> {
+  value: T;
+  label: string;
+}
+
+function RadioPillGroup<T extends string>({
+  name,
+  legend,
+  value,
+  options,
+  onChange,
+  islandText,
+  islandPillActive,
+  islandSoftBg,
+  islandHoverBg,
+  islandBorder,
+}: {
+  name: string;
+  legend: string;
+  value: T;
+  options: Array<RadioOption<T>>;
+  onChange: (next: T) => void;
+  islandText: string;
+  islandPillActive: string;
+  islandSoftBg: string;
+  islandHoverBg: string;
+  islandBorder: string;
+}) {
+  return (
+    <fieldset className="space-y-1.5 border-0 p-0 m-0 min-w-0">
+      <legend className={`text-[11px] font-semibold mb-1.5 ${islandText}`}>{legend}</legend>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {options.map((opt) => {
+          const active = value === opt.value;
+          return (
+            <label
+              key={opt.value}
+              className={`relative cursor-pointer apple-press inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-[var(--focus-ring)] has-[:focus-visible]:outline-offset-2 ${
+                active
+                  ? `${islandPillActive} border-transparent font-semibold`
+                  : `${islandSoftBg} ${islandHoverBg} ${islandBorder} ${islandText}`
+              }`}
+            >
+              <input
+                type="radio"
+                className="sr-only peer"
+                name={name}
+                value={opt.value}
+                checked={active}
+                onChange={() => onChange(opt.value)}
+              />
+              <span>{opt.label}</span>
+            </label>
+          );
+        })}
+      </div>
+    </fieldset>
+  );
+}
+
 export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
   idPrefix,
   isDark,
@@ -48,6 +115,8 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
 }) => {
   const { t, locale, dir } = useTranslation();
   const activeLocaleMeta = getLocaleMetadata(locale);
+  const sharedPillProps = { islandText, islandPillActive, islandSoftBg, islandHoverBg, islandBorder };
+  const isOutlinedPreview = (uiPrefs.chatBubbleStyle || 'soft') === 'outlined';
 
   return (
     <m.div
@@ -178,6 +247,7 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
         </fieldset>
       </div>
 
+      {/* Balanced 3x4 Quick Toggles Grid */}
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
         <m.button
           type="button"
@@ -242,6 +312,27 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
               offLabel: t('header.sendShortcutEnter'),
               val: Boolean(uiPrefs.sendWithCtrlEnter),
             },
+            {
+              key: 'showSenderAvatars',
+              label: t('header.chatAvatars'),
+              onLabel: t('common.on'),
+              offLabel: t('common.off'),
+              val: uiPrefs.showSenderAvatars !== false,
+            },
+            {
+              key: 'showKeyboardHints',
+              label: t('header.shortcutHints'),
+              onLabel: t('common.on'),
+              offLabel: t('common.off'),
+              val: uiPrefs.showKeyboardHints !== false,
+            },
+            {
+              key: 'compactHeader',
+              label: t('header.compactHeader'),
+              onLabel: t('common.on'),
+              offLabel: t('common.off'),
+              val: Boolean(uiPrefs.compactHeader),
+            },
           ] as const
         ).map((pref) => (
           <m.button
@@ -305,11 +396,11 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
         </m.button>
       </div>
 
-      {/* Display & Chat Preferences Card */}
+      {/* Appearance & Surface Card */}
       <div className={`rounded-2xl border p-3.5 space-y-3 ${islandCard}`}>
         <div className="flex items-center justify-between gap-2">
           <span className={`text-[10px] font-mono uppercase tracking-wider ${islandMuted}`}>
-            {t('header.displayAndChat')}
+            {t('header.appearanceStyle')}
           </span>
           <button
             type="button"
@@ -325,78 +416,158 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <fieldset className="space-y-1.5 border-0 p-0 m-0 min-w-0">
-            <legend className={`text-[11px] font-semibold mb-1.5 ${islandText}`}>
-              {t('header.textSize')}
-            </legend>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(
-                [
-                  { value: 'small', label: t('header.textSizeSmall') },
-                  { value: 'default', label: t('header.textSizeDefault') },
-                  { value: 'large', label: t('header.textSizeLarge') },
-                ] as Array<{ value: FontScalePreset; label: string }>
-              ).map((opt) => {
-                const active = (uiPrefs.fontScale || 'default') === opt.value;
-                return (
-                  <label
-                    key={opt.value}
-                    className={`relative cursor-pointer apple-press inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-[var(--focus-ring)] has-[:focus-visible]:outline-offset-2 ${
-                      active
-                        ? `${islandPillActive} border-transparent font-semibold`
-                        : `${islandSoftBg} ${islandHoverBg} ${islandBorder} ${islandText}`
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      className="sr-only peer"
-                      name={`${idPrefix}-font-scale`}
-                      value={opt.value}
-                      checked={active}
-                      onChange={() => onUpdateUiPrefs({ fontScale: opt.value })}
-                    />
-                    <span>{opt.label}</span>
-                  </label>
-                );
-              })}
-            </div>
-          </fieldset>
+          <RadioPillGroup<ThemeMode>
+            name={`${idPrefix}-theme-mode`}
+            legend={t('header.themeMode')}
+            value={uiPrefs.themeMode || (isDark ? 'dark' : 'light')}
+            options={[
+              { value: 'light', label: t('header.themeLight') },
+              { value: 'dark', label: t('header.themeDark') },
+              { value: 'system', label: t('header.themeModeSystem') },
+            ]}
+            onChange={(val) => onUpdateUiPrefs({ themeMode: val })}
+            {...sharedPillProps}
+          />
+          <RadioPillGroup<SurfaceStyle>
+            name={`${idPrefix}-surface-style`}
+            legend={t('header.surfaceStyle')}
+            value={uiPrefs.surfaceStyle || 'default'}
+            options={[
+              { value: 'default', label: t('header.surfaceDefault') },
+              { value: 'soft', label: t('header.surfaceSoft') },
+              { value: 'crisp', label: t('header.surfaceCrisp') },
+            ]}
+            onChange={(val) => onUpdateUiPrefs({ surfaceStyle: val })}
+            {...sharedPillProps}
+          />
+          <RadioPillGroup<CornerRadius>
+            name={`${idPrefix}-corner-radius`}
+            legend={t('header.cornerRadius')}
+            value={uiPrefs.cornerRadius || 'default'}
+            options={[
+              { value: 'sharp', label: t('header.radiusSharp') },
+              { value: 'default', label: t('header.radiusDefault') },
+              { value: 'rounded', label: t('header.radiusRounded') },
+            ]}
+            onChange={(val) => onUpdateUiPrefs({ cornerRadius: val })}
+            {...sharedPillProps}
+          />
+          <RadioPillGroup<FontFamilyPreset>
+            name={`${idPrefix}-font-family`}
+            legend={t('header.fontStyle')}
+            value={uiPrefs.fontFamily || 'sans'}
+            options={[
+              { value: 'sans', label: t('header.fontSatoshi') },
+              { value: 'system', label: t('header.fontSystem') },
+              { value: 'mono', label: t('header.fontMono') },
+            ]}
+            onChange={(val) => onUpdateUiPrefs({ fontFamily: val })}
+            {...sharedPillProps}
+          />
+        </div>
+      </div>
 
-          <fieldset className="space-y-1.5 border-0 p-0 m-0 min-w-0">
-            <legend className={`text-[11px] font-semibold mb-1.5 ${islandText}`}>
-              {t('header.chatDensity')}
-            </legend>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(
-                [
-                  { value: 'comfortable', label: t('header.chatDensityComfortable') },
-                  { value: 'compact', label: t('header.chatDensityCompact') },
-                ] as Array<{ value: ChatDensity; label: string }>
-              ).map((opt) => {
-                const active = (uiPrefs.chatDensity || 'comfortable') === opt.value;
-                return (
-                  <label
-                    key={opt.value}
-                    className={`relative cursor-pointer apple-press inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-[var(--focus-ring)] has-[:focus-visible]:outline-offset-2 ${
-                      active
-                        ? `${islandPillActive} border-transparent font-semibold`
-                        : `${islandSoftBg} ${islandHoverBg} ${islandBorder} ${islandText}`
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      className="sr-only peer"
-                      name={`${idPrefix}-chat-density`}
-                      value={opt.value}
-                      checked={active}
-                      onChange={() => onUpdateUiPrefs({ chatDensity: opt.value })}
-                    />
-                    <span>{opt.label}</span>
-                  </label>
-                );
-              })}
-            </div>
-          </fieldset>
+      {/* Layout & Chat Card */}
+      <div className={`rounded-2xl border p-3.5 space-y-3 ${islandCard}`}>
+        <span className={`text-[10px] font-mono uppercase tracking-wider block ${islandMuted}`}>
+          {t('header.displayAndChat')}
+        </span>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <RadioPillGroup<LayoutWidth>
+            name={`${idPrefix}-layout-width`}
+            legend={t('header.layoutWidth')}
+            value={uiPrefs.layoutWidth || 'normal'}
+            options={[
+              { value: 'normal', label: t('header.layoutNormal') },
+              { value: 'wide', label: t('header.layoutWide') },
+            ]}
+            onChange={(val) => onUpdateUiPrefs({ layoutWidth: val })}
+            {...sharedPillProps}
+          />
+          <RadioPillGroup<FileViewMode>
+            name={`${idPrefix}-default-file-view`}
+            legend={t('header.defaultVaultView')}
+            value={uiPrefs.defaultFileView || 'table'}
+            options={[
+              { value: 'table', label: t('header.vaultViewList') },
+              { value: 'grid', label: t('header.vaultViewGrid') },
+            ]}
+            onChange={(val) => onUpdateUiPrefs({ defaultFileView: val })}
+            {...sharedPillProps}
+          />
+          <RadioPillGroup<FontScalePreset>
+            name={`${idPrefix}-font-scale`}
+            legend={t('header.textSize')}
+            value={uiPrefs.fontScale || 'default'}
+            options={[
+              { value: 'small', label: t('header.textSizeSmall') },
+              { value: 'default', label: t('header.textSizeDefault') },
+              { value: 'large', label: t('header.textSizeLarge') },
+            ]}
+            onChange={(val) => onUpdateUiPrefs({ fontScale: val })}
+            {...sharedPillProps}
+          />
+          <RadioPillGroup<ChatDensity>
+            name={`${idPrefix}-chat-density`}
+            legend={t('header.chatDensity')}
+            value={uiPrefs.chatDensity || 'comfortable'}
+            options={[
+              { value: 'comfortable', label: t('header.chatDensityComfortable') },
+              { value: 'compact', label: t('header.chatDensityCompact') },
+            ]}
+            onChange={(val) => onUpdateUiPrefs({ chatDensity: val })}
+            {...sharedPillProps}
+          />
+          <RadioPillGroup<ChatBubbleStyle>
+            name={`${idPrefix}-chat-bubbles`}
+            legend={t('header.chatBubbleStyle')}
+            value={uiPrefs.chatBubbleStyle || 'soft'}
+            options={[
+              { value: 'soft', label: t('header.chatBubbleSoft') },
+              { value: 'outlined', label: t('header.chatBubbleOutlined') },
+            ]}
+            onChange={(val) => onUpdateUiPrefs({ chatBubbleStyle: val })}
+            {...sharedPillProps}
+          />
+        </div>
+
+        {/* Live neutral monochrome preview strip */}
+        <div
+          className="ab-card-flush p-2.5 flex items-center justify-between gap-3"
+          aria-hidden="true"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <span
+              className="w-2.5 h-2.5 rounded-full shrink-0"
+              style={{ background: 'var(--accent)' }}
+            />
+            <span className="text-[11px] font-medium truncate" style={{ color: 'var(--text-secondary)' }}>
+              {t('header.livePreview')}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span
+              className="px-2.5 py-1 rounded-2xl rounded-es-sm text-[11px]"
+              style={{
+                background: isOutlinedPreview ? 'transparent' : 'var(--surface)',
+                border: `1px solid ${isOutlinedPreview ? 'var(--border-hover)' : 'var(--border)'}`,
+                color: 'var(--text-primary)',
+              }}
+            >
+              {t('chat.starterHello')}
+            </span>
+            <span
+              className="px-2.5 py-1 rounded-2xl rounded-ee-sm text-[11px]"
+              style={{
+                background: isOutlinedPreview ? 'transparent' : 'var(--surface-alt)',
+                border: '1px solid var(--border-hover)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              OK
+            </span>
+          </div>
         </div>
       </div>
     </m.div>
