@@ -229,6 +229,100 @@ describe('hostRuntimeToken readHostRuntimeToken', () => {
       null,
     );
   });
+
+  it('returns null on missing files or malformed JSON and preserves defaults in readHostRuntimeToken', () => {
+    const dataDir = path.join(TMP_ROOT, 'token-edge-cases');
+    fs.mkdirSync(dataDir, { recursive: true });
+
+    // Missing file
+    assert.equal(
+      readHostRuntimeToken({ appDataDir: dataDir, port: 5124 }),
+      null,
+    );
+
+    // Malformed JSON
+    const malformedPath = path.join(dataDir, 'host-token-5125.json');
+    fs.writeFileSync(malformedPath, '{not valid json', 'utf8');
+    assert.equal(
+      readHostRuntimeToken({ appDataDir: dataDir, port: 5125 }),
+      null,
+    );
+
+    // Empty token
+    const emptyTokenPath = path.join(dataDir, 'host-token-5126.json');
+    fs.writeFileSync(
+      emptyTokenPath,
+      JSON.stringify({ token: '', port: 5126, pid: process.pid }),
+      'utf8',
+    );
+    assert.equal(
+      readHostRuntimeToken({ appDataDir: dataDir, port: 5126 }),
+      null,
+    );
+
+    // Missing port and updatedAt fall back to input port and null
+    const minimalPath = path.join(dataDir, 'host-token-5127.json');
+    fs.writeFileSync(
+      minimalPath,
+      JSON.stringify({ token: 'non-hex-token-ok' }),
+      'utf8',
+    );
+    assert.deepEqual(
+      readHostRuntimeToken({ appDataDir: dataDir, port: 5127 }),
+      {
+        token: 'non-hex-token-ok',
+        port: 5127,
+        pid: null,
+        updatedAt: null,
+        filePath: minimalPath,
+      },
+    );
+  });
+
+  it('handles missing files, PID mismatch, and malformed JSON in removeHostRuntimeToken', () => {
+    const dataDir = path.join(TMP_ROOT, 'token-remove-edge-cases');
+    fs.mkdirSync(dataDir, { recursive: true });
+
+    // Missing file returns false (ENOENT)
+    assert.equal(
+      removeHostRuntimeToken({
+        appDataDir: dataDir,
+        port: 5128,
+        pid: process.pid,
+      }),
+      false,
+    );
+
+    // Mismatched PID returns false and keeps the file
+    const pidPath = writeHostRuntimeToken({
+      appDataDir: dataDir,
+      port: 5129,
+      token: 'secret-host-token-pid',
+      pid: process.pid + 1,
+    });
+    assert.equal(
+      removeHostRuntimeToken({
+        appDataDir: dataDir,
+        port: 5129,
+        pid: process.pid,
+      }),
+      false,
+    );
+    assert.equal(fs.existsSync(pidPath), true);
+
+    // Malformed JSON still unlinks the file and returns true
+    const malformedPath = path.join(dataDir, 'host-token-5130.json');
+    fs.writeFileSync(malformedPath, '{corrupted', 'utf8');
+    assert.equal(
+      removeHostRuntimeToken({
+        appDataDir: dataDir,
+        port: 5130,
+        pid: process.pid,
+      }),
+      true,
+    );
+    assert.equal(fs.existsSync(malformedPath), false);
+  });
 });
 
 describe('createTrayController IPC and authenticated local API actions', () => {

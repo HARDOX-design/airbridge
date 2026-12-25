@@ -83,27 +83,33 @@ function writeHostRuntimeToken({ appDataDir, port, token, pid = process.pid }) {
   return filePath;
 }
 
-function removeHostRuntimeToken({ appDataDir, port, pid = process.pid }) {
-  const filePath = getHostTokenFilePath(appDataDir, port);
-  if (!filePath) return false;
-
+function readJsonFileSync(filePath) {
   let fd = null;
   try {
     fd = fs.openSync(filePath, 'r');
     const raw = fs.readFileSync(fd, 'utf8');
-    const parsed = JSON.parse(raw);
+    return JSON.parse(raw);
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
+function removeHostRuntimeToken({ appDataDir, port, pid = process.pid }) {
+  const filePath = getHostTokenFilePath(appDataDir, port);
+  if (!filePath) return false;
+
+  try {
+    const parsed = readJsonFileSync(filePath);
     if (parsed && parsed.pid !== undefined && parsed.pid !== pid) {
       return false;
     }
   } catch (err) {
     if (err && err.code === 'ENOENT') {
       return false;
-    }
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {}
     }
   }
 
@@ -119,11 +125,8 @@ function removeHostRuntimeToken({ appDataDir, port, pid = process.pid }) {
 function readHostRuntimeTokenRecord(filePath) {
   if (!filePath || typeof filePath !== 'string') return null;
 
-  let fd = null;
   try {
-    fd = fs.openSync(filePath, 'r');
-    const raw = fs.readFileSync(fd, 'utf8');
-    const parsed = JSON.parse(raw);
+    const parsed = readJsonFileSync(filePath);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return null;
     }
@@ -136,12 +139,6 @@ function readHostRuntimeTokenRecord(filePath) {
     };
   } catch {
     return null;
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {}
-    }
   }
 }
 
@@ -149,11 +146,8 @@ function readHostRuntimeToken({ appDataDir, port }) {
   const filePath = getHostTokenFilePath(appDataDir, port);
   if (!filePath) return null;
 
-  let fd = null;
   try {
-    fd = fs.openSync(filePath, 'r');
-    const raw = fs.readFileSync(fd, 'utf8');
-    const parsed = JSON.parse(raw);
+    const parsed = readJsonFileSync(filePath);
     if (
       !parsed ||
       typeof parsed.token !== 'string' ||
@@ -170,12 +164,6 @@ function readHostRuntimeToken({ appDataDir, port }) {
     };
   } catch {
     return null;
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {}
-    }
   }
 }
 
