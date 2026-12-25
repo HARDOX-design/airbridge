@@ -8,6 +8,7 @@ const {
   spawn: defaultSpawn,
 } = require('node:child_process');
 const { readHostRuntimeToken } = require('../security/hostRuntimeToken');
+const { openBrowserUrl } = require('./openBrowserUrl');
 const { writeOsClipboard } = require('./osClipboard');
 
 const SUPPORTED_TRAY_PLATFORMS = new Set(['darwin', 'win32', 'linux']);
@@ -265,20 +266,7 @@ function defaultOpenUrl(
   if (typeof url !== 'string' || !/^https?:\/\/localhost:\d+/i.test(url)) {
     return;
   }
-  try {
-    if (platform === 'darwin') {
-      execFile('open', ['--', url], { windowsHide: true }, () => {});
-    } else if (platform === 'win32') {
-      execFile(
-        'rundll32.exe',
-        ['url.dll,FileProtocolHandler', url],
-        { windowsHide: true },
-        () => {},
-      );
-    } else if (platform === 'linux') {
-      execFile('xdg-open', [url], { windowsHide: true }, () => {});
-    }
-  } catch {}
+  openBrowserUrl(url, { platform, execFile });
 }
 
 function defaultWriteClipboard(

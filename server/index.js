@@ -66,6 +66,7 @@ const {
   createTrayController,
   parseServerCliFlags,
 } = require('./lib/trayController');
+const { openBrowserUrl } = require('./lib/openBrowserUrl');
 const {
   BOOT_HOST_SECRET,
   DEVICE_TOKEN_COOKIE,
@@ -3741,17 +3742,7 @@ function failToStart(err) {
           );
 
           if (!serverCliFlags.hidden) {
-            if (isMac) {
-              execFile('open', ['--', defaultUrl], () => {});
-            } else if (isWindows) {
-              execFile(
-                'rundll32.exe',
-                ['url.dll,FileProtocolHandler', defaultUrl],
-                () => {},
-              );
-            } else if (isLinux) {
-              execFile('xdg-open', [defaultUrl], () => {});
-            }
+            openBrowserUrl(defaultUrl);
           }
           process.exit(0);
         } catch {
@@ -3964,17 +3955,7 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
       trayController.start();
 
       if (!serverCliFlags.autoOpenDisabled) {
-        if (isWindows) {
-          execFile(
-            'rundll32.exe',
-            ['url.dll,FileProtocolHandler', defaultUrl],
-            () => {},
-          );
-        } else if (isMac) {
-          execFile('open', ['--', defaultUrl], () => {});
-        } else if (isLinux) {
-          execFile('xdg-open', [defaultUrl], () => {});
-        }
+        openBrowserUrl(defaultUrl);
       }
 
       if (isStandaloneSea() && !isAutoUpdateWorkerArgv(process.argv)) {
