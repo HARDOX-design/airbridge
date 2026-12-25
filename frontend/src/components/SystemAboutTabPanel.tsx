@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { m } from 'framer-motion';
 import { RefreshCw, Power, Info } from 'lucide-react';
 import type { TabPanelProps } from '../hooks/useTabList';
+import { useFocusTransition } from '../hooks/useFocusTransition';
 import { AccessibleSwitch } from './AccessibleSwitch';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { useTranslation } from '../i18n';
@@ -61,6 +62,14 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
   onCheckForUpdates,
 }) => {
   const { t } = useTranslation();
+  const stopServerButtonRef = useRef<HTMLButtonElement | null>(null);
+  const cancelStopButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  useFocusTransition({
+    transitionKey: confirmingStop,
+    resolveTarget: (isConfirming) =>
+      isConfirming ? cancelStopButtonRef.current : stopServerButtonRef.current,
+  });
 
   return (
     <m.div
@@ -119,6 +128,7 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
           {confirmingStop ? (
             <div className="flex items-center gap-1.5 shrink-0">
               <button
+                ref={cancelStopButtonRef}
                 type="button"
                 onClick={onCancelStopConfirm}
                 disabled={isStoppingServer}
@@ -139,6 +149,7 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
             </div>
           ) : (
             <button
+              ref={stopServerButtonRef}
               type="button"
               onClick={onStartStopConfirm}
               disabled={isStoppingServer || isRestartingServer}

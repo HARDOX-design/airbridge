@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useCallback, useId, useRef, useState } from 'react';
 import {
   Check,
   History,
@@ -34,9 +34,72 @@ import { CompactButton } from './CompactButton';
 import { ModalLoadingShell } from './LoadingShells';
 import { LazyPeerRenamePopover } from '../utils/lazyRegistry';
 import { useTranslation } from '../i18n';
+import { useFocusTransition } from '../hooks/useFocusTransition';
+import { useMenuButton } from '../hooks/useMenuButton';
 import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
+import { getFocusableElements } from '../utils/focusManagement';
 
 const PeerRenamePopover = LazyPeerRenamePopover.Component;
+
+interface DeviceRowMenuProps {
+  menuId: string;
+  isOpen: boolean;
+  onOpenChange: (nextOpen: boolean) => void;
+  ariaLabel: string;
+  onTriggerRef: (el: HTMLButtonElement | null) => void;
+  children: React.ReactNode;
+}
+
+const DeviceRowMenu: React.FC<DeviceRowMenuProps> = ({
+  menuId,
+  isOpen,
+  onOpenChange,
+  ariaLabel,
+  onTriggerRef,
+  children,
+}) => {
+  const { getTriggerProps, getMenuProps } = useMenuButton({
+    isOpen,
+    onOpenChange,
+    menuId,
+    omitAriaLabelledBy: true,
+  });
+
+  const triggerProps = getTriggerProps({ ref: onTriggerRef });
+  const menuProps = getMenuProps();
+
+  return (
+    <>
+      <button
+        {...triggerProps}
+        aria-label={ariaLabel}
+        title={ariaLabel}
+        className={`apple-press w-7 h-7 min-w-[28px] min-h-[28px] rounded-lg inline-flex items-center justify-center border transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
+        style={{
+          background: isOpen ? 'var(--accent-soft)' : 'var(--surface)',
+          borderColor: isOpen ? 'var(--accent)' : 'var(--border)',
+          color: isOpen ? 'var(--accent)' : 'var(--text-secondary)',
+        }}
+      >
+        <MoreHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+      </button>
+
+      {isOpen && (
+        <div
+          {...menuProps}
+          aria-label={ariaLabel}
+          className="absolute end-3 top-12 z-30 w-56 rounded-xl shadow-lg py-1.5"
+          style={{
+            background: 'var(--surface)',
+            border: '1px solid var(--border)',
+          }}
+        >
+          {children}
+        </div>
+      )}
+    </>
+  );
+};
 
 interface DirectoryRowEntry extends RoomDirectoryEntry {
   isServerBacked: boolean;
@@ -111,8 +174,10 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   const [aliasError, setAliasError] = useState<string | null>(null);
   const [busyDeviceId, setBusyDeviceId] = useState<string | null>(null);
 
-  const openMenuRef = useRef<HTMLDivElement | null>(null);
+  const directorySectionRef = useRef<HTMLElement | null>(null);
+  const rowRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const menuTriggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const { scheduleFocus, scheduleListRemovalFocus } = useFocusTransition();
 
   useStatusAnnouncement(aliasError, 'assertive');
   useStatusAnnouncement(
@@ -120,37 +185,23 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     'polite'
   );
 
-  useEffect(() => {
-    if (!openMenuDeviceId) return;
+  const getRowFocusTarget = useCallback((deviceId: string): HTMLElement | null => {
+    const trigger = menuTriggerRefs.current[deviceId];
+    if (trigger) return trigger;
+    const rowEl = rowRefs.current[deviceId];
+    if (!rowEl) return null;
+    return getFocusableElements(rowEl)[0] ?? null;
+  }, []);
 
-    const handlePointerDown = (e: MouseEvent) => {
-      const target = e.target as Node | null;
-      const triggerEl = menuTriggerRefs.current[openMenuDeviceId];
-      if (
-        (openMenuRef.current && target && openMenuRef.current.contains(target)) ||
-        (triggerEl && target && triggerEl.contains(target))
-      ) {
-        return;
-      }
-      setOpenMenuDeviceId(null);
-    };
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        const triggerEl = menuTriggerRefs.current[openMenuDeviceId];
-        setOpenMenuDeviceId(null);
-        triggerEl?.focus();
-      }
-    };
-
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [openMenuDeviceId]);
+  const restoreTriggerFocus = useCallback(
+    (deviceId: string) => {
+      scheduleFocus(() => getRowFocusTarget(deviceId), {
+        fallback: () => directorySectionRef.current,
+        allowProgrammaticTabIndex: true,
+      });
+    },
+    [getRowFocusTarget, scheduleFocus]
+  );
 
   const normalizedEntries = isConnected ? entries : markRoomDirectoryOffline(entries);
   const serverBackedIds = new Set(normalizedEntries.map((e) => e.deviceId));
@@ -196,6 +247,10 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     peerPreferences
   ) as DirectoryRowEntry[];
 
+  const orderedDeviceIds = [...pinnedInRoom, ...myFavorites, ...otherDevices].map(
+    (entry) => entry.deviceId
+  );
+
   if (totalCount === 0 && pendingRemovals.length === 0) {
     return null;
   }
@@ -219,10 +274,18 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     setActiveEditor({ deviceId: entry.deviceId, mode: 'local' });
   };
 
-  const cancelEditing = () => {
+  const clearEditingState = () => {
     setActiveEditor(null);
     setAliasDraft('');
     setAliasError(null);
+  };
+
+  const cancelEditing = () => {
+    const targetDeviceId = activeEditor?.deviceId;
+    clearEditingState();
+    if (targetDeviceId) {
+      restoreTriggerFocus(targetDeviceId);
+    }
   };
 
   const submitAlias = async (entry: DirectoryRowEntry) => {
@@ -236,9 +299,8 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
         setAliasError(t('roomDirectory.aliasSaveFailed'));
         return;
       }
-      setActiveEditor(null);
-      setAliasDraft('');
-      setAliasError(null);
+      clearEditingState();
+      restoreTriggerFocus(entry.deviceId);
     } catch {
       setAliasError(t('roomDirectory.aliasSaveFailed'));
     } finally {
@@ -250,46 +312,60 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     if (!isConnected || !entry.isServerBacked || !onUpdateEntry || busyDeviceId) return;
     setOpenMenuDeviceId(null);
     setBusyDeviceId(entry.deviceId);
+    restoreTriggerFocus(entry.deviceId);
     try {
       await onUpdateEntry(entry.deviceId, { isPinned: !entry.isPinned });
     } finally {
       setBusyDeviceId(null);
+      restoreTriggerFocus(entry.deviceId);
+    }
+  };
+
+  const handleRemoveFromFavorites = (entry: DirectoryRowEntry) => {
+    if (!onToggleFavoritePeer) return;
+    const snapshotIds = [...orderedDeviceIds];
+    setOpenMenuDeviceId(null);
+    if (activeEditor?.deviceId === entry.deviceId) {
+      clearEditingState();
+    }
+    void onToggleFavoritePeer({
+      deviceId: entry.deviceId,
+      name: entry.lastKnownName,
+      os: entry.os,
+      lastSeenAt: entry.lastSeenAt || Date.now(),
+    });
+    if (entry.isServerBacked) {
+      restoreTriggerFocus(entry.deviceId);
+    } else {
+      scheduleListRemovalFocus({
+        orderedKeys: snapshotIds,
+        removedKey: entry.deviceId,
+        getElement: getRowFocusTarget,
+        fallback: () => directorySectionRef.current,
+        allowProgrammaticTabIndex: true,
+      });
     }
   };
 
   const handleRemove = async (entry: DirectoryRowEntry) => {
     if (!isConnected || !entry.isServerBacked || !onRemoveEntry || busyDeviceId) return;
+    const snapshotIds = [...orderedDeviceIds];
     setOpenMenuDeviceId(null);
     setBusyDeviceId(entry.deviceId);
     try {
       if (activeEditor?.deviceId === entry.deviceId) {
-        cancelEditing();
+        clearEditingState();
       }
       await onRemoveEntry(entry.deviceId);
     } finally {
       setBusyDeviceId(null);
-    }
-  };
-
-  const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    const items = Array.from(
-      e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')
-    );
-    if (items.length === 0) return;
-
-    const currentIndex = items.indexOf(document.activeElement as HTMLButtonElement);
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      items[(currentIndex + 1 + items.length) % items.length]?.focus();
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      items[(currentIndex - 1 + items.length) % items.length]?.focus();
-    } else if (e.key === 'Home') {
-      e.preventDefault();
-      items[0]?.focus();
-    } else if (e.key === 'End') {
-      e.preventDefault();
-      items[items.length - 1]?.focus();
+      scheduleListRemovalFocus({
+        orderedKeys: snapshotIds,
+        removedKey: entry.deviceId,
+        getElement: getRowFocusTarget,
+        fallback: () => directorySectionRef.current,
+        allowProgrammaticTabIndex: true,
+      });
     }
   };
 
@@ -435,6 +511,13 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     return (
       <div
         key={entry.deviceId}
+        ref={(el) => {
+          if (el) {
+            rowRefs.current[entry.deviceId] = el;
+          } else {
+            delete rowRefs.current[entry.deviceId];
+          }
+        }}
         onDragOver={entry.isOnline && onPeerDragOver ? (e) => onPeerDragOver(e, entry.deviceId) : undefined}
         onDragLeave={entry.isOnline && onPeerDragLeave ? (e) => onPeerDragLeave(e, entry.deviceId) : undefined}
         onDrop={entry.isOnline && onPeerDrop ? (e) => onPeerDrop(e, entry.deviceId) : undefined}
@@ -521,157 +604,122 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
             )}
 
             {hasMenuActions && (
-              <button
-                ref={(el) => {
+              <DeviceRowMenu
+                menuId={menuId}
+                isOpen={isMenuOpen}
+                onOpenChange={(nextOpen) => {
+                  setOpenMenuDeviceId((curr) =>
+                    nextOpen ? entry.deviceId : curr === entry.deviceId ? null : curr
+                  );
+                }}
+                ariaLabel={t('roomDirectory.moreOptionsAria', { name: resolvedName })}
+                onTriggerRef={(el) => {
                   menuTriggerRefs.current[entry.deviceId] = el;
                 }}
-                type="button"
-                aria-haspopup="menu"
-                aria-expanded={isMenuOpen}
-                aria-controls={isMenuOpen ? menuId : undefined}
-                aria-label={t('roomDirectory.moreOptionsAria', { name: resolvedName })}
-                title={t('roomDirectory.moreOptionsAria', { name: resolvedName })}
-                onClick={() =>
-                  setOpenMenuDeviceId((curr) => (curr === entry.deviceId ? null : entry.deviceId))
-                }
-                className={`apple-press w-7 h-7 min-w-[28px] min-h-[28px] rounded-lg inline-flex items-center justify-center border transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
-                style={{
-                  background: isMenuOpen ? 'var(--accent-soft)' : 'var(--surface)',
-                  borderColor: isMenuOpen ? 'var(--accent)' : 'var(--border)',
-                  color: isMenuOpen ? 'var(--accent)' : 'var(--text-secondary)',
-                }}
               >
-                <MoreHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
+                {hasLocalMenuGroup && (
+                  <div role="group" aria-labelledby={localGroupId}>
+                    <div
+                      id={localGroupId}
+                      className="px-3 py-1 text-[11px] font-semibold"
+                      style={{ color: 'var(--text-tertiary)' }}
+                    >
+                      {t('roomDirectory.menuLocalGroup')}
+                    </div>
+                    {canEditLocalNickname && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        aria-haspopup="dialog"
+                        onClick={() => startLocalEditing(entry)}
+                        className={`w-full text-start px-3 py-1.5 min-h-[32px] text-xs font-medium flex items-center gap-2.5 transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        <Pencil className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />
+                        <span>{t('roomDirectory.menuEditPersonalNickname')}</span>
+                      </button>
+                    )}
+                    {canRemoveLocalFavorite && onToggleFavoritePeer && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => handleRemoveFromFavorites(entry)}
+                        className={`w-full text-start px-3 py-1.5 min-h-[32px] text-xs font-medium flex items-center gap-2.5 transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        <Star className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--status-warning-text)' }} aria-hidden="true" />
+                        <span>{t('roomDirectory.menuRemoveFromFavorites')}</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {hasLocalMenuGroup && hasSharedMenuGroup && (
+                  <div role="separator" className="my-1.5 border-t" style={{ borderColor: 'var(--border)' }} />
+                )}
+
+                {hasSharedMenuGroup && (
+                  <div role="group" aria-labelledby={sharedGroupId}>
+                    <div
+                      id={sharedGroupId}
+                      className="px-3 py-1 text-[11px] font-semibold"
+                      style={{ color: 'var(--text-tertiary)' }}
+                    >
+                      {t('roomDirectory.menuSharedGroup')}
+                    </div>
+                    {canHostManage && (
+                      <>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={hostActionDisabled}
+                          onClick={() => void handleTogglePin(entry)}
+                          className={`w-full text-start px-3 py-1.5 min-h-[32px] text-xs font-medium flex items-center gap-2.5 transition-colors hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-50 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          {entry.isPinned ? (
+                            <PinOff className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />
+                          ) : (
+                            <Pin className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />
+                          )}
+                          <span>
+                            {entry.isPinned
+                              ? t('roomDirectory.menuUnpinFromRoom')
+                              : t('roomDirectory.menuPinInRoom')}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={hostActionDisabled}
+                          onClick={() => startSharedEditing(entry)}
+                          className={`w-full text-start px-3 py-1.5 min-h-[32px] text-xs font-medium flex items-center gap-2.5 transition-colors hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-50 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          <Pencil className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />
+                          <span>{t('roomDirectory.menuEditSharedAlias')}</span>
+                        </button>
+                      </>
+                    )}
+                    {canHostRemove && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={hostActionDisabled}
+                        onClick={() => void handleRemove(entry)}
+                        className={`w-full text-start px-3 py-1.5 min-h-[32px] text-xs font-medium flex items-center gap-2.5 transition-colors hover:bg-rose-500/10 disabled:opacity-50 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                        style={{ color: 'var(--status-danger-text)' }}
+                      >
+                        <UserMinus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>{t('roomDirectory.menuRemoveFromRoom')}</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </DeviceRowMenu>
             )}
           </div>
         </div>
-
-        {isMenuOpen && hasMenuActions && (
-          <div
-            ref={openMenuRef}
-            id={menuId}
-            role="menu"
-            aria-label={t('roomDirectory.moreOptionsAria', { name: resolvedName })}
-            onKeyDown={handleMenuKeyDown}
-            className="absolute end-3 top-12 z-30 w-56 rounded-xl shadow-lg py-1.5"
-            style={{
-              background: 'var(--surface)',
-              border: '1px solid var(--border)',
-            }}
-          >
-            {hasLocalMenuGroup && (
-              <div role="group" aria-labelledby={localGroupId}>
-                <div
-                  id={localGroupId}
-                  className="px-3 py-1 text-[11px] font-semibold"
-                  style={{ color: 'var(--text-tertiary)' }}
-                >
-                  {t('roomDirectory.menuLocalGroup')}
-                </div>
-                {canEditLocalNickname && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    aria-haspopup="dialog"
-                    onClick={() => startLocalEditing(entry)}
-                    className={`w-full text-start px-3 py-1.5 min-h-[32px] text-xs font-medium flex items-center gap-2.5 transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${INTERACTIVE_FOCUS_RING_CLASS}`}
-                    style={{ color: 'var(--text-primary)' }}
-                  >
-                    <Pencil className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />
-                    <span>{t('roomDirectory.menuEditPersonalNickname')}</span>
-                  </button>
-                )}
-                {canRemoveLocalFavorite && onToggleFavoritePeer && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setOpenMenuDeviceId(null);
-                      if (activeEditor?.deviceId === entry.deviceId) {
-                        cancelEditing();
-                      }
-                      void onToggleFavoritePeer({
-                        deviceId: entry.deviceId,
-                        name: entry.lastKnownName,
-                        os: entry.os,
-                        lastSeenAt: entry.lastSeenAt || Date.now(),
-                      });
-                    }}
-                    className={`w-full text-start px-3 py-1.5 min-h-[32px] text-xs font-medium flex items-center gap-2.5 transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${INTERACTIVE_FOCUS_RING_CLASS}`}
-                    style={{ color: 'var(--text-primary)' }}
-                  >
-                    <Star className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--status-warning-text)' }} aria-hidden="true" />
-                    <span>{t('roomDirectory.menuRemoveFromFavorites')}</span>
-                  </button>
-                )}
-              </div>
-            )}
-
-            {hasLocalMenuGroup && hasSharedMenuGroup && (
-              <div role="separator" className="my-1.5 border-t" style={{ borderColor: 'var(--border)' }} />
-            )}
-
-            {hasSharedMenuGroup && (
-              <div role="group" aria-labelledby={sharedGroupId}>
-                <div
-                  id={sharedGroupId}
-                  className="px-3 py-1 text-[11px] font-semibold"
-                  style={{ color: 'var(--text-tertiary)' }}
-                >
-                  {t('roomDirectory.menuSharedGroup')}
-                </div>
-                {canHostManage && (
-                  <>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      disabled={hostActionDisabled}
-                      onClick={() => void handleTogglePin(entry)}
-                      className={`w-full text-start px-3 py-1.5 min-h-[32px] text-xs font-medium flex items-center gap-2.5 transition-colors hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-50 ${INTERACTIVE_FOCUS_RING_CLASS}`}
-                      style={{ color: 'var(--text-primary)' }}
-                    >
-                      {entry.isPinned ? (
-                        <PinOff className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />
-                      ) : (
-                        <Pin className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />
-                      )}
-                      <span>
-                        {entry.isPinned
-                          ? t('roomDirectory.menuUnpinFromRoom')
-                          : t('roomDirectory.menuPinInRoom')}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      disabled={hostActionDisabled}
-                      onClick={() => startSharedEditing(entry)}
-                      className={`w-full text-start px-3 py-1.5 min-h-[32px] text-xs font-medium flex items-center gap-2.5 transition-colors hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-50 ${INTERACTIVE_FOCUS_RING_CLASS}`}
-                      style={{ color: 'var(--text-primary)' }}
-                    >
-                      <Pencil className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />
-                      <span>{t('roomDirectory.menuEditSharedAlias')}</span>
-                    </button>
-                  </>
-                )}
-                {canHostRemove && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled={hostActionDisabled}
-                    onClick={() => void handleRemove(entry)}
-                    className={`w-full text-start px-3 py-1.5 min-h-[32px] text-xs font-medium flex items-center gap-2.5 transition-colors hover:bg-rose-500/10 disabled:opacity-50 ${INTERACTIVE_FOCUS_RING_CLASS}`}
-                    style={{ color: 'var(--status-danger-text)' }}
-                  >
-                    <UserMinus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                    <span>{t('roomDirectory.menuRemoveFromRoom')}</span>
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        )}
 
         {isRemotePeer && isRenamingLocal && onSetPeerNickname && (
           <React.Suspense
@@ -776,6 +824,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
 
   return (
     <section
+      ref={directorySectionRef}
       aria-label={t('roomDirectory.title')}
       className={`ab-card p-4 sm:p-5 ${className}`}
     >

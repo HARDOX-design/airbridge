@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useFocusTransition } from '../hooks/useFocusTransition';
 import { useTheme } from '../hooks/useTheme';
 import { useTranslation } from '../i18n';
 import { serverUrl } from '../utils/serverUrl';
@@ -60,6 +61,7 @@ export const JoinRoomPage: React.FC = () => {
 
   const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const { scheduleFocus } = useFocusTransition();
 
   const code = digits.join('');
   const inputsDisabled = submitting || pendingApproval;
@@ -231,16 +233,15 @@ export const JoinRoomPage: React.FC = () => {
         setStatusMessage((data && data.error) || t('joinRoom.invalidCode'));
         setStatusTone('error');
         setDigits(Array<string>(DIGIT_COUNT).fill(''));
-        requestAnimationFrame(() => {
-          inputRefs.current[0]?.focus();
-        });
+        scheduleFocus(() => inputRefs.current[0]);
       } catch {
         setSubmitting(false);
         setStatusMessage(t('joinRoom.networkError'));
         setStatusTone('error');
+        scheduleFocus(() => inputRefs.current[0]);
       }
     },
-    [pendingApproval, startApprovalPoll, submitting, t]
+    [pendingApproval, scheduleFocus, startApprovalPoll, submitting, t]
   );
 
   const handleSubmit = useCallback(

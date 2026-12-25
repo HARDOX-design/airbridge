@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useCallback, useRef } from 'react';
 import { m } from 'framer-motion';
 import { X, RefreshCw, AlertCircle } from 'lucide-react';
 import type { TabPanelProps } from '../hooks/useTabList';
+import { useFocusTransition } from '../hooks/useFocusTransition';
 import { AccessibleSwitch } from './AccessibleSwitch';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { useTranslation } from '../i18n';
@@ -92,6 +93,23 @@ export const NetworkTabPanel: React.FC<NetworkTabPanelProps> = ({
   onApplyAndRestart,
 }) => {
   const { t } = useTranslation();
+  const patternInputRef = useRef<HTMLInputElement | null>(null);
+  const chipRemoveRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const { scheduleListRemovalFocus } = useFocusTransition();
+
+  const handleRemovePattern = useCallback(
+    (pattern: string) => {
+      const orderedPatterns = [...netPatterns];
+      onRemovePattern(pattern);
+      scheduleListRemovalFocus({
+        orderedKeys: orderedPatterns,
+        removedKey: pattern,
+        getElement: (key) => chipRemoveRefs.current[key],
+        fallback: () => patternInputRef.current,
+      });
+    },
+    [netPatterns, onRemovePattern, scheduleListRemovalFocus]
+  );
 
   return (
     <m.div
@@ -291,6 +309,7 @@ export const NetworkTabPanel: React.FC<NetworkTabPanelProps> = ({
         {/* Pattern Input */}
         <div className="flex items-center gap-2">
           <input
+            ref={patternInputRef}
             type="text"
             aria-label={t('networkSettings.patternInputLabel')}
             value={netPatternInput}
@@ -325,9 +344,16 @@ export const NetworkTabPanel: React.FC<NetworkTabPanelProps> = ({
               >
                 <span dir="ltr" className="truncate">{pattern}</span>
                 <button
+                  ref={(el) => {
+                    if (el) {
+                      chipRemoveRefs.current[pattern] = el;
+                    } else {
+                      delete chipRemoveRefs.current[pattern];
+                    }
+                  }}
                   type="button"
                   disabled={networkInputsDisabled}
-                  onClick={() => onRemovePattern(pattern)}
+                  onClick={() => handleRemovePattern(pattern)}
                   aria-label={t('networkSettings.removePattern', { pattern })}
                   className="ab-target-min -my-0.5 -me-0.5 rounded-full shrink-0 text-[#475569] hover:text-[#0F1115] hover:bg-black/[0.06] dark:text-zinc-400 dark:hover:text-white dark:hover:bg-white/10 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >

@@ -1,19 +1,11 @@
 import { useEffect, useRef } from 'react';
 import type { RefObject } from 'react';
-
-const FOCUSABLE_SELECTOR = [
-  'a[href]',
-  'area[href]',
-  'button:not([disabled])',
-  'input:not([disabled]):not([type="hidden"])',
-  'select:not([disabled])',
-  'textarea:not([disabled])',
-  'iframe',
-  'object',
-  'embed',
-  '[contenteditable="true"]',
-  '[tabindex]:not([tabindex="-1"])',
-].join(', ');
+import {
+  focusFallbackElement,
+  getFocusableElements,
+  isElementInteractable,
+  isElementVisible,
+} from '../utils/focusManagement.ts';
 
 const IGNORED_BODY_TAGS = new Set(['SCRIPT', 'STYLE', 'LINK', 'NOSCRIPT', 'TEMPLATE']);
 
@@ -90,36 +82,6 @@ function syncBodyInert() {
       setElementInert(el, false);
     }
   }
-}
-
-function isElementVisible(el: HTMLElement): boolean {
-  if (el.hasAttribute('disabled') || el.closest('[inert]') || el.closest('[hidden]')) {
-    return false;
-  }
-  const style = window.getComputedStyle(el);
-  if (style.display === 'none' || style.visibility === 'hidden') {
-    return false;
-  }
-  return el.getClientRects().length > 0;
-}
-
-function getFocusableElements(container: HTMLElement): HTMLElement[] {
-  const candidates = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
-  return candidates.filter((el) => {
-    const tabIndexAttr = el.getAttribute('tabindex');
-    if (tabIndexAttr === '-1') return false;
-    return isElementVisible(el);
-  });
-}
-
-function focusFallbackElement() {
-  const fallback =
-    document.querySelector<HTMLElement>('main, [role="main"], #root') || document.body;
-  if (!fallback) return;
-  if (!fallback.hasAttribute('tabindex')) {
-    fallback.setAttribute('tabindex', '-1');
-  }
-  fallback.focus({ preventScroll: true });
 }
 
 export interface UseModalFocusTrapOptions {
@@ -290,12 +252,7 @@ export function useModalFocusTrap({
       if (restoreFocus && wasTopmost) {
         const parentContainer = getTopModalContainer();
         const canFocusPrevious = Boolean(
-          previousActiveElement &&
-            previousActiveElement.isConnected &&
-            !previousActiveElement.hasAttribute('disabled') &&
-            !previousActiveElement.matches(':disabled') &&
-            !previousActiveElement.closest('[inert]') &&
-            !previousActiveElement.closest('[hidden]') &&
+          isElementInteractable(previousActiveElement) &&
             (!parentContainer || parentContainer.contains(previousActiveElement))
         );
 
