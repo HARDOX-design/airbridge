@@ -98,6 +98,7 @@ const {
 } = require('./middleware/auth');
 const {
   ensureSelfSignedCert,
+  ensureSelfSignedCertAsync,
   getLocalCertInfo,
   getTlsStatus,
   createCorsMiddleware,
@@ -2643,6 +2644,7 @@ const serverLifecycle = createServerLifecycleManager({
   BOOT_HOST_SECRET,
   getNetworkIps,
   ensureSelfSignedCert,
+  ensureSelfSignedCertAsync,
   getTlsStatus,
   handleUpgradeRequest,
   onRebind: (nextRuntime) => {
