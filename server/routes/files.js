@@ -4399,9 +4399,6 @@ function createFilesRouter(options) {
           throttleAbort = new AbortController();
         }
       } catch (err) {
-        if (throttleAbort && !throttleAbort.signal.aborted) {
-          throttleAbort.abort();
-        }
         releaseTargetedRange();
         throw err;
       }
