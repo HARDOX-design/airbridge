@@ -32,6 +32,7 @@ import { DeviceOsIcon } from './DeviceOsIcon';
 import { InteractiveSurface, INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
 import { CompactButton } from './CompactButton';
 import { ModalLoadingShell } from './LoadingShells';
+import { LiveStatusRegion } from './LiveStatusRegion';
 import { LazyPeerRenamePopover } from '../utils/lazyRegistry';
 import { useTranslation } from '../i18n';
 import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
@@ -110,6 +111,32 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   const [aliasDraft, setAliasDraft] = useState('');
   const [aliasError, setAliasError] = useState<string | null>(null);
   const [busyDeviceId, setBusyDeviceId] = useState<string | null>(null);
+  const [prevPendingRemovalIds, setPrevPendingRemovalIds] = useState<string[]>(() =>
+    pendingRemovals.map((entry) => entry.deviceId)
+  );
+  const [pendingRemovalAnnouncement, setPendingRemovalAnnouncement] = useState('');
+
+  const pendingRemovalIdList = pendingRemovals.map((entry) => entry.deviceId);
+  const pendingRemovalsChanged =
+    pendingRemovalIdList.length !== prevPendingRemovalIds.length ||
+    pendingRemovalIdList.some((id, idx) => prevPendingRemovalIds[idx] !== id);
+
+  if (pendingRemovalsChanged) {
+    const prevIdSet = new Set(prevPendingRemovalIds);
+    const newlyAdded = pendingRemovals.filter((entry) => !prevIdSet.has(entry.deviceId));
+    setPrevPendingRemovalIds(pendingRemovalIdList);
+    if (newlyAdded.length > 0) {
+      const summary = newlyAdded
+        .map((entry) => {
+          const name = resolvePeerLabel(entry, peerPreferences[entry.deviceId]).displayName;
+          return t('roomDirectory.toastRemovedWithUndo', { name });
+        })
+        .join('. ');
+      setPendingRemovalAnnouncement(summary);
+    } else if (pendingRemovals.length === 0 && pendingRemovalAnnouncement) {
+      setPendingRemovalAnnouncement('');
+    }
+  }
 
   const openMenuRef = useRef<HTMLDivElement | null>(null);
   const menuTriggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
@@ -867,12 +894,21 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
         </div>
       )}
 
+      <LiveStatusRegion
+        politeness="polite"
+        visuallyHidden
+        active={Boolean(pendingRemovalAnnouncement)}
+        data-testid="room-directory-pending-removals-status"
+      >
+        {pendingRemovalAnnouncement}
+      </LiveStatusRegion>
+
       {/* Inline Pending Removals Undo Strip */}
       {pendingRemovals.length > 0 && (
         <div
           role="region"
-          aria-live="polite"
           aria-label={t('roomDirectory.pendingRemovalsHeader', { seconds: undoSeconds })}
+          data-testid="room-directory-pending-removals-strip"
           className="mb-4 rounded-xl p-3.5"
           style={{
             background: 'var(--accent-soft)',

@@ -1123,17 +1123,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                           </button>
                         )}
                       </div>
-                      {isCustomLimitInvalid ? (
-                        <p
-                          id={customLimitErrorId}
-                          role="alert"
-                          data-testid="share-link-custom-limit-error"
-                          className="text-[11px] leading-snug"
-                          style={{ color: 'var(--status-danger-text)' }}
-                        >
-                          {t('shareLink.customLimitError', { max: MAX_CUSTOM_DOWNLOAD_LIMIT })}
-                        </p>
-                      ) : !link ? (
+                      {!isCustomLimitInvalid && !link && (
                         <p
                           id={customLimitHintId}
                           data-testid="share-link-custom-limit-hint"
@@ -1144,9 +1134,19 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                             max: MAX_CUSTOM_DOWNLOAD_LIMIT,
                           })}
                         </p>
-                      ) : null}
+                      )}
                     </div>
                   )}
+                  <LiveStatusRegion
+                    id={customLimitErrorId}
+                    politeness="assertive"
+                    active={Boolean(customLimitOpen && isCustomLimitInvalid)}
+                    data-testid="share-link-custom-limit-error"
+                    className="text-[11px] leading-snug"
+                    style={{ color: 'var(--status-danger-text)' }}
+                  >
+                    {t('shareLink.customLimitError', { max: MAX_CUSTOM_DOWNLOAD_LIMIT })}
+                  </LiveStatusRegion>
                 </div>
 
                 {/* Setting 3: Require 4-digit PIN */}

@@ -32,6 +32,7 @@ import {
 } from './PairingControls';
 import { useTranslation } from '../i18n';
 import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
+import { LiveStatusRegion } from './LiveStatusRegion';
 
 type PairingMethodTab = 'qr' | 'code';
 const PAIRING_METHOD_TABS: readonly PairingMethodTab[] = ['qr', 'code'];
@@ -268,18 +269,6 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                     </span>
                   </p>
                 )}
-
-                {ticketRotatedNotice && (
-                  <p
-                    role="status"
-                    aria-live="polite"
-                    data-testid="first-run-ticket-rotated-notice"
-                    className="text-[11px] font-medium text-center"
-                    style={{ color: 'var(--status-success-text)' }}
-                  >
-                    {t('pairing.ticketRotatedAfterUse')}
-                  </p>
-                )}
               </div>
             </m.div>
           )}
@@ -351,18 +340,6 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                     />
                   </button>
 
-                  {codeRotatedNotice && (
-                    <p
-                      role="status"
-                      aria-live="polite"
-                      data-testid="first-run-code-rotated-notice"
-                      className="text-[11px] font-medium mb-2"
-                      style={{ color: 'var(--status-success-text)' }}
-                    >
-                      {t('pairing.codeRotatedAfterUse')}
-                    </p>
-                  )}
-
                   <p className="text-xs text-ab-textSecondary leading-relaxed max-w-[270px] break-words">
                     {t('pairing.codeInstruction', { url: joinUrl || '/join' })}
                   </p>
@@ -370,6 +347,25 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
               )}
             </m.div>
           )}
+
+          <LiveStatusRegion
+            politeness="polite"
+            active={Boolean((!isHost || activeTab === 'qr') && ticketRotatedNotice)}
+            data-testid="first-run-ticket-rotated-notice"
+            className="text-[11px] font-medium text-center"
+            style={{ color: 'var(--status-success-text)' }}
+          >
+            {t('pairing.ticketRotatedAfterUse')}
+          </LiveStatusRegion>
+          <LiveStatusRegion
+            politeness="polite"
+            active={Boolean(isHost && activeTab === 'code' && hasValidCode && !codeError && codeRotatedNotice)}
+            data-testid="first-run-code-rotated-notice"
+            className="text-[11px] font-medium text-center"
+            style={{ color: 'var(--status-success-text)' }}
+          >
+            {t('pairing.codeRotatedAfterUse')}
+          </LiveStatusRegion>
 
           {/* Bottom Controls: Protocol Toggle, Address Mode Toggle & Copy Join Link */}
           <div className="flex flex-wrap items-center justify-between gap-2">
