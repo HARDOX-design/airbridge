@@ -6159,4 +6159,573 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       shareLinksModule.clearShareLinks();
     }
   });
+
+  it('preserves active, expired, and exhausted download-lease behavior across pruning, revocation, host eviction, and path invalidation', () => {
+    const shareLinksModule = require('../security/shareLinks');
+    const originalDateNow = Date.now;
+    let fakeNow = 1_700_000_000_000;
+    Date.now = () => fakeNow;
+
+    const makeReq = (ip) => ({
+      method: 'GET',
+      ip,
+      socket: { remoteAddress: ip },
+    });
+
+    try {
+      shareLinksModule.clearShareLinks();
+
+      // 1. Exhausted link with active lease must survive pruneStaleLinks
+      const activeLeaseLink = shareLinksModule.createShareLink({
+        relPath: 'leases/active.bin',
+        singleUse: true,
+        createdBy: { isHost: true },
+      });
+      assert.equal(
+        shareLinksModule.consumeShareDownload(
+          makeReq('10.10.0.1'),
+          activeLeaseLink,
+          { start: 0, end: 9 },
+        ),
+        true,
+      );
+
+      // 2. Exhausted link with 1 expired lease + 1 active lease must survive pruneStaleLinks
+      const mixedLeaseLink = shareLinksModule.createShareLink({
+        relPath: 'leases/mixed.bin',
+        maxDownloads: 2,
+        createdBy: { isHost: true },
+      });
+      assert.equal(
+        shareLinksModule.consumeShareDownload(
+          makeReq('10.10.0.2'),
+          mixedLeaseLink,
+          { start: 0, end: 9 },
+        ),
+        true,
+      );
+
+      // 3. Exhausted link whose lease expires before pruning must be pruned
+      const expiredLeaseLink = shareLinksModule.createShareLink({
+        relPath: 'leases/expired-lease.bin',
+        singleUse: true,
+        createdBy: { isHost: true },
+      });
+      assert.equal(
+        shareLinksModule.consumeShareDownload(
+          makeReq('10.10.0.3'),
+          expiredLeaseLink,
+          { start: 0, end: 9 },
+        ),
+        true,
+      );
+
+      // Advance 2 minutes and add the second (still-active) lease on mixedLeaseLink
+      fakeNow += 2 * 60 * 1000;
+      assert.equal(
+        shareLinksModule.consumeShareDownload(
+          makeReq('10.10.0.4'),
+          mixedLeaseLink,
+          { start: 0, end: 9 },
+        ),
+        true,
+      );
+      // Also refresh activeLeaseLink so it remains active after +4m
+      assert.equal(
+        shareLinksModule.consumeShareDownload(
+          makeReq('10.10.0.1'),
+          activeLeaseLink,
+          { start: 10, end: 19 },
+        ),
+        true,
+      );
+
+      // 4. Non-exhausted active link must survive pruning
+      const openLink = shareLinksModule.createShareLink({
+        relPath: 'leases/open.bin',
+        maxDownloads: 5,
+        createdBy: { isHost: true },
+      });
+
+      // 5. Revoked link and time-expired link must be pruned
+      const revokedLink = shareLinksModule.createShareLink({
+        relPath: 'leases/revoked.bin',
+        singleUse: true,
+        createdBy: { isHost: true },
+      });
+      assert.equal(
+        shareLinksModule.consumeShareDownload(
+          makeReq('10.10.0.5'),
+          revokedLink,
+          { start: 0, end: 9 },
+        ),
+        true,
+      );
+      assert.equal(
+        shareLinksModule.revokeShareLink(revokedLink.id, { isHost: true }).ok,
+        true,
+      );
+
+      const timeExpiredLink = shareLinksModule.createShareLink({
+        relPath: 'leases/time-expired.bin',
+        expiresIn: 60 * 1000,
+        createdBy: { isHost: true },
+      });
+
+      // Fill remaining slots to MAX_ACTIVE_LINKS with stale exhausted links
+      const existingCount = 6;
+      const staleIds = [];
+      for (let i = existingCount; i < MAX_ACTIVE_LINKS; i++) {
+        const stale = shareLinksModule.createShareLink({
+          relPath: `leases/stale-${i}.bin`,
+          singleUse: true,
+          createdBy: { isHost: true },
+        });
+        stale.downloadCount = 1;
+        staleIds.push(stale.id);
+      }
+
+      // Advance 4 minutes (total +6m from start):
+      // - expiredLeaseLink's lease and mixedLeaseLink's first lease (10.10.0.2) are expired
+      // - activeLeaseLink's refreshed lease and mixedLeaseLink's second lease (10.10.0.4) are active
+      // - timeExpiredLink is expired
+      fakeNow += 4 * 60 * 1000;
+
+      // Trigger pruneStaleLinks via createShareLink
+      const postPruneLink = shareLinksModule.createShareLink({
+        relPath: 'leases/post-prune.bin',
+        createdBy: { isHost: true },
+      });
+      assert.ok(shareLinksModule.getShareLinkById(postPruneLink.id));
+      assert.ok(shareLinksModule.getShareLinkById(activeLeaseLink.id));
+      assert.ok(shareLinksModule.getShareLinkById(mixedLeaseLink.id));
+      assert.ok(shareLinksModule.getShareLinkById(openLink.id));
+      assert.equal(
+        shareLinksModule.getShareLinkById(expiredLeaseLink.id),
+        null,
+      );
+      assert.equal(shareLinksModule.getShareLinkById(revokedLink.id), null);
+      assert.equal(shareLinksModule.getShareLinkById(timeExpiredLink.id), null);
+      assert.equal(shareLinksModule.getShareLinkById(staleIds[0]), null);
+
+      // Verify exhausted-with-lease resolution still works for active leases only
+      assert.equal(
+        shareLinksModule.resolveShareToken(activeLeaseLink.token, {
+          allowExhaustedWithLease: true,
+          req: makeReq('10.10.0.1'),
+        }).ok,
+        true,
+      );
+      assert.equal(
+        shareLinksModule.resolveShareToken(mixedLeaseLink.token, {
+          allowExhaustedWithLease: true,
+          req: makeReq('10.10.0.2'),
+        }).ok,
+        false,
+      );
+      assert.equal(
+        shareLinksModule.resolveShareToken(mixedLeaseLink.token, {
+          allowExhaustedWithLease: true,
+          req: makeReq('10.10.0.4'),
+        }).ok,
+        true,
+      );
+
+      // 6. invalidateShareLinksForPaths clears leases for matching links without affecting unrelated links
+      const invalidated = shareLinksModule.invalidateShareLinksForPaths([
+        'leases/mixed.bin',
+      ]);
+      assert.equal(invalidated, 1);
+      assert.equal(
+        shareLinksModule.resolveShareToken(mixedLeaseLink.token, {
+          allowExhaustedWithLease: true,
+          req: makeReq('10.10.0.4'),
+        }).status,
+        'unavailable',
+      );
+      assert.equal(
+        shareLinksModule.resolveShareToken(activeLeaseLink.token, {
+          allowExhaustedWithLease: true,
+          req: makeReq('10.10.0.1'),
+        }).ok,
+        true,
+      );
+
+      // 7. Host eviction at MAX_ACTIVE_LINKS clears evicted non-host link's leases
+      shareLinksModule.clearShareLinks();
+      const nonHostLinks = [];
+      for (let i = 0; i < MAX_ACTIVE_LINKS; i++) {
+        const peerLink = shareLinksModule.createShareLink({
+          relPath: `peer/file-${i}.bin`,
+          singleUse: true,
+          createdBy: { isHost: false, deviceId: `dev_${Math.floor(i / 40)}` },
+        });
+        nonHostLinks.push(peerLink);
+      }
+      assert.equal(
+        shareLinksModule.consumeShareDownload(
+          makeReq('10.10.1.1'),
+          nonHostLinks[0],
+          { start: 0, end: 9 },
+        ),
+        true,
+      );
+      assert.equal(
+        shareLinksModule.consumeShareDownload(
+          makeReq('10.10.1.2'),
+          nonHostLinks[1],
+          { start: 0, end: 9 },
+        ),
+        true,
+      );
+      const hostLink = shareLinksModule.createShareLink({
+        relPath: 'host/priority.bin',
+        createdBy: { isHost: true },
+      });
+      assert.ok(shareLinksModule.getShareLinkById(hostLink.id));
+      assert.equal(shareLinksModule.getShareLinkById(nonHostLinks[0].id), null);
+      assert.ok(shareLinksModule.getShareLinkById(nonHostLinks[1].id));
+      assert.equal(
+        shareLinksModule.resolveShareToken(nonHostLinks[1].token, {
+          allowExhaustedWithLease: true,
+          req: makeReq('10.10.1.2'),
+        }).ok,
+        true,
+      );
+    } finally {
+      Date.now = originalDateNow;
+      shareLinksModule.clearShareLinks();
+    }
+  });
+
+  it('enforces global download-lease cap by evicting expired leases first, then oldest active leases, without leaking empty inner maps', () => {
+    const shareLinksModule = require('../security/shareLinks');
+    const originalDateNow = Date.now;
+    let fakeNow = 1_700_100_000_000;
+    Date.now = () => fakeNow;
+
+    const makeReq = (ip) => ({
+      method: 'GET',
+      ip,
+      socket: { remoteAddress: ip },
+    });
+
+    try {
+      shareLinksModule.clearShareLinks();
+
+      const linkExpired = shareLinksModule.createShareLink({
+        relPath: 'cap/expired.bin',
+        singleUse: true,
+        createdBy: { isHost: true },
+      });
+      const linkRefreshed = shareLinksModule.createShareLink({
+        relPath: 'cap/refreshed.bin',
+        singleUse: true,
+        createdBy: { isHost: true },
+      });
+      const linkOldestActive = shareLinksModule.createShareLink({
+        relPath: 'cap/oldest-active.bin',
+        singleUse: true,
+        createdBy: { isHost: true },
+      });
+      const linkMulti = shareLinksModule.createShareLink({
+        relPath: 'cap/multi.bin',
+        maxDownloads: 2,
+        createdBy: { isHost: true },
+      });
+      const linkBulk = shareLinksModule.createShareLink({
+        relPath: 'cap/bulk.bin',
+        maxDownloads: 1000,
+        createdBy: { isHost: true },
+      });
+      const linkOverflow = shareLinksModule.createShareLink({
+        relPath: 'cap/overflow.bin',
+        maxDownloads: 10,
+        createdBy: { isHost: true },
+      });
+
+      // Lease 1 (will expire first): linkExpired at t=0
+      assert.equal(
+        shareLinksModule.consumeShareDownload(
+          makeReq('10.20.0.1'),
+          linkExpired,
+          { start: 0, end: 9 },
+        ),
+        true,
+      );
+
+      // Lease 2 (will be refreshed later): linkRefreshed at t=+10s
+      fakeNow += 10_000;
+      assert.equal(
+        shareLinksModule.consumeShareDownload(
+          makeReq('10.20.0.2'),
+          linkRefreshed,
+          { start: 0, end: 9 },
+        ),
+        true,
+      );
+
+      // Lease 3 (oldest un-refreshed active lease): linkOldestActive at t=+20s
+      fakeNow += 10_000;
+      assert.equal(
+        shareLinksModule.consumeShareDownload(
+          makeReq('10.20.0.3'),
+          linkOldestActive,
+          { start: 0, end: 9 },
+        ),
+        true,
+      );
+
+      // Lease 4: linkMulti at t=+25s
+      fakeNow += 5_000;
+      assert.equal(
+        shareLinksModule.consumeShareDownload(makeReq('10.20.0.4'), linkMulti, {
+          start: 0,
+          end: 9,
+        }),
+        true,
+      );
+
+      // Fill remaining 9,996 slots (total = 10,000 = global lease cap) at t=+30s
+      fakeNow += 5_000;
+      for (let i = 0; i < 9996; i++) {
+        linkBulk.downloadCount = 0;
+        assert.equal(
+          shareLinksModule.consumeShareDownload(
+            makeReq(`10.21.${Math.floor(i / 250)}.${(i % 250) + 1}`),
+            linkBulk,
+            { start: 0, end: 9 },
+          ),
+          true,
+        );
+      }
+
+      // Refresh Lease 2 at t=+40s so it is now newer than Lease 3 (linkOldestActive)
+      fakeNow += 10_000;
+      assert.equal(
+        shareLinksModule.consumeShareDownload(
+          makeReq('10.20.0.2'),
+          linkRefreshed,
+          { start: 10, end: 19 },
+        ),
+        true,
+      );
+
+      // Advance to t=+5m+1s: ONLY Lease 1 (linkExpired) is expired; all other 9,999 are active
+      fakeNow = 1_700_100_000_000 + 5 * 60 * 1000 + 1_000;
+
+      // Track outer-map deletions to ensure empty inner map for linkExpired is removed
+      const deletedKeys = [];
+      const originalMapDelete = Map.prototype.delete;
+      Map.prototype.delete = function patchedDelete(key) {
+        if (typeof key === 'string') {
+          deletedKeys.push(key);
+        }
+        return originalMapDelete.call(this, key);
+      };
+
+      try {
+        // Inserting a new lease at cap evicts the expired Lease 1 FIRST (and deletes its empty inner map)
+        assert.equal(
+          shareLinksModule.consumeShareDownload(
+            makeReq('10.20.0.5'),
+            linkOverflow,
+            { start: 0, end: 9 },
+          ),
+          true,
+        );
+        assert.ok(
+          deletedKeys.includes(linkExpired.id),
+          'Expected empty inner map for linkExpired to be deleted on expiry eviction',
+        );
+
+        // Lease 3 (oldest active) must NOT have been evicted yet
+        assert.equal(
+          shareLinksModule.resolveShareToken(linkOldestActive.token, {
+            allowExhaustedWithLease: true,
+            req: makeReq('10.20.0.3'),
+          }).ok,
+          true,
+        );
+
+        // Overlapping range on linkMulti (maxDownloads: 2) replaces its own lease in place without evicting Lease 3
+        assert.equal(
+          shareLinksModule.consumeShareDownload(
+            makeReq('10.20.0.4'),
+            linkMulti,
+            { start: 0, end: 9 },
+          ),
+          true,
+        );
+        assert.equal(
+          shareLinksModule.resolveShareToken(linkOldestActive.token, {
+            allowExhaustedWithLease: true,
+            req: makeReq('10.20.0.3'),
+          }).ok,
+          true,
+        );
+
+        // Now all 10,000 leases are active; inserting another new lease must evict Lease 3 (oldest active)
+        deletedKeys.length = 0;
+        assert.equal(
+          shareLinksModule.consumeShareDownload(
+            makeReq('10.20.0.6'),
+            linkOverflow,
+            { start: 0, end: 9 },
+          ),
+          true,
+        );
+        assert.ok(
+          deletedKeys.includes(linkOldestActive.id),
+          'Expected empty inner map for linkOldestActive to be deleted on oldest-lease eviction',
+        );
+        assert.equal(
+          shareLinksModule.resolveShareToken(linkOldestActive.token, {
+            allowExhaustedWithLease: true,
+            req: makeReq('10.20.0.3'),
+          }).status,
+          'exhausted',
+        );
+        // Lease 2 (created earlier than Lease 3, but refreshed later) must still be active
+        assert.equal(
+          shareLinksModule.resolveShareToken(linkRefreshed.token, {
+            allowExhaustedWithLease: true,
+            req: makeReq('10.20.0.2'),
+          }).ok,
+          true,
+        );
+
+        // Revoking linkRefreshed deletes its outer-map entry without leaving an empty inner map
+        deletedKeys.length = 0;
+        assert.equal(
+          shareLinksModule.revokeShareLink(linkRefreshed.id, { isHost: true })
+            .ok,
+          true,
+        );
+        assert.ok(
+          deletedKeys.includes(linkRefreshed.id),
+          'Expected outer-map entry for linkRefreshed to be deleted on revocation',
+        );
+      } finally {
+        Map.prototype.delete = originalMapDelete;
+      }
+    } finally {
+      Date.now = originalDateNow;
+      shareLinksModule.clearShareLinks();
+    }
+  });
+
+  it('does not scan unrelated links during stale-link pruning or path invalidation under 10,000 active leases', () => {
+    const shareLinksModule = require('../security/shareLinks');
+    const makeReq = (ip) => ({
+      method: 'GET',
+      ip,
+      socket: { remoteAddress: ip },
+    });
+
+    try {
+      shareLinksModule.clearShareLinks();
+
+      // Populate 200 active links with 10,000 active download leases (50 each)
+      for (let i = 0; i < 200; i++) {
+        const link = shareLinksModule.createShareLink({
+          relPath: `keep/item-${i}.bin`,
+          maxDownloads: 100,
+          createdBy: { isHost: true },
+        });
+        for (let j = 0; j < 50; j++) {
+          shareLinksModule.consumeShareDownload(
+            makeReq(`10.30.${Math.floor(i / 2)}.${(i % 2) * 100 + j + 1}`),
+            link,
+            { start: 0, end: 1023 },
+          );
+        }
+      }
+
+      // Fill remaining 1,800 slots with stale exhausted links
+      for (let i = 0; i < MAX_ACTIVE_LINKS - 200; i++) {
+        const stale = shareLinksModule.createShareLink({
+          relPath: `stale/item-${i}.bin`,
+          singleUse: true,
+          createdBy: { isHost: true },
+        });
+        stale.downloadCount = 1;
+      }
+
+      // Measure map iteration calls and latency during pruneStaleLinks
+      let mapKeysCalls = 0;
+      let mapEntriesCalls = 0;
+      const originalKeys = Map.prototype.keys;
+      const originalEntries = Map.prototype.entries;
+      Map.prototype.keys = function countedKeys() {
+        mapKeysCalls += 1;
+        return originalKeys.call(this);
+      };
+      Map.prototype.entries = function countedEntries() {
+        mapEntriesCalls += 1;
+        return originalEntries.call(this);
+      };
+
+      try {
+        const pruneStart = performance.now();
+        shareLinksModule.createShareLink({
+          relPath: 'keep/trigger.bin',
+          createdBy: { isHost: true },
+        });
+        const pruneMs = performance.now() - pruneStart;
+
+        assert.equal(
+          mapKeysCalls,
+          0,
+          `Expected 0 Map.prototype.keys() scans during pruneStaleLinks, got ${mapKeysCalls}`,
+        );
+        assert.equal(
+          mapEntriesCalls,
+          1,
+          `Expected exactly 1 Map.prototype.entries() scan (shareLinksById) during pruneStaleLinks, got ${mapEntriesCalls}`,
+        );
+        assert.ok(
+          pruneMs < 100,
+          `Expected pruneStaleLinks under 10,000 leases to complete in <100ms, took ${pruneMs.toFixed(2)}ms`,
+        );
+
+        // Add 500 links to invalidate while 10,000 leases remain active on unrelated links
+        for (let i = 0; i < 500; i++) {
+          shareLinksModule.createShareLink({
+            relPath: `remove-dir/file-${i}.bin`,
+            createdBy: { isHost: true },
+          });
+        }
+
+        mapKeysCalls = 0;
+        mapEntriesCalls = 0;
+        const invStart = performance.now();
+        const invalidated = shareLinksModule.invalidateShareLinksForPaths([
+          'remove-dir',
+        ]);
+        const invMs = performance.now() - invStart;
+
+        assert.equal(invalidated, 500);
+        assert.equal(
+          mapKeysCalls,
+          0,
+          `Expected 0 Map.prototype.keys() scans during invalidateShareLinksForPaths, got ${mapKeysCalls}`,
+        );
+        assert.equal(
+          mapEntriesCalls,
+          0,
+          `Expected 0 Map.prototype.entries() scans during invalidateShareLinksForPaths, got ${mapEntriesCalls}`,
+        );
+        assert.ok(
+          invMs < 100,
+          `Expected invalidateShareLinksForPaths under 10,000 leases to complete in <100ms, took ${invMs.toFixed(2)}ms`,
+        );
+      } finally {
+        Map.prototype.keys = originalKeys;
+        Map.prototype.entries = originalEntries;
+      }
+    } finally {
+      shareLinksModule.clearShareLinks();
+    }
+  });
 });
