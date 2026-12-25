@@ -4,26 +4,12 @@
  * credit-based backpressure, standardized cancellation, and error propagation.
  */
 
+import { createAbortError, isAbortError } from './abortError.ts';
+
+export { createAbortError, isAbortError };
+
 export const SW_STREAM_REGISTER_TIMEOUT_MS = 500;
 export const SW_STREAM_START_TIMEOUT_MS = 6000;
-
-export function createAbortError(message = 'Transfer cancelled'): Error {
-  if (typeof DOMException !== 'undefined') {
-    return new DOMException(message, 'AbortError');
-  }
-  const err = new Error(message);
-  err.name = 'AbortError';
-  return err;
-}
-
-export function isAbortError(err: unknown): boolean {
-  return Boolean(
-    err &&
-      typeof err === 'object' &&
-      'name' in err &&
-      (err as { name?: string }).name === 'AbortError'
-  );
-}
 
 export function generateStreamId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {

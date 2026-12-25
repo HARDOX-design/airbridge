@@ -16,8 +16,6 @@ import {
 } from './downloadCapabilities';
 import {
   concatUint8Arrays,
-  createAbortError,
-  isAbortError,
   streamToServiceWorker,
   triggerServiceWorkerDownload,
 } from './swDownloadStream';
