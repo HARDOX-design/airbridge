@@ -1086,7 +1086,9 @@ function createOfficeRouter(options) {
       reauthenticate: securityChanged,
       officeSecurity: {
         enabled: state.officeSecurity.enabled,
-        pin: state.officeSecurity.pin,
+        pin: state.officeSecurity.enabled
+          ? state.officeSecurity.pin
+          : undefined,
         requireApproval: state.officeSecurity.requireApproval,
       },
       approvedCount: (state.approvedDevices || []).length,
