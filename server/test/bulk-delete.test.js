@@ -22,6 +22,7 @@ after(async () => {
 
 const { app, server, stateStore, UPLOADS_DIR } = require('../index');
 const { MAX_BULK_DELETE_FILES } = require('../routes/files');
+const { issueDeviceToken } = require('../middleware/auth');
 const {
   clearShareLinks,
   createShareLink,
@@ -681,6 +682,370 @@ describe('Bulk Delete Integration Tests', () => {
         ws.close();
       }
       await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('skips nested readdir and lstat walks for single and bulk peer folder deletes when no targeted files match', async () => {
+    const createNestedTree = (folderName) => {
+      const rootDir = path.join(UPLOADS_DIR, folderName);
+      for (let d = 0; d < 3; d++) {
+        const subDir = path.join(rootDir, `sub_${d}`);
+        fs.mkdirSync(subDir, { recursive: true });
+        for (let f = 0; f < 4; f++) {
+          fs.writeFileSync(
+            path.join(subDir, `file_${f}.txt`),
+            `data-${d}-${f}`,
+          );
+        }
+      }
+      return rootDir;
+    };
+
+    const singlePostDir = createNestedTree('peer_fast_single');
+    const singleDeleteDir = createNestedTree('peer_fast_delete_route');
+    const bulkDirA = createNestedTree('peer_fast_bulk_a');
+    const bulkDirB = createNestedTree('peer_fast_bulk_b');
+    const siblingDir = path.join(UPLOADS_DIR, 'peer_fast_single-2');
+    fs.mkdirSync(siblingDir, { recursive: true });
+    fs.writeFileSync(path.join(siblingDir, 'secret.txt'), 'sibling secret');
+
+    const prevTargetedEntries = Array.from(stateStore.targetedFiles.entries());
+    stateStore.targetedFiles.clear();
+
+    const testServer = http.createServer(app);
+    await new Promise((resolve) => testServer.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${testServer.address().port}`;
+    const peerHeaders = {
+      'Content-Type': 'application/json',
+      'X-AirBridge-Simulated-Peer': '1',
+      'X-AirBridge-Device-Token': issueDeviceToken('dev_peer_fast'),
+    };
+
+    const origReaddir = fs.promises.readdir.bind(fs.promises);
+    const origLstat = fs.promises.lstat.bind(fs.promises);
+    const trackedRoots = [
+      path.resolve(singlePostDir),
+      path.resolve(singleDeleteDir),
+      path.resolve(bulkDirA),
+      path.resolve(bulkDirB),
+    ];
+    let readdirCalls = 0;
+    let nestedLstatCalls = 0;
+
+    fs.promises.readdir = async (target, ...rest) => {
+      const resolved = path.resolve(String(target));
+      if (
+        trackedRoots.some(
+          (root) => resolved === root || resolved.startsWith(root + path.sep),
+        )
+      ) {
+        readdirCalls += 1;
+      }
+      return origReaddir(target, ...rest);
+    };
+    fs.promises.lstat = async (target, ...rest) => {
+      const resolved = path.resolve(String(target));
+      if (trackedRoots.some((root) => resolved.startsWith(root + path.sep))) {
+        nestedLstatCalls += 1;
+      }
+      return origLstat(target, ...rest);
+    };
+
+    try {
+      // 1. Bulk peer folder delete with empty targetedFiles makes 0 nested readdir/lstat calls
+      const bulkRes = await fetch(`${baseUrl}/api/files/bulk-delete`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({
+          filenames: ['peer_fast_bulk_a', 'peer_fast_bulk_b'],
+        }),
+      });
+      assert.equal(bulkRes.status, 200);
+      const bulkData = await bulkRes.json();
+      assert.equal(bulkData.deletedCount, 2);
+      assert.deepEqual(bulkData.errors, []);
+      assert.equal(fs.existsSync(bulkDirA), false);
+      assert.equal(fs.existsSync(bulkDirB), false);
+      assert.equal(readdirCalls, 0);
+      assert.equal(nestedLstatCalls, 0);
+
+      // 2. Single peer folder deletes with only a sibling-prefix targeted entry ("peer_fast_single-2/secret.txt")
+      stateStore.setTargetedFile('peer_fast_single-2/secret.txt', {
+        recipientIds: ['dev_other_owner'],
+      });
+
+      const singlePostRes = await fetch(`${baseUrl}/api/files/delete`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ filename: 'peer_fast_single' }),
+      });
+      assert.equal(singlePostRes.status, 200);
+      assert.equal(fs.existsSync(singlePostDir), false);
+      assert.equal(fs.existsSync(path.join(siblingDir, 'secret.txt')), true);
+      assert.equal(readdirCalls, 0);
+      assert.equal(nestedLstatCalls, 0);
+
+      const singleDeleteRes = await fetch(
+        `${baseUrl}/api/files/peer_fast_delete_route`,
+        {
+          method: 'DELETE',
+          headers: peerHeaders,
+        },
+      );
+      assert.equal(singleDeleteRes.status, 200);
+      assert.equal(fs.existsSync(singleDeleteDir), false);
+      assert.equal(readdirCalls, 0);
+      assert.equal(nestedLstatCalls, 0);
+    } finally {
+      fs.promises.readdir = origReaddir;
+      fs.promises.lstat = origLstat;
+      stateStore.targetedFiles.clear();
+      for (const [k, v] of prevTargetedEntries) {
+        stateStore.targetedFiles.set(k, v);
+      }
+      await new Promise((resolve) => testServer.close(resolve));
+      for (const dir of [
+        singlePostDir,
+        singleDeleteDir,
+        bulkDirA,
+        bulkDirB,
+        siblingDir,
+      ]) {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it('enforces targeted access control on single and bulk peer folder deletes and fails closed when targetedFiles is unavailable', async () => {
+    const createTargetedFolder = (folderName, relFileName, targetMeta) => {
+      const folderPath = path.join(UPLOADS_DIR, folderName);
+      const nestedDir = path.join(folderPath, 'nested');
+      fs.mkdirSync(nestedDir, { recursive: true });
+      fs.writeFileSync(path.join(nestedDir, relFileName), 'protected content');
+      stateStore.setTargetedFile(
+        `${folderName}/nested/${relFileName}`,
+        targetMeta,
+      );
+      return folderPath;
+    };
+
+    const prevTargetedEntries = Array.from(stateStore.targetedFiles.entries());
+    const prevCaseInsensitive = stateStore.caseInsensitive;
+    stateStore.targetedFiles.clear();
+
+    const unauthDir = createTargetedFolder('peer_acl_unauth', 'secret.txt', {
+      recipientIds: ['dev_owner'],
+    });
+    const expiredDir = createTargetedFolder('peer_acl_expired', 'old.txt', {
+      recipientIds: ['dev_owner'],
+      expiresAt: Date.now() - 60_000,
+    });
+    const cappedDir = createTargetedFolder('peer_acl_capped', 'limited.txt', {
+      recipientIds: ['dev_owner'],
+      maxDownloads: 1,
+      downloadCount: 1,
+    });
+    const allowedSingleDir = createTargetedFolder(
+      'peer_acl_allowed_single',
+      'ok.txt',
+      {
+        recipientIds: ['dev_owner'],
+      },
+    );
+    const allowedBulkDir = createTargetedFolder(
+      'peer_acl_allowed_bulk',
+      'ok2.txt',
+      {
+        recipientIds: ['dev_owner'],
+      },
+    );
+    const failClosedDir = path.join(UPLOADS_DIR, 'peer_acl_fail_closed');
+    fs.mkdirSync(path.join(failClosedDir, 'nested'), { recursive: true });
+    fs.writeFileSync(path.join(failClosedDir, 'nested', 'item.txt'), 'data');
+
+    const testServer = http.createServer(app);
+    await new Promise((resolve) => testServer.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${testServer.address().port}`;
+
+    const ownerHeaders = {
+      'Content-Type': 'application/json',
+      'X-AirBridge-Simulated-Peer': '1',
+      'X-AirBridge-Device-Token': issueDeviceToken('dev_owner'),
+    };
+    const otherHeaders = {
+      'Content-Type': 'application/json',
+      'X-AirBridge-Simulated-Peer': '1',
+      'X-AirBridge-Device-Token': issueDeviceToken('dev_intruder'),
+    };
+
+    try {
+      // 1. Unauthorized peer gets 403 on single delete and Forbidden on bulk delete
+      const unauthSingle = await fetch(`${baseUrl}/api/files/delete`, {
+        method: 'POST',
+        headers: otherHeaders,
+        body: JSON.stringify({ filename: 'peer_acl_unauth' }),
+      });
+      assert.equal(unauthSingle.status, 403);
+      assert.equal(fs.existsSync(unauthDir), true);
+
+      const unauthBulk = await fetch(`${baseUrl}/api/files/bulk-delete`, {
+        method: 'POST',
+        headers: otherHeaders,
+        body: JSON.stringify({ filenames: ['peer_acl_unauth'] }),
+      });
+      assert.equal(unauthBulk.status, 200);
+      const unauthBulkData = await unauthBulk.json();
+      assert.equal(unauthBulkData.deletedCount, 0);
+      assert.equal(unauthBulkData.errors.length, 1);
+      assert.equal(unauthBulkData.errors[0].error, 'Forbidden');
+      assert.equal(fs.existsSync(unauthDir), true);
+
+      // 2. Expired targeted file blocks even the recipient on single and bulk delete
+      const expiredSingle = await fetch(`${baseUrl}/api/files/delete`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ filename: 'peer_acl_expired' }),
+      });
+      assert.equal(expiredSingle.status, 403);
+      assert.equal(fs.existsSync(expiredDir), true);
+
+      const expiredBulk = await fetch(`${baseUrl}/api/files/bulk-delete`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ filenames: ['peer_acl_expired'] }),
+      });
+      assert.equal(expiredBulk.status, 200);
+      const expiredBulkData = await expiredBulk.json();
+      assert.equal(expiredBulkData.deletedCount, 0);
+      assert.equal(expiredBulkData.errors[0].error, 'Forbidden');
+      assert.equal(fs.existsSync(expiredDir), true);
+
+      // 3. Download-capped targeted file blocks even the recipient on single and bulk delete
+      const cappedSingle = await fetch(`${baseUrl}/api/files/delete`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ filename: 'peer_acl_capped' }),
+      });
+      assert.equal(cappedSingle.status, 403);
+      assert.equal(fs.existsSync(cappedDir), true);
+
+      const cappedBulk = await fetch(`${baseUrl}/api/files/bulk-delete`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ filenames: ['peer_acl_capped'] }),
+      });
+      assert.equal(cappedBulk.status, 200);
+      const cappedBulkData = await cappedBulk.json();
+      assert.equal(cappedBulkData.deletedCount, 0);
+      assert.equal(cappedBulkData.errors[0].error, 'Forbidden');
+      assert.equal(fs.existsSync(cappedDir), true);
+
+      // 4. Permitted recipient succeeds on both single and bulk delete
+      const allowedSingleRes = await fetch(`${baseUrl}/api/files/delete`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ filename: 'peer_acl_allowed_single' }),
+      });
+      assert.equal(allowedSingleRes.status, 200);
+      assert.equal(fs.existsSync(allowedSingleDir), false);
+
+      const allowedBulkRes = await fetch(`${baseUrl}/api/files/bulk-delete`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: JSON.stringify({ filenames: ['peer_acl_allowed_bulk'] }),
+      });
+      assert.equal(allowedBulkRes.status, 200);
+      const allowedBulkData = await allowedBulkRes.json();
+      assert.equal(allowedBulkData.deletedCount, 1);
+      assert.deepEqual(allowedBulkData.errors, []);
+      assert.equal(fs.existsSync(allowedBulkDir), false);
+
+      // 5. Case-insensitive matching enforces access when stateStore.caseInsensitive is true
+      stateStore.caseInsensitive = true;
+      const caseDir = path.join(UPLOADS_DIR, 'MixedCase_Acl_Dir');
+      fs.mkdirSync(path.join(caseDir, 'Sub'), { recursive: true });
+      fs.writeFileSync(path.join(caseDir, 'Sub', 'Secret.txt'), 'ci-secret');
+      stateStore.setTargetedFile('mixedcase_acl_dir/sub/secret.txt', {
+        recipientIds: ['dev_owner'],
+      });
+
+      try {
+        const ciBlocked = await fetch(`${baseUrl}/api/files/delete`, {
+          method: 'POST',
+          headers: otherHeaders,
+          body: JSON.stringify({ filename: 'MixedCase_Acl_Dir' }),
+        });
+        assert.equal(ciBlocked.status, 403);
+        assert.equal(fs.existsSync(caseDir), true);
+
+        const ciAllowed = await fetch(`${baseUrl}/api/files/delete`, {
+          method: 'POST',
+          headers: ownerHeaders,
+          body: JSON.stringify({ filename: 'MixedCase_Acl_Dir' }),
+        });
+        assert.equal(ciAllowed.status, 200);
+        assert.equal(fs.existsSync(caseDir), false);
+      } finally {
+        stateStore.caseInsensitive = prevCaseInsensitive;
+        fs.rmSync(caseDir, { recursive: true, force: true });
+      }
+
+      // 6. Fail closed to directory walk if stateStore.targetedFiles is not a Map
+      const origTargetedMap = stateStore.targetedFiles;
+      const origReaddir = fs.promises.readdir.bind(fs.promises);
+      let failClosedReaddirCount = 0;
+      fs.promises.readdir = async (target, ...rest) => {
+        const resolved = path.resolve(String(target));
+        const expectedRoot = path.resolve(failClosedDir);
+        if (
+          resolved === expectedRoot ||
+          resolved.startsWith(expectedRoot + path.sep)
+        ) {
+          failClosedReaddirCount += 1;
+        }
+        return origReaddir(target, ...rest);
+      };
+      try {
+        stateStore.targetedFiles = {
+          size: 0,
+          entries: () => [][Symbol.iterator](),
+          keys: () => [][Symbol.iterator](),
+          values: () => [][Symbol.iterator](),
+          get: () => undefined,
+          has: () => false,
+          delete: () => false,
+        };
+        const failClosedRes = await fetch(`${baseUrl}/api/files/delete`, {
+          method: 'POST',
+          headers: ownerHeaders,
+          body: JSON.stringify({ filename: 'peer_acl_fail_closed' }),
+        });
+        assert.equal(failClosedRes.status, 200);
+        assert.ok(
+          failClosedReaddirCount > 0,
+          'Expected fail-closed tree walk when stateStore.targetedFiles is not a Map',
+        );
+      } finally {
+        fs.promises.readdir = origReaddir;
+        stateStore.targetedFiles = origTargetedMap;
+      }
+    } finally {
+      stateStore.caseInsensitive = prevCaseInsensitive;
+      stateStore.targetedFiles.clear();
+      for (const [k, v] of prevTargetedEntries) {
+        stateStore.targetedFiles.set(k, v);
+      }
+      await new Promise((resolve) => testServer.close(resolve));
+      for (const dir of [
+        unauthDir,
+        expiredDir,
+        cappedDir,
+        allowedSingleDir,
+        allowedBulkDir,
+        failClosedDir,
+      ]) {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
     }
   });
 });

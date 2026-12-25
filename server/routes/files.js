@@ -1072,6 +1072,31 @@ function createFilesRouter(options) {
     return false;
   }
 
+  async function canPeerDeleteDirectoryAsync(
+    req,
+    canonicalTargetPath,
+    canonicalRelFromUploads,
+    dirMtimeMs = null,
+  ) {
+    const hasTargetedMap =
+      stateStore && stateStore.targetedFiles instanceof Map;
+    const normalizedRel = normalizeGrantTargetKey(canonicalRelFromUploads);
+    if (
+      hasTargetedMap &&
+      normalizedRel &&
+      !hasTargetedEntriesForRel(canonicalRelFromUploads)
+    ) {
+      return true;
+    }
+    const { excludedCount } = await collectPermittedArchiveEntriesAsync(
+      canonicalTargetPath,
+      req,
+      null,
+      dirMtimeMs,
+    );
+    return excludedCount === 0;
+  }
+
   async function hasTargetedEntriesInDir(dirPath) {
     if (!stateStore.targetedFiles || stateStore.targetedFiles.size === 0)
       return false;
@@ -5526,13 +5551,11 @@ function createFilesRouter(options) {
       const st = canonicalTarget.exists ? canonicalTarget.stat : null;
       if (st && st.isSymbolicLink()) return false;
       if (st && st.isDirectory()) {
-        return (
-          (
-            await collectPermittedArchiveEntriesAsync(
-              safeCanonicalTargetPath,
-              req,
-            )
-          ).excludedCount === 0
+        return canPeerDeleteDirectoryAsync(
+          req,
+          safeCanonicalTargetPath,
+          canonicalRelFromUploads,
+          st.mtimeMs,
         );
       }
       return isClientPermittedForFile(req, canonicalRelFromUploads).permitted;
@@ -5662,12 +5685,12 @@ function createFilesRouter(options) {
               return { idx, status: 'error', safeName, error: 'Forbidden' };
             }
             const allowed = st.isDirectory()
-              ? (
-                  await collectPermittedArchiveEntriesAsync(
-                    canonicalTargetPath,
-                    req,
-                  )
-                ).excludedCount === 0
+              ? await canPeerDeleteDirectoryAsync(
+                  req,
+                  canonicalTargetPath,
+                  canonicalRelFromUploads,
+                  st.mtimeMs,
+                )
               : isClientPermittedForFile(req, canonicalRelFromUploads)
                   .permitted;
             if (!allowed) {
