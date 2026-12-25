@@ -1471,7 +1471,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               <span dir="ltr" className="truncate max-w-[160px] sm:max-w-[210px]" style={{ color: 'var(--text-secondary)' }}>
                 {vaultPathLabel}
               </span>
-              <span className="font-sans font-medium opacity-80 shrink-0">
+              <span className="font-sans font-medium shrink-0">
                 {t('header.changeFolder')}
               </span>
             </button>
