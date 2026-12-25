@@ -1,6 +1,8 @@
 services:
   airbridge:
-    build: .
+    image: ghcr.io/ursishant/airbridge:latest
+    # To build locally from source instead of pulling a prebuilt image, comment out image: and uncomment build: below.
+    # build: .
     container_name: airbridge
     # Stable hostname keeps the self-signed TLS certificate (and SANs) intact across container recreations.
     # Comment out hostname: and ports: if you enable network_mode: host below.
