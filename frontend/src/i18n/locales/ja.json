@@ -1260,5 +1260,6 @@
   "filePreview.loop": "ループ",
   "filePreview.pip": "ピクチャーインピクチャー",
   "filePreview.fullscreen": "全画面",
-  "filePreview.exitFullscreen": "全画面を終了"
+  "filePreview.exitFullscreen": "全画面を終了",
+  "fileTransfer.moreOptions": "その他のオプション"
 }

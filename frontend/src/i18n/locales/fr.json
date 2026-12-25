@@ -1260,5 +1260,6 @@
   "filePreview.loop": "Boucle",
   "filePreview.pip": "Image dans l'image",
   "filePreview.fullscreen": "Plein ecran",
-  "filePreview.exitFullscreen": "Quitter le plein ecran"
+  "filePreview.exitFullscreen": "Quitter le plein ecran",
+  "fileTransfer.moreOptions": "Plus d'options"
 }

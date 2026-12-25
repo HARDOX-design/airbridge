@@ -1260,5 +1260,6 @@
   "filePreview.loop": "लूप टॉगल करें",
   "filePreview.pip": "पिक्चर इन पिक्चर",
   "filePreview.fullscreen": "फुलस्क्रीन",
-  "filePreview.exitFullscreen": "फुलस्क्रीन बंद करें"
+  "filePreview.exitFullscreen": "फुलस्क्रीन बंद करें",
+  "fileTransfer.moreOptions": "और विकल्प"
 }

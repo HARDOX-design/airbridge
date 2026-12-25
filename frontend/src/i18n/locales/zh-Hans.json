@@ -1260,5 +1260,6 @@
   "filePreview.loop": "循环播放",
   "filePreview.pip": "画中画",
   "filePreview.fullscreen": "全屏",
-  "filePreview.exitFullscreen": "退出全屏"
+  "filePreview.exitFullscreen": "退出全屏",
+  "fileTransfer.moreOptions": "更多选项"
 }

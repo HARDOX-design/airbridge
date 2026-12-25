@@ -1260,5 +1260,6 @@
   "filePreview.loop": "Repetir",
   "filePreview.pip": "Imagen en imagen",
   "filePreview.fullscreen": "Pantalla completa",
-  "filePreview.exitFullscreen": "Salir de pantalla completa"
+  "filePreview.exitFullscreen": "Salir de pantalla completa",
+  "fileTransfer.moreOptions": "Mas opciones"
 }

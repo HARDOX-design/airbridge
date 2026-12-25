@@ -1260,5 +1260,6 @@
   "filePreview.loop": "Endlosschleife",
   "filePreview.pip": "Bild in Bild",
   "filePreview.fullscreen": "Vollbild",
-  "filePreview.exitFullscreen": "Vollbild beenden"
+  "filePreview.exitFullscreen": "Vollbild beenden",
+  "fileTransfer.moreOptions": "Weitere Optionen"
 }

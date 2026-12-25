@@ -242,23 +242,54 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
 
               <div className="flex flex-col items-center gap-1.5 w-full max-w-xs">
                 <div
-                  className="w-full text-center px-3 py-1.5 rounded-full font-mono text-xs tabular-nums truncate select-all"
+                  className="w-full flex items-center gap-1 ps-3 pe-1 py-1 rounded-full border"
                   style={{
                     background: 'var(--surface)',
-                    border: '1px solid var(--border)',
-                    color: shouldFetchTicket && !hasValidTicket && ticketError
-                      ? 'var(--status-danger-text)'
-                      : shouldFetchTicket && !hasValidTicket
-                        ? 'var(--text-secondary)'
-                        : 'var(--text-primary)',
+                    borderColor: 'var(--border)',
                   }}
-                  title={currentUrl || undefined}
                 >
-                  {shouldFetchTicket && !hasValidTicket
-                    ? ticketError
-                      ? t('pairing.ticketError')
-                      : t('pairing.ticketLoading')
-                    : baseUrl || t('pairing.detectingAddress')}
+                  <span
+                    className="flex-1 min-w-0 text-start font-mono text-[11px] tabular-nums truncate select-all"
+                    style={{
+                      color: shouldFetchTicket && !hasValidTicket && ticketError
+                        ? 'var(--status-danger-text)'
+                        : shouldFetchTicket && !hasValidTicket
+                          ? 'var(--text-secondary)'
+                          : 'var(--text-primary)',
+                    }}
+                    title={currentUrl || undefined}
+                  >
+                    {shouldFetchTicket && !hasValidTicket
+                      ? ticketError
+                        ? t('pairing.ticketError')
+                        : t('pairing.ticketLoading')
+                      : baseUrl || t('pairing.detectingAddress')}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleCopy}
+                    disabled={!linkToCopy}
+                    aria-label={t('pairing.copyJoinLink')}
+                    title={t('pairing.copyJoinLink')}
+                    className="apple-press shrink-0 inline-flex items-center gap-1 h-7 px-2.5 rounded-full text-[11px] font-semibold transition-colors disabled:opacity-40"
+                    style={
+                      copied
+                        ? { background: 'rgba(16, 185, 129, 0.14)', color: 'var(--status-success-text)' }
+                        : { background: 'var(--surface-alt)', color: 'var(--text-primary)' }
+                    }
+                  >
+                    {copied ? (
+                      <>
+                        <Check className="w-3 h-3" aria-hidden="true" />
+                        <span>{t('common.copied')}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" aria-hidden="true" />
+                        <span>{t('common.copy')}</span>
+                      </>
+                    )}
+                  </button>
                 </div>
 
                 {useMdns && fallbackIpPort && (
@@ -367,44 +398,43 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
             {t('pairing.codeRotatedAfterUse')}
           </LiveStatusRegion>
 
-          {/* Bottom Controls: Centered Protocol & Address Toggles + Full-Width Copy Join Link */}
-          <div className="flex flex-col gap-2.5">
-            {(hasHttps || hasMdns) && (
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                {hasHttps && (
-                  <PairingProtocolToggle
-                    useHttps={useHttps}
-                    onSelectProtocol={setProtocol}
-                  />
-                )}
-                {hasMdns && (
-                  <PairingAddressModeToggle
-                    useMdns={useMdns}
-                    onSelectAddressMode={setAddressMode}
-                  />
-                )}
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={handleCopy}
-              disabled={!linkToCopy}
-              className="ab-btn ab-btn-ghost w-full h-9 px-3.5 text-xs rounded-full justify-center"
-            >
-              {copied ? (
-                <>
-                  <Check className="w-3.5 h-3.5" style={{ color: 'var(--status-success-text)' }} aria-hidden="true" />
-                  <span style={{ color: 'var(--status-success-text)' }}>{t('common.copied')}</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>{t('pairing.copyJoinLink')}</span>
-                </>
+          {/* Bottom Controls: One calm centered toggle bar (Copy lives inline inside the URL bar on QR tab) */}
+          {(hasHttps || hasMdns || (isHost && activeTab === 'code')) && (
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">
+              {hasHttps && (
+                <PairingProtocolToggle
+                  useHttps={useHttps}
+                  onSelectProtocol={setProtocol}
+                />
               )}
-            </button>
-          </div>
+              {hasMdns && (
+                <PairingAddressModeToggle
+                  useMdns={useMdns}
+                  onSelectAddressMode={setAddressMode}
+                />
+              )}
+              {isHost && activeTab === 'code' && (
+                <button
+                  type="button"
+                  onClick={handleCopy}
+                  disabled={!linkToCopy}
+                  className="ab-btn ab-btn-ghost h-8 px-3.5 text-xs rounded-full"
+                >
+                  {copied ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" style={{ color: 'var(--status-success-text)' }} aria-hidden="true" />
+                      <span style={{ color: 'var(--status-success-text)' }}>{t('common.copied')}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{t('pairing.copyJoinLink')}</span>
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+          )}
 
           {/* TLS SHA-256 Fingerprint & Cert Download when HTTPS is selected */}
           {useHttps && serverInfo?.tlsFingerprint && (

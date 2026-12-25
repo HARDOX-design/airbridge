@@ -1260,5 +1260,6 @@
   "filePreview.loop": "تكرار التشغيل",
   "filePreview.pip": "صورة داخل صورة",
   "filePreview.fullscreen": "ملء الشاشة",
-  "filePreview.exitFullscreen": "الخروج من ملء الشاشة"
+  "filePreview.exitFullscreen": "الخروج من ملء الشاشة",
+  "fileTransfer.moreOptions": "خيارات إضافية"
 }

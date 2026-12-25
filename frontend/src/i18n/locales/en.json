@@ -1260,5 +1260,6 @@
   "filePreview.loop": "Toggle loop",
   "filePreview.pip": "Picture in picture",
   "filePreview.fullscreen": "Fullscreen",
-  "filePreview.exitFullscreen": "Exit fullscreen"
+  "filePreview.exitFullscreen": "Exit fullscreen",
+  "fileTransfer.moreOptions": "More vault options"
 }
