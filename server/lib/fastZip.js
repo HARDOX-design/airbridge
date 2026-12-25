@@ -313,6 +313,10 @@ function createCoalescedWriter(
 ) {
   let pendingChunks = [];
   let pendingBytes = 0;
+  const streamLease =
+    bandwidthLimiter && typeof bandwidthLimiter.acquireStream === 'function'
+      ? bandwidthLimiter.acquireStream(abortSignal)
+      : null;
 
   const isAborted = () =>
     Boolean(signal.aborted || (abortSignal && abortSignal.aborted));
@@ -358,7 +362,11 @@ function createCoalescedWriter(
       const slice =
         offset === 0 && end === buf.length ? buf : buf.subarray(offset, end);
       try {
-        await bandwidthLimiter.consume(slice.length, abortSignal);
+        if (streamLease) {
+          await streamLease.consume(slice.length);
+        } else {
+          await bandwidthLimiter.consume(slice.length, abortSignal);
+        }
       } catch (err) {
         if (
           isAborted() ||
@@ -420,7 +428,14 @@ function createCoalescedWriter(
     }
   };
 
-  return { write, flush };
+  const release = () => {
+    discardPending();
+    if (streamLease) {
+      streamLease.release();
+    }
+  };
+
+  return { write, flush, release };
 }
 
 function buildLocalFileHeader(item) {
@@ -1062,13 +1077,16 @@ async function streamStoredZipResponse(entriesOrPlan, req, res, options = {}) {
   };
   res.on('close', onAbort);
 
-  const { write: writeCoalesced, flush: flushCoalesced } =
-    createCoalescedWriter(
-      res,
-      signal,
-      bandwidthLimiter,
-      abortController.signal,
-    );
+  const {
+    write: writeCoalesced,
+    flush: flushCoalesced,
+    release: releaseCoalesced,
+  } = createCoalescedWriter(
+    res,
+    signal,
+    bandwidthLimiter,
+    abortController.signal,
+  );
 
   try {
     if (rangeSpec) {
@@ -1311,6 +1329,7 @@ async function streamStoredZipResponse(entriesOrPlan, req, res, options = {}) {
       res.end();
     }
   } finally {
+    releaseCoalesced();
     res.off('close', onAbort);
     if (activeReadStream) {
       try {
@@ -1421,13 +1440,16 @@ async function streamCompressedZipResponse(entries, req, res, options = {}) {
   let cursorOffset = 0n;
 
   // Coalesce thousands of small headers/entries into 1MB HTTP socket writes to avoid per-file framing overhead
-  const { write: writeCoalesced, flush: flushCoalesced } =
-    createCoalescedWriter(
-      res,
-      signal,
-      bandwidthLimiter,
-      abortController.signal,
-    );
+  const {
+    write: writeCoalesced,
+    flush: flushCoalesced,
+    release: releaseCoalesced,
+  } = createCoalescedWriter(
+    res,
+    signal,
+    bandwidthLimiter,
+    abortController.signal,
+  );
 
   const pumpPrefetch = () => {
     while (
@@ -1607,6 +1629,7 @@ async function streamCompressedZipResponse(entries, req, res, options = {}) {
     }
   } finally {
     signal.aborted = true;
+    releaseCoalesced();
     res.off('close', onAbort);
     clearPrefetchState();
     for (const s of activeStreams) {

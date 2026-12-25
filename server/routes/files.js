@@ -8,6 +8,7 @@ const { execFile } = require('child_process');
 const multer = require('multer');
 const { ZipArchive } = require('archiver');
 const { computeFileSha256 } = require('../lib/chunkReaper');
+const { pumpPacedToResponse } = require('../lib/bandwidthLimiter');
 const { normalizeTargetedFileKey } = require('../lib/stateStore');
 const { FileDigestCache } = require('../lib/digestCache');
 const {
@@ -4310,13 +4311,21 @@ function createFilesRouter(options) {
       let stream;
       let compressor = null;
       let throttleAbort = null;
-      let throttleStream = null;
+      const isThrottled = Boolean(
+        bandwidthLimiter && bandwidthLimiter.getRate() > 0,
+      );
       try {
         if (rangeHeader) {
-          const streamHwm = Math.max(
+          const unthrottledHwm = Math.max(
             256 * 1024,
             Math.min(8 * 1024 * 1024, targetBytes),
           );
+          const streamHwm = isThrottled
+            ? Math.min(
+                unthrottledHwm,
+                Math.max(256 * 1024, bandwidthLimiter.getSliceSize()),
+              )
+            : unthrottledHwm;
           res.status(206);
           res.setHeader(
             'Content-Range',
@@ -4334,10 +4343,16 @@ function createFilesRouter(options) {
             highWaterMark: streamHwm,
           });
         } else {
-          const streamHwm = Math.max(
+          const unthrottledHwm = Math.max(
             256 * 1024,
             Math.min(8 * 1024 * 1024, fileSize || 65536),
           );
+          const streamHwm = isThrottled
+            ? Math.min(
+                unthrottledHwm,
+                Math.max(256 * 1024, bandwidthLimiter.getSliceSize()),
+              )
+            : unthrottledHwm;
           if (compressEncoding) {
             res.setHeader('Content-Encoding', compressEncoding);
             res.setHeader('Vary', 'Accept-Encoding');
@@ -4355,11 +4370,8 @@ function createFilesRouter(options) {
           compressor = zlib.createGzip({ level: 3, chunkSize: 512 * 1024 });
         }
 
-        if (bandwidthLimiter && bandwidthLimiter.getRate() > 0) {
+        if (isThrottled) {
           throttleAbort = new AbortController();
-          throttleStream = bandwidthLimiter.createThrottleTransform({
-            signal: throttleAbort.signal,
-          });
         }
       } catch (err) {
         if (throttleAbort && !throttleAbort.signal.aborted) {
@@ -4369,6 +4381,7 @@ function createFilesRouter(options) {
         throw err;
       }
 
+      let pipelineErrored = false;
       stream.on('end', commitTargetedRange);
       const destroyPipeline = () => {
         if (throttleAbort && !throttleAbort.signal.aborted) {
@@ -4377,12 +4390,10 @@ function createFilesRouter(options) {
         releaseTargetedRange();
         if (stream && !stream.destroyed) stream.destroy();
         if (compressor && !compressor.destroyed) compressor.destroy();
-        if (throttleStream && !throttleStream.destroyed) {
-          throttleStream.destroy();
-        }
       };
       res.on('close', destroyPipeline);
       stream.on('error', (err) => {
+        pipelineErrored = true;
         console.error('[File Stream Error]:', err);
         destroyPipeline();
         if (!res.headersSent) {
@@ -4391,40 +4402,10 @@ function createFilesRouter(options) {
           res.destroy(err);
         }
       });
-      if (throttleStream) {
-        throttleStream.on('error', (err) => {
-          if (throttleAbort && throttleAbort.signal.aborted) return;
-          console.error('[File Throttle Error]:', err);
-          destroyPipeline();
-          if (!res.headersSent) {
-            res.status(500).json({ error: 'Failed to stream file' });
-          } else {
-            res.destroy(err);
-          }
-        });
-      }
-      if (compressor) {
-        compressor.on('error', (err) => {
-          console.error('[File Compress Error]:', err);
-          destroyPipeline();
-          if (!res.headersSent) {
-            res.status(500).json({ error: 'Failed to compress file' });
-          } else {
-            res.destroy(err);
-          }
-        });
-        if (throttleStream) {
-          stream.pipe(compressor).pipe(throttleStream).pipe(res);
-        } else {
-          stream.pipe(compressor).pipe(res);
-        }
-      } else if (throttleStream) {
-        stream.pipe(throttleStream).pipe(res);
-      } else {
-        stream.pipe(res);
-      }
 
       // Passively seed SHA-256 cache during uncached full GET streams with zero extra disk reads
+      let onPassiveChunk = null;
+      let finalizePassiveHash = null;
       if (!rangeHeader && !contentSha256) {
         const passiveHash = crypto.createHash('sha256');
         let passiveBytes = 0;
@@ -4432,21 +4413,14 @@ function createFilesRouter(options) {
         let passiveAborted = false;
         const expectedSize = stat.size;
         const expectedMtimeMs = stat.mtimeMs;
-        stream.on('data', (chunk) => {
+        onPassiveChunk = (chunk) => {
           if (!passiveAborted) {
             passiveHash.update(chunk);
             passiveBytes += chunk.length;
           }
-        });
-        stream.on('error', () => {
-          passiveAborted = true;
-        });
-        res.on('close', () => {
-          if (!passiveEnded) {
-            passiveAborted = true;
-          }
-        });
-        stream.on('end', () => {
+        };
+        finalizePassiveHash = () => {
+          if (passiveEnded) return;
           passiveEnded = true;
           if (passiveAborted || passiveBytes !== expectedSize) return;
           const computed = passiveHash.digest('hex');
@@ -4462,7 +4436,79 @@ function createFilesRouter(options) {
               }
             })
             .catch(() => {});
+        };
+        stream.on('error', () => {
+          passiveAborted = true;
         });
+        res.on('close', () => {
+          if (!passiveEnded) {
+            passiveAborted = true;
+          }
+        });
+      }
+
+      const handlePacedError = (err) => {
+        if (
+          pipelineErrored ||
+          (throttleAbort && throttleAbort.signal.aborted) ||
+          (err && (err.name === 'AbortError' || err.code === 'ABORT_ERR'))
+        ) {
+          return;
+        }
+        pipelineErrored = true;
+        console.error('[File Throttle Error]:', err);
+        destroyPipeline();
+        if (!res.headersSent) {
+          res.status(500).json({ error: 'Failed to stream file' });
+        } else {
+          res.destroy(err);
+        }
+      };
+
+      if (compressor) {
+        compressor.on('error', (err) => {
+          pipelineErrored = true;
+          console.error('[File Compress Error]:', err);
+          destroyPipeline();
+          if (!res.headersSent) {
+            res.status(500).json({ error: 'Failed to compress file' });
+          } else {
+            res.destroy(err);
+          }
+        });
+        if (onPassiveChunk && finalizePassiveHash) {
+          stream.on('data', onPassiveChunk);
+          stream.on('end', finalizePassiveHash);
+        }
+        if (isThrottled) {
+          stream.pipe(compressor);
+          pumpPacedToResponse(
+            compressor,
+            res,
+            bandwidthLimiter,
+            throttleAbort.signal,
+          ).catch(handlePacedError);
+        } else {
+          stream.pipe(compressor).pipe(res);
+        }
+      } else if (isThrottled) {
+        pumpPacedToResponse(
+          stream,
+          res,
+          bandwidthLimiter,
+          throttleAbort.signal,
+          onPassiveChunk ? { onChunk: onPassiveChunk } : {},
+        )
+          .then(() => {
+            if (finalizePassiveHash) finalizePassiveHash();
+          })
+          .catch(handlePacedError);
+      } else {
+        if (onPassiveChunk && finalizePassiveHash) {
+          stream.on('data', onPassiveChunk);
+          stream.on('end', finalizePassiveHash);
+        }
+        stream.pipe(res);
       }
     } catch (err) {
       console.error('[File Serve Error]:', err);
@@ -4882,23 +4928,48 @@ function createFilesRouter(options) {
         return;
       }
 
+      const isThrottled = Boolean(
+        bandwidthLimiter && bandwidthLimiter.getRate() > 0,
+      );
+      const archiveHwm = isThrottled
+        ? Math.min(
+            4 * 1024 * 1024,
+            Math.max(256 * 1024, bandwidthLimiter.getSliceSize()),
+          )
+        : 4 * 1024 * 1024;
       const archive = new ZipArchive({
         store: true,
-        highWaterMark: 4 * 1024 * 1024,
+        highWaterMark: archiveHwm,
       });
       archive.on('error', (err) => {
         if (!res.headersSent) res.status(500).send({ error: err.message });
       });
-      if (bandwidthLimiter && bandwidthLimiter.getRate() > 0) {
+      if (isThrottled) {
         const archiveThrottleAbort = new AbortController();
-        const archiveThrottle = bandwidthLimiter.createThrottleTransform({
-          signal: archiveThrottleAbort.signal,
-        });
         res.once('close', () => {
           archiveThrottleAbort.abort();
-          if (!archiveThrottle.destroyed) archiveThrottle.destroy();
+          if (!archive.destroyed) archive.destroy();
         });
-        archive.pipe(archiveThrottle).pipe(res);
+        pumpPacedToResponse(
+          archive,
+          res,
+          bandwidthLimiter,
+          archiveThrottleAbort.signal,
+        ).catch((err) => {
+          if (
+            archiveThrottleAbort.signal.aborted ||
+            (err && (err.name === 'AbortError' || err.code === 'ABORT_ERR'))
+          ) {
+            return;
+          }
+          if (!res.headersSent) {
+            res
+              .status(500)
+              .json({ error: err?.message || 'Failed to stream archive' });
+          } else if (!res.destroyed) {
+            res.destroy(err);
+          }
+        });
       } else {
         archive.pipe(res);
       }
