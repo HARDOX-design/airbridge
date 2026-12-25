@@ -67,6 +67,7 @@ const {
   parseServerCliFlags,
 } = require('./lib/trayController');
 const { openBrowserUrl } = require('./lib/openBrowserUrl');
+const autostart = require('../bin/lib/autostart');
 const {
   BOOT_HOST_SECRET,
   DEVICE_TOKEN_COOKIE,
@@ -1534,6 +1535,7 @@ function kickDeviceById(deviceId) {
   }
   broadcastDevicesList();
   osClipboardPoller?.refresh();
+  trayController?.scheduleRefresh();
 }
 
 // Enforce Origin, Session Validation & Rate Limiting on WebSocket Upgrade Requests
@@ -1834,6 +1836,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
 
   connectedClients.set(ws, initialDeviceInfo);
   osClipboardPoller?.refresh();
+  trayController?.scheduleRefresh();
 
   function sendClientInit(targetWs, snapshot = null) {
     const s = stateStore.getState();
@@ -2045,6 +2048,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           const snapshot = buildRoomDeviceSnapshot();
           sendClientInit(ws, snapshot);
           broadcastDevicesList(snapshot);
+          trayController?.scheduleRefresh();
         } else {
           if (!ws.isHost) recordFailedPinAttempt(ip, 'office');
           ws.send(
@@ -2445,6 +2449,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
     const info = connectedClients.get(ws);
     connectedClients.delete(ws);
     osClipboardPoller?.refresh();
+    trayController?.scheduleRefresh();
     if (ws.deviceIpRegistered && info && info.id) {
       const targetIp = ws.remoteIp || info.ip || ip;
       let stillConnectedFromSameIp = false;
@@ -2621,11 +2626,33 @@ app.use(
 
 let writtenRuntimeTokenPort = null;
 const serverCliFlags = parseServerCliFlags(process.argv.slice(2), process.env);
+
+function getTrayStateSnapshot() {
+  const net = getNetworkIps();
+  const state = stateStore.getState();
+  const httpPort = activeHttpPort;
+  const httpsPort = activeHttpsPort;
+  const isSecEnabled = Boolean(state.officeSecurity?.enabled);
+  return {
+    port: httpPort,
+    url: `http://${net.primaryIp}:${httpPort}`,
+    httpsUrl: httpsPort ? `https://${net.primaryIp}:${httpsPort}` : undefined,
+    connectedCount: getUniqueDevices().length,
+    officeSecurity: {
+      enabled: isSecEnabled,
+      pin: isSecEnabled ? state.officeSecurity?.pin : undefined,
+    },
+  };
+}
+
 const trayController = createTrayController({
   getPort: () => activeHttpPort,
   appDataDir: stateStore.appDataDir,
   env: process.env,
   argv: process.argv.slice(2),
+  getStateSnapshot: getTrayStateSnapshot,
+  getAutostartStatus: () => autostart.getAutostartStatus(),
+  getHostToken: () => BOOT_HOST_SECRET,
 });
 
 const serverLifecycle = createServerLifecycleManager({
@@ -2706,6 +2733,9 @@ app.use(
     broadcast,
     serverLifecycle,
     bandwidthLimiter: transferBandwidthLimiter,
+    onAutostartUpdated: (enabled) => {
+      trayController.setAutostartEnabled(enabled);
+    },
   }),
 );
 
@@ -2723,6 +2753,9 @@ app.use(
     broadcastDevicesList,
     onRoomSettingsUpdated: () => {
       osClipboardPoller?.refresh();
+    },
+    onOfficeSecurityUpdated: () => {
+      trayController.scheduleRefresh();
     },
   }),
 );

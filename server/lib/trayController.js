@@ -13,6 +13,8 @@ const { writeOsClipboard } = require('./osClipboard');
 
 const SUPPORTED_TRAY_PLATFORMS = new Set(['darwin', 'win32', 'linux']);
 const DEFAULT_POLL_INTERVAL_MS = 5000;
+const DEFAULT_FALLBACK_POLL_INTERVAL_MS = 60000;
+const DEFAULT_REFRESH_DEBOUNCE_MS = 50;
 const REQUEST_TIMEOUT_MS = 3000;
 
 function isTruthyEnv(value) {
@@ -404,6 +406,11 @@ function createTrayController(options = {}) {
     argv = process.argv.slice(2),
     projectRoot = path.resolve(__dirname, '../..'),
     pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
+    fallbackPollIntervalMs,
+    refreshDebounceMs = DEFAULT_REFRESH_DEBOUNCE_MS,
+    getStateSnapshot = null,
+    getAutostartStatus = null,
+    getHostToken = null,
     helperPath: explicitHelperPath = null,
     spawnImpl = defaultSpawn,
     execFileImpl = defaultExecFile,
@@ -414,12 +421,27 @@ function createTrayController(options = {}) {
     logger = console,
   } = options;
 
+  const hasInProcessSnapshot = typeof getStateSnapshot === 'function';
+  const effectivePollIntervalMs = hasInProcessSnapshot
+    ? fallbackPollIntervalMs !== undefined
+      ? fallbackPollIntervalMs
+      : options.pollIntervalMs === 0
+        ? 0
+        : DEFAULT_FALLBACK_POLL_INTERVAL_MS
+    : pollIntervalMs;
+
   let child = null;
   let pollTimer = null;
+  let debounceTimer = null;
+  let retryTimer = null;
   let stopped = false;
   let warnedOnce = false;
   let ready = false;
   let restarting = false;
+  let refreshInFlight = false;
+  let refreshPromise = null;
+  let pendingRefresh = false;
+  let autostartLoaded = false;
   let currentPort = normalizePort(getPort()) || 5050;
   let lastInfo = null;
   let autostartEnabled = false;
@@ -445,6 +467,14 @@ function createTrayController(options = {}) {
   }
 
   function readTokenForPort(port) {
+    if (typeof getHostToken === 'function') {
+      try {
+        const token = getHostToken();
+        if (typeof token === 'string' && token.length > 0) {
+          return token;
+        }
+      } catch {}
+    }
     if (!appDataDir) return null;
     try {
       const record = readHostTokenImpl({ appDataDir, port });
@@ -487,41 +517,76 @@ function createTrayController(options = {}) {
     });
   }
 
-  async function refresh() {
-    if (stopped) return;
-    const port = getActivePort();
-    const token = readTokenForPort(port);
-
+  async function readInProcessSnapshot() {
+    if (!hasInProcessSnapshot) return null;
     try {
-      const infoRes = await requestLocalApi({
-        port,
-        method: 'GET',
-        pathname: '/api/info',
-        token,
-      });
-      if (infoRes && infoRes.ok && infoRes.data) {
-        lastInfo = infoRes.data;
-        if (normalizePort(infoRes.data.port)) {
-          currentPort = normalizePort(infoRes.data.port);
+      const snapshot = await getStateSnapshot();
+      if (snapshot && typeof snapshot === 'object') {
+        lastInfo = snapshot;
+        if (normalizePort(snapshot.port)) {
+          currentPort = normalizePort(snapshot.port);
         }
         restarting = false;
+        return snapshot;
       }
     } catch {
-      // Server may be temporarily rebinding; keep last known state.
+      // Keep last known state if snapshot read fails transiently.
     }
+    return null;
+  }
 
-    if (token) {
+  async function executeRefreshPass() {
+    if (stopped) return;
+
+    if (hasInProcessSnapshot) {
+      await readInProcessSnapshot();
+
+      if (!autostartLoaded && typeof getAutostartStatus === 'function') {
+        autostartLoaded = true;
+        try {
+          const status = await getAutostartStatus();
+          if (typeof status === 'boolean') {
+            autostartEnabled = status;
+          } else if (status && typeof status === 'object') {
+            autostartEnabled = Boolean(status.enabled);
+          }
+        } catch {}
+      }
+    } else {
+      const port = getActivePort();
+      const token = readTokenForPort(port);
+
       try {
-        const autoRes = await requestLocalApi({
-          port: getActivePort(),
+        const infoRes = await requestLocalApi({
+          port,
           method: 'GET',
-          pathname: '/api/network-settings/autostart',
+          pathname: '/api/info',
           token,
         });
-        if (autoRes && autoRes.ok && autoRes.data) {
-          autostartEnabled = Boolean(autoRes.data.enabled);
+        if (infoRes && infoRes.ok && infoRes.data) {
+          lastInfo = infoRes.data;
+          if (normalizePort(infoRes.data.port)) {
+            currentPort = normalizePort(infoRes.data.port);
+          }
+          restarting = false;
         }
-      } catch {}
+      } catch {
+        // Server may be temporarily rebinding; keep last known state.
+      }
+
+      if (token) {
+        try {
+          const autoRes = await requestLocalApi({
+            port: getActivePort(),
+            method: 'GET',
+            pathname: '/api/network-settings/autostart',
+            token,
+          });
+          if (autoRes && autoRes.ok && autoRes.data) {
+            autostartEnabled = Boolean(autoRes.data.enabled);
+          }
+        } catch {}
+      }
     }
 
     if (!stopped) {
@@ -529,10 +594,64 @@ function createTrayController(options = {}) {
     }
   }
 
+  function refresh() {
+    if (stopped) return Promise.resolve();
+    if (debounceTimer) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    if (refreshInFlight) {
+      pendingRefresh = true;
+      return refreshPromise;
+    }
+    refreshInFlight = true;
+    refreshPromise = (async () => {
+      try {
+        do {
+          pendingRefresh = false;
+          await executeRefreshPass();
+        } while (pendingRefresh && !stopped);
+      } finally {
+        refreshInFlight = false;
+        refreshPromise = null;
+      }
+    })();
+    return refreshPromise;
+  }
+
+  function scheduleRefresh() {
+    if (stopped || !child) return;
+    if (refreshInFlight) {
+      pendingRefresh = true;
+      return;
+    }
+    if (debounceTimer) {
+      return;
+    }
+    if (refreshDebounceMs <= 0) {
+      void refresh();
+      return;
+    }
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null;
+      if (!stopped && child) {
+        void refresh();
+      }
+    }, refreshDebounceMs);
+    debounceTimer.unref?.();
+  }
+
+  function setAutostartEnabled(enabled) {
+    autostartEnabled = Boolean(enabled);
+    autostartLoaded = true;
+    if (!stopped && child) {
+      scheduleRefresh();
+    }
+  }
+
   async function handleAction(actionId) {
     if (stopped || typeof actionId !== 'string') return;
     const port = getActivePort();
-    const token = readTokenForPort(port);
 
     try {
       if (actionId === 'open_dashboard') {
@@ -544,6 +663,19 @@ function createTrayController(options = {}) {
       }
 
       if (actionId === 'copy_lan_url') {
+        if (hasInProcessSnapshot) {
+          const snapshot = await readInProcessSnapshot();
+          const verifiedUrl =
+            snapshot && typeof snapshot.url === 'string' && snapshot.url.trim()
+              ? snapshot.url.trim()
+              : `http://localhost:${getActivePort()}`;
+          if (!stopped) {
+            pushMenuUpdate();
+          }
+          writeClipboardImpl(verifiedUrl, { platform, env, spawn: spawnImpl });
+          return;
+        }
+        const token = readTokenForPort(port);
         const infoRes = await requestLocalApi({
           port,
           method: 'GET',
@@ -560,12 +692,33 @@ function createTrayController(options = {}) {
             : `http://localhost:${port}`;
         if (infoRes && infoRes.ok && infoRes.data) {
           lastInfo = infoRes.data;
+          if (!stopped) {
+            pushMenuUpdate();
+          }
         }
         writeClipboardImpl(verifiedUrl, { platform, env, spawn: spawnImpl });
         return;
       }
 
       if (actionId === 'copy_room_pin') {
+        if (hasInProcessSnapshot) {
+          const snapshot = await readInProcessSnapshot();
+          if (
+            snapshot &&
+            snapshot.officeSecurity &&
+            snapshot.officeSecurity.enabled &&
+            typeof snapshot.officeSecurity.pin === 'string' &&
+            snapshot.officeSecurity.pin.length > 0
+          ) {
+            writeClipboardImpl(snapshot.officeSecurity.pin, {
+              platform,
+              env,
+              spawn: spawnImpl,
+            });
+          }
+          return;
+        }
+        const token = readTokenForPort(port);
         const infoRes = await requestLocalApi({
           port,
           method: 'GET',
@@ -591,6 +744,8 @@ function createTrayController(options = {}) {
         return;
       }
 
+      const token = readTokenForPort(port);
+
       if (actionId === 'toggle_autostart') {
         if (!token) return;
         let currentEnabled = autostartEnabled;
@@ -615,6 +770,7 @@ function createTrayController(options = {}) {
         });
         if (toggleRes && toggleRes.ok && toggleRes.data) {
           autostartEnabled = Boolean(toggleRes.data.enabled);
+          autostartLoaded = true;
           pushMenuUpdate();
         }
         return;
@@ -637,7 +793,12 @@ function createTrayController(options = {}) {
         if (nextPort) {
           currentPort = nextPort;
         }
-        const retryTimer = setTimeout(() => {
+        if (retryTimer) {
+          clearTimeout(retryTimer);
+          retryTimer = null;
+        }
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
           void refresh();
         }, 400);
         retryTimer.unref?.();
@@ -750,10 +911,10 @@ function createTrayController(options = {}) {
       cleanupTimersAndRef();
     });
 
-    if (pollIntervalMs > 0) {
+    if (effectivePollIntervalMs > 0) {
       pollTimer = setInterval(() => {
         void refresh();
-      }, pollIntervalMs);
+      }, effectivePollIntervalMs);
       pollTimer.unref?.();
     }
 
@@ -761,11 +922,24 @@ function createTrayController(options = {}) {
     return { started: true, helperPath: resolvedHelper };
   }
 
-  function cleanupTimersAndRef() {
+  function clearAllTimers() {
     if (pollTimer) {
       clearInterval(pollTimer);
       pollTimer = null;
     }
+    if (debounceTimer) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    pendingRefresh = false;
+  }
+
+  function cleanupTimersAndRef() {
+    clearAllTimers();
     child = null;
     ready = false;
   }
@@ -784,10 +958,7 @@ function createTrayController(options = {}) {
 
   function stop() {
     stopped = true;
-    if (pollTimer) {
-      clearInterval(pollTimer);
-      pollTimer = null;
-    }
+    clearAllTimers();
     const activeChild = child;
     child = null;
     ready = false;
@@ -811,6 +982,8 @@ function createTrayController(options = {}) {
     start,
     stop,
     refresh,
+    scheduleRefresh,
+    setAutostartEnabled,
     updatePort,
     handleAction,
     isRunning: () => Boolean(child && !stopped),
@@ -820,6 +993,9 @@ function createTrayController(options = {}) {
 
 module.exports = {
   SUPPORTED_TRAY_PLATFORMS,
+  DEFAULT_POLL_INTERVAL_MS,
+  DEFAULT_FALLBACK_POLL_INTERVAL_MS,
+  DEFAULT_REFRESH_DEBOUNCE_MS,
   parseServerCliFlags,
   shouldEnableTray,
   getTrayHelperTargetName,
