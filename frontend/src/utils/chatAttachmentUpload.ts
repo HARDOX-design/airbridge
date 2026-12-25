@@ -1,9 +1,11 @@
+import { createAbortError, isAbortError } from './abortError.ts';
 import {
   sanitizeChatAttachments,
   type ChatAttachment,
   type ChatAttachmentUploadProgress,
   type ChatAttachmentUploadResult,
 } from './chatAttachments.ts';
+import { runUploadPreflight } from './uploadPreflight.ts';
 
 export interface ChatAttachmentUploadItem {
   file: File;
@@ -41,149 +43,6 @@ export interface UploadChatAttachmentsTransportParams {
   createXhr?: () => ChatUploadXhrLike;
 }
 
-function isAbortLikeError(err: unknown): boolean {
-  if (!err || typeof err !== 'object') return false;
-  const candidate = err as { name?: string };
-  return candidate.name === 'AbortError';
-}
-
-function createUploadAbortError(): Error {
-  const err = new Error('Upload cancelled');
-  err.name = 'AbortError';
-  return err;
-}
-
-interface ChatPreflightOutcome {
-  proceed: boolean;
-  cancelled?: boolean;
-  transferToken?: string;
-  skippedPaths: Set<string>;
-  error?: string;
-}
-
-async function runChatUploadPreflight(
-  params: UploadChatAttachmentsTransportParams
-): Promise<ChatPreflightOutcome> {
-  const fetchFn = params.fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);
-  if (!fetchFn || params.items.length === 0) {
-    return { proceed: true, skippedPaths: new Set() };
-  }
-  const { signal } = params;
-  if (signal?.aborted) {
-    return { proceed: false, cancelled: true, skippedPaths: new Set() };
-  }
-
-  const formatError = (code: unknown, fallback: string) => {
-    const errorCode = typeof code === 'string' ? code : undefined;
-    return params.translatePreflightError
-      ? params.translatePreflightError(errorCode, fallback)
-      : fallback;
-  };
-
-  const manifestFiles = params.items.map((item) => ({
-    relativePath: item.relativePath,
-    name: item.file.name,
-    size: item.file.size || 0,
-  }));
-
-  try {
-    const res = await fetchFn(params.preflightUrl, {
-      method: 'POST',
-      headers: params.getAuthHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ sender: params.sender, files: manifestFiles }),
-      signal,
-    });
-    if (res.status === 404 || res.status === 501) {
-      return { proceed: true, skippedPaths: new Set() };
-    }
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      return {
-        proceed: false,
-        skippedPaths: new Set(),
-        error: formatError(data?.errorCode, data?.error || `Upload preflight failed (HTTP ${res.status})`),
-      };
-    }
-
-    if (data?.status === 'approved') {
-      return {
-        proceed: true,
-        transferToken: typeof data.transferToken === 'string' ? data.transferToken : undefined,
-        skippedPaths: new Set(),
-      };
-    }
-
-    if (data?.status === 'pending' && typeof data.sessionId === 'string') {
-      const sessionId = data.sessionId;
-      while (!signal?.aborted) {
-        const statusRes = await fetchFn(params.preflightStatusUrl(sessionId), {
-          method: 'GET',
-          headers: params.getAuthHeaders(),
-          signal,
-        });
-        const statusData = await statusRes.json().catch(() => ({}));
-        if (!statusRes.ok) {
-          return {
-            proceed: false,
-            skippedPaths: new Set(),
-            error: formatError(statusData?.errorCode, statusData?.error || 'Failed to check host transfer approval'),
-          };
-        }
-
-        if (statusData?.status === 'approved') {
-          const skippedPaths = new Set<string>();
-          if (statusData.conflictActions && typeof statusData.conflictActions === 'object') {
-            for (const [relPath, action] of Object.entries(statusData.conflictActions)) {
-              if (action === 'skip') {
-                skippedPaths.add(relPath);
-              }
-            }
-          }
-          return {
-            proceed: true,
-            transferToken: typeof statusData.transferToken === 'string' ? statusData.transferToken : undefined,
-            skippedPaths,
-          };
-        }
-
-        if (statusData?.status === 'declined') {
-          return {
-            proceed: false,
-            skippedPaths: new Set(),
-            error: formatError(
-              statusData.errorCode ?? 'PREFLIGHT_TRANSFER_DECLINED',
-              statusData.error || 'Transfer declined by host'
-            ),
-          };
-        }
-
-        if (statusData?.status === 'expired') {
-          return {
-            proceed: false,
-            skippedPaths: new Set(),
-            error: formatError(
-              statusData.errorCode ?? 'PREFLIGHT_TRANSFER_TIMED_OUT',
-              statusData.error || 'Host did not respond before the transfer review timed out'
-            ),
-          };
-        }
-      }
-      return { proceed: false, cancelled: true, skippedPaths: new Set() };
-    }
-
-    return { proceed: true, skippedPaths: new Set() };
-  } catch (err) {
-    if (isAbortLikeError(err) || signal?.aborted) {
-      return { proceed: false, cancelled: true, skippedPaths: new Set() };
-    }
-    return {
-      proceed: false,
-      skippedPaths: new Set(),
-      error: err instanceof Error ? err.message : 'Upload preflight failed',
-    };
-  }
-}
-
 /**
  * Uploads chat attachments after running /api/upload-preflight, streaming live byte progress
  * over XMLHttpRequest and supporting clean cancellation via AbortSignal.
@@ -208,11 +67,24 @@ export async function uploadChatAttachmentsWithPreflight(
     phase: 'preflight',
   });
 
-  const preflight = await runChatUploadPreflight(params);
-  if (preflight.cancelled || signal?.aborted) {
+  const preflight = await runUploadPreflight({
+    files: items.map((item) => ({
+      relativePath: item.relativePath,
+      name: item.file.name,
+      size: item.file.size || 0,
+    })),
+    sender: params.sender,
+    preflightUrl: params.preflightUrl,
+    preflightStatusUrl: params.preflightStatusUrl,
+    getAuthHeaders: params.getAuthHeaders,
+    fetchImpl: params.fetchImpl,
+    translateError: params.translatePreflightError,
+    signal,
+  });
+  if (preflight.status === 'cancelled' || signal?.aborted) {
     return { status: 'cancelled' };
   }
-  if (!preflight.proceed) {
+  if (preflight.status !== 'approved') {
     return {
       status: 'failed',
       error: preflight.error || 'Upload preflight failed',
@@ -251,7 +123,7 @@ export async function uploadChatAttachmentsWithPreflight(
   try {
     const responseData = await new Promise<{ status: number; data: Record<string, unknown> | null }>((resolve, reject) => {
       if (signal?.aborted) {
-        reject(createUploadAbortError());
+        reject(createAbortError('Upload cancelled'));
         return;
       }
 
@@ -273,7 +145,7 @@ export async function uploadChatAttachmentsWithPreflight(
         } catch {
           // Ignore XHR abort errors if already closed
         }
-        finish(() => reject(createUploadAbortError()));
+        finish(() => reject(createAbortError('Upload cancelled')));
       };
 
       if (signal) {
@@ -306,7 +178,7 @@ export async function uploadChatAttachmentsWithPreflight(
 
       xhr.onload = () => {
         if (signal?.aborted) {
-          finish(() => reject(createUploadAbortError()));
+          finish(() => reject(createAbortError('Upload cancelled')));
           return;
         }
         let parsed: Record<string, unknown> | null = null;
@@ -318,7 +190,7 @@ export async function uploadChatAttachmentsWithPreflight(
         finish(() => resolve({ status: xhr.status, data: parsed }));
       };
 
-      xhr.onabort = () => finish(() => reject(createUploadAbortError()));
+      xhr.onabort = () => finish(() => reject(createAbortError('Upload cancelled')));
       xhr.onerror = () => finish(() => reject(new Error('Network error while uploading attachments')));
       xhr.ontimeout = () => finish(() => reject(new Error('Network error while uploading attachments')));
 
@@ -348,7 +220,7 @@ export async function uploadChatAttachmentsWithPreflight(
 
     return { status: 'uploaded', attachments: uploaded };
   } catch (err) {
-    if (isAbortLikeError(err) || signal?.aborted) {
+    if (isAbortError(err) || signal?.aborted) {
       return { status: 'cancelled' };
     }
     return {

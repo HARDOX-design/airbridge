@@ -7,6 +7,7 @@ import {
   createStreamingSha256Session,
   type StreamingSha256Session,
 } from './sha256';
+import { createAbortError, isAbortError } from './abortError.ts';
 import {
   getMobileSaveHint,
   isIosDevice,
@@ -15,7 +16,9 @@ import {
 } from './downloadCapabilities';
 
 export {
+  createAbortError,
   getMobileSaveHint,
+  isAbortError,
   isIosDevice,
   isMobileDevice,
   supportsServiceWorkerStream,
@@ -163,24 +166,6 @@ function normalizeSha256Header(value: string | null | undefined): string | null 
   if (!value) return null;
   const normalized = value.trim().toLowerCase();
   return SHA256_HEX_RE.test(normalized) ? normalized : null;
-}
-
-export function createAbortError(message = 'Transfer cancelled'): Error {
-  if (typeof DOMException !== 'undefined') {
-    return new DOMException(message, 'AbortError');
-  }
-  const err = new Error(message);
-  err.name = 'AbortError';
-  return err;
-}
-
-export function isAbortError(err: unknown): boolean {
-  return Boolean(
-    err &&
-      typeof err === 'object' &&
-      'name' in err &&
-      (err as { name?: string }).name === 'AbortError'
-  );
 }
 
 export function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
