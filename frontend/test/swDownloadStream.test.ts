@@ -500,4 +500,150 @@ describe('Service Worker parallel range download streaming', () => {
       env.closePort();
     }
   });
+
+  it('standardized transport: throws AbortError without posting error on SW cancel or external abort', async () => {
+    const receivedErrors: string[] = [];
+    let swEnded = false;
+    let sourceCancelled = false;
+    let swPort = null as MessagePort | null;
+
+    const controllerStub = {
+      postMessage(msg: any, transfer?: Transferable[]) {
+        swPort = transfer?.[0] as MessagePort;
+        swPort.onmessage = (ev: MessageEvent) => {
+          const item = ev.data;
+          if (item.type === 'chunk') {
+            swPort?.postMessage({ type: 'pull' });
+          } else if (item.type === 'end') {
+            swEnded = true;
+            swPort?.postMessage({ type: 'done' });
+          } else if (item.type === 'error') {
+            receivedErrors.push(item.message);
+          }
+        };
+        queueMicrotask(() => swPort?.postMessage({ type: 'ready', id: msg.id }));
+      },
+    };
+
+    setupSwStreamEnv();
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+        platform: 'MacIntel',
+        maxTouchPoints: 0,
+        serviceWorker: { controller: controllerStub },
+      },
+      configurable: true,
+      writable: true,
+    });
+    (globalThis as any).document.body.appendChild = (el: { src?: string }) => {
+      if (el.src?.startsWith('/sw-download/')) {
+        queueMicrotask(() => swPort?.postMessage({ type: 'start' }));
+      }
+    };
+
+    const abortController = new AbortController();
+    let reads = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        reads++;
+        if (reads === 1) {
+          controller.enqueue(new Uint8Array([1, 2, 3, 4]));
+          return;
+        }
+        await new Promise(() => {});
+      },
+      cancel() {
+        sourceCancelled = true;
+      },
+    });
+
+    const pending = downloadMod.streamReadableViaServiceWorker(
+      stream,
+      'cancelled.bin',
+      'application/octet-stream',
+      16,
+      abortController.signal
+    );
+
+    await delay(15);
+    abortController.abort();
+
+    await assert.rejects(pending, (err: unknown) => downloadMod.isAbortError(err));
+    await delay(15);
+    try { swPort?.close(); } catch {}
+
+    assert.equal(sourceCancelled, true, 'Expected underlying ReadableStream to be cancelled');
+    assert.equal(swEnded, false, 'Must not send end on abort');
+    assert.deepEqual(receivedErrors, [], 'Must not send error message on abort/cancel');
+  });
+
+  it('standardized transport: posts error and yields a tick before closing port on non-abort stream failure', async () => {
+    const receivedErrors: string[] = [];
+    let swEnded = false;
+    let swPort = null as MessagePort | null;
+
+    const controllerStub = {
+      postMessage(msg: any, transfer?: Transferable[]) {
+        swPort = transfer?.[0] as MessagePort;
+        swPort.onmessage = (ev: MessageEvent) => {
+          const item = ev.data;
+          if (item.type === 'chunk') {
+            swPort?.postMessage({ type: 'pull' });
+          } else if (item.type === 'end') {
+            swEnded = true;
+            swPort?.postMessage({ type: 'done' });
+          } else if (item.type === 'error') {
+            receivedErrors.push(item.message);
+          }
+        };
+        queueMicrotask(() => swPort?.postMessage({ type: 'ready', id: msg.id }));
+      },
+    };
+
+    setupSwStreamEnv();
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+        platform: 'MacIntel',
+        maxTouchPoints: 0,
+        serviceWorker: { controller: controllerStub },
+      },
+      configurable: true,
+      writable: true,
+    });
+    (globalThis as any).document.body.appendChild = (el: { src?: string }) => {
+      if (el.src?.startsWith('/sw-download/')) {
+        queueMicrotask(() => swPort?.postMessage({ type: 'start' }));
+      }
+    };
+
+    let reads = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        reads++;
+        if (reads === 1) {
+          controller.enqueue(new Uint8Array([9, 8, 7]));
+          return;
+        }
+        controller.error(new Error('Simulated decryption auth failure'));
+      },
+    });
+
+    await assert.rejects(
+      () =>
+        downloadMod.streamReadableViaServiceWorker(
+          stream,
+          'corrupt.bin',
+          'application/octet-stream',
+          16
+        ),
+      /Simulated decryption auth failure/
+    );
+    await delay(10);
+    try { swPort?.close(); } catch {}
+
+    assert.equal(swEnded, false, 'Must not send end on stream error');
+    assert.deepEqual(receivedErrors, ['Simulated decryption auth failure']);
+  });
 });
