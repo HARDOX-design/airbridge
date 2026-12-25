@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Download, Loader2 } from 'lucide-react';
 import { AsyncStateNotice } from './AsyncStateNotice';
 import { ScrollableRegion } from './ScrollableRegion';
@@ -41,10 +41,28 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
   );
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [pdfPreflightPassed, setPdfPreflightPassed] = useState(false);
+  const imgRef = useRef<HTMLImageElement | null>(null);
 
   const effectiveMediaUrl = appendRetryNonce(mediaUrl, retryNonce);
   const isPreviewLoading = kind === 'code' ? Boolean(codeLoading) : mediaStatus === 'loading';
   useStatusAnnouncement(isPreviewLoading ? t('filePreview.loadingMedia') : null, 'polite');
+
+  useEffect(() => {
+    if (kind !== 'image') return;
+    const imgEl = imgRef.current;
+    if (imgEl && imgEl.complete && imgEl.naturalWidth > 0) {
+      let cancelled = false;
+      queueMicrotask(() => {
+        if (!cancelled) {
+          setMediaStatus('ready');
+          setMediaError(null);
+        }
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [effectiveMediaUrl, kind]);
 
   // Authenticated HEAD / bounded preflight check for PDFs before mounting <iframe>
   useEffect(() => {
@@ -163,17 +181,18 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
       )}
 
       {kind === 'image' && (
-        <div className={`w-full h-full flex items-center justify-center ${zoomed ? 'overflow-auto' : ''}`}>
+        <div className={`w-full h-full flex ${zoomed ? 'overflow-auto p-3' : 'items-center justify-center'}`}>
           <button
             type="button"
             onClick={onToggleZoom}
             aria-pressed={zoomed}
             aria-label={zoomed ? `${t('filePreview.zoomOut')} ${fileName}` : `${t('filePreview.zoomIn')} ${fileName}`}
             className={`flex items-center justify-center bg-transparent border-0 p-0 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-inset ${
-              zoomed ? 'cursor-zoom-out' : 'w-full h-full cursor-zoom-in'
+              zoomed ? 'm-auto shrink-0 cursor-zoom-out' : 'w-full h-full cursor-zoom-in'
             }`}
           >
             <img
+              ref={imgRef}
               key={`image:${retryNonce}`}
               src={effectiveMediaUrl}
               alt={fileName}
@@ -185,9 +204,11 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
                 setMediaStatus('error');
                 setMediaError(t('filePreview.loadError'));
               }}
-              className={`transition-transform duration-300 ${
-                zoomed ? 'scale-150 max-w-none' : 'max-w-full max-h-[76vh] object-contain'
-              }`}
+              className={
+                zoomed
+                  ? 'w-[150%] max-w-none h-auto block rounded-xl'
+                  : 'max-w-full max-h-[76vh] object-contain block'
+              }
             />
           </button>
         </div>
@@ -200,6 +221,11 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
           controls
           autoPlay
           playsInline
+          preload="metadata"
+          onLoadedMetadata={() => {
+            setMediaStatus('ready');
+            setMediaError(null);
+          }}
           onLoadedData={() => {
             setMediaStatus('ready');
             setMediaError(null);
@@ -208,38 +234,51 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
             setMediaStatus('ready');
             setMediaError(null);
           }}
+          onPlaying={() => {
+            setMediaStatus('ready');
+            setMediaError(null);
+          }}
           onError={() => {
             setMediaStatus('error');
             setMediaError(t('filePreview.loadError'));
           }}
-          className="ab-focus-inset w-full h-full max-h-[76vh] rounded-3xl bg-black"
+          className="ab-focus-inset max-w-full max-h-[76vh] w-auto h-auto rounded-2xl bg-black"
         />
       )}
 
       {kind === 'audio' && (
         <div className="w-full max-w-md p-8 text-center space-y-6">
-          <div className="mx-auto w-24 h-24 rounded-2xl bg-[#1E293B] border border-white/10 flex items-center justify-center">
+          <div className="mx-auto w-24 h-24 rounded-2xl bg-white/[0.06] border border-white/10 flex items-center justify-center">
             <div className="flex items-end gap-1.5 h-10">
-              <span className="w-1.5 h-8 bg-[#60A5FA] rounded-full animate-eq-bar" style={{ animationDelay: '0ms' }} />
-              <span className="w-1.5 h-10 bg-[#60A5FA] rounded-full animate-eq-bar" style={{ animationDelay: '180ms' }} />
-              <span className="w-1.5 h-6 bg-[#60A5FA] rounded-full animate-eq-bar" style={{ animationDelay: '340ms' }} />
-              <span className="w-1.5 h-9 bg-[#60A5FA] rounded-full animate-eq-bar" style={{ animationDelay: '120ms' }} />
+              <span className="w-1.5 h-8 bg-zinc-200 rounded-full animate-eq-bar" style={{ animationDelay: '0ms' }} />
+              <span className="w-1.5 h-10 bg-zinc-200 rounded-full animate-eq-bar" style={{ animationDelay: '180ms' }} />
+              <span className="w-1.5 h-6 bg-zinc-200 rounded-full animate-eq-bar" style={{ animationDelay: '340ms' }} />
+              <span className="w-1.5 h-9 bg-zinc-200 rounded-full animate-eq-bar" style={{ animationDelay: '120ms' }} />
             </div>
           </div>
           <div>
             <h4 className="font-display text-base font-bold text-white truncate">{fileName}</h4>
-            <p className="font-mono text-xs text-slate-400 mt-1">Streaming directly over local Wi-Fi</p>
+            <p className="font-mono text-xs text-zinc-400 mt-1">Streaming directly over local Wi-Fi</p>
           </div>
           <audio
             key={`audio:${retryNonce}`}
             src={effectiveMediaUrl}
             controls
             autoPlay
+            preload="metadata"
+            onLoadedMetadata={() => {
+              setMediaStatus('ready');
+              setMediaError(null);
+            }}
             onLoadedData={() => {
               setMediaStatus('ready');
               setMediaError(null);
             }}
             onCanPlay={() => {
+              setMediaStatus('ready');
+              setMediaError(null);
+            }}
+            onPlaying={() => {
               setMediaStatus('ready');
               setMediaError(null);
             }}

@@ -4237,15 +4237,31 @@ function createFilesRouter(options) {
 
       if (inlineSafe) {
         const ext = path.extname(filename).toLowerCase();
-        res.setHeader(
-          'Content-Security-Policy',
-          "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline';",
-        );
         if (UNSAFE_INLINE_EXTS.has(ext)) {
+          res.setHeader(
+            'Content-Security-Policy',
+            "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline';",
+          );
           res.setHeader('Content-Type', 'application/octet-stream');
           res.setHeader(
             'Content-Disposition',
             `attachment; filename="${encodeURIComponent(filename)}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+          );
+        } else if (ext === '.pdf') {
+          // Built-in browser PDF viewers fail inside an opaque sandbox origin.
+          res.setHeader(
+            'Content-Security-Policy',
+            "default-src 'none'; img-src 'self' data:; object-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'self';",
+          );
+          res.setHeader('Content-Type', 'application/pdf');
+          res.setHeader(
+            'Content-Disposition',
+            `inline; filename="${encodeURIComponent(filename)}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+          );
+        } else {
+          res.setHeader(
+            'Content-Security-Policy',
+            "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline';",
           );
         }
         return res.sendFile(filePath);

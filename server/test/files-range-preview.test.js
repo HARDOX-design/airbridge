@@ -613,4 +613,53 @@ describe('X-Content-SHA256 opt-in gating, persistent cache, upload seeding, and 
       );
     });
   });
+
+  it('serves PDFs inline without sandbox CSP while keeping SVG sandboxed as attachment', async () => {
+    fs.writeFileSync(
+      path.join(UPLOADS_DIR, 'preview-doc.pdf'),
+      Buffer.from('%PDF-1.4\n%%EOF\n', 'utf8'),
+    );
+    fs.writeFileSync(
+      path.join(UPLOADS_DIR, 'preview-vec.svg'),
+      Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>', 'utf8'),
+    );
+
+    await withServer(async (baseUrl) => {
+      const pdfRes = await fetch(`${baseUrl}/api/files-raw/preview-doc.pdf`);
+      assert.equal(pdfRes.status, 200);
+      assert.match(
+        pdfRes.headers.get('content-type') || '',
+        /application\/pdf/i,
+      );
+      assert.match(
+        pdfRes.headers.get('content-disposition') || '',
+        /^inline;/i,
+      );
+      const pdfCsp = pdfRes.headers.get('content-security-policy') || '';
+      assert.ok(
+        !pdfCsp.includes('sandbox'),
+        `PDF CSP must not sandbox: ${pdfCsp}`,
+      );
+      assert.ok(
+        pdfCsp.includes("object-src 'self'"),
+        `PDF CSP must allow object-src 'self': ${pdfCsp}`,
+      );
+      assert.ok(
+        pdfCsp.includes("frame-ancestors 'self'"),
+        `PDF CSP must allow frame-ancestors 'self': ${pdfCsp}`,
+      );
+
+      const svgRes = await fetch(`${baseUrl}/api/files-raw/preview-vec.svg`);
+      assert.equal(svgRes.status, 200);
+      assert.match(
+        svgRes.headers.get('content-disposition') || '',
+        /^attachment;/i,
+      );
+      assert.ok(
+        (svgRes.headers.get('content-security-policy') || '').includes(
+          'sandbox',
+        ),
+      );
+    });
+  });
 });
