@@ -219,7 +219,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
               onClick={handleContinueToSetup}
               className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-sm font-medium text-ab-textSecondary hover:text-[#111827] dark:hover:text-[#FAFAFA] hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors min-h-[28px]"
             >
-              <span className="w-5 h-5 rounded-full border border-[#D1D5DB] dark:border-white/[0.22] text-ab-textSecondary text-[11px] font-semibold flex items-center justify-center">
+              <span className="w-5 h-5 rounded-full border border-ab-inputBorder text-ab-textSecondary text-[11px] font-semibold flex items-center justify-center">
                 2
               </span>
               <span>{t('onTheGo.stepSetup')}</span>
@@ -274,7 +274,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                         className={`apple-press min-h-[44px] px-3 py-2.5 rounded-xl border text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
                           isSelected
                             ? 'bg-[#EFF6FF] dark:bg-[#1E3A8A]/35 border-[#1D4ED8] dark:border-[#60A5FA] text-[#111827] dark:text-[#FAFAFA] font-semibold'
-                            : 'bg-white dark:bg-[#16181F] border-[#E5E7EB] dark:border-white/[0.1] text-[#111827] dark:text-[#FAFAFA] hover:bg-[#F9FAFB] dark:hover:bg-white/[0.05]'
+                            : 'bg-white dark:bg-[#16181F] border-ab-inputBorder text-[#111827] dark:text-[#FAFAFA] hover:bg-[#F9FAFB] dark:hover:bg-white/[0.05]'
                         }`}
                       >
                         <span className="block text-sm">{option.label}</span>
@@ -312,7 +312,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                         className={`apple-press min-h-[44px] px-3 py-2.5 rounded-xl border text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
                           isSelected
                             ? 'bg-[#EFF6FF] dark:bg-[#1E3A8A]/35 border-[#1D4ED8] dark:border-[#60A5FA] text-[#111827] dark:text-[#FAFAFA] font-semibold'
-                            : 'bg-white dark:bg-[#16181F] border-[#E5E7EB] dark:border-white/[0.1] text-[#111827] dark:text-[#FAFAFA] hover:bg-[#F9FAFB] dark:hover:bg-white/[0.05]'
+                            : 'bg-white dark:bg-[#16181F] border-ab-inputBorder text-[#111827] dark:text-[#FAFAFA] hover:bg-[#F9FAFB] dark:hover:bg-white/[0.05]'
                         }`}
                       >
                         <span className="block text-sm">{option.label}</span>
@@ -350,7 +350,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                         className={`apple-press min-h-[56px] px-3 py-2.5 rounded-xl border text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
                           isSelected
                             ? 'bg-[#EFF6FF] dark:bg-[#1E3A8A]/35 border-[#1D4ED8] dark:border-[#60A5FA] text-[#111827] dark:text-[#FAFAFA]'
-                            : 'bg-white dark:bg-[#16181F] border-[#E5E7EB] dark:border-white/[0.1] text-[#111827] dark:text-[#FAFAFA] hover:bg-[#F9FAFB] dark:hover:bg-white/[0.05]'
+                            : 'bg-white dark:bg-[#16181F] border-ab-inputBorder text-[#111827] dark:text-[#FAFAFA] hover:bg-[#F9FAFB] dark:hover:bg-white/[0.05]'
                         }`}
                       >
                         <div className="flex items-center gap-1.5 text-sm font-semibold">
@@ -511,7 +511,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                               ? SUCCESS_STEP_ACCENT_CLASS
                               : isNextActive
                                 ? 'border-2 border-[#1D4ED8] dark:border-[#60A5FA] text-ab-accent'
-                                : 'border border-[#D1D5DB] dark:border-white/[0.22] text-ab-textSecondary'
+                                : 'border border-ab-inputBorder text-ab-textSecondary'
                           }`}
                           aria-hidden="true"
                         >
