@@ -122,11 +122,13 @@ export function indexVaultFiles<T extends VaultFileEntry>(
  * Filters pre-indexed vault entries by category and case-insensitive search query
  * without re-running file classification or lowercasing filenames.
  */
-export function filterIndexedVaultFiles<T extends VaultFileEntry>(
-  entries: readonly IndexedVaultFile<T>[],
+export function filterIndexedVaultFiles<
+  E extends IndexedVaultFile<VaultFileEntry>,
+>(
+  entries: readonly E[],
   activeCategory: VaultFilterCategory,
   searchQuery: string
-): readonly IndexedVaultFile<T>[] {
+): readonly E[] {
   const expectedType: VaultFileCategory | null =
     activeCategory === 'folders'
       ? 'folder'
@@ -142,7 +144,7 @@ export function filterIndexedVaultFiles<T extends VaultFileEntry>(
     return entries;
   }
 
-  const filtered: IndexedVaultFile<T>[] = [];
+  const filtered: E[] = [];
   for (let i = 0; i < entries.length; i += 1) {
     const entry = entries[i];
     if (expectedType !== null && entry.classification.type !== expectedType) {
