@@ -138,6 +138,14 @@ async function peekStreamMagicPrefix(
   return { prefix, eof };
 }
 
+function hasInactiveUserActivation(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const activation = (
+    navigator as Navigator & { userActivation?: { isActive?: boolean } }
+  ).userActivation;
+  return activation?.isActive === false;
+}
+
 function getShowSaveFilePicker():
   | ((options?: { suggestedName?: string }) => Promise<FileSystemFileHandle>)
   | null {
@@ -226,63 +234,68 @@ export async function executeEncryptedFileDecrypt(
             }
           );
 
-          const saveFilePicker = getShowSaveFilePicker();
+          const saveFilePicker = hasInactiveUserActivation() ? null : getShowSaveFilePicker();
           if (saveFilePicker) {
-            let fileHandle: FileSystemFileHandle;
+            let fileHandle: FileSystemFileHandle | null = null;
             try {
               fileHandle = await saveFilePicker({ suggestedName: opened.name });
             } catch (pickerErr) {
-              await opened.cancel().catch(() => {});
               if (isAbortError(pickerErr)) {
+                await opened.cancel().catch(() => {});
                 return { status: 'aborted' };
               }
-              throw pickerErr;
+              console.warn(
+                'Save file picker unavailable, falling back to streaming delivery:',
+                pickerErr
+              );
             }
 
-            const writable = await fileHandle.createWritable();
-            const plainReader = opened.plaintextStream.getReader();
-            let writtenBytes = 0;
-            try {
-              while (true) {
-                const { done, value } = await plainReader.read();
-                if (done) break;
-                if (value && value.byteLength > 0) {
-                  await writable.write(value);
-                  writtenBytes += value.byteLength;
-                }
-              }
-              await writable.close();
-            } catch (streamErr) {
-              await plainReader.cancel().catch(() => {});
-              await opened.cancel().catch(() => {});
+            if (fileHandle) {
+              const writable = await fileHandle.createWritable();
+              const plainReader = opened.plaintextStream.getReader();
+              let writtenBytes = 0;
               try {
-                await writable.abort?.();
-              } catch {}
-              throw streamErr;
-            }
+                while (true) {
+                  const { done, value } = await plainReader.read();
+                  if (done) break;
+                  if (value && value.byteLength > 0) {
+                    await writable.write(value);
+                    writtenBytes += value.byteLength;
+                  }
+                }
+                await writable.close();
+              } catch (streamErr) {
+                await plainReader.cancel().catch(() => {});
+                await opened.cancel().catch(() => {});
+                try {
+                  await writable.abort?.();
+                } catch {}
+                throw streamErr;
+              }
 
-            const decrypted: DecryptedPayload = {
-              name: opened.name,
-              mimeType: opened.mimeType,
-              bytes: new Uint8Array(0),
-            };
-            const durationMs = Math.max(1, Math.round(getNowMs() - startedAt));
-            callbacks.clearPassphrase();
-            onSuccess?.({
-              decrypted,
-              blobUrl: '',
-              durationMs,
-              totalBytes: writtenBytes,
-              deliveryMode: 'direct_disk',
-            });
-            return {
-              status: 'success',
-              decrypted,
-              blobUrl: '',
-              durationMs,
-              totalBytes: writtenBytes,
-              deliveryMode: 'direct_disk',
-            };
+              const decrypted: DecryptedPayload = {
+                name: opened.name,
+                mimeType: opened.mimeType,
+                bytes: new Uint8Array(0),
+              };
+              const durationMs = Math.max(1, Math.round(getNowMs() - startedAt));
+              callbacks.clearPassphrase();
+              onSuccess?.({
+                decrypted,
+                blobUrl: '',
+                durationMs,
+                totalBytes: writtenBytes,
+                deliveryMode: 'direct_disk',
+              });
+              return {
+                status: 'success',
+                decrypted,
+                blobUrl: '',
+                durationMs,
+                totalBytes: writtenBytes,
+                deliveryMode: 'direct_disk',
+              };
+            }
           }
 
           const { streamReadableViaServiceWorker } = await import('../utils/download');

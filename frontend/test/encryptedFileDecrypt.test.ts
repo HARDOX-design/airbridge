@@ -628,4 +628,471 @@ describe('useEncryptedFileDecrypt pipeline', () => {
       (globalThis as any).document = originalDoc;
     }
   });
+
+  it('falls back to Service Worker streaming when showSaveFilePicker rejects with SecurityError or NotAllowedError', async () => {
+    const chunkSize = 4096;
+    const payload = new Uint8Array(chunkSize * 2 + 256);
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 11) & 0xff;
+    const originalFile = new File([payload], 'approved-share.bin', {
+      type: 'application/octet-stream',
+    });
+    const encryptedFile = await e2eeMod.encryptFileAesGcm(originalFile, 'picker-sw-pass', chunkSize);
+    const encryptedBytes = new Uint8Array(await encryptedFile.arrayBuffer());
+
+    const originalWindow = (globalThis as any).window;
+    const originalNavigator = (globalThis as any).navigator;
+    const originalDoc = (globalThis as any).document;
+
+    for (const errName of ['SecurityError', 'NotAllowedError'] as const) {
+      let pickerCalls = 0;
+      let swReceivedChunks: Uint8Array[] = [];
+      let swEnded = false;
+      let swErrorMessage: string | null = null;
+      let swRegisteredMeta: any = null;
+
+      (globalThis as any).window = {
+        async showSaveFilePicker() {
+          pickerCalls++;
+          throw new DOMException('Must be handling a user gesture to show a file picker.', errName);
+        },
+      };
+      (globalThis as any).document = {
+        ...originalDoc,
+        createElement(tag: string) {
+          if (tag === 'iframe') {
+            return {
+              style: {},
+              src: '',
+              remove() {},
+            };
+          }
+          return originalDoc.createElement(tag);
+        },
+        body: {
+          appendChild(el: any) {
+            return el;
+          },
+          removeChild(el: any) {
+            return el;
+          },
+        },
+      };
+      Object.defineProperty(globalThis, 'navigator', {
+        value: {
+          userAgent:
+            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+          userActivation: { isActive: true },
+          serviceWorker: {
+            controller: {
+              postMessage(data: any, transfer: any[]) {
+                assert.equal(data.type, 'AIRBRIDGE_SW_DOWNLOAD_REGISTER');
+                swRegisteredMeta = data;
+                const swPort = transfer[0] as MessagePort;
+                swPort.onmessage = (ev: MessageEvent) => {
+                  const msg = ev.data;
+                  if (msg.type === 'chunk') {
+                    swReceivedChunks.push(new Uint8Array(msg.data));
+                    swPort.postMessage({ type: 'pull' });
+                  } else if (msg.type === 'end') {
+                    swEnded = true;
+                    swPort.postMessage({ type: 'done' });
+                    swPort.close();
+                  } else if (msg.type === 'error') {
+                    swErrorMessage = msg.message;
+                    swPort.close();
+                  }
+                };
+                setTimeout(() => {
+                  swPort.postMessage({ type: 'ready', id: data.id });
+                  setTimeout(() => {
+                    swPort.postMessage({ type: 'start', id: data.id });
+                  }, 5);
+                }, 5);
+              },
+            },
+          },
+        },
+        configurable: true,
+        writable: true,
+      });
+
+      try {
+        const harness = createHarness();
+        const res = await hookMod.executeEncryptedFileDecrypt(
+          {
+            cacheKey: `abenc2-picker-sw-${errName}`,
+            fallbackName: encryptedFile.name,
+            fallbackTotalBytes: encryptedBytes.byteLength,
+            passphrase: 'picker-sw-pass',
+            fetchCiphertext: async () =>
+              new Response(encryptedBytes, {
+                status: 200,
+                headers: { 'content-length': String(encryptedBytes.byteLength) },
+              }),
+          },
+          harness.callbacks
+        );
+
+        assert.equal(pickerCalls, 1, `Expected showSaveFilePicker to be attempted for ${errName}`);
+        assert.equal(res.status, 'success', `Expected fallback success for ${errName}`);
+        if (res.status === 'success') {
+          assert.equal(res.deliveryMode, 'service_worker');
+          assert.equal(res.totalBytes, payload.byteLength);
+          assert.equal(res.decrypted.name, 'approved-share.bin');
+        }
+        assert.equal(swRegisteredMeta.filename, 'approved-share.bin');
+        assert.equal(swEnded, true);
+        assert.equal(swErrorMessage, null);
+        assert.equal(createdAnchors.length, 0);
+
+        const totalSw = swReceivedChunks.reduce((sum, c) => sum + c.byteLength, 0);
+        const mergedSw = new Uint8Array(totalSw);
+        let off = 0;
+        for (const c of swReceivedChunks) {
+          mergedSw.set(c, off);
+          off += c.byteLength;
+        }
+        assert.deepEqual(mergedSw, payload);
+      } finally {
+        if (originalWindow === undefined) {
+          delete (globalThis as any).window;
+        } else {
+          (globalThis as any).window = originalWindow;
+        }
+        if (originalNavigator === undefined) {
+          delete (globalThis as any).navigator;
+        } else {
+          Object.defineProperty(globalThis, 'navigator', {
+            value: originalNavigator,
+            configurable: true,
+            writable: true,
+          });
+        }
+        (globalThis as any).document = originalDoc;
+      }
+    }
+  });
+
+  it('falls back to Blob delivery when showSaveFilePicker rejects with a non-abort error and no Service Worker controller exists', async () => {
+    const chunkSize = 4096;
+    const payload = new Uint8Array(chunkSize + 300);
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 5) & 0xff;
+    const originalFile = new File([payload], 'vault-doc.pdf', { type: 'application/pdf' });
+    const encryptedFile = await e2eeMod.encryptFileAesGcm(originalFile, 'picker-blob-pass', chunkSize);
+    const encryptedBytes = new Uint8Array(await encryptedFile.arrayBuffer());
+
+    const originalWindow = (globalThis as any).window;
+    const originalNavigator = (globalThis as any).navigator;
+
+    let pickerCalls = 0;
+    (globalThis as any).window = {
+      async showSaveFilePicker() {
+        pickerCalls++;
+        throw new DOMException('Transient activation required.', 'SecurityError');
+      },
+    };
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        userActivation: { isActive: true },
+        serviceWorker: { controller: null },
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      const harness = createHarness();
+      const res = await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'abenc2-picker-blob-fallback',
+          fallbackName: encryptedFile.name,
+          fallbackTotalBytes: encryptedBytes.byteLength,
+          passphrase: 'picker-blob-pass',
+          fetchCiphertext: async () =>
+            new Response(encryptedBytes, {
+              status: 200,
+              headers: { 'content-length': String(encryptedBytes.byteLength) },
+            }),
+        },
+        harness.callbacks
+      );
+
+      assert.equal(pickerCalls, 1);
+      assert.equal(res.status, 'success');
+      if (res.status === 'success') {
+        assert.equal(res.deliveryMode, 'blob');
+        assert.equal(res.totalBytes, payload.byteLength);
+        assert.equal(res.decrypted.name, 'vault-doc.pdf');
+        assert.deepEqual(res.decrypted.bytes, payload);
+      }
+      assert.equal(createdAnchors.length, 1);
+      assert.equal(createdAnchors[0].download, 'vault-doc.pdf');
+      assert.equal(createdAnchors[0].clicked, true);
+
+      // Tampered ciphertext must still abort Blob fallback cleanly without creating an anchor
+      const tampered = encryptedBytes.slice();
+      tampered[tampered.byteLength - 4] ^= 0xff;
+      const failRes = await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'abenc2-picker-blob-tamper',
+          fallbackName: encryptedFile.name,
+          fallbackTotalBytes: tampered.byteLength,
+          passphrase: 'picker-blob-pass',
+          fetchCiphertext: async () =>
+            new Response(tampered, {
+              status: 200,
+              headers: { 'content-length': String(tampered.byteLength) },
+            }),
+        },
+        harness.callbacks
+      );
+
+      assert.equal(failRes.status, 'error');
+      assert.equal(createdAnchors.length, 1, 'Tampered Blob fallback must not trigger anchor download');
+    } finally {
+      if (originalWindow === undefined) {
+        delete (globalThis as any).window;
+      } else {
+        (globalThis as any).window = originalWindow;
+      }
+      if (originalNavigator === undefined) {
+        delete (globalThis as any).navigator;
+      } else {
+        Object.defineProperty(globalThis, 'navigator', {
+          value: originalNavigator,
+          configurable: true,
+          writable: true,
+        });
+      }
+    }
+  });
+
+  it('cancels the decrypt stream and returns aborted on AbortError from showSaveFilePicker without fallback delivery', async () => {
+    const chunkSize = 4096;
+    const payload = new Uint8Array(chunkSize * 2 + 123);
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 3) & 0xff;
+    const originalFile = new File([payload], 'cancel-me.zip', { type: 'application/zip' });
+    const encryptedFile = await e2eeMod.encryptFileAesGcm(originalFile, 'abort-pass', chunkSize);
+    const encryptedBytes = new Uint8Array(await encryptedFile.arrayBuffer());
+
+    const metaCipherLen = new DataView(encryptedBytes.buffer).getUint32(
+      e2eeMod.ABENC2_HEADER_BYTES,
+      false
+    );
+    const prefixLen = e2eeMod.ABENC2_HEADER_BYTES + 4 + metaCipherLen;
+
+    let streamCancelled = false;
+    let offset = 0;
+    const cancellableStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (offset >= encryptedBytes.byteLength) {
+          controller.close();
+          return;
+        }
+        const nextEnd =
+          offset === 0 ? prefixLen : Math.min(encryptedBytes.byteLength, offset + chunkSize);
+        const slice = encryptedBytes.subarray(offset, nextEnd);
+        offset = nextEnd;
+        controller.enqueue(slice);
+      },
+      cancel() {
+        streamCancelled = true;
+      },
+    });
+
+    const originalWindow = (globalThis as any).window;
+    const originalNavigator = (globalThis as any).navigator;
+    let swPostMessageCalls = 0;
+
+    (globalThis as any).window = {
+      async showSaveFilePicker() {
+        throw new DOMException('The user aborted a request.', 'AbortError');
+      },
+    };
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        userActivation: { isActive: true },
+        serviceWorker: {
+          controller: {
+            postMessage() {
+              swPostMessageCalls++;
+            },
+          },
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      const harness = createHarness();
+      const res = await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'abenc2-picker-abort',
+          fallbackName: encryptedFile.name,
+          fallbackTotalBytes: encryptedBytes.byteLength,
+          passphrase: 'abort-pass',
+          fetchCiphertext: async () =>
+            new Response(cancellableStream, {
+              status: 200,
+              headers: { 'content-length': String(encryptedBytes.byteLength) },
+            }),
+        },
+        harness.callbacks
+      );
+
+      assert.equal(res.status, 'aborted');
+      assert.equal(streamCancelled, true, 'Underlying decrypt stream must be cancelled on AbortError');
+      assert.equal(swPostMessageCalls, 0, 'AbortError must not invoke Service Worker delivery');
+      assert.equal(createdAnchors.length, 0, 'AbortError must not invoke Blob anchor delivery');
+      assert.equal(harness.passphraseCleared, 0);
+    } finally {
+      if (originalWindow === undefined) {
+        delete (globalThis as any).window;
+      } else {
+        (globalThis as any).window = originalWindow;
+      }
+      if (originalNavigator === undefined) {
+        delete (globalThis as any).navigator;
+      } else {
+        Object.defineProperty(globalThis, 'navigator', {
+          value: originalNavigator,
+          configurable: true,
+          writable: true,
+        });
+      }
+    }
+  });
+
+  it('skips showSaveFilePicker when navigator.userActivation.isActive is false and streams via fallback', async () => {
+    const chunkSize = 4096;
+    const payload = new Uint8Array(chunkSize + 200);
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 17) & 0xff;
+    const originalFile = new File([payload], 'async-approved.txt', { type: 'text/plain' });
+    const encryptedFile = await e2eeMod.encryptFileAesGcm(originalFile, 'inactive-pass', chunkSize);
+    const encryptedBytes = new Uint8Array(await encryptedFile.arrayBuffer());
+
+    const originalWindow = (globalThis as any).window;
+    const originalNavigator = (globalThis as any).navigator;
+    const originalDoc = (globalThis as any).document;
+
+    let pickerCalls = 0;
+    const swReceivedChunks: Uint8Array[] = [];
+    let swEnded = false;
+
+    (globalThis as any).window = {
+      async showSaveFilePicker() {
+        pickerCalls++;
+        throw new Error('showSaveFilePicker should not be called when userActivation is inactive');
+      },
+    };
+    (globalThis as any).document = {
+      ...originalDoc,
+      createElement(tag: string) {
+        if (tag === 'iframe') {
+          return {
+            style: {},
+            src: '',
+            remove() {},
+          };
+        }
+        return originalDoc.createElement(tag);
+      },
+      body: {
+        appendChild(el: any) {
+          return el;
+        },
+        removeChild(el: any) {
+          return el;
+        },
+      },
+    };
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        userActivation: { isActive: false },
+        serviceWorker: {
+          controller: {
+            postMessage(data: any, transfer: any[]) {
+              const swPort = transfer[0] as MessagePort;
+              swPort.onmessage = (ev: MessageEvent) => {
+                const msg = ev.data;
+                if (msg.type === 'chunk') {
+                  swReceivedChunks.push(new Uint8Array(msg.data));
+                  swPort.postMessage({ type: 'pull' });
+                } else if (msg.type === 'end') {
+                  swEnded = true;
+                  swPort.postMessage({ type: 'done' });
+                  swPort.close();
+                }
+              };
+              setTimeout(() => {
+                swPort.postMessage({ type: 'ready', id: data.id });
+                setTimeout(() => {
+                  swPort.postMessage({ type: 'start', id: data.id });
+                }, 5);
+              }, 5);
+            },
+          },
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      const harness = createHarness();
+      const res = await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'abenc2-inactive-activation',
+          fallbackName: encryptedFile.name,
+          fallbackTotalBytes: encryptedBytes.byteLength,
+          passphrase: 'inactive-pass',
+          fetchCiphertext: async () =>
+            new Response(encryptedBytes, {
+              status: 200,
+              headers: { 'content-length': String(encryptedBytes.byteLength) },
+            }),
+        },
+        harness.callbacks
+      );
+
+      assert.equal(pickerCalls, 0, 'showSaveFilePicker must be skipped when userActivation.isActive is false');
+      assert.equal(res.status, 'success');
+      if (res.status === 'success') {
+        assert.equal(res.deliveryMode, 'service_worker');
+        assert.equal(res.totalBytes, payload.byteLength);
+      }
+      assert.equal(swEnded, true);
+      const totalSw = swReceivedChunks.reduce((sum, c) => sum + c.byteLength, 0);
+      const mergedSw = new Uint8Array(totalSw);
+      let off = 0;
+      for (const c of swReceivedChunks) {
+        mergedSw.set(c, off);
+        off += c.byteLength;
+      }
+      assert.deepEqual(mergedSw, payload);
+    } finally {
+      if (originalWindow === undefined) {
+        delete (globalThis as any).window;
+      } else {
+        (globalThis as any).window = originalWindow;
+      }
+      if (originalNavigator === undefined) {
+        delete (globalThis as any).navigator;
+      } else {
+        Object.defineProperty(globalThis, 'navigator', {
+          value: originalNavigator,
+          configurable: true,
+          writable: true,
+        });
+      }
+      (globalThis as any).document = originalDoc;
+    }
+  });
 });
