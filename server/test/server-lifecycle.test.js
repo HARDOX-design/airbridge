@@ -1015,4 +1015,82 @@ describe('Host-only lifecycle and autostart API endpoints', () => {
       await closeServer(httpServer);
     }
   });
+
+  it('prefers ensureSelfSignedCertAsync during HTTPS rebind without calling sync ensureSelfSignedCert', async () => {
+    const appDataDir = path.join(TEST_ROOT_DIR, 'async-tls-rebind-data');
+    fs.mkdirSync(appDataDir, { recursive: true });
+
+    const portA = await getFreePort();
+    const portB = await getFreePort();
+    const httpsPortB = await getFreePort();
+
+    const app = express();
+    app.get('/ping', (_req, res) => res.json({ ok: true }));
+    const httpServer = http.createServer(app);
+    await new Promise((resolve) =>
+      httpServer.listen(portA, '0.0.0.0', resolve),
+    );
+
+    let activeHttpPort = portA;
+    let activeHttpsPort = null;
+    let httpsServer = null;
+    let syncCalls = 0;
+    let asyncCalls = 0;
+
+    const lifecycle = createServerLifecycleManager({
+      app,
+      server: httpServer,
+      getHttpsServer: () => httpsServer,
+      setHttpsServer: (next) => {
+        httpsServer = next;
+      },
+      getActiveHttpPort: () => activeHttpPort,
+      setActiveHttpPort: (next) => {
+        activeHttpPort = next;
+      },
+      getActiveHttpsPort: () => activeHttpsPort,
+      setActiveHttpsPort: (next) => {
+        activeHttpsPort = next;
+      },
+      wss: { clients: new Set() },
+      broadcast: () => {},
+      mdnsResponder: { refresh: () => {}, stop: async () => {} },
+      setAllowedOriginPorts: () => {},
+      writeHostRuntimeToken,
+      removeHostRuntimeToken,
+      stateStore: { appDataDir, flush: async () => {} },
+      BOOT_HOST_SECRET,
+      getNetworkIps: () => ({ primaryIp: '127.0.0.1', allIps: [] }),
+      ensureSelfSignedCert: () => {
+        syncCalls += 1;
+        return { key: 'sync-key', cert: 'sync-cert' };
+      },
+      ensureSelfSignedCertAsync: async () => {
+        asyncCalls += 1;
+        await new Promise((r) => setTimeout(r, 10));
+        return { key: 'async-key', cert: 'async-cert' };
+      },
+      httpsModule: {
+        createServer: (_opts, handler) => http.createServer(handler),
+      },
+      wsDrainDelayMs: 5,
+    });
+
+    try {
+      const res = await lifecycle.rebind({
+        httpPort: portB,
+        httpsEnabled: true,
+        httpsPort: httpsPortB,
+      });
+      assert.equal(res.ok, true);
+      assert.equal(res.staged, true);
+      assert.equal(asyncCalls, 1);
+      assert.equal(syncCalls, 0);
+      assert.equal(activeHttpsPort, httpsPortB);
+    } finally {
+      await closeServer(httpsServer);
+      await closeServer(lifecycle.getHttpServer());
+      await closeServer(httpServer);
+    }
+  });
 });

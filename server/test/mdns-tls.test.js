@@ -27,6 +27,8 @@ const {
 const {
   buildCertSanList,
   ensureSelfSignedCert,
+  ensureSelfSignedCertAsync,
+  generateSelfSignedCertInProcessAsync,
   getLocalCertInfo,
   getTlsStatus,
 } = require('../security/tlsCert');
@@ -803,6 +805,263 @@ describe('TLS certificate .local SANs', () => {
         process.env.AIRBRIDGE_SSL_DIR = prevSslDir;
       }
     }
+  });
+});
+
+describe('Async TLS certificate pipeline (ensureSelfSignedCertAsync)', () => {
+  it('generates with OpenSSL asynchronously, enforces permissions, and serves subsequent calls from cache', async () => {
+    const tempSslDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'ssl-async-openssl-'),
+    );
+    const creds = await ensureSelfSignedCertAsync(['192.168.1.42'], {
+      sslDir: tempSslDir,
+      hostname: 'Async-MacBook.local',
+    });
+    assert.ok(
+      creds && creds.cert && creds.key && creds.fingerprint256,
+      'Expected async OpenSSL certificate to be generated',
+    );
+
+    const x509 = new crypto.X509Certificate(creds.cert);
+    const san = x509.subjectAltName || '';
+    assert.equal(x509.subject, 'CN=AirBridge Local');
+    assert.ok(
+      san.includes('DNS:async-macbook.local'),
+      `Expected DNS:async-macbook.local in SAN: ${san}`,
+    );
+    assert.ok(
+      san.includes('IP Address:192.168.1.42'),
+      `Expected IP:192.168.1.42 in SAN: ${san}`,
+    );
+
+    if (process.platform !== 'win32') {
+      const dirMode = fs.lstatSync(tempSslDir).mode & 0o777;
+      const keyMode =
+        fs.lstatSync(path.join(tempSslDir, 'key.pem')).mode & 0o777;
+      assert.equal(dirMode, 0o700);
+      assert.equal(keyMode, 0o600);
+    }
+
+    const status = getTlsStatus();
+    assert.equal(status.status, 'ready');
+    assert.equal(status.generator, 'openssl');
+    assert.equal(status.fallbackReason, null);
+    assert.equal(status.errorCode, null);
+
+    // Cache hit must not invoke execFile again
+    let execFileCalls = 0;
+    const cached = await ensureSelfSignedCertAsync(['192.168.1.42'], {
+      sslDir: tempSslDir,
+      hostname: 'Async-MacBook.local',
+      execFile: () => {
+        execFileCalls += 1;
+        throw new Error('should not invoke openssl on cache hit');
+      },
+    });
+    assert.equal(execFileCalls, 0);
+    assert.equal(cached.fingerprint256, creds.fingerprint256);
+    assert.equal(getTlsStatus().generator, 'openssl');
+  });
+
+  it('falls back to async in-process RSA-2048 generator on ENOENT, serves HTTPS, and caches ENOENT on empty PATH', async () => {
+    const tempSslDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'ssl-async-fallback-enoent-'),
+    );
+    let opensslAttempts = 0;
+    const mockExecFile = (_bin, _args, _opts, cb) => {
+      opensslAttempts += 1;
+      const err = new Error('spawn openssl ENOENT');
+      err.code = 'ENOENT';
+      cb(err);
+    };
+
+    const ips = ['192.168.1.77', '10.0.0.12'];
+    const hostname = 'Async-Fallback-Host.local';
+    const creds = await ensureSelfSignedCertAsync(ips, {
+      sslDir: tempSslDir,
+      hostname,
+      execFile: mockExecFile,
+    });
+    assert.equal(opensslAttempts, 1);
+    assert.ok(creds && creds.cert && creds.key && creds.fingerprint256);
+
+    const status = getTlsStatus();
+    assert.equal(status.status, 'ready');
+    assert.equal(status.generator, 'in_process_fallback');
+    assert.ok(
+      status.fallbackReason && status.fallbackReason.includes('ENOENT'),
+    );
+
+    const x509 = new crypto.X509Certificate(creds.cert);
+    assert.equal(x509.subject, 'CN=AirBridge Local');
+    assert.equal(x509.ca, false);
+    assert.equal(x509.verify(x509.publicKey), true);
+    assert.ok((x509.subjectAltName || '').includes('IP Address:192.168.1.77'));
+
+    // Verify certificate works for a real HTTPS handshake
+    const httpsSrv = https.createServer(
+      { key: creds.key, cert: creds.cert },
+      (_req, res) => {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end('ok-async-tls');
+      },
+    );
+    await new Promise((resolve) => httpsSrv.listen(0, '127.0.0.1', resolve));
+    const httpsPort = httpsSrv.address().port;
+    try {
+      const body = await new Promise((resolve, reject) => {
+        const req = https.get(
+          {
+            hostname: '127.0.0.1',
+            port: httpsPort,
+            ca: creds.cert,
+            rejectUnauthorized: true,
+          },
+          (res) => {
+            let data = '';
+            res.on('data', (chunk) => {
+              data += chunk;
+            });
+            res.on('end', () => resolve(data));
+          },
+        );
+        req.on('error', reject);
+      });
+      assert.equal(body, 'ok-async-tls');
+    } finally {
+      await new Promise((resolve) => httpsSrv.close(resolve));
+    }
+
+    // Verify numeric exit code fallback formatting (child_process.execFile sets numeric err.code)
+    const exitSslDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'ssl-async-fallback-exit-'),
+    );
+    const exitCreds = await ensureSelfSignedCertAsync(['192.168.1.78'], {
+      sslDir: exitSslDir,
+      hostname: 'async-exit-host',
+      execFile: async () => {
+        const err = new Error('openssl exited with code 1');
+        err.code = 1;
+        throw err;
+      },
+    });
+    assert.ok(exitCreds && exitCreds.cert && exitCreds.key);
+    assert.equal(getTlsStatus().generator, 'in_process_fallback');
+    assert.ok(getTlsStatus().fallbackReason.includes('EXIT_1'));
+
+    // Verify real empty PATH caches ENOENT across async calls in an isolated subprocess
+    const emptyPathDir1 = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'ssl-async-empty-path-1-'),
+    );
+    const emptyPathDir2 = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'ssl-async-empty-path-2-'),
+    );
+    const tlsCertModulePath = path.resolve(__dirname, '../security/tlsCert.js');
+    const out = execFileSync(
+      process.execPath,
+      [
+        '-e',
+        `
+        (async () => {
+          const { ensureSelfSignedCertAsync, getTlsStatus } = require(${JSON.stringify(tlsCertModulePath)});
+          const c1 = await ensureSelfSignedCertAsync(['192.168.20.2'], { sslDir: ${JSON.stringify(emptyPathDir1)}, hostname: 'async-win' });
+          const s1 = getTlsStatus();
+          const c2 = await ensureSelfSignedCertAsync(['192.168.20.3'], { sslDir: ${JSON.stringify(emptyPathDir2)}, hostname: 'async-win' });
+          const s2 = getTlsStatus();
+          console.log(JSON.stringify({ hasC1: Boolean(c1 && c1.cert), hasC2: Boolean(c2 && c2.cert), s1, s2 }));
+        })();
+        `,
+      ],
+      {
+        env: { ...process.env, PATH: '' },
+        encoding: 'utf8',
+        timeout: 15000,
+      },
+    );
+    const parsed = JSON.parse(out.trim().split('\n').pop());
+    assert.equal(parsed.hasC1, true);
+    assert.equal(parsed.hasC2, true);
+    assert.equal(parsed.s1.generator, 'in_process_fallback');
+    assert.ok(parsed.s1.fallbackReason.includes('ENOENT'));
+    assert.equal(parsed.s2.generator, 'in_process_fallback');
+    assert.ok(parsed.s2.fallbackReason.includes('cached'));
+  });
+
+  it('rejects symlinks in TLS certificate directory with TLS_SYMLINK_REJECTED', async () => {
+    const symlinkTarget = path.join(TEST_ROOT_DIR, 'async-symlink-target');
+    const symlinkDir = path.join(TEST_ROOT_DIR, 'async-symlink-dir');
+    fs.mkdirSync(symlinkTarget, { recursive: true });
+    fs.symlinkSync(symlinkTarget, symlinkDir);
+
+    const dirResult = await ensureSelfSignedCertAsync(['192.168.1.88'], {
+      sslDir: symlinkDir,
+      hostname: 'symlink-host',
+    });
+    assert.equal(dirResult, null);
+    assert.equal(getTlsStatus().status, 'error');
+    assert.equal(getTlsStatus().errorCode, 'TLS_SYMLINK_REJECTED');
+
+    // Also reject symlinked key.pem inside a real directory
+    const realDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'ssl-async-file-symlink-'),
+    );
+    const dummyTarget = path.join(TEST_ROOT_DIR, 'async-dummy-key.pem');
+    fs.writeFileSync(dummyTarget, 'dummy');
+    fs.symlinkSync(dummyTarget, path.join(realDir, 'key.pem'));
+
+    const fileResult = await ensureSelfSignedCertAsync(['192.168.1.89'], {
+      sslDir: realDir,
+      hostname: 'symlink-file-host',
+    });
+    assert.equal(fileResult, null);
+    assert.equal(getTlsStatus().status, 'error');
+    assert.equal(getTlsStatus().errorCode, 'TLS_SYMLINK_REJECTED');
+  });
+
+  it('coalesces concurrent ensureSelfSignedCertAsync calls for the same directory and SAN list', async () => {
+    const tempSslDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'ssl-async-coalesce-'),
+    );
+    let execFileCalls = 0;
+    const delayedEnoentExecFile = (_bin, _args, _opts, cb) => {
+      execFileCalls += 1;
+      setTimeout(() => {
+        const err = new Error('spawn openssl ENOENT');
+        err.code = 'ENOENT';
+        cb(err);
+      }, 40);
+    };
+
+    const opts = {
+      sslDir: tempSslDir,
+      hostname: 'coalesce-host.local',
+      execFile: delayedEnoentExecFile,
+    };
+    const results = await Promise.all([
+      ensureSelfSignedCertAsync(['192.168.1.90'], opts),
+      ensureSelfSignedCertAsync(['192.168.1.90'], opts),
+      ensureSelfSignedCertAsync(['192.168.1.90'], opts),
+      ensureSelfSignedCertAsync(['192.168.1.90'], opts),
+    ]);
+
+    assert.equal(
+      execFileCalls,
+      1,
+      'Expected concurrent calls to coalesce into a single generation',
+    );
+    for (const res of results) {
+      assert.ok(res && res.cert && res.key && res.fingerprint256);
+      assert.equal(res.fingerprint256, results[0].fingerprint256);
+    }
+
+    // Direct smoke check for generateSelfSignedCertInProcessAsync export
+    const direct = await generateSelfSignedCertInProcessAsync([
+      'IP:127.0.0.1',
+      'DNS:localhost',
+    ]);
+    assert.ok(direct && direct.keyPem && direct.certPem);
+    const directX509 = new crypto.X509Certificate(direct.certPem);
+    assert.equal(directX509.verify(directX509.publicKey), true);
   });
 });
 

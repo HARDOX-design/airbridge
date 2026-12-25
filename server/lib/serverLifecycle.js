@@ -126,6 +126,7 @@ function createServerLifecycleManager(deps) {
     BOOT_HOST_SECRET,
     getNetworkIps,
     ensureSelfSignedCert,
+    ensureSelfSignedCertAsync,
     getTlsStatus,
     handleUpgradeRequest,
     onRebind,
@@ -297,9 +298,11 @@ function createServerLifecycleManager(deps) {
       ...(netInfo.allIps || []).map((a) => a.address),
     ].filter(Boolean);
     const creds =
-      typeof ensureSelfSignedCert === 'function'
-        ? ensureSelfSignedCert(allIpAddrs)
-        : null;
+      typeof ensureSelfSignedCertAsync === 'function'
+        ? await ensureSelfSignedCertAsync(allIpAddrs)
+        : typeof ensureSelfSignedCert === 'function'
+          ? await Promise.resolve(ensureSelfSignedCert(allIpAddrs))
+          : null;
     const tlsStatus =
       typeof getTlsStatus === 'function' ? getTlsStatus() : null;
     if (!creds) {
