@@ -287,6 +287,156 @@ async function runCli(argv, io = {}) {
       return 0;
     }
 
+    if (parsed.command === 'service') {
+      const action = parsed.serviceAction;
+      if (action === 'port') {
+        const { resolveConfiguredPort } = require('./lib/portConfig');
+        const port =
+          parsed.cliFlags.port !== null
+            ? parsed.cliFlags.port
+            : resolveConfiguredPort({
+                env,
+                appDataDir: io.appDataDir || undefined,
+                homeDir: io.homeDir || undefined,
+                platform: parsed.platform || io.platform || undefined,
+              });
+        if (parsed.json) {
+          stdout.write(
+            `${JSON.stringify({ port, httpPort: port }, null, 2)}\n`,
+          );
+        } else {
+          stdout.write(`${port}\n`);
+        }
+        return 0;
+      }
+
+      const {
+        installService,
+        uninstallService,
+      } = require('./lib/serviceControl');
+      if (action === 'install') {
+        const result = await installService({
+          platform: parsed.platform || io.platform || undefined,
+          homeDir: io.homeDir || undefined,
+          appDataDir: io.appDataDir || undefined,
+          xdgConfigHome: io.xdgConfigHome || undefined,
+          xdgDataHome: io.xdgDataHome || undefined,
+          projectRoot,
+          env,
+          port: parsed.cliFlags.port || undefined,
+          portExplicit: parsed.cliFlags.port !== null,
+          installContextMenu: parsed.contextMenu,
+          execFileImpl: io.execFileImpl || undefined,
+          probeImpl: io.probeImpl || undefined,
+          enableAutostartImpl: io.enableAutostartImpl || undefined,
+          installContextMenuImpl: io.installContextMenuImpl || undefined,
+          startServerImpl: io.startServerImpl || undefined,
+          start: io.startServiceServer,
+        });
+        if (parsed.json) {
+          stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+        } else {
+          let contextMenuStatus;
+          if (result.contextMenu && result.contextMenu.skipped) {
+            contextMenuStatus = 'Skipped (--no-context-menu)';
+          } else if (result.contextMenu && result.contextMenu.installed) {
+            contextMenuStatus = `Installed (${result.contextMenu.label || result.contextMenu.path})`;
+          } else {
+            contextMenuStatus = `Failed (${(result.contextMenu && result.contextMenu.error) || 'run: node bin/airbridge.js install-context-menu'})`;
+          }
+          stdout.write('\n');
+          stdout.write(
+            '============================================================\n',
+          );
+          stdout.write(
+            '   AirBridge: Background Auto-Start Service Installed!      \n',
+          );
+          stdout.write(
+            '============================================================\n',
+          );
+          stdout.write('\n');
+          stdout.write(`  Host (This Machine):     ${result.localUrl}\n`);
+          stdout.write(`  Office / Mobile Devices: ${result.url}\n`);
+          if (result.downloadsDir) {
+            stdout.write(`  Save Directory:          ${result.downloadsDir}\n`);
+          }
+          if (result.autostart && result.autostart.path) {
+            stdout.write(
+              `  Auto-Start Service:      ${result.autostart.path}\n`,
+            );
+          }
+          stdout.write(`  Context Menu:            ${contextMenuStatus}\n`);
+          stdout.write('\n');
+          stdout.write('  [Status] Running silently in the background 24/7.\n');
+          stdout.write(
+            '  AirBridge starts automatically whenever this machine boots.\n',
+          );
+          stdout.write(
+            '============================================================\n',
+          );
+          stdout.write('\n');
+        }
+        return 0;
+      }
+
+      const result = await uninstallService({
+        platform: parsed.platform || io.platform || undefined,
+        homeDir: io.homeDir || undefined,
+        appDataDir: io.appDataDir || undefined,
+        xdgConfigHome: io.xdgConfigHome || undefined,
+        xdgDataHome: io.xdgDataHome || undefined,
+        projectRoot,
+        env,
+        port: parsed.cliFlags.port || undefined,
+        portExplicit: parsed.cliFlags.port !== null,
+        uninstallContextMenu: parsed.contextMenu,
+        execFileImpl: io.execFileImpl || undefined,
+        fetchImpl: io.fetchImpl || undefined,
+        probeImpl: io.probeImpl || undefined,
+        disableAutostartImpl: io.disableAutostartImpl || undefined,
+        uninstallContextMenuImpl: io.uninstallContextMenuImpl || undefined,
+        stopServerImpl: io.stopServerImpl || undefined,
+        stop: io.stopServiceServer,
+      });
+      if (parsed.json) {
+        stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      } else {
+        if (result.autostart && result.autostart.removed) {
+          stdout.write(
+            `[OK] Removed background auto-start service (${result.autostart.path}).\n`,
+          );
+        } else {
+          stdout.write(
+            '[*] Background auto-start service was not installed.\n',
+          );
+        }
+        if (result.contextMenu && result.contextMenu.skipped) {
+          stdout.write(
+            '[*] Skipped context menu removal (--no-context-menu).\n',
+          );
+        } else if (result.contextMenu && result.contextMenu.error) {
+          stderr.write(
+            `[WARN] Could not remove context menu: ${result.contextMenu.error}\n`,
+          );
+        } else if (result.contextMenu && result.contextMenu.removed) {
+          stdout.write('[OK] Removed OS context menu integration.\n');
+        }
+        if (result.server && result.server.error) {
+          stderr.write(
+            `[WARN] Could not stop running AirBridge server: ${result.server.error}\n`,
+          );
+        } else if (result.server && result.server.stopped) {
+          stdout.write(
+            `[OK] Stopped AirBridge server (HTTP port ${result.server.httpPort}${result.server.pid ? `, PID ${result.server.pid}` : ''}).\n`,
+          );
+        }
+        stdout.write(
+          '[Status] AirBridge background service stopped and uninstalled.\n',
+        );
+      }
+      return 0;
+    }
+
     let tlsClient = null;
     if (parsed.caCert || parsed.fingerprint || parsed.insecure) {
       const { createTlsClient } = require('./lib/tlsClient');

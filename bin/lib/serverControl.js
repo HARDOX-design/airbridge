@@ -9,9 +9,7 @@ const { spawn } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 
 const { getAppDataDir } = require('../../server/lib/stateStore');
-const {
-  resolveStartupNetworkConfig,
-} = require('../../server/lib/networkSettings');
+const { resolveConfiguredPort } = require('./portConfig');
 const {
   getHostTokenFilePath,
   readHostRuntimeTokenRecord,
@@ -103,19 +101,6 @@ function isProcessAlive(pid) {
   } catch (err) {
     return Boolean(err && err.code === 'EPERM');
   }
-}
-
-function resolveConfiguredPort(options = {}) {
-  const env = options.env || process.env;
-  const appDataDir =
-    options.appDataDir || getAppDataDir(env, options.platform, options.homeDir);
-  let persistedSettings;
-  try {
-    const statePath = path.join(appDataDir, '.airbridge_state.json');
-    const raw = JSON.parse(fs.readFileSync(statePath, 'utf8'));
-    persistedSettings = raw && raw.networkSettings;
-  } catch {}
-  return resolveStartupNetworkConfig(env, persistedSettings).httpPort;
 }
 
 function findRuntimeTokenMetadata(options = {}) {
@@ -997,7 +982,10 @@ async function ensureServerRunning(options) {
     delete childEnv.PORT;
   }
 
-  const child = spawn(nodePath, [serverEntry], {
+  const serverArgs = Array.isArray(options.serverArgs)
+    ? options.serverArgs
+    : [];
+  const child = spawn(nodePath, [serverEntry, ...serverArgs], {
     cwd: projectRoot,
     detached: true,
     stdio: 'ignore',

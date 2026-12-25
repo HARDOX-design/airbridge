@@ -110,6 +110,13 @@ const CLI_SPEC = Object.freeze({
       positionalType: 'none',
     }),
     Object.freeze({
+      name: 'service',
+      aliases: Object.freeze([]),
+      description: 'Install, uninstall, or inspect the background service',
+      positionalType: 'enum',
+      values: Object.freeze(['install', 'uninstall', 'port']),
+    }),
+    Object.freeze({
       name: 'autostart',
       aliases: Object.freeze([]),
       description: 'Manage launch at startup',
@@ -443,6 +450,13 @@ const CLI_SPEC = Object.freeze({
       valueType: 'boolean',
       repeatable: false,
       description: 'Do not auto-start the local AirBridge server',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--no-context-menu']),
+      valueType: 'boolean',
+      repeatable: false,
+      description:
+        'Skip installing or removing OS context menu integration (with "service")',
     }),
     Object.freeze({
       flags: Object.freeze(['--json']),
@@ -895,6 +909,7 @@ function getHelpText() {
     '  airbridge stop [options]',
     '  airbridge restart [options]',
     '  airbridge status [options]',
+    '  airbridge service <install|uninstall|port> [--no-context-menu] [--platform <darwin|win32|linux>] [--json]',
     '  airbridge autostart <on|off|status> [--platform <darwin|win32|linux>]',
     '  airbridge context-menu <on|off|status> [--platform <darwin|win32|linux>]',
     '  airbridge install-context-menu [--platform <darwin|win32|linux>]',
@@ -948,6 +963,7 @@ function getHelpText() {
     '  --sender <name>             Sender display name (default: machine hostname)',
     '  --notify                    Show a native desktop notification when done',
     '  --no-autostart              Do not auto-start the local AirBridge server',
+    '  --no-context-menu           Skip installing or removing OS context menu integration (with "service")',
     '  --json                      Print JSON output',
     '  --platform <os>             Override platform for context-menu commands (darwin|win32|linux)',
     '  -h, --help                  Show this help message',
@@ -1016,6 +1032,7 @@ function parseArgs(argv, env = process.env) {
 
   const parsed = {
     command: null,
+    serviceAction: null,
     contextMenuAction: null,
     autostartAction: null,
     completionShell: null,
@@ -1067,6 +1084,7 @@ function parseArgs(argv, env = process.env) {
     sender: null,
     notify: false,
     autoStart: true,
+    contextMenu: true,
     json: false,
     platform: null,
     help: false,
@@ -1108,6 +1126,11 @@ function parseArgs(argv, env = process.env) {
 
     if (arg === '--no-autostart') {
       parsed.autoStart = false;
+      continue;
+    }
+
+    if (arg === '--no-context-menu') {
+      parsed.contextMenu = false;
       continue;
     }
 
@@ -1276,6 +1299,17 @@ function parseArgs(argv, env = process.env) {
       continue;
     }
 
+    if (parsed.command === 'service' && parsed.serviceAction === null) {
+      const normalized = String(arg).trim().toLowerCase();
+      if (!['install', 'uninstall', 'port'].includes(normalized)) {
+        throw new Error(
+          `Invalid service action "${arg}". Expected one of: install, uninstall, port.`,
+        );
+      }
+      parsed.serviceAction = normalized;
+      continue;
+    }
+
     if (
       parsed.command === 'context-menu' &&
       parsed.contextMenuAction === null
@@ -1344,6 +1378,17 @@ function parseArgs(argv, env = process.env) {
       parsed.command = 'clipboard';
     } else if (parsed.paths.length > 0 || parsed.name !== null) {
       parsed.command = 'send';
+    }
+  }
+
+  if (parsed.command === 'service' && !parsed.help && !parsed.version) {
+    if (!parsed.serviceAction) {
+      throw new Error(
+        'Missing action for service. Expected one of: install, uninstall, port.',
+      );
+    }
+    if (parsed.paths.length > 0) {
+      throw new Error(`Unexpected argument "${parsed.paths[0]}" for service.`);
     }
   }
 

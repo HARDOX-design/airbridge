@@ -238,6 +238,7 @@ describe('CLI_SPEC parity with generated completion scripts', () => {
       ['15m', '1h', '24h', '3d', '7d'],
       ['darwin', 'win32', 'linux'],
       ['list', 'add', 'remove', 'default'],
+      ['install', 'uninstall', 'port'],
       ['on', 'off', 'status'],
       ['bash', 'zsh', 'fish'],
     ];
@@ -323,6 +324,10 @@ describe('CLI_SPEC parity with generated completion scripts', () => {
           'COMP_CWORD=2',
           '_airbridge_completions',
           'printf "AUTO:%s\\n" "${COMPREPLY[*]}"',
+          'COMP_WORDS=(airbridge service "")',
+          'COMP_CWORD=2',
+          '_airbridge_completions',
+          'printf "SERVICE:%s\\n" "${COMPREPLY[*]}"',
           'COMP_WORDS=(airbridge hosts "")',
           'COMP_CWORD=2',
           '_airbridge_completions',
@@ -344,6 +349,7 @@ describe('CLI_SPEC parity with generated completion scripts', () => {
     assert.match(probe.stdout, /SHELLS:bash zsh fish/);
     assert.match(probe.stdout, /EXPIRE:15m 1h 24h 3d 7d/);
     assert.match(probe.stdout, /AUTO:on off status/);
+    assert.match(probe.stdout, /SERVICE:install uninstall port/);
     assert.match(probe.stdout, /HOSTS:list add remove default/);
     assert.match(probe.stdout, /DISC:discover/);
     assert.match(probe.stdout, /REMEMBER_HOSTS:list add remove default/);

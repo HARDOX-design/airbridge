@@ -288,7 +288,11 @@ describe('TLS, Temp Chunk, and Service Log Permission Hardening', () => {
     }
   });
 
-  it('configures macOS service scripts to log inside private $HOME/Library/Logs/AirBridge', () => {
+  it('configures macOS service scripts and autostart module to log inside private Library/Logs/AirBridge', () => {
+    const autostartModule = fs.readFileSync(
+      path.join(REPO_ROOT, 'bin', 'lib', 'autostart.js'),
+      'utf8',
+    );
     const installScript = fs.readFileSync(
       path.join(REPO_ROOT, 'install-service.sh'),
       'utf8',
@@ -299,6 +303,7 @@ describe('TLS, Temp Chunk, and Service Log Permission Hardening', () => {
     );
 
     for (const [name, content] of [
+      ['bin/lib/autostart.js', autostartModule],
       ['install-service.sh', installScript],
       ['AirBridge.app/Contents/MacOS/AirBridge', appLauncher],
     ]) {
@@ -307,16 +312,35 @@ describe('TLS, Temp Chunk, and Service Log Permission Hardening', () => {
         false,
         `${name} must not log to /tmp/airbridge.log`,
       );
-      assert.equal(
-        content.includes('$HOME/Library/Logs/AirBridge'),
-        true,
-        `${name} must use $HOME/Library/Logs/AirBridge`,
-      );
-      assert.equal(
-        content.includes('chmod 700'),
-        true,
-        `${name} must enforce chmod 700 on log dir`,
-      );
     }
+
+    assert.equal(
+      autostartModule.includes("'Library', 'Logs', 'AirBridge'"),
+      true,
+      'bin/lib/autostart.js must use Library/Logs/AirBridge',
+    );
+    assert.equal(
+      autostartModule.includes('mode: 0o700') &&
+        autostartModule.includes('chmod(target.logDir, 0o700)'),
+      true,
+      'bin/lib/autostart.js must enforce 0o700 on log dir',
+    );
+
+    assert.match(
+      installScript,
+      /bin\/airbridge\.js"?\s+service\s+install/,
+      'install-service.sh must delegate service installation to bin/airbridge.js service install',
+    );
+
+    assert.equal(
+      appLauncher.includes('$HOME/Library/Logs/AirBridge'),
+      true,
+      'AirBridge.app/Contents/MacOS/AirBridge must use $HOME/Library/Logs/AirBridge',
+    );
+    assert.equal(
+      appLauncher.includes('chmod 700'),
+      true,
+      'AirBridge.app/Contents/MacOS/AirBridge must enforce chmod 700 on log dir',
+    );
   });
 });

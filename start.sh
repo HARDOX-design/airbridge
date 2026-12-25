@@ -25,19 +25,7 @@ fi
 # Resolve active/persisted HTTP port (respect explicit PORT env override)
 TARGET_PORT="${PORT:-}"
 if [ -z "$TARGET_PORT" ]; then
-    TARGET_PORT=$(node -e '
-        const fs = require("fs");
-        const path = require("path");
-        const { getAppDataDir } = require("./server/lib/stateStore");
-        const { resolveStartupNetworkConfig } = require("./server/lib/networkSettings");
-        const dir = getAppDataDir(process.env);
-        let persisted;
-        try {
-            const raw = JSON.parse(fs.readFileSync(path.join(dir, ".airbridge_state.json"), "utf8"));
-            persisted = raw && raw.networkSettings;
-        } catch {}
-        console.log(resolveStartupNetworkConfig(process.env, persisted).httpPort);
-    ' 2>/dev/null || echo "5050")
+    TARGET_PORT=$(node "$DIR/bin/airbridge.js" service port 2>/dev/null || echo "5050")
 fi
 TARGET_PORT=${TARGET_PORT:-5050}
 

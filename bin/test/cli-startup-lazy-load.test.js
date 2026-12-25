@@ -70,6 +70,13 @@ describe('CLI fast-command lazy module loading', () => {
         assert.match(stdout, /_airbridge/);
       },
     },
+    {
+      label: 'service port',
+      args: ['service', 'port'],
+      assertOutput(stdout) {
+        assert.match(stdout, /^\d+\n$/);
+      },
+    },
   ];
 
   for (const testCase of cases) {
