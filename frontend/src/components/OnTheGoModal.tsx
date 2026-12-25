@@ -179,7 +179,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
       </div>
 
       {/* Wizard Step Content */}
-      <div className="relative overflow-hidden">
+      <div className="relative overflow-hidden -m-1.5 p-1.5">
         <AnimatePresence mode="wait" initial={false} custom={{ dir: stepDirection, reduced: shouldReduceMotion }}>
           {state.step === 1 ? (
             <m.div
@@ -217,7 +217,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                         type="button"
                         onClick={() => setDesktopOs(option.id)}
                         aria-pressed={isSelected}
-                        className={`apple-press min-h-[44px] px-3 py-2.5 rounded-xl border text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
+                        className={`apple-press min-h-[44px] px-3 py-2.5 rounded-xl border text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${
                           isSelected
                             ? 'bg-[#EFF6FF] dark:bg-[#1E3A8A]/35 border-[#1D4ED8] dark:border-[#60A5FA] text-[#111827] dark:text-[#FAFAFA] font-semibold'
                             : 'bg-white dark:bg-[#16181F] border-[#E5E7EB] dark:border-white/[0.1] text-[#111827] dark:text-[#FAFAFA] hover:bg-[#F9FAFB] dark:hover:bg-white/[0.05]'
@@ -255,7 +255,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                         type="button"
                         onClick={() => setMobileOs(option.id)}
                         aria-pressed={isSelected}
-                        className={`apple-press min-h-[44px] px-3 py-2.5 rounded-xl border text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
+                        className={`apple-press min-h-[44px] px-3 py-2.5 rounded-xl border text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${
                           isSelected
                             ? 'bg-[#EFF6FF] dark:bg-[#1E3A8A]/35 border-[#1D4ED8] dark:border-[#60A5FA] text-[#111827] dark:text-[#FAFAFA] font-semibold'
                             : 'bg-white dark:bg-[#16181F] border-[#E5E7EB] dark:border-white/[0.1] text-[#111827] dark:text-[#FAFAFA] hover:bg-[#F9FAFB] dark:hover:bg-white/[0.05]'
@@ -293,7 +293,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                         type="button"
                         onClick={() => setMode(option.id)}
                         aria-pressed={isSelected}
-                        className={`apple-press min-h-[56px] px-3 py-2.5 rounded-xl border text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
+                        className={`apple-press min-h-[56px] px-3 py-2.5 rounded-xl border text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${
                           isSelected
                             ? 'bg-[#EFF6FF] dark:bg-[#1E3A8A]/35 border-[#1D4ED8] dark:border-[#60A5FA] text-[#111827] dark:text-[#FAFAFA]'
                             : 'bg-white dark:bg-[#16181F] border-[#E5E7EB] dark:border-white/[0.1] text-[#111827] dark:text-[#FAFAFA] hover:bg-[#F9FAFB] dark:hover:bg-white/[0.05]'
@@ -446,7 +446,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                         type="button"
                         onClick={() => toggleStep(step.id)}
                         aria-pressed={isChecked}
-                        className="group w-full min-h-[42px] py-3 flex items-start gap-3 text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] rounded-lg"
+                        className="group w-full min-h-[42px] py-3 flex items-start gap-3 text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] rounded-lg"
                       >
                         <span
                           className={`mt-0.5 w-5 h-5 rounded-full flex items-center justify-center shrink-0 text-[11px] font-semibold transition-colors ${

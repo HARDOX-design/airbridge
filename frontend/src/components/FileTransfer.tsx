@@ -763,7 +763,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           {serverInfo?.isHost && onUpdateRoomSettings && (
             <label
               data-testid="collision-policy-control"
-              className="relative inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs cursor-pointer transition-colors"
+              className="relative inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs cursor-pointer transition-colors focus-within:outline focus-within:outline-2 focus-within:outline-[var(--focus-ring)] focus-within:outline-offset-2"
               style={{
                 background: 'var(--surface-alt)',
                 border: '1px solid var(--border)',

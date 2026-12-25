@@ -833,7 +833,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                       value={shareUrl}
                       aria-label={t('shareLink.scopedUrlAria')}
                       onFocus={(e) => e.currentTarget.select()}
-                      className="w-full bg-transparent border-0 px-2.5 py-1 text-xs font-mono focus:ring-0 focus:outline-none truncate"
+                      className="w-full bg-transparent border-0 px-2.5 py-1 text-xs font-mono rounded-lg ab-focus-inset truncate"
                       style={{ color: 'var(--text-primary)' }}
                     />
                     <button
@@ -1458,7 +1458,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
             value={shareUrl}
             aria-label={t('shareLink.scopedUrlAria')}
             onFocus={(e) => e.currentTarget.select()}
-            className="w-full bg-transparent border-0 px-2.5 py-1 text-xs font-mono focus:ring-0 focus:outline-none truncate"
+            className="w-full bg-transparent border-0 px-2.5 py-1 text-xs font-mono rounded-lg ab-focus-inset truncate"
             style={{ color: 'var(--text-primary)' }}
           />
           <button
