@@ -335,12 +335,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   {MODE_OPTIONS.map((option) => {
                     const isSelected = state.mode === option.id;
-                    const modeTitle =
-                      option.id === 'install'
-                        ? t('onTheGo.installTab')
-                        : option.id === 'hotspot'
-                          ? t('onTheGo.hotspotTab')
-                          : t('onTheGo.usbTab');
+                    const modeTitle = t(option.labelKey);
                     return (
                       <button
                         key={option.id}
@@ -366,7 +361,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                           <span>{modeTitle}</span>
                         </div>
                         <p className="text-xs text-ab-textSecondary mt-1 leading-snug">
-                          {option.description}
+                          {t(option.descriptionKey)}
                         </p>
                       </button>
                     );
@@ -408,7 +403,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
               <div className="bg-[#F3F4F6] dark:bg-[#1E2028] rounded-full px-4 py-2 flex items-center justify-between gap-3 border border-black/[0.05] dark:border-white/[0.07]">
                 <span className="text-xs sm:text-sm font-medium text-[#111827] dark:text-[#FAFAFA] truncate">
                   {desktopShortLabel} &harr; {mobileShortLabel} &middot;{' '}
-                  <span className="text-ab-textSecondary font-normal">{checklist.modeLabel}</span>
+                  <span className="text-ab-textSecondary font-normal">{t(checklist.modeLabelKey)}</span>
                 </span>
                 <button
                   type="button"
@@ -530,7 +525,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                                 : 'text-[#111827] dark:text-[#FAFAFA] group-hover:text-ab-accent'
                           }`}
                         >
-                          {step.text}
+                          {t(step.textKey, step.textParams)}
                         </span>
                       </button>
                     );
@@ -546,7 +541,7 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
                     className="ab-btn ab-btn-accent !h-9 !px-4 text-xs sm:text-sm"
                   >
                     <Download className="w-4 h-4" aria-hidden="true" />
-                    <span>{checklist.binary.buttonLabel}</span>
+                    <span>{t(checklist.binary.buttonLabelKey, checklist.binary.buttonLabelParams)}</span>
                     <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
                   </a>
 

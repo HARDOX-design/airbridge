@@ -52,7 +52,7 @@ export const VaultDecryptModal: React.FC<VaultDecryptModalProps> = ({
         <div className="flex items-center justify-between">
           <h3 id="decrypt-modal-title" className="font-display text-base font-bold flex items-center gap-2" style={{ color: 'var(--text-primary)' }}>
             <Lock className="w-4 h-4" style={{ color: 'var(--success)' }} />
-            <span>Unlock &amp; Save</span>
+            <span>{t('vaultDecrypt.title')}</span>
           </h3>
           <button
             type="button"
@@ -122,8 +122,8 @@ export const VaultDecryptModal: React.FC<VaultDecryptModalProps> = ({
             >
               {isDecrypting
                 ? decryptStage === 'decrypting'
-                  ? 'Decrypting file...'
-                  : 'Downloading encrypted file...'
+                  ? t('vaultDecrypt.decryptingFile')
+                  : t('shareDownload.downloadingEncrypted')
                 : null}
             </LiveStatusRegion>
 
@@ -132,10 +132,10 @@ export const VaultDecryptModal: React.FC<VaultDecryptModalProps> = ({
                 <div className="flex items-center justify-between text-[11px] font-mono tabular-nums" style={{ color: 'var(--text-secondary)' }}>
                   <span>
                     {decryptStage === 'decrypting'
-                      ? 'Decrypting file...'
+                      ? t('vaultDecrypt.decryptingFile')
                       : decryptProgress && decryptProgress.percent !== null
-                        ? `Downloading ${decryptProgress.percent}%`
-                        : 'Downloading...'}
+                        ? t('vaultDecrypt.downloadingPercent', { percent: decryptProgress.percent })
+                        : t('vaultDecrypt.downloading')}
                   </span>
                   {decryptStage === 'downloading' && decryptProgress && (
                     <span>
@@ -147,13 +147,17 @@ export const VaultDecryptModal: React.FC<VaultDecryptModalProps> = ({
                 </div>
                 <ProgressBar
                   value={decryptStage === 'decrypting' ? 100 : (decryptProgress?.percent ?? 15)}
-                  label={decryptStage === 'decrypting' ? 'Decrypting file progress' : 'Encrypted file download progress'}
+                  label={
+                    decryptStage === 'decrypting'
+                      ? t('vaultDecrypt.decryptingProgressAria')
+                      : t('vaultDecrypt.downloadingProgressAria')
+                  }
                   valueText={
                     decryptStage === 'decrypting'
-                      ? 'Decrypting file'
+                      ? t('vaultDecrypt.decryptingValueText')
                       : decryptProgress && decryptProgress.percent !== null
-                        ? `Downloading ${decryptProgress.percent}%`
-                        : 'Downloading'
+                        ? t('vaultDecrypt.downloadingPercent', { percent: decryptProgress.percent })
+                        : t('vaultDecrypt.downloadingValueText')
                   }
                   trackStyle={{ background: 'var(--surface-alt)' }}
                   fillStyle={{ background: 'var(--success)' }}

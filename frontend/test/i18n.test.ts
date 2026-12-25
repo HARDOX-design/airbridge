@@ -19,6 +19,13 @@ import {
   translatePreflightError,
   SECURITY_AUDIT_EVENT_KEY_MAP,
   translateSecurityAuditEventType,
+  OFFICE_ERROR_KEY_MAP,
+  OFFICE_STATUS_KEY_MAP,
+  SHARE_ERROR_KEY_MAP,
+  translateOfficeError,
+  translateOfficeStatus,
+  translateShareError,
+  getFallbackLang,
 } from '../src/i18n/locale.ts';
 import type { SupportedLocale, TranslationCatalog, TranslationKey } from '../src/i18n/types.ts';
 import type { UseTabListOptions } from '../src/hooks/useTabList.ts';
@@ -585,5 +592,78 @@ describe('i18n core locale resolution & typed catalogs', () => {
     const iconsSrc = fs.readFileSync(path.resolve(testDir, '../src/components/M3Icons.tsx'), 'utf8');
     assert.ok(iconsSrc.includes("t('battery.charging')"));
     assert.ok(!iconsSrc.includes('<span className="sr-only"> (charging)</span>'));
+  });
+
+  it('translates all office and share error/status codes across all 8 locales with fallback lang tagging', async () => {
+    await Promise.all(SUPPORTED_LOCALES.map((locale) => loadLocaleCatalog(locale)));
+
+    const sampleParams = {
+      waitSeconds: 42,
+      maxLength: 64,
+      currentCount: 20,
+      maxParticipants: 20,
+    };
+
+    for (const locale of SUPPORTED_LOCALES) {
+      for (const code of Object.keys(OFFICE_ERROR_KEY_MAP)) {
+        const res = translateOfficeError(locale, code, sampleParams, 'Fallback English');
+        assert.equal(res.isFallback, false, `${locale} office error ${code} must not be fallback`);
+        assert.ok(res.text.trim().length > 0, `${locale} office error ${code} must be non-empty`);
+        assert.notEqual(res.text, OFFICE_ERROR_KEY_MAP[code]);
+      }
+
+      for (const code of Object.keys(OFFICE_STATUS_KEY_MAP)) {
+        const res = translateOfficeStatus(locale, code, 'Fallback English');
+        assert.equal(res.isFallback, false, `${locale} office status ${code} must not be fallback`);
+        assert.ok(res.text.trim().length > 0, `${locale} office status ${code} must be non-empty`);
+        assert.notEqual(res.text, OFFICE_STATUS_KEY_MAP[code]);
+      }
+
+      for (const code of Object.keys(SHARE_ERROR_KEY_MAP)) {
+        const res = translateShareError(locale, code, sampleParams, 'Fallback English');
+        assert.equal(res.isFallback, false, `${locale} share error ${code} must not be fallback`);
+        assert.ok(res.text.trim().length > 0, `${locale} share error ${code} must be non-empty`);
+        assert.notEqual(res.text, SHARE_ERROR_KEY_MAP[code]);
+      }
+
+      // Interpolation verification
+      assert.ok(
+        translateOfficeError(locale, 'OFFICE_PIN_LOCKED', { waitSeconds: 42 }).text.includes('42'),
+        `${locale}: OFFICE_PIN_LOCKED must interpolate waitSeconds`
+      );
+      assert.ok(
+        translateOfficeError(locale, 'OFFICE_ROOM_FULL', { currentCount: 15, maxParticipants: 20 }).text.includes('15') &&
+          translateOfficeError(locale, 'OFFICE_ROOM_FULL', { currentCount: 15, maxParticipants: 20 }).text.includes('20'),
+        `${locale}: OFFICE_ROOM_FULL must interpolate currentCount and maxParticipants`
+      );
+      assert.ok(
+        translateShareError(locale, 'SHARE_PIN_LOCKED', { waitSeconds: 30 }).text.includes('30'),
+        `${locale}: SHARE_PIN_LOCKED must interpolate waitSeconds`
+      );
+
+      // Unknown errorCode with English fallback string
+      const unknownFallback = translateOfficeError(locale, 'UNKNOWN_CODE', undefined, 'Raw server message');
+      assert.equal(unknownFallback.text, 'Raw server message');
+      assert.equal(unknownFallback.isFallback, true);
+      assert.equal(
+        getFallbackLang(locale, unknownFallback.isFallback),
+        locale === 'en' ? undefined : 'en'
+      );
+
+      // Unknown errorCode without fallback string falls back to localized defaultKey
+      const defaultLocalized = translateOfficeError(locale, 'UNKNOWN_CODE', undefined, '');
+      assert.equal(defaultLocalized.isFallback, false);
+      assert.equal(getFallbackLang(locale, defaultLocalized.isFallback), undefined);
+      assert.ok(defaultLocalized.text.trim().length > 0);
+    }
+
+    // Verify LiveStatusRegion supports optional lang prop
+    const testDir = path.dirname(fileURLToPath(import.meta.url));
+    const liveRegionSrc = fs.readFileSync(
+      path.resolve(testDir, '../src/components/LiveStatusRegion.tsx'),
+      'utf8'
+    );
+    assert.ok(liveRegionSrc.includes('lang?: string'));
+    assert.ok(liveRegionSrc.includes('lang={lang}'));
   });
 });

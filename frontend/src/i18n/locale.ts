@@ -359,3 +359,137 @@ export function translateSecurityAuditEventType(
   }
   return formatUnknownAuditEventType(normalized);
 }
+
+export const OFFICE_ERROR_KEY_MAP: Readonly<Record<string, TranslationKey>> = {
+  OFFICE_PIN_LOCKED: 'office.error.OFFICE_PIN_LOCKED',
+  OFFICE_DEVICE_ID_TOO_LONG: 'office.error.OFFICE_DEVICE_ID_TOO_LONG',
+  OFFICE_DEVICE_ID_BOUND_OTHER_IP: 'office.error.OFFICE_DEVICE_ID_BOUND_OTHER_IP',
+  OFFICE_ROOM_FULL: 'office.error.OFFICE_ROOM_FULL',
+  OFFICE_APPROVAL_IP_LIMIT: 'office.error.OFFICE_APPROVAL_IP_LIMIT',
+  OFFICE_APPROVAL_QUEUE_FULL: 'office.error.OFFICE_APPROVAL_QUEUE_FULL',
+  OFFICE_PIN_LOCKED_15M: 'office.error.OFFICE_PIN_LOCKED_15M',
+  OFFICE_PIN_INCORRECT: 'office.error.OFFICE_PIN_INCORRECT',
+  OFFICE_QR_TICKET_INVALID: 'office.error.OFFICE_QR_TICKET_INVALID',
+  OFFICE_PAIRING_CODE_INVALID_FORMAT: 'office.error.OFFICE_PAIRING_CODE_INVALID_FORMAT',
+  OFFICE_PAIRING_CODE_INVALID: 'office.error.OFFICE_PAIRING_CODE_INVALID',
+};
+
+export const OFFICE_STATUS_KEY_MAP: Readonly<Record<string, TranslationKey>> = {
+  OFFICE_PAIRING_CODE_PENDING_APPROVAL: 'office.status.OFFICE_PAIRING_CODE_PENDING_APPROVAL',
+  OFFICE_QR_TICKET_PENDING_APPROVAL: 'office.status.OFFICE_QR_TICKET_PENDING_APPROVAL',
+  OFFICE_PIN_PENDING_APPROVAL: 'office.status.OFFICE_PIN_PENDING_APPROVAL',
+};
+
+export const SHARE_ERROR_KEY_MAP: Readonly<Record<string, TranslationKey>> = {
+  SHARE_RATE_LIMITED: 'share.error.SHARE_RATE_LIMITED',
+  SHARE_HOST_ONLY: 'share.error.SHARE_HOST_ONLY',
+  SHARE_INVALID_MODE: 'share.error.SHARE_INVALID_MODE',
+  SHARE_NO_VAULT: 'share.error.SHARE_NO_VAULT',
+  SHARE_INVALID_PATH: 'share.error.SHARE_INVALID_PATH',
+  SHARE_INVALID_EXPIRY: 'share.error.SHARE_INVALID_EXPIRY',
+  SHARE_INVALID_DOWNLOAD_LIMIT: 'share.error.SHARE_INVALID_DOWNLOAD_LIMIT',
+  SHARE_QUOTA_EXCEEDED: 'share.error.SHARE_QUOTA_EXCEEDED',
+  SHARE_NOT_FOUND: 'share.error.SHARE_NOT_FOUND',
+  SHARE_REVOKED: 'share.error.SHARE_REVOKED',
+  SHARE_EXPIRED: 'share.error.SHARE_EXPIRED',
+  SHARE_UNAVAILABLE: 'share.error.SHARE_UNAVAILABLE',
+  SHARE_PIN_REQUIRED: 'share.error.SHARE_PIN_REQUIRED',
+  SHARE_APPROVAL_REQUIRED: 'share.error.SHARE_APPROVAL_REQUIRED',
+  SHARE_INVALID_ITEM_INDEX: 'share.error.SHARE_INVALID_ITEM_INDEX',
+  SHARE_UPLOAD_EXHAUSTED_SINGLE_USE: 'share.error.SHARE_UPLOAD_EXHAUSTED_SINGLE_USE',
+  SHARE_UPLOAD_EXHAUSTED_LIMIT: 'share.error.SHARE_UPLOAD_EXHAUSTED_LIMIT',
+  SHARE_DOWNLOAD_EXHAUSTED_SINGLE_USE: 'share.error.SHARE_DOWNLOAD_EXHAUSTED_SINGLE_USE',
+  SHARE_DOWNLOAD_EXHAUSTED_LIMIT: 'share.error.SHARE_DOWNLOAD_EXHAUSTED_LIMIT',
+  SHARE_PIN_LOCKED: 'share.error.SHARE_PIN_LOCKED',
+  SHARE_PIN_LOCKED_15M: 'share.error.SHARE_PIN_LOCKED_15M',
+  SHARE_PIN_INCORRECT: 'share.error.SHARE_PIN_INCORRECT',
+  SHARE_ACCESS_REQUEST_NOT_FOUND: 'share.error.SHARE_ACCESS_REQUEST_NOT_FOUND',
+  SHARE_ACCESS_REQUEST_INVALID_ACTION: 'share.error.SHARE_ACCESS_REQUEST_INVALID_ACTION',
+  SHARE_ACCESS_REQUEST_EXPIRED: 'share.error.SHARE_ACCESS_REQUEST_EXPIRED',
+  SHARE_ACCESS_REQUEST_FAILED: 'share.error.SHARE_ACCESS_REQUEST_FAILED',
+  SHARE_ACCESS_REQUEST_RATE_LIMITED: 'share.error.SHARE_ACCESS_REQUEST_RATE_LIMITED',
+  SHARE_BUNDLE_TOO_MANY_ITEMS: 'share.error.SHARE_BUNDLE_TOO_MANY_ITEMS',
+  SHARE_HOST_REVIEW_REQUIRED: 'share.error.SHARE_HOST_REVIEW_REQUIRED',
+  SHARE_INVALID_PIN_FORMAT: 'share.error.SHARE_INVALID_PIN_FORMAT',
+  SHARE_INVALID_UPLOAD_MANIFEST: 'share.error.SHARE_INVALID_UPLOAD_MANIFEST',
+  SHARE_LINK_CAPACITY_REACHED: 'share.error.SHARE_LINK_CAPACITY_REACHED',
+  SHARE_LINK_QUOTA_EXCEEDED: 'share.error.SHARE_LINK_QUOTA_EXCEEDED',
+  SHARE_LINK_RATE_LIMITED: 'share.error.SHARE_LINK_RATE_LIMITED',
+  SHARE_TARGET_PATH_REQUIRED: 'share.error.SHARE_TARGET_PATH_REQUIRED',
+  SHARE_UPLOADS_DISABLED: 'share.error.SHARE_UPLOADS_DISABLED',
+};
+
+function translateMappedServerCode(
+  locale: SupportedLocale,
+  keyMap: Readonly<Record<string, TranslationKey>>,
+  code?: string | null,
+  params?: TranslationParams,
+  fallbackMessage?: string | null,
+  defaultKey?: TranslationKey
+): { text: string; isFallback: boolean } {
+  if (code && Object.prototype.hasOwnProperty.call(keyMap, code)) {
+    return { text: translate(locale, keyMap[code], params), isFallback: false };
+  }
+  if (fallbackMessage && fallbackMessage.trim()) {
+    return { text: fallbackMessage, isFallback: true };
+  }
+  return {
+    text: defaultKey ? translate(locale, defaultKey, params) : '',
+    isFallback: false,
+  };
+}
+
+export function translateOfficeError(
+  locale: SupportedLocale,
+  errorCode?: string | null,
+  params?: TranslationParams,
+  fallbackMessage?: string | null,
+  defaultKey: TranslationKey = 'joinRoom.invalidCode'
+): { text: string; isFallback: boolean } {
+  return translateMappedServerCode(
+    locale,
+    OFFICE_ERROR_KEY_MAP,
+    errorCode,
+    params,
+    fallbackMessage,
+    defaultKey
+  );
+}
+
+export function translateOfficeStatus(
+  locale: SupportedLocale,
+  statusCode?: string | null,
+  fallbackMessage?: string | null,
+  defaultKey: TranslationKey = 'joinRoom.pendingApproval'
+): { text: string; isFallback: boolean } {
+  return translateMappedServerCode(
+    locale,
+    OFFICE_STATUS_KEY_MAP,
+    statusCode,
+    undefined,
+    fallbackMessage,
+    defaultKey
+  );
+}
+
+export function translateShareError(
+  locale: SupportedLocale,
+  errorCode?: string | null,
+  params?: TranslationParams,
+  fallbackMessage?: string | null,
+  defaultKey: TranslationKey = 'shareDownload.linkInactive'
+): { text: string; isFallback: boolean } {
+  return translateMappedServerCode(
+    locale,
+    SHARE_ERROR_KEY_MAP,
+    errorCode,
+    params,
+    fallbackMessage,
+    defaultKey
+  );
+}
+
+export function getFallbackLang(locale: SupportedLocale, isFallback: boolean): 'en' | undefined {
+  return isFallback && locale !== 'en' ? 'en' : undefined;
+}
+

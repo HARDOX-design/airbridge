@@ -19,6 +19,13 @@ export {
   translatePreflightError,
   SECURITY_AUDIT_EVENT_KEY_MAP,
   translateSecurityAuditEventType,
+  OFFICE_ERROR_KEY_MAP,
+  OFFICE_STATUS_KEY_MAP,
+  SHARE_ERROR_KEY_MAP,
+  translateOfficeError,
+  translateOfficeStatus,
+  translateShareError,
+  getFallbackLang,
 } from './locale.ts';
 export type {
   SupportedLocale,

@@ -505,6 +505,7 @@ function createShareLinksManagementRouter({
         error:
           'Too many share link creation requests. Please wait a minute and try again.',
         code: 'SHARE_LINK_RATE_LIMITED',
+        errorCode: 'SHARE_LINK_RATE_LIMITED',
       });
     },
   });
@@ -517,7 +518,10 @@ function createShareLinksManagementRouter({
     const requirePin = Boolean(body.requirePin);
     const customPin = typeof body.pin === 'string' ? body.pin.trim() : null;
     if (requirePin && customPin && !/^\d{4}$/.test(customPin)) {
-      return res.status(400).json({ error: 'PIN must be exactly 4 digits' });
+      return res.status(400).json({
+        error: 'PIN must be exactly 4 digits',
+        errorCode: 'SHARE_INVALID_PIN_FORMAT',
+      });
     }
 
     const isSimulatedPeer = Boolean(
@@ -529,21 +533,27 @@ function createShareLinksManagementRouter({
 
     const handleShareCreateError = (err, label) => {
       if (err && err.code === 'INVALID_MAX_DOWNLOADS') {
-        return res.status(400).json({ error: err.message, code: err.code });
+        return res
+          .status(400)
+          .json({ error: err.message, code: err.code, errorCode: err.code });
       }
       if (err && err.code === 'SHARE_LINK_QUOTA_EXCEEDED') {
         recordSecurityEvent('share_link_quota_exceeded', {
           ip: getNormalizedRemoteAddress(req),
           detail: `Share link per-client quota exceeded for ${label}`,
         });
-        return res.status(429).json({ error: err.message, code: err.code });
+        return res
+          .status(429)
+          .json({ error: err.message, code: err.code, errorCode: err.code });
       }
       if (err && err.code === 'SHARE_LINK_CAPACITY_REACHED') {
         recordSecurityEvent('share_link_capacity_reached', {
           ip: getNormalizedRemoteAddress(req),
           detail: `Share link global capacity reached for ${label}`,
         });
-        return res.status(503).json({ error: err.message, code: err.code });
+        return res
+          .status(503)
+          .json({ error: err.message, code: err.code, errorCode: err.code });
       }
       throw err;
     };
@@ -552,14 +562,16 @@ function createShareLinksManagementRouter({
       const { allowUploads, requireReceiveReview } =
         getRoomUploadControls(stateStore);
       if (!isHost && !allowUploads) {
-        return res
-          .status(403)
-          .json({ error: 'File uploads are disabled by the room host' });
+        return res.status(403).json({
+          error: 'File uploads are disabled by the room host',
+          errorCode: 'SHARE_UPLOADS_DISABLED',
+        });
       }
       if (!isHost && requireReceiveReview && body.autoAccept === true) {
         return res.status(403).json({
           error:
             'Host review is required for incoming uploads; auto-accept cannot be enabled',
+          errorCode: 'SHARE_HOST_REVIEW_REQUIRED',
         });
       }
       const effectiveAutoAccept =
@@ -611,12 +623,17 @@ function createShareLinksManagementRouter({
     } else if (typeof body.path === 'string' && body.path.trim()) {
       rawPaths = [body.path];
     } else {
-      return res.status(400).json({ error: 'Target path is required' });
+      return res.status(400).json({
+        error: 'Target path is required',
+        errorCode: 'SHARE_TARGET_PATH_REQUIRED',
+      });
     }
 
     if (rawPaths.length > MAX_BUNDLE_ITEMS) {
       return res.status(400).json({
         error: `Cannot share more than ${MAX_BUNDLE_ITEMS} items in one bundle`,
+        errorCode: 'SHARE_BUNDLE_TOO_MANY_ITEMS',
+        maxItems: MAX_BUNDLE_ITEMS,
       });
     }
 
@@ -1093,18 +1110,45 @@ function createShareLinksPublicRouter({
     res.flushHeaders?.();
   }
 
+  function resolveShareErrorCode({ status, error, requirePin = false, mode }) {
+    if (requirePin || status === 'pin_required') return 'SHARE_PIN_REQUIRED';
+    if (status === 'not_found') return 'SHARE_NOT_FOUND';
+    if (status === 'revoked') return 'SHARE_REVOKED';
+    if (status === 'expired') return 'SHARE_EXPIRED';
+    if (status === 'unavailable') return 'SHARE_UNAVAILABLE';
+    if (status === 'approval_required') return 'SHARE_APPROVAL_REQUIRED';
+    if (status === 'bad_request') return 'SHARE_INVALID_ITEM_INDEX';
+    if (status === 'exhausted') {
+      const isSingleUse =
+        typeof error === 'string' && error.toLowerCase().includes('single-use');
+      if (mode === 'receive') {
+        return isSingleUse
+          ? 'SHARE_UPLOAD_EXHAUSTED_SINGLE_USE'
+          : 'SHARE_UPLOAD_EXHAUSTED_LIMIT';
+      }
+      return isSingleUse
+        ? 'SHARE_DOWNLOAD_EXHAUSTED_SINGLE_USE'
+        : 'SHARE_DOWNLOAD_EXHAUSTED_LIMIT';
+    }
+    return undefined;
+  }
+
   function sendJsonShareError(
     res,
-    { httpStatus, status, error, requirePin = false, mode },
+    { httpStatus, status, error, errorCode, requirePin = false, mode },
   ) {
+    const resolvedErrorCode =
+      errorCode || resolveShareErrorCode({ status, error, requirePin, mode });
     if (requirePin) {
       return res.status(httpStatus).json({
         error,
+        ...(resolvedErrorCode ? { errorCode: resolvedErrorCode } : {}),
         requirePin: true,
       });
     }
     return res.status(httpStatus).json({
       error,
+      ...(resolvedErrorCode ? { errorCode: resolvedErrorCode } : {}),
       status,
       ...(mode ? { mode } : {}),
     });
@@ -1726,6 +1770,7 @@ function createShareLinksPublicRouter({
     if (lockout.locked) {
       return res.status(429).json({
         error: `Too many PIN verification attempts. Please wait ${lockout.waitSeconds} seconds.`,
+        errorCode: 'SHARE_PIN_LOCKED',
         locked: true,
         waitSeconds: lockout.waitSeconds,
         remainingAttempts: 0,
@@ -1761,6 +1806,7 @@ function createShareLinksPublicRouter({
     if (updatedLockout.failedAttempts >= 5) {
       return res.status(429).json({
         error: 'Too many PIN verification attempts. Please wait 15 minutes.',
+        errorCode: 'SHARE_PIN_LOCKED_15M',
         locked: true,
         remainingAttempts: 0,
       });
@@ -1768,6 +1814,7 @@ function createShareLinksPublicRouter({
 
     return res.status(401).json({
       error: 'Incorrect PIN',
+      errorCode: 'SHARE_PIN_INCORRECT',
       verified: false,
       remainingAttempts: Math.max(0, 5 - updatedLockout.failedAttempts),
     });
@@ -1812,9 +1859,10 @@ function createShareLinksPublicRouter({
           ? getRoomUploadControls(stateStore)
           : { allowUploads: true, requireReceiveReview: false };
       if (link.mode === 'receive' && !roomControls.allowUploads) {
-        return res
-          .status(403)
-          .json({ error: 'File uploads are disabled by the room host' });
+        return res.status(403).json({
+          error: 'File uploads are disabled by the room host',
+          errorCode: 'SHARE_UPLOADS_DISABLED',
+        });
       }
       let itemIndex = null;
       let summary = '';
@@ -1832,7 +1880,10 @@ function createShareLinksPublicRouter({
             parsedIdx < 0 ||
             parsedIdx >= live.items.length
           ) {
-            return res.status(400).json({ error: 'Invalid item index' });
+            return res.status(400).json({
+              error: 'Invalid item index',
+              errorCode: 'SHARE_INVALID_ITEM_INDEX',
+            });
           }
           itemIndex = parsedIdx;
           const targetEntry = live.items[parsedIdx];
@@ -1850,7 +1901,10 @@ function createShareLinksPublicRouter({
           totalSize: body.totalSize,
         });
         if (!manifestResult.ok) {
-          return res.status(400).json({ error: manifestResult.error });
+          return res.status(400).json({
+            error: manifestResult.error,
+            errorCode: 'SHARE_INVALID_UPLOAD_MANIFEST',
+          });
         }
         uploadManifest = manifestResult.manifest;
         const { files: fileNames, fileCount, totalSize } = uploadManifest;
@@ -1884,7 +1938,13 @@ function createShareLinksPublicRouter({
       });
 
       if (!created.ok) {
-        return res.status(created.status).json({ error: created.error });
+        return res.status(created.status).json({
+          error: created.error,
+          errorCode:
+            created.status === 429
+              ? 'SHARE_ACCESS_REQUEST_RATE_LIMITED'
+              : 'SHARE_ACCESS_REQUEST_FAILED',
+        });
       }
 
       emitShareLinksChanged({
@@ -1925,9 +1985,13 @@ function createShareLinksPublicRouter({
       clientIp,
     );
     if (!statusResult.ok) {
-      return res
-        .status(statusResult.status)
-        .json({ error: statusResult.error });
+      return res.status(statusResult.status).json({
+        error: statusResult.error,
+        errorCode:
+          statusResult.status === 410
+            ? 'SHARE_ACCESS_REQUEST_EXPIRED'
+            : 'SHARE_ACCESS_REQUEST_NOT_FOUND',
+      });
     }
 
     return res.json(statusResult.request);
