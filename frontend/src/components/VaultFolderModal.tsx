@@ -17,14 +17,16 @@ export const VaultFolderModal: React.FC<VaultFolderModalProps> = ({
   onSaved,
   onClose,
 }) => {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const [folderInput, setFolderInput] = useState(initialFolder);
   const [folderError, setFolderError] = useState('');
+  const [folderErrorIsFallback, setFolderErrorIsFallback] = useState(false);
   const [isSavingFolder, setIsSavingFolder] = useState(false);
 
   const handleClose = () => {
     if (!isSavingFolder) {
       setFolderError('');
+      setFolderErrorIsFallback(false);
       onClose();
     }
   };
@@ -34,17 +36,23 @@ export const VaultFolderModal: React.FC<VaultFolderModalProps> = ({
     if (!onUpdateVaultDestination) return;
     const trimmed = folderInput.trim();
     if (!trimmed) {
-      setFolderError('Please enter a directory path');
+      setFolderError(t('vaultFolder.emptyPathError'));
+      setFolderErrorIsFallback(false);
       return;
     }
     setIsSavingFolder(true);
     setFolderError('');
+    setFolderErrorIsFallback(false);
     try {
       const result = await onUpdateVaultDestination(trimmed);
       if (result.ok) {
         onSaved(result.downloadsDir || trimmed);
+      } else if (result.error && result.error.trim()) {
+        setFolderError(result.error);
+        setFolderErrorIsFallback(true);
       } else {
-        setFolderError(result.error || 'Could not update save folder');
+        setFolderError(t('vaultFolder.updateFailed'));
+        setFolderErrorIsFallback(false);
       }
     } finally {
       setIsSavingFolder(false);
@@ -68,7 +76,7 @@ export const VaultFolderModal: React.FC<VaultFolderModalProps> = ({
             style={{ color: 'var(--text-primary)' }}
           >
             <Folder className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-            <span>Change Host Save Folder</span>
+            <span>{t('vaultFolder.title')}</span>
           </h3>
           <button
             type="button"
@@ -81,13 +89,13 @@ export const VaultFolderModal: React.FC<VaultFolderModalProps> = ({
         </div>
 
         <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-          Enter an existing writable directory on this host machine. New uploads and vault listings will immediately switch to the selected folder while in-flight transfers finish cleanly.
+          {t('vaultFolder.description')}
         </p>
 
         <form onSubmit={handleSaveVaultFolder} className="space-y-3">
           <div>
             <label htmlFor="vault-folder-path-input" className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
-              Directory Path
+              {t('vaultFolder.directoryPathLabel')}
             </label>
             <input
               id="vault-folder-path-input"
@@ -96,7 +104,10 @@ export const VaultFolderModal: React.FC<VaultFolderModalProps> = ({
               value={folderInput}
               onChange={(e) => {
                 setFolderInput(e.target.value);
-                if (folderError) setFolderError('');
+                if (folderError) {
+                  setFolderError('');
+                  setFolderErrorIsFallback(false);
+                }
               }}
               placeholder="~/Downloads/AirBridge"
               autoFocus
@@ -111,6 +122,7 @@ export const VaultFolderModal: React.FC<VaultFolderModalProps> = ({
             id="vault-folder-error"
             politeness="assertive"
             active={Boolean(folderError)}
+            lang={folderErrorIsFallback && locale !== 'en' ? 'en' : undefined}
             data-testid="vault-folder-error"
             className="text-xs text-ab-statusDanger font-medium"
           >

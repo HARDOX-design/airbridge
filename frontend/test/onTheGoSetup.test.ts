@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { loadLocaleCatalog, translate } from '../src/i18n/locale.ts';
 import {
   ON_THE_GO_STORAGE_KEY,
   RELEASES_LATEST_URL,
@@ -209,7 +210,8 @@ describe('useOnTheGoSetup state, persistence, and device-pair instructions', () 
     );
   });
 
-  it('provides complete, contradiction-free checklists for all 18 desktop x mobile x mode combinations', () => {
+  it('provides complete, contradiction-free checklists for all 18 desktop x mobile x mode combinations', async () => {
+    await loadLocaleCatalog('en');
     const desktops: DesktopOs[] = DESKTOP_OS_OPTIONS.map((o) => o.id);
     const mobiles: MobileOs[] = MOBILE_OS_OPTIONS.map((o) => o.id);
     const modes: OnTheGoMode[] = MODE_OPTIONS.map((o) => o.id);
@@ -223,7 +225,10 @@ describe('useOnTheGoSetup state, persistence, and device-pair instructions', () 
           assert.equal(checklist.steps.length, 4, `${desktopOs}/${mobileOs}/${mode} should have 4 steps`);
           assert.equal(checklist.binary.releaseUrl, RELEASES_LATEST_URL);
 
-          const combinedText = checklist.steps.map((s) => s.text).join(' ').toLowerCase();
+          const combinedText = checklist.steps
+            .map((s) => translate('en', s.textKey, s.textParams))
+            .join(' ')
+            .toLowerCase();
 
           // No macOS contradictions on Windows/Linux
           if (desktopOs !== 'macos') {

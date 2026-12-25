@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import type { TranslationKey, TranslationParams } from '../i18n/types.ts';
 
 export type DesktopOs = 'macos' | 'windows' | 'linux';
 export type MobileOs = 'android' | 'ios';
@@ -35,14 +36,16 @@ export interface NavigatorLike {
 
 export interface ChecklistStepItem {
   id: string;
-  text: string;
+  textKey: TranslationKey;
+  textParams?: TranslationParams;
 }
 
 export interface DesktopBinaryInfo {
   os: DesktopOs;
   label: string;
   shortLabel: string;
-  buttonLabel: string;
+  buttonLabelKey: TranslationKey;
+  buttonLabelParams: TranslationParams;
   archiveName: string;
   sizeLabel: string;
   releaseUrl: string;
@@ -52,8 +55,7 @@ export interface PairChecklist {
   mode: OnTheGoMode;
   desktopOs: DesktopOs;
   mobileOs: MobileOs;
-  summaryText: string;
-  modeLabel: string;
+  modeLabelKey: TranslationKey;
   binary: DesktopBinaryInfo;
   steps: ChecklistStepItem[];
 }
@@ -74,27 +76,27 @@ export const MOBILE_OS_OPTIONS: readonly { id: MobileOs; label: string; shortLab
 
 export const MODE_OPTIONS: readonly {
   id: OnTheGoMode;
-  label: string;
-  summaryLabel: string;
-  description: string;
+  labelKey: TranslationKey;
+  summaryLabelKey: TranslationKey;
+  descriptionKey: TranslationKey;
 }[] = [
   {
     id: 'install',
-    label: 'Install App',
-    summaryLabel: 'Install & Offline Setup',
-    description: 'Host binary + phone web app',
+    labelKey: 'onTheGo.installTab',
+    summaryLabelKey: 'onTheGo.modeInstallSummary',
+    descriptionKey: 'onTheGo.modeInstallDesc',
   },
   {
     id: 'hotspot',
-    label: 'Hotspot Mode',
-    summaryLabel: 'Hotspot Mode',
-    description: 'Direct Wi-Fi without a router',
+    labelKey: 'onTheGo.hotspotTab',
+    summaryLabelKey: 'onTheGo.hotspotTab',
+    descriptionKey: 'onTheGo.modeHotspotDesc',
   },
   {
     id: 'usb',
-    label: 'USB Cable',
-    summaryLabel: 'USB Cable',
-    description: 'Airplane / zero Wi-Fi tethering',
+    labelKey: 'onTheGo.usbTab',
+    summaryLabelKey: 'onTheGo.usbTab',
+    descriptionKey: 'onTheGo.modeUsbDesc',
   },
 ];
 
@@ -103,7 +105,8 @@ export const DESKTOP_BINARY_INFO: Record<DesktopOs, DesktopBinaryInfo> = {
     os: 'macos',
     label: 'macOS',
     shortLabel: 'Mac',
-    buttonLabel: 'Download macOS Binary (~19 MB)',
+    buttonLabelKey: 'onTheGo.downloadBinary',
+    buttonLabelParams: { os: 'macOS', size: '~19 MB' },
     archiveName: 'AirBridge-v1.1.0-macos-arm64.tar.xz',
     sizeLabel: '~19 MB',
     releaseUrl: RELEASES_LATEST_URL,
@@ -112,7 +115,8 @@ export const DESKTOP_BINARY_INFO: Record<DesktopOs, DesktopBinaryInfo> = {
     os: 'windows',
     label: 'Windows',
     shortLabel: 'Windows PC',
-    buttonLabel: 'Download Windows Binary (~26 MB)',
+    buttonLabelKey: 'onTheGo.downloadBinary',
+    buttonLabelParams: { os: 'Windows', size: '~26 MB' },
     archiveName: 'AirBridge-v1.1.0-windows-x64.zip',
     sizeLabel: '~26 MB',
     releaseUrl: RELEASES_LATEST_URL,
@@ -121,7 +125,8 @@ export const DESKTOP_BINARY_INFO: Record<DesktopOs, DesktopBinaryInfo> = {
     os: 'linux',
     label: 'Linux',
     shortLabel: 'Linux PC',
-    buttonLabel: 'Download Linux Binary (~23 MB)',
+    buttonLabelKey: 'onTheGo.downloadBinary',
+    buttonLabelParams: { os: 'Linux', size: '~23 MB' },
     archiveName: 'AirBridge-v1.1.0-linux-x64.tar.xz',
     sizeLabel: '~23 MB',
     releaseUrl: RELEASES_LATEST_URL,
@@ -346,111 +351,114 @@ export function detectStandalonePwa(): boolean {
   return nav?.standalone === true;
 }
 
+interface StepDescriptor {
+  textKey: TranslationKey;
+  textParams?: TranslationParams;
+}
+
 function getDesktopShortLabel(desktopOs: DesktopOs): string {
   return DESKTOP_BINARY_INFO[desktopOs].shortLabel;
 }
 
-function getMobileShortLabel(mobileOs: MobileOs): string {
-  return mobileOs === 'ios' ? 'iPhone' : 'Android';
-}
-
-function getModeSummaryLabel(mode: OnTheGoMode): string {
+function getModeSummaryLabelKey(mode: OnTheGoMode): TranslationKey {
   const found = MODE_OPTIONS.find((item) => item.id === mode);
-  return found ? found.summaryLabel : 'Install & Offline Setup';
+  return found ? found.summaryLabelKey : 'onTheGo.modeInstallSummary';
 }
 
-function buildInstallSteps(desktopOs: DesktopOs, mobileOs: MobileOs): string[] {
-  const desktopSteps: Record<DesktopOs, [string, string]> = {
+function buildInstallSteps(desktopOs: DesktopOs, mobileOs: MobileOs): StepDescriptor[] {
+  const archive = DESKTOP_BINARY_INFO[desktopOs].archiveName;
+  const desktopSteps: Record<DesktopOs, [StepDescriptor, StepDescriptor]> = {
     macos: [
-      'Download AirBridge-v1.1.0-macos-arm64.tar.xz (Apple Silicon) or x64 (Intel) for macOS.',
-      'Extract and right-click AirBridge-macos-arm64 (or x64) -> Open, then confirm if macOS Gatekeeper prompts.',
+      { textKey: 'onTheGo.stepInstallMac1', textParams: { archive } },
+      { textKey: 'onTheGo.stepInstallMac2' },
     ],
     windows: [
-      'Download AirBridge-v1.1.0-windows-x64.zip for Windows.',
-      'Extract and launch AirBridge (click More info -> Run anyway if SmartScreen prompts).',
+      { textKey: 'onTheGo.stepInstallWin1', textParams: { archive } },
+      { textKey: 'onTheGo.stepInstallWin2' },
     ],
     linux: [
-      'Download AirBridge-v1.1.0-linux-x64.tar.xz for Linux.',
-      'Extract and run chmod +x AirBridge-linux-x64 && ./AirBridge-linux-x64 in your terminal.',
+      { textKey: 'onTheGo.stepInstallLinux1', textParams: { archive } },
+      { textKey: 'onTheGo.stepInstallLinux2' },
     ],
   };
 
-  const mobileSteps: Record<MobileOs, [string, string]> = {
+  const mobileSteps: Record<MobileOs, [StepDescriptor, StepDescriptor]> = {
     android: [
-      'Open the displayed LAN URL in Chrome or Samsung Internet on your Android phone.',
-      'Tap the browser menu (⋮) -> Install app or Add to Home screen for Share Sheet access.',
+      { textKey: 'onTheGo.stepInstallAndroid1' },
+      { textKey: 'onTheGo.stepInstallAndroid2' },
     ],
     ios: [
-      'Open the displayed LAN URL in Safari on your iPhone.',
-      'Tap Share -> Add to Home Screen for one-tap access.',
+      { textKey: 'onTheGo.stepInstallIos1' },
+      { textKey: 'onTheGo.stepInstallIos2' },
     ],
   };
 
   return [...desktopSteps[desktopOs], ...mobileSteps[mobileOs]];
 }
 
-function buildHotspotSteps(desktopOs: DesktopOs, mobileOs: MobileOs): string[] {
-  const mobileHotspotStep =
+function buildHotspotSteps(desktopOs: DesktopOs, mobileOs: MobileOs): StepDescriptor[] {
+  const mobileHotspotStep: StepDescriptor =
     mobileOs === 'ios'
-      ? 'On your iPhone, open Settings -> Personal Hotspot and turn on Allow Others to Join.'
-      : 'On your Android phone, open Settings -> Network & internet -> Hotspot & tethering and turn on Wi-Fi hotspot.';
+      ? { textKey: 'onTheGo.stepHotspotIos1' }
+      : { textKey: 'onTheGo.stepHotspotAndroid1' };
 
-  const desktopConnectStep: Record<DesktopOs, string> = {
-    macos: "Connect your Mac to your phone's hotspot from the macOS Wi-Fi menu bar.",
-    windows: "Connect your Windows PC to your phone's hotspot from Windows Quick Settings (Wi-Fi).",
-    linux: "Connect your Linux PC to your phone's hotspot from Linux Network Settings.",
+  const desktopConnectStep: Record<DesktopOs, StepDescriptor> = {
+    macos: { textKey: 'onTheGo.stepHotspotConnectMac' },
+    windows: { textKey: 'onTheGo.stepHotspotConnectWin' },
+    linux: { textKey: 'onTheGo.stepHotspotConnectLinux' },
   };
 
-  const launchHostStep: Record<DesktopOs, string> = {
-    macos: 'Launch the standalone AirBridge binary on your Mac to display your local hotspot URL.',
-    windows: 'Launch the standalone AirBridge binary on your Windows PC to display your local hotspot URL.',
-    linux: 'Launch the standalone AirBridge binary on your Linux PC to display your local hotspot URL.',
+  const launchHostStep: StepDescriptor = {
+    textKey: 'onTheGo.stepHotspotLaunchHost',
+    textParams: { device: getDesktopShortLabel(desktopOs) },
   };
 
-  const mobileOpenStep =
+  const mobileOpenStep: StepDescriptor =
     mobileOs === 'ios'
-      ? 'Open the displayed URL (or scan the QR code) in Safari on your iPhone — works with zero cellular data.'
-      : 'Open the displayed URL (or scan the QR code) in Chrome on your Android phone — works with zero cellular data.';
+      ? { textKey: 'onTheGo.stepHotspotOpenIos' }
+      : { textKey: 'onTheGo.stepHotspotOpenAndroid' };
 
-  return [mobileHotspotStep, desktopConnectStep[desktopOs], launchHostStep[desktopOs], mobileOpenStep];
+  return [mobileHotspotStep, desktopConnectStep[desktopOs], launchHostStep, mobileOpenStep];
 }
 
-function buildUsbSteps(desktopOs: DesktopOs, mobileOs: MobileOs): string[] {
+function buildUsbSteps(desktopOs: DesktopOs, mobileOs: MobileOs): StepDescriptor[] {
   if (mobileOs === 'android') {
-    const cableStep: Record<DesktopOs, string> = {
-      macos: 'Connect your Android phone to your Mac with a USB-C data cable.',
-      windows: 'Connect your Android phone to your Windows PC with a USB data cable.',
-      linux: 'Connect your Android phone to your Linux PC with a USB data cable.',
-    };
-    const hostNetworkStep: Record<DesktopOs, string> = {
-      macos: 'Launch AirBridge on your Mac (macOS creates a direct USB network link automatically).',
-      windows: 'Launch AirBridge on your Windows PC (Windows configures the USB RNDIS network adapter automatically).',
-      linux: 'Launch AirBridge on your Linux PC (NetworkManager brings up the USB Ethernet interface automatically).',
+    const cableStep: StepDescriptor =
+      desktopOs === 'macos'
+        ? { textKey: 'onTheGo.stepUsbAndroidCableMac' }
+        : {
+            textKey: 'onTheGo.stepUsbAndroidCablePc',
+            textParams: { device: getDesktopShortLabel(desktopOs) },
+          };
+    const hostNetworkStep: Record<DesktopOs, StepDescriptor> = {
+      macos: { textKey: 'onTheGo.stepUsbAndroidHostMac' },
+      windows: { textKey: 'onTheGo.stepUsbAndroidHostWin' },
+      linux: { textKey: 'onTheGo.stepUsbAndroidHostLinux' },
     };
     return [
-      cableStep[desktopOs],
-      'On your Android phone, open Settings -> Network & internet -> Hotspot & tethering and toggle USB tethering ON.',
+      cableStep,
+      { textKey: 'onTheGo.stepUsbAndroidEnable' },
       hostNetworkStep[desktopOs],
-      'Open the displayed LAN URL in Chrome on your Android phone for direct offline transfers.',
+      { textKey: 'onTheGo.stepUsbAndroidOpen' },
     ];
   }
 
   // iOS USB tethering
-  const iosCableStep: Record<DesktopOs, string> = {
-    macos: 'Connect your iPhone to your Mac with a USB-C or Lightning cable and tap Trust This Computer if prompted.',
-    windows: 'Connect your iPhone to your Windows PC with a USB cable (with Apple Devices or iTunes drivers) and tap Trust This Computer.',
-    linux: 'Connect your iPhone to your Linux PC with a USB cable (with usbmuxd / ipheth installed) and tap Trust This Computer.',
+  const iosCableStep: Record<DesktopOs, StepDescriptor> = {
+    macos: { textKey: 'onTheGo.stepUsbIosCableMac' },
+    windows: { textKey: 'onTheGo.stepUsbIosCableWin' },
+    linux: { textKey: 'onTheGo.stepUsbIosCableLinux' },
   };
-  const iosHostStep: Record<DesktopOs, string> = {
-    macos: 'Launch AirBridge on your Mac once the iPhone USB network interface appears.',
-    windows: 'Launch AirBridge on your Windows PC once the Apple Mobile Device Ethernet adapter connects.',
-    linux: 'Launch AirBridge on your Linux PC once NetworkManager detects the iPhone USB Ethernet interface.',
+  const iosHostStep: Record<DesktopOs, StepDescriptor> = {
+    macos: { textKey: 'onTheGo.stepUsbIosHostMac' },
+    windows: { textKey: 'onTheGo.stepUsbIosHostWin' },
+    linux: { textKey: 'onTheGo.stepUsbIosHostLinux' },
   };
   return [
     iosCableStep[desktopOs],
-    'On your iPhone, open Settings -> Personal Hotspot and turn on Allow Others to Join (choose USB Only if prompted).',
+    { textKey: 'onTheGo.stepUsbIosEnable' },
     iosHostStep[desktopOs],
-    'Open the displayed LAN URL in Safari on your iPhone for direct offline transfers.',
+    { textKey: 'onTheGo.stepUsbIosOpen' },
   ];
 }
 
@@ -467,20 +475,19 @@ export function getPairChecklist(
         ? buildHotspotSteps(desktopOs, mobileOs)
         : buildUsbSteps(desktopOs, mobileOs);
 
-  const steps: ChecklistStepItem[] = rawSteps.map((text, index) => ({
+  const steps: ChecklistStepItem[] = rawSteps.map((step, index) => ({
     id: `${prefix}${index + 1}`,
-    text,
+    textKey: step.textKey,
+    textParams: step.textParams,
   }));
 
-  const modeLabel = getModeSummaryLabel(mode);
-  const summaryText = `${getDesktopShortLabel(desktopOs)} <-> ${getMobileShortLabel(mobileOs)} · ${modeLabel}`;
+  const modeLabelKey = getModeSummaryLabelKey(mode);
 
   return {
     mode,
     desktopOs,
     mobileOs,
-    summaryText,
-    modeLabel,
+    modeLabelKey,
     binary: DESKTOP_BINARY_INFO[desktopOs],
     steps,
   };

@@ -14,6 +14,8 @@ export interface LiveStatusRegionProps {
   /** Optional inline styles applied to the persistent outer live-region container when visible. */
   style?: React.CSSProperties;
   id?: string;
+  /** Optional BCP-47 language tag (e.g. "en") for fallback passages per WCAG 2.2 Technique H58. */
+  lang?: string;
   'data-testid'?: string;
   children?: React.ReactNode;
 }
@@ -25,6 +27,7 @@ export const LiveStatusRegion: React.FC<LiveStatusRegionProps> = ({
   className,
   style,
   id,
+  lang,
   'data-testid': dataTestId,
   children,
 }) => {
@@ -40,6 +43,7 @@ export const LiveStatusRegion: React.FC<LiveStatusRegionProps> = ({
   return (
     <div
       id={id}
+      lang={lang}
       role={politeness === 'assertive' ? 'alert' : 'status'}
       aria-live={politeness}
       aria-atomic="true"
