@@ -28,6 +28,7 @@ import {
 import {
   createPeerPreferenceSyncController,
 } from '../src/utils/peerPreferencesSync.ts';
+import { buildPeerPreferenceRecord } from '../src/hooks/usePeerPreferences.ts';
 
 function createMockIndexedDB() {
   let openedVersion = 0;
@@ -738,6 +739,124 @@ describe('peerPreferencesSync debounced batching & conflict resolution', () => {
       hookSrc.includes("window.addEventListener('pagehide', handlePageHide)") &&
         hookSrc.includes('controller.dispose()'),
       'usePeerPreferences must register pagehide and unmount flush cleanup'
+    );
+  });
+});
+
+describe('buildPeerPreferenceRecord helper', () => {
+  it('returns null when a peer is neither favorited nor nicknamed', () => {
+    const result = buildPeerPreferenceRecord({
+      deviceId: 'dev_empty',
+      peer: { deviceId: 'dev_empty', name: 'MacBook', os: 'macOS', lastSeenAt: 5000 },
+      isFavorite: false,
+      nickname: null,
+      now: 10_000,
+    });
+    assert.equal(result, null);
+  });
+
+  it('applies exact metadata fallback order (peer -> bufferedPatch -> existing -> defaults)', () => {
+    const existing: PeerPreference = {
+      deviceId: 'dev_1',
+      isFavorite: true,
+      nickname: 'Desk Mac',
+      lastKnownName: 'Existing Name',
+      lastKnownOs: 'macOS',
+      pinnedAt: 1234,
+      lastSeenAt: 2000,
+    };
+
+    // 1. Live peer fields take precedence over bufferedPatch and existing
+    assert.deepEqual(
+      buildPeerPreferenceRecord({
+        deviceId: 'dev_1',
+        peer: { deviceId: 'dev_1', name: '  Live Mac  ', os: 'Linux', lastSeenAt: 4000 },
+        isFavorite: true,
+        nickname: 'Desk Mac',
+        existing,
+        bufferedPatch: {
+          lastKnownName: 'Buffered Name',
+          lastKnownOs: 'Windows',
+          lastSeenAt: 3000,
+        },
+        now: 9000,
+      }),
+      {
+        deviceId: 'dev_1',
+        isFavorite: true,
+        nickname: 'Desk Mac',
+        lastKnownName: 'Live Mac',
+        lastKnownOs: 'Linux',
+        pinnedAt: 1234,
+        lastSeenAt: 4000,
+      }
+    );
+
+    // 2. Whitespace-only peer.name and empty peer.os fall back to bufferedPatch
+    assert.deepEqual(
+      buildPeerPreferenceRecord({
+        deviceId: 'dev_1',
+        peer: { deviceId: 'dev_1', name: '   ', os: '' },
+        isFavorite: false,
+        nickname: 'Desk Mac',
+        existing,
+        bufferedPatch: {
+          lastKnownName: 'Buffered Name',
+          lastKnownOs: 'Windows',
+          lastSeenAt: 3000,
+        },
+        now: 9000,
+      }),
+      {
+        deviceId: 'dev_1',
+        isFavorite: false,
+        nickname: 'Desk Mac',
+        lastKnownName: 'Buffered Name',
+        lastKnownOs: 'Windows',
+        pinnedAt: null,
+        lastSeenAt: 3000,
+      }
+    );
+
+    // 3. Without bufferedPatch, falls back to existing record
+    assert.deepEqual(
+      buildPeerPreferenceRecord({
+        deviceId: 'dev_1',
+        peer: { deviceId: 'dev_1', name: '', os: '' },
+        isFavorite: true,
+        nickname: null,
+        existing: { ...existing, pinnedAt: 0 },
+        now: 9000,
+      }),
+      {
+        deviceId: 'dev_1',
+        isFavorite: true,
+        nickname: null,
+        lastKnownName: 'Existing Name',
+        lastKnownOs: 'macOS',
+        pinnedAt: 0,
+        lastSeenAt: 2000,
+      }
+    );
+
+    // 4. Without peer metadata, bufferedPatch, or existing, falls back to defaults and now
+    assert.deepEqual(
+      buildPeerPreferenceRecord({
+        deviceId: 'dev_new',
+        peer: { deviceId: 'dev_new', name: '  ', os: '' },
+        isFavorite: true,
+        nickname: null,
+        now: 9000,
+      }),
+      {
+        deviceId: 'dev_new',
+        isFavorite: true,
+        nickname: null,
+        lastKnownName: 'Device',
+        lastKnownOs: 'Browser',
+        pinnedAt: 9000,
+        lastSeenAt: 9000,
+      }
     );
   });
 });
