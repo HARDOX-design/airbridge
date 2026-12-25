@@ -1781,4 +1781,172 @@ describe('Security Loophole Regression Tests', () => {
       await new Promise((resolve) => server.close(resolve));
     }
   });
+
+  it('redacts Room PIN from disabled office_security_updated WebSocket broadcasts to non-host peers', async () => {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    const state = stateStore.getState();
+    const prevSec = { ...state.officeSecurity };
+    const prevApproved = [...(state.approvedDevices || [])];
+
+    let peerWs = null;
+    let hostWs = null;
+
+    const createMessageWaiter = (ws) => {
+      const queue = [];
+      const waiters = [];
+      ws.on('message', (raw) => {
+        const msg = JSON.parse(raw.toString());
+        const idx = waiters.findIndex((w) => w.predicate(msg));
+        if (idx !== -1) {
+          const [waiter] = waiters.splice(idx, 1);
+          clearTimeout(waiter.timer);
+          waiter.resolve(msg);
+        } else {
+          queue.push(msg);
+        }
+      });
+      return (predicate, label) =>
+        new Promise((resolve, reject) => {
+          const idx = queue.findIndex(predicate);
+          if (idx !== -1) {
+            resolve(queue.splice(idx, 1)[0]);
+            return;
+          }
+          const timer = setTimeout(() => {
+            const wIdx = waiters.indexOf(waiter);
+            if (wIdx !== -1) waiters.splice(wIdx, 1);
+            reject(new Error(`Timed out waiting for WS frame: ${label}`));
+          }, 3000);
+          const waiter = { predicate, resolve, timer };
+          waiters.push(waiter);
+        });
+    };
+
+    try {
+      state.officeSecurity = {
+        enabled: false,
+        pin: '1234',
+        requireApproval: false,
+      };
+      state.approvedDevices = [];
+
+      peerWs = new WebSocket(`ws://127.0.0.1:${port}/ws?simulatePeer=1`, {
+        headers: { 'x-airbridge-simulated-peer': 'true' },
+      });
+      const waitForPeer = createMessageWaiter(peerWs);
+      await waitForPeer((m) => m.type === 'init', 'peer init');
+
+      hostWs = new WebSocket(
+        `ws://127.0.0.1:${port}/ws?id=dev_host_pin_redaction`,
+      );
+      const waitForHost = createMessageWaiter(hostWs);
+      await waitForHost((m) => m.type === 'init', 'host init');
+
+      // 1. Host enables Office Security with PIN "4826"
+      const enableRes = await fetch(`${baseUrl}/api/office/configure`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ enabled: true, pin: '4826' }),
+      });
+      assert.equal(enableRes.status, 200);
+
+      const peerEnableMsg = await waitForPeer(
+        (m) =>
+          m.type === 'office_security_updated' &&
+          m.officeSecurity?.enabled === true,
+        'peer enable office_security_updated',
+      );
+      assert.equal(peerEnableMsg.officeSecurity?.pin, undefined);
+
+      const peerAuthReq = await waitForPeer(
+        (m) => m.type === 'auth_required',
+        'peer auth_required',
+      );
+      assert.equal(peerAuthReq.officeSecurity, true);
+
+      const hostEnableMsg = await waitForHost(
+        (m) =>
+          m.type === 'office_security_updated' &&
+          m.officeSecurity?.enabled === true,
+        'host enable office_security_updated',
+      );
+      assert.equal(hostEnableMsg.officeSecurity?.pin, '4826');
+
+      // 2. Host disables Office Security -> peer must NOT receive the retained PIN
+      const disableRes = await fetch(`${baseUrl}/api/office/configure`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ enabled: false }),
+      });
+      assert.equal(disableRes.status, 200);
+      const disableBody = await disableRes.json();
+      assert.equal(disableBody.officeSecurity?.enabled, false);
+      assert.equal(disableBody.officeSecurity?.pin, '4826');
+
+      const peerDisableMsg = await waitForPeer(
+        (m) =>
+          m.type === 'office_security_updated' &&
+          m.officeSecurity?.enabled === false,
+        'peer disable office_security_updated',
+      );
+      assert.equal(peerDisableMsg.officeSecurity?.pin, undefined);
+      assert.equal(Object.hasOwn(peerDisableMsg.officeSecurity, 'pin'), false);
+      assert.equal(peerDisableMsg.reauthenticate, true);
+      assert.equal(peerDisableMsg.approvedCount, 0);
+
+      const hostDisableMsg = await waitForHost(
+        (m) =>
+          m.type === 'office_security_updated' &&
+          m.officeSecurity?.enabled === false,
+        'host disable office_security_updated',
+      );
+      assert.equal(hostDisableMsg.officeSecurity?.enabled, false);
+
+      // 3. Defense-in-depth: direct broadcast() with a PIN while disabled still redacts for peers
+      const { broadcast } = require('../index');
+      broadcast({
+        type: 'office_security_updated',
+        reauthenticate: true,
+        officeSecurity: {
+          enabled: false,
+          pin: '4826',
+          requireApproval: false,
+        },
+        approvedCount: 2,
+      });
+
+      const peerDirectMsg = await waitForPeer(
+        (m) => m.type === 'office_security_updated' && m.approvedCount === 2,
+        'peer direct broadcast office_security_updated',
+      );
+      assert.equal(peerDirectMsg.officeSecurity?.enabled, false);
+      assert.equal(peerDirectMsg.officeSecurity?.requireApproval, false);
+      assert.equal(peerDirectMsg.officeSecurity?.pin, undefined);
+      assert.equal(Object.hasOwn(peerDirectMsg.officeSecurity, 'pin'), false);
+      assert.equal(peerDirectMsg.reauthenticate, true);
+      assert.equal(peerDirectMsg.approvedCount, 2);
+    } finally {
+      try {
+        peerWs?.terminate();
+      } catch {}
+      try {
+        hostWs?.terminate();
+      } catch {}
+      state.officeSecurity = prevSec;
+      state.approvedDevices = prevApproved;
+      resetPinAttempts('127.0.0.1');
+      if (typeof server.closeAllConnections === 'function')
+        server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
 });

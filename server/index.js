@@ -963,8 +963,26 @@ function broadcast(message, excludeWs = null) {
         clientWs.isAuthenticated = true;
       }
 
-      if (clientWs.isHost || clientWs.isAuthenticated) {
+      if (clientWs.isHost || (isSecEnabled && clientWs.isAuthenticated)) {
         clientWs.send(JSON.stringify(message));
+      } else if (!isSecEnabled) {
+        // Never leak a retained Room PIN to non-host clients when Office Security is disabled
+        const redactedOfficeSecurity = {
+          ...(message.officeSecurity &&
+          typeof message.officeSecurity === 'object'
+            ? message.officeSecurity
+            : {}),
+          enabled: Boolean(message.officeSecurity?.enabled),
+          requireApproval: Boolean(message.officeSecurity?.requireApproval),
+        };
+        delete redactedOfficeSecurity.pin;
+        clientWs.send(
+          JSON.stringify({
+            ...message,
+            type: 'office_security_updated',
+            officeSecurity: redactedOfficeSecurity,
+          }),
+        );
       } else {
         // Never leak the plaintext Room PIN to unauthenticated or pending clients
         clientWs.send(
@@ -976,16 +994,14 @@ function broadcast(message, excludeWs = null) {
             },
           }),
         );
-        if (isSecEnabled) {
-          clientWs.send(
-            JSON.stringify({
-              type: 'auth_required',
-              officeSecurity: true,
-              requiresApproval: Boolean(state.officeSecurity?.requireApproval),
-              clientId: info?.id,
-            }),
-          );
-        }
+        clientWs.send(
+          JSON.stringify({
+            type: 'auth_required',
+            officeSecurity: true,
+            requiresApproval: Boolean(state.officeSecurity?.requireApproval),
+            clientId: info?.id,
+          }),
+        );
       }
     }
     resetDevicesBroadcastCache();
