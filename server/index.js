@@ -3585,6 +3585,30 @@ app.get('/join.js', (_req, res) => {
 
 // Serve frontend in production (static build)
 if (fs.existsSync(publicDir)) {
+  const resolvedPublicDir = path.resolve(publicDir);
+  const resolvedAssetsDir = path.join(resolvedPublicDir, 'assets');
+  const noCacheStaticFiles = new Set([
+    'index.html',
+    'sw.js',
+    'boot.js',
+    'manifest.webmanifest',
+  ]);
+  const setStaticAssetCacheHeaders = (res, filePath) => {
+    const relativeToAssets = path.relative(resolvedAssetsDir, filePath);
+    if (
+      relativeToAssets &&
+      !relativeToAssets.startsWith('..') &&
+      !path.isAbsolute(relativeToAssets)
+    ) {
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      return;
+    }
+    const relativeToPublic = path.relative(resolvedPublicDir, filePath);
+    if (noCacheStaticFiles.has(relativeToPublic)) {
+      res.setHeader('Cache-Control', 'no-cache');
+    }
+  };
+
   app.use((req, res, next) => {
     if (
       req.method === 'GET' &&
@@ -3596,7 +3620,11 @@ if (fs.existsSync(publicDir)) {
     }
     next();
   });
-  app.use(express.static(publicDir));
+  app.use(
+    express.static(publicDir, {
+      setHeaders: setStaticAssetCacheHeaders,
+    }),
+  );
   app.use((req, res, next) => {
     if (req.method === 'GET' && !req.path.startsWith('/api')) {
       if (req.path.startsWith('/sw-download/')) {
@@ -3605,7 +3633,10 @@ if (fs.existsSync(publicDir)) {
           .type('text/plain')
           .send('Service worker download stream unavailable');
       }
-      return res.sendFile(path.join(publicDir, 'index.html'));
+      res.setHeader('Cache-Control', 'no-cache');
+      return res.sendFile(path.join(publicDir, 'index.html'), {
+        cacheControl: false,
+      });
     }
     next();
   });
