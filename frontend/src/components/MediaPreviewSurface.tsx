@@ -67,6 +67,14 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const pulseTimerRef = useRef<number | null>(null);
+  const onReadyRef = useRef(onReady);
+  const onErrorRef = useRef(onError);
+  const readySignaledRef = useRef(false);
+
+  useEffect(() => {
+    onReadyRef.current = onReady;
+    onErrorRef.current = onError;
+  });
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
@@ -247,17 +255,7 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
     }
   }, []);
 
-  useEffect(() => {
-    const vid = videoRef.current;
-    if (!vid) return;
-    if (vid.readyState >= 1 && Number.isFinite(vid.duration) && vid.duration > 0) {
-      queueMicrotask(() => {
-        setDuration(vid.duration);
-      });
-    }
-  }, [src, retryNonce]);
-
-  const updateBuffered = () => {
+  const updateBuffered = useCallback(() => {
     const vid = videoRef.current;
     if (!vid || vid.buffered.length === 0) return;
     try {
@@ -265,7 +263,90 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
     } catch {
       // Ignore range errors
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    readySignaledRef.current = false;
+    const vid = videoRef.current;
+    if (!vid) return;
+
+    const signalReady = () => {
+      syncDuration(vid);
+      updateBuffered();
+      setIsPlaying(!vid.paused && !vid.ended);
+      setIsMuted(vid.muted);
+      setVolume(vid.volume);
+      if (vid.currentTime > 0) {
+        setCurrentTime(vid.currentTime);
+      }
+      if (!readySignaledRef.current) {
+        readySignaledRef.current = true;
+        onReadyRef.current();
+      }
+    };
+
+    const handleTimeUpdate = () => {
+      setCurrentTime(vid.currentTime);
+      syncDuration(vid);
+      if (!readySignaledRef.current) {
+        signalReady();
+      }
+    };
+
+    const handlePlay = () => {
+      setIsPlaying(true);
+      if (!readySignaledRef.current) {
+        signalReady();
+      }
+    };
+
+    const handlePause = () => setIsPlaying(false);
+    const handleEnded = () => setIsPlaying(false);
+    const handleVolume = () => {
+      setIsMuted(vid.muted);
+      setVolume(vid.volume);
+    };
+    const handleError = () => {
+      onErrorRef.current();
+    };
+
+    const readyEvents = [
+      'loadedmetadata',
+      'durationchange',
+      'loadeddata',
+      'canplay',
+      'canplaythrough',
+      'playing',
+    ] as const;
+    for (const evt of readyEvents) {
+      vid.addEventListener(evt, signalReady);
+    }
+    vid.addEventListener('timeupdate', handleTimeUpdate);
+    vid.addEventListener('play', handlePlay);
+    vid.addEventListener('pause', handlePause);
+    vid.addEventListener('ended', handleEnded);
+    vid.addEventListener('progress', updateBuffered);
+    vid.addEventListener('volumechange', handleVolume);
+    vid.addEventListener('error', handleError);
+
+    // Close the cached/fast-autoplay race where metadata or playback already started before effect commit
+    if (vid.readyState >= 1 || vid.currentTime > 0 || (!vid.paused && !vid.ended)) {
+      queueMicrotask(signalReady);
+    }
+
+    return () => {
+      for (const evt of readyEvents) {
+        vid.removeEventListener(evt, signalReady);
+      }
+      vid.removeEventListener('timeupdate', handleTimeUpdate);
+      vid.removeEventListener('play', handlePlay);
+      vid.removeEventListener('pause', handlePause);
+      vid.removeEventListener('ended', handleEnded);
+      vid.removeEventListener('progress', updateBuffered);
+      vid.removeEventListener('volumechange', handleVolume);
+      vid.removeEventListener('error', handleError);
+    };
+  }, [src, retryNonce, syncDuration, updateBuffered]);
 
   const playedPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
   const bufferedPct = duration > 0 ? Math.min(100, (bufferedEnd / duration) * 100) : 0;
@@ -290,41 +371,32 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
           onDoubleClick={() => void toggleFullscreen()}
           onLoadedMetadata={(e) => {
             const vid = e.currentTarget;
-            syncDuration(vid);
             vid.playbackRate = playbackRate;
             vid.loop = loop;
+            syncDuration(vid);
+            updateBuffered();
             setIsMuted(vid.muted);
             setVolume(vid.volume);
-            updateBuffered();
-            onReady();
+            if (!readySignaledRef.current) {
+              readySignaledRef.current = true;
+              onReady();
+            }
           }}
-          onDurationChange={(e) => syncDuration(e.currentTarget)}
-          onLoadedData={(e) => {
-            syncDuration(e.currentTarget);
-            onReady();
-          }}
-          onCanPlay={(e) => {
-            syncDuration(e.currentTarget);
-            onReady();
-          }}
-          onPlaying={(e) => {
-            syncDuration(e.currentTarget);
+          onPlay={() => {
             setIsPlaying(true);
-            onReady();
+            if (!readySignaledRef.current) {
+              readySignaledRef.current = true;
+              onReady();
+            }
           }}
-          onPlay={() => setIsPlaying(true)}
-          onPause={() => setIsPlaying(false)}
-          onEnded={() => setIsPlaying(false)}
           onTimeUpdate={(e) => {
             syncDuration(e.currentTarget);
             setCurrentTime(e.currentTarget.currentTime);
+            if (!readySignaledRef.current) {
+              readySignaledRef.current = true;
+              onReady();
+            }
           }}
-          onProgress={updateBuffered}
-          onVolumeChange={(e) => {
-            setIsMuted(e.currentTarget.muted);
-            setVolume(e.currentTarget.volume);
-          }}
-          onError={() => onError()}
           className="max-w-full max-h-full w-auto h-auto rounded-2xl bg-black border border-white/10 shadow-2xl object-contain cursor-pointer"
         />
 
