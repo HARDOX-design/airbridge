@@ -1247,5 +1247,18 @@
   "header.noSettingsFound": "Aucun reglage correspondant",
   "header.customDescLayout": "Zone, vue, largeur et alertes",
   "header.customDescAppearance": "Theme, contraste, coins, police et mouvement",
-  "header.customDescChat": "Bulles, densite, envoi et details"
+  "header.customDescChat": "Bulles, densite, envoi et details",
+  "filePreview.play": "Lecture",
+  "filePreview.pause": "Pause",
+  "filePreview.mute": "Couper le son",
+  "filePreview.unmute": "Reactiver le son",
+  "filePreview.seekVideo": "Position dans la video",
+  "filePreview.volume": "Volume",
+  "filePreview.skipBack": "Reculer de 10 secondes",
+  "filePreview.skipForward": "Avancer de 10 secondes",
+  "filePreview.speed": "Vitesse",
+  "filePreview.loop": "Boucle",
+  "filePreview.pip": "Image dans l'image",
+  "filePreview.fullscreen": "Plein ecran",
+  "filePreview.exitFullscreen": "Quitter le plein ecran"
 }

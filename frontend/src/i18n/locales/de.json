@@ -1247,5 +1247,18 @@
   "header.noSettingsFound": "Keine passenden Einstellungen",
   "header.customDescLayout": "Ablage, Tresoransicht, Breite & Hinweise",
   "header.customDescAppearance": "Design, Kontrast, Ecken, Schrift & Bewegung",
-  "header.customDescChat": "Blasen, Abstand, Senden-Taste & Details"
+  "header.customDescChat": "Blasen, Abstand, Senden-Taste & Details",
+  "filePreview.play": "Abspielen",
+  "filePreview.pause": "Pause",
+  "filePreview.mute": "Stummschalten",
+  "filePreview.unmute": "Ton einschalten",
+  "filePreview.seekVideo": "Position im Video",
+  "filePreview.volume": "Lautstaerke",
+  "filePreview.skipBack": "10 Sekunden zurueck",
+  "filePreview.skipForward": "10 Sekunden vor",
+  "filePreview.speed": "Wiedergabetempo",
+  "filePreview.loop": "Endlosschleife",
+  "filePreview.pip": "Bild in Bild",
+  "filePreview.fullscreen": "Vollbild",
+  "filePreview.exitFullscreen": "Vollbild beenden"
 }

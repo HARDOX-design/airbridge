@@ -1247,5 +1247,18 @@
   "header.noSettingsFound": "一致する設定がありません",
   "header.customDescLayout": "ドロップ領域・表示形式・幅・通知",
   "header.customDescAppearance": "テーマ・コントラスト・角丸・フォント・動き",
-  "header.customDescChat": "吹き出し・間隔・送信キー・表示項目"
+  "header.customDescChat": "吹き出し・間隔・送信キー・表示項目",
+  "filePreview.play": "再生",
+  "filePreview.pause": "一時停止",
+  "filePreview.mute": "ミュート",
+  "filePreview.unmute": "ミュート解除",
+  "filePreview.seekVideo": "シーク",
+  "filePreview.volume": "音量",
+  "filePreview.skipBack": "10秒戻る",
+  "filePreview.skipForward": "10秒進む",
+  "filePreview.speed": "再生速度",
+  "filePreview.loop": "ループ",
+  "filePreview.pip": "ピクチャーインピクチャー",
+  "filePreview.fullscreen": "全画面",
+  "filePreview.exitFullscreen": "全画面を終了"
 }

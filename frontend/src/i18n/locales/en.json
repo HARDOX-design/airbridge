@@ -1247,5 +1247,18 @@
   "header.noSettingsFound": "No matching settings",
   "header.customDescLayout": "Drop zone, vault view, width & alerts",
   "header.customDescAppearance": "Theme, contrast, corners, font, size & motion",
-  "header.customDescChat": "Bubbles, spacing, send key & details"
+  "header.customDescChat": "Bubbles, spacing, send key & details",
+  "filePreview.play": "Play",
+  "filePreview.pause": "Pause",
+  "filePreview.mute": "Mute",
+  "filePreview.unmute": "Unmute",
+  "filePreview.seekVideo": "Seek video",
+  "filePreview.volume": "Volume",
+  "filePreview.skipBack": "Back 10 seconds",
+  "filePreview.skipForward": "Forward 10 seconds",
+  "filePreview.speed": "Playback speed",
+  "filePreview.loop": "Toggle loop",
+  "filePreview.pip": "Picture in picture",
+  "filePreview.fullscreen": "Fullscreen",
+  "filePreview.exitFullscreen": "Exit fullscreen"
 }

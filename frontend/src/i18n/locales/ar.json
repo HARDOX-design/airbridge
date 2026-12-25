@@ -1247,5 +1247,18 @@
   "header.noSettingsFound": "لا توجد إعدادات مطابقة",
   "header.customDescLayout": "منطقة الإفلات والعرض والتنبيهات",
   "header.customDescAppearance": "السمة والتباين والحواف والخط والحركة",
-  "header.customDescChat": "الفقاعات والتباعد ومفتاح الإرسال والتفاصيل"
+  "header.customDescChat": "الفقاعات والتباعد ومفتاح الإرسال والتفاصيل",
+  "filePreview.play": "تشغيل",
+  "filePreview.pause": "إيقاف مؤقت",
+  "filePreview.mute": "كتم الصوت",
+  "filePreview.unmute": "إلغاء الكتم",
+  "filePreview.seekVideo": "التقديم في الفيديو",
+  "filePreview.volume": "مستوى الصوت",
+  "filePreview.skipBack": "رجوع 10 ثوانٍ",
+  "filePreview.skipForward": "تقديم 10 ثوانٍ",
+  "filePreview.speed": "سرعة التشغيل",
+  "filePreview.loop": "تكرار التشغيل",
+  "filePreview.pip": "صورة داخل صورة",
+  "filePreview.fullscreen": "ملء الشاشة",
+  "filePreview.exitFullscreen": "الخروج من ملء الشاشة"
 }

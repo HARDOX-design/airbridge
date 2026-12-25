@@ -17,6 +17,9 @@ import {
   Folder,
   ChevronDown,
   FilePlus2,
+  Film,
+  Image as ImageIcon,
+  Music,
 } from 'lucide-react';
 import type { CollisionPolicy, RoomSettings, ServerInfo } from '../hooks/useWebSocket';
 import { useTabList } from '../hooks/useTabList';
@@ -29,7 +32,7 @@ import { ConfirmModal } from './ConfirmModal';
 import { SlidingIndicator } from './SlidingIndicator';
 import { VaultInlineRenameForm } from './VaultInlineRenameForm';
 import { VaultItemActionBar } from './VaultItemActionBar';
-import { isPreviewableFile } from '../utils/filePreview';
+import { getPreviewKind, isPreviewableFile } from '../utils/filePreview';
 import {
   indexVaultFiles,
   filterIndexedVaultFiles,
@@ -319,6 +322,12 @@ const VaultTableRow = React.memo<VaultTableRowProps>(({
               <M3FolderIcon className="w-4 h-4 text-amber-500" />
             ) : isEncrypted ? (
               <Lock className="w-4 h-4" style={{ color: 'var(--success)' }} />
+            ) : getPreviewKind(file.name) === 'video' ? (
+              <Film className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+            ) : getPreviewKind(file.name) === 'image' ? (
+              <ImageIcon className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+            ) : getPreviewKind(file.name) === 'audio' ? (
+              <Music className="w-4 h-4" style={{ color: 'var(--accent)' }} />
             ) : (
               <M3DocumentIcon className="w-4 h-4" style={{ color: 'var(--accent)' }} />
             )}
@@ -1582,93 +1591,107 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             );
           })()}
 
-          {!activeOpenedFolder && allFiles.length > 0 && (
-            <div
-              className="relative flex items-center p-0.5 rounded-lg ms-auto sm:ms-0"
-              style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-            >
-              <SlidingIndicator
-                activeKey={viewMode}
-                className="rounded-md"
-                style={{ background: 'var(--surface)' }}
-                stiffness={520}
-                damping={36}
-              />
-              <button
-                onClick={() => setViewMode('table')}
-                data-sliding-active={viewMode === 'table' ? 'true' : undefined}
-                className="relative z-10 w-7 h-7 rounded-md flex items-center justify-center transition-colors"
-                style={{
-                  color: viewMode === 'table' ? 'var(--text-primary)' : 'var(--text-tertiary)',
-                }}
-                title={t('fileTransfer.listView')}
-              >
-                <List className="w-3.5 h-3.5 relative z-10" />
-              </button>
-              <button
-                onClick={() => setViewMode('grid')}
-                data-sliding-active={viewMode === 'grid' ? 'true' : undefined}
-                className="relative z-10 w-7 h-7 rounded-md flex items-center justify-center transition-colors"
-                style={{
-                  color: viewMode === 'grid' ? 'var(--text-primary)' : 'var(--text-tertiary)',
-                }}
-                title={t('fileTransfer.gridView')}
-              >
-                <LayoutGrid className="w-3.5 h-3.5 relative z-10" />
-              </button>
-            </div>
-          )}
         </div>
       </div>
 
-      {/* Filter Tabs + Search (only shown in root vault when files exist) */}
-      {hasFilterTabs && (
+      {/* Filter Tabs + Search + View Switcher (keeps List/Grid aligned instead of wrapping) */}
+      {(hasFilterTabs || (!activeOpenedFolder && allFiles.length > 0)) && (
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div
-            {...getFilterTabListProps()}
-            className="relative flex items-center gap-4 border-b sm:border-b-0 overflow-x-auto scrollbar-none pb-1 sm:pb-0"
-            style={{ borderColor: 'var(--border)' }}
-          >
-            <SlidingIndicator
-              activeKey={activeFilterTabId}
-              measureKey={filterTabs.map((tab) => `${tab.id}:${tab.label}`).join('|')}
-              variant="underline"
-              className="rounded-full"
-              style={{ background: 'var(--text-primary)' }}
-              stiffness={520}
-              damping={36}
-            />
-            {filterTabs.map((tab) => {
-              const active = activeFilterTabId === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  {...getFilterTabProps(tab.id)}
-                  data-sliding-active={active ? 'true' : undefined}
-                  className="relative z-10 pb-2 text-xs transition-colors shrink-0"
-                  style={{
-                    color: active ? 'var(--text-primary)' : 'var(--text-tertiary)',
-                    fontWeight: active ? 600 : 500,
-                  }}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
+          {hasFilterTabs ? (
+            <div
+              {...getFilterTabListProps()}
+              className="relative flex items-center gap-4 border-b sm:border-b-0 overflow-x-auto scrollbar-none pb-1 sm:pb-0"
+              style={{ borderColor: 'var(--border)' }}
+            >
+              <SlidingIndicator
+                activeKey={activeFilterTabId}
+                measureKey={filterTabs.map((tab) => `${tab.id}:${tab.label}`).join('|')}
+                variant="underline"
+                className="rounded-full"
+                style={{ background: 'var(--accent)' }}
+                stiffness={520}
+                damping={36}
+              />
+              {filterTabs.map((tab) => {
+                const active = activeFilterTabId === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    {...getFilterTabProps(tab.id)}
+                    data-sliding-active={active ? 'true' : undefined}
+                    className="apple-press relative z-10 pb-2 text-xs transition-colors shrink-0"
+                    style={{
+                      color: active ? 'var(--text-primary)' : 'var(--text-tertiary)',
+                      fontWeight: active ? 600 : 500,
+                    }}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div />
+          )}
 
-          <div className="relative w-full sm:w-60 shrink-0">
-            <Search
-              className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5"
-              style={{ color: 'var(--text-tertiary)' }}
-            />
-            <input
-              type="text"
-              placeholder={t('fileTransfer.searchPlaceholder')}
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="ab-input ps-9 pe-3 h-9 text-xs"
-            />
+          <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
+            {hasFilterTabs && (
+              <div className="relative flex-1 sm:w-60 sm:flex-none">
+                <Search
+                  className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5"
+                  style={{ color: 'var(--text-tertiary)' }}
+                />
+                <input
+                  type="text"
+                  placeholder={t('fileTransfer.searchPlaceholder')}
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="ab-input ps-9 pe-3 h-9 text-xs"
+                />
+              </div>
+            )}
+
+            {!activeOpenedFolder && allFiles.length > 0 && (
+              <div
+                className="relative flex items-center p-0.5 rounded-lg shrink-0"
+                style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+              >
+                <SlidingIndicator
+                  activeKey={viewMode}
+                  className="rounded-md bg-[var(--accent)]"
+                  stiffness={520}
+                  damping={36}
+                />
+                <button
+                  type="button"
+                  onClick={() => setViewMode('table')}
+                  data-sliding-active={viewMode === 'table' ? 'true' : undefined}
+                  aria-label={t('fileTransfer.listView')}
+                  aria-pressed={viewMode === 'table'}
+                  className="apple-press relative z-10 w-8 h-8 rounded-md flex items-center justify-center transition-colors"
+                  style={{
+                    color: viewMode === 'table' ? 'var(--accent-on)' : 'var(--text-tertiary)',
+                  }}
+                  title={t('fileTransfer.listView')}
+                >
+                  <List className="w-3.5 h-3.5 relative z-10" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('grid')}
+                  data-sliding-active={viewMode === 'grid' ? 'true' : undefined}
+                  aria-label={t('fileTransfer.gridView')}
+                  aria-pressed={viewMode === 'grid'}
+                  className="apple-press relative z-10 w-8 h-8 rounded-md flex items-center justify-center transition-colors"
+                  style={{
+                    color: viewMode === 'grid' ? 'var(--accent-on)' : 'var(--text-tertiary)',
+                  }}
+                  title={t('fileTransfer.gridView')}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5 relative z-10" />
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1705,7 +1728,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               type="button"
               onClick={openBulkShareModal}
               {...createPrefetchHandlers(LazyShareLinkModal.preload)}
-              className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white shadow-sm transition-colors"
+              className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on)] shadow-sm transition-colors"
             >
               <Link2 className="w-3.5 h-3.5" />
               <span>{t('common.share')} ({selectedFiles.size})</span>

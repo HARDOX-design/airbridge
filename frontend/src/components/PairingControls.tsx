@@ -2,6 +2,7 @@ import React from 'react';
 import { AlertCircle, Lock, RefreshCw, Wifi } from 'lucide-react';
 import { useTranslation } from '../i18n';
 import { LiveStatusRegion } from './LiveStatusRegion';
+import { SlidingIndicator } from './SlidingIndicator';
 import {
   formatNetworkIpOptionLabel,
   type PairingAddressMode,
@@ -98,7 +99,7 @@ export const PairingQrFrame: React.FC<PairingQrFrameProps> = ({
   const isModal = variant === 'modal';
   const outerBaseClass = isModal
     ? 'flex flex-col items-center justify-center p-3.5 rounded-xl border mx-auto w-fit'
-    : 'p-3 rounded-xl border shadow-sm';
+    : 'mx-auto w-fit flex flex-col items-center justify-center p-3 rounded-2xl border shadow-sm';
   const outerSurfaceClass = isPending
     ? 'bg-[#F8FAFC] dark:bg-[#0E1117] border-[#E2E8F0] dark:border-white/[0.08]'
     : 'bg-white border-[#E2E8F0]';
@@ -183,22 +184,30 @@ const SegmentedToggleGroup: React.FC<SegmentedToggleGroupProps> = ({
 }) => {
   const isIsland = variant === 'island';
   const groupClassName = isIsland
-    ? `inline-flex items-center gap-1 p-0.5 rounded-full border ${islandTheme?.softBg ?? ''} ${islandTheme?.border ?? ''}`
-    : 'inline-flex items-center p-0.5 rounded-full bg-[#F1F5F9] dark:bg-white/[0.06] border border-[#E2E8F0] dark:border-white/[0.08]';
+    ? `relative inline-flex items-center gap-0.5 p-0.5 rounded-full border ${islandTheme?.softBg ?? ''} ${islandTheme?.border ?? ''}`
+    : 'relative inline-flex items-center gap-0.5 p-0.5 rounded-full bg-[#F1F5F9] dark:bg-white/[0.06] border border-[#E2E8F0] dark:border-white/[0.08]';
+  const activeKey = options.find((opt) => opt.pressed)?.key ?? options[0].key;
+  const indicatorClass = isIsland ? 'rounded-full bg-[var(--accent)]' : 'rounded-full bg-[var(--accent)] shadow-sm';
 
   return (
     <div className={groupClassName} role="group" aria-label={ariaLabel}>
+      <SlidingIndicator
+        activeKey={activeKey}
+        className={indicatorClass}
+        stiffness={520}
+        damping={36}
+      />
       {options.map((option) => {
         const stateClassName = isIsland
           ? option.pressed
-            ? (islandTheme?.pillActive ?? '')
+            ? 'text-[var(--accent-on)]'
             : (islandTheme?.muted ?? '')
           : option.pressed
-            ? 'bg-[var(--accent)] text-[var(--accent-on)]'
+            ? 'text-[var(--accent-on)]'
             : 'text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white';
         const baseButtonClass = isIsland
-          ? 'ab-target-pill text-[11px] font-semibold transition-colors'
-          : 'px-3 py-1 rounded-full text-[11px] font-semibold transition-colors';
+          ? 'apple-press relative z-10 ab-target-pill text-[11px] font-semibold transition-colors'
+          : 'apple-press relative z-10 px-3 py-1 rounded-full text-[11px] font-semibold transition-colors';
 
         return (
           <button
@@ -206,9 +215,10 @@ const SegmentedToggleGroup: React.FC<SegmentedToggleGroupProps> = ({
             type="button"
             onClick={option.onClick}
             aria-pressed={option.pressed}
+            data-sliding-active={option.pressed ? 'true' : undefined}
             className={`${option.extraClassName ? `${option.extraClassName} ` : ''}${baseButtonClass} ${stateClassName}`}
           >
-            {option.content}
+            <span className="relative z-10 inline-flex items-center gap-1.5">{option.content}</span>
           </button>
         );
       })}

@@ -1247,5 +1247,18 @@
   "header.noSettingsFound": "未找到匹配设置",
   "header.customDescLayout": "拖放区、文件视图、宽度与通知",
   "header.customDescAppearance": "主题、对比度、圆角、字体、字号与动效",
-  "header.customDescChat": "气泡、间距、发送键与显示详情"
+  "header.customDescChat": "气泡、间距、发送键与显示详情",
+  "filePreview.play": "播放",
+  "filePreview.pause": "暂停",
+  "filePreview.mute": "静音",
+  "filePreview.unmute": "取消静音",
+  "filePreview.seekVideo": "拖动进度",
+  "filePreview.volume": "音量",
+  "filePreview.skipBack": "后退10秒",
+  "filePreview.skipForward": "前进10秒",
+  "filePreview.speed": "倍速",
+  "filePreview.loop": "循环播放",
+  "filePreview.pip": "画中画",
+  "filePreview.fullscreen": "全屏",
+  "filePreview.exitFullscreen": "退出全屏"
 }

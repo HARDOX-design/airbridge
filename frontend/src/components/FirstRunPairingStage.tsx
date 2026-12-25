@@ -367,28 +367,30 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
             {t('pairing.codeRotatedAfterUse')}
           </LiveStatusRegion>
 
-          {/* Bottom Controls: Protocol Toggle, Address Mode Toggle & Copy Join Link */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {hasHttps && (
-                <PairingProtocolToggle
-                  useHttps={useHttps}
-                  onSelectProtocol={setProtocol}
-                />
-              )}
-              {hasMdns && (
-                <PairingAddressModeToggle
-                  useMdns={useMdns}
-                  onSelectAddressMode={setAddressMode}
-                />
-              )}
-            </div>
+          {/* Bottom Controls: Centered Protocol & Address Toggles + Full-Width Copy Join Link */}
+          <div className="flex flex-col gap-2.5">
+            {(hasHttps || hasMdns) && (
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {hasHttps && (
+                  <PairingProtocolToggle
+                    useHttps={useHttps}
+                    onSelectProtocol={setProtocol}
+                  />
+                )}
+                {hasMdns && (
+                  <PairingAddressModeToggle
+                    useMdns={useMdns}
+                    onSelectAddressMode={setAddressMode}
+                  />
+                )}
+              </div>
+            )}
 
             <button
               type="button"
               onClick={handleCopy}
               disabled={!linkToCopy}
-              className="ab-btn ab-btn-ghost h-8 px-3 text-xs rounded-full ms-auto"
+              className="ab-btn ab-btn-ghost w-full h-9 px-3.5 text-xs rounded-full justify-center"
             >
               {copied ? (
                 <>

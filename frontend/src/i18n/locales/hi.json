@@ -1247,5 +1247,18 @@
   "header.noSettingsFound": "कोई सेटिंग नहीं मिली",
   "header.customDescLayout": "ड्रॉप ज़ोन, व्यू, चौड़ाई और अलर्ट",
   "header.customDescAppearance": "थीम, कंट्रास्ट, कोने, फॉन्ट, साइज़ और मोशन",
-  "header.customDescChat": "बबल, गैप, सेंड की और डिटेल्स"
+  "header.customDescChat": "बबल, गैप, सेंड की और डिटेल्स",
+  "filePreview.play": "चलाएं",
+  "filePreview.pause": "रोकें",
+  "filePreview.mute": "म्यूट करें",
+  "filePreview.unmute": "अनम्यूट करें",
+  "filePreview.seekVideo": "वीडियो आगे-पीछे करें",
+  "filePreview.volume": "वॉल्यूम",
+  "filePreview.skipBack": "10 सेकंड पीछे",
+  "filePreview.skipForward": "10 सेकंड आगे",
+  "filePreview.speed": "प्लेबैक स्पीड",
+  "filePreview.loop": "लूप टॉगल करें",
+  "filePreview.pip": "पिक्चर इन पिक्चर",
+  "filePreview.fullscreen": "फुलस्क्रीन",
+  "filePreview.exitFullscreen": "फुलस्क्रीन बंद करें"
 }

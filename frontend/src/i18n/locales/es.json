@@ -1247,5 +1247,18 @@
   "header.noSettingsFound": "No hay ajustes que coincidan",
   "header.customDescLayout": "Zona, vista, ancho y alertas",
   "header.customDescAppearance": "Tema, contraste, bordes, fuente y movimiento",
-  "header.customDescChat": "Burbujas, espacio, envio y detalles"
+  "header.customDescChat": "Burbujas, espacio, envio y detalles",
+  "filePreview.play": "Reproducir",
+  "filePreview.pause": "Pausar",
+  "filePreview.mute": "Silenciar",
+  "filePreview.unmute": "Activar sonido",
+  "filePreview.seekVideo": "Avanzar en el video",
+  "filePreview.volume": "Volumen",
+  "filePreview.skipBack": "Retroceder 10 segundos",
+  "filePreview.skipForward": "Avanzar 10 segundos",
+  "filePreview.speed": "Velocidad",
+  "filePreview.loop": "Repetir",
+  "filePreview.pip": "Imagen en imagen",
+  "filePreview.fullscreen": "Pantalla completa",
+  "filePreview.exitFullscreen": "Salir de pantalla completa"
 }

@@ -134,6 +134,13 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   useEffect(() => {
     if (!file) return;
     const handleKey = (e: KeyboardEvent) => {
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement
+      ) {
+        return;
+      }
       if (e.key === 'ArrowLeft' && prevFile) {
         onSelectFile(prevFile);
       } else if (e.key === 'ArrowRight' && nextFile) {
@@ -240,7 +247,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
 
               <button
                 onClick={() => onDownload(file)}
-                className="apple-press flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#F8FAFC] hover:bg-[#E2E8F0] text-[#0B0D11] text-xs font-semibold transition-colors"
+                className="apple-press flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on)] text-xs font-semibold transition-colors"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>{t('filePreview.download')}</span>
