@@ -1238,5 +1238,8 @@
   "header.chatAvatars": "アバター表示",
   "header.shortcutHints": "ショートカット表示",
   "header.compactHeader": "コンパクトヘッダー",
-  "header.livePreview": "ライブプレビュー"
+  "header.livePreview": "ライブプレビュー",
+  "header.customTabGeneral": "一般",
+  "header.customTabStyle": "スタイル",
+  "header.customTabChat": "チャット"
 }

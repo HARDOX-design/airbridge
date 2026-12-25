@@ -1238,5 +1238,8 @@
   "header.chatAvatars": "聊天头像",
   "header.shortcutHints": "快捷键提示",
   "header.compactHeader": "紧凑顶栏",
-  "header.livePreview": "实时预览"
+  "header.livePreview": "实时预览",
+  "header.customTabGeneral": "常规",
+  "header.customTabStyle": "风格",
+  "header.customTabChat": "聊天"
 }

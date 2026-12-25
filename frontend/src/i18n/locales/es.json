@@ -1238,5 +1238,8 @@
   "header.chatAvatars": "Avatares",
   "header.shortcutHints": "Atajos",
   "header.compactHeader": "Barra compacta",
-  "header.livePreview": "Vista previa"
+  "header.livePreview": "Vista previa",
+  "header.customTabGeneral": "General",
+  "header.customTabStyle": "Estilo",
+  "header.customTabChat": "Chat"
 }

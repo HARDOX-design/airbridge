@@ -1238,5 +1238,8 @@
   "header.chatAvatars": "صور الدردشة",
   "header.shortcutHints": "تلميحات الاختصارات",
   "header.compactHeader": "شريط مدمج",
-  "header.livePreview": "معاينة مباشرة"
+  "header.livePreview": "معاينة مباشرة",
+  "header.customTabGeneral": "عام",
+  "header.customTabStyle": "النمط",
+  "header.customTabChat": "الدردشة"
 }

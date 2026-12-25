@@ -1238,5 +1238,8 @@
   "header.chatAvatars": "Avatars",
   "header.shortcutHints": "Raccourcis",
   "header.compactHeader": "En-tete compact",
-  "header.livePreview": "Apercu en direct"
+  "header.livePreview": "Apercu en direct",
+  "header.customTabGeneral": "General",
+  "header.customTabStyle": "Style",
+  "header.customTabChat": "Chat"
 }

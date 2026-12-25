@@ -1238,5 +1238,8 @@
   "header.chatAvatars": "Chat Avatars",
   "header.shortcutHints": "Shortcut Hints",
   "header.compactHeader": "Compact Header",
-  "header.livePreview": "Live preview"
+  "header.livePreview": "Live preview",
+  "header.customTabGeneral": "General",
+  "header.customTabStyle": "Style",
+  "header.customTabChat": "Chat"
 }

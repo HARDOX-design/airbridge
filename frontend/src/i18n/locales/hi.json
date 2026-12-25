@@ -1238,5 +1238,8 @@
   "header.chatAvatars": "चैट अवतार",
   "header.shortcutHints": "शॉर्टकट हिंट",
   "header.compactHeader": "कॉम्पैक्ट हेडर",
-  "header.livePreview": "लाइव प्रीव्यू"
+  "header.livePreview": "लाइव प्रीव्यू",
+  "header.customTabGeneral": "सामान्य",
+  "header.customTabStyle": "स्टाइल",
+  "header.customTabChat": "चैट"
 }
