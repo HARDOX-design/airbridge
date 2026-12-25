@@ -95,6 +95,13 @@ function formatBindError(err, port, label = 'HTTP') {
   return `Failed to bind ${label} port ${port}: ${err && err.message ? err.message : String(err)}`;
 }
 
+function formatRebindError(bindErr, boundHttpPort, target) {
+  const failedLabel = boundHttpPort === null ? 'HTTP' : 'HTTPS';
+  const failedPort =
+    boundHttpPort === null ? target.httpPort : target.httpsPort;
+  return formatBindError(bindErr, failedPort, failedLabel);
+}
+
 function createServerLifecycleManager(deps) {
   const {
     app,
@@ -187,6 +194,25 @@ function createServerLifecycleManager(deps) {
         }
       } catch {}
     }
+  }
+
+  async function broadcastAndDrainWebSockets(
+    payload,
+    closeCode,
+    closeReason,
+    targetClients = null,
+  ) {
+    if (typeof broadcast === 'function') {
+      try {
+        broadcast(payload);
+      } catch {}
+    }
+
+    if (wsDrainDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, wsDrainDelayMs));
+    }
+
+    await closeAllWebSockets(closeCode, closeReason, targetClients);
   }
 
   function createConfiguredHttpServer() {
@@ -299,6 +325,43 @@ function createServerLifecycleManager(deps) {
       });
     });
     return { httpsServer: nextHttps, httpsPort: boundPort };
+  }
+
+  async function bindOptionalHttpsListener(target) {
+    if (
+      !target.httpsEnabled ||
+      target.httpsPort <= 0 ||
+      target.httpsPort > 65535
+    ) {
+      return null;
+    }
+    return bindHttpsListener(target.httpsPort);
+  }
+
+  async function commitRuntimeState({
+    httpPort,
+    httpsPort,
+    previousTokenPort,
+    notifyRebind = true,
+  }) {
+    setAllowedOriginPorts({
+      httpPort,
+      httpsPort,
+    });
+    rotateRuntimeToken(previousTokenPort, httpPort);
+
+    if (mdnsResponder && typeof mdnsResponder.refresh === 'function') {
+      mdnsResponder.refresh();
+    }
+
+    const activeRuntime = getActiveRuntime();
+    if (notifyRebind && typeof onRebind === 'function') {
+      try {
+        await Promise.resolve(onRebind(activeRuntime));
+      } catch {}
+    }
+
+    return activeRuntime;
   }
 
   function canStageRebind(rawSettings) {
@@ -425,20 +488,13 @@ function createServerLifecycleManager(deps) {
           if (rebinding || stopping) return;
         });
 
-        if (
-          target.httpsEnabled &&
-          target.httpsPort > 0 &&
-          target.httpsPort <= 65535
-        ) {
-          const httpsResult = await bindHttpsListener(target.httpsPort);
+        const httpsResult = await bindOptionalHttpsListener(target);
+        if (httpsResult) {
           boundHttpsServer = httpsResult.httpsServer;
           boundHttpsPort = httpsResult.httpsPort;
         }
       } catch (bindErr) {
-        const failedLabel = boundHttpPort === null ? 'HTTP' : 'HTTPS';
-        const failedPort =
-          boundHttpPort === null ? target.httpPort : target.httpsPort;
-        const message = formatBindError(bindErr, failedPort, failedLabel);
+        const message = formatRebindError(bindErr, boundHttpPort, target);
 
         // Clean up any temporary listeners so no leaked ports remain open
         if (boundHttpsServer) {
@@ -468,22 +524,11 @@ function createServerLifecycleManager(deps) {
       setActiveHttpPort(boundHttpPort);
       setHttpsServer(boundHttpsServer);
       setActiveHttpsPort(boundHttpsPort);
-      setAllowedOriginPorts({
+      const confirmedRuntime = await commitRuntimeState({
         httpPort: boundHttpPort,
         httpsPort: boundHttpsPort,
+        previousTokenPort: previous.tokenPort,
       });
-      rotateRuntimeToken(previous.tokenPort, boundHttpPort);
-
-      if (mdnsResponder && typeof mdnsResponder.refresh === 'function') {
-        mdnsResponder.refresh();
-      }
-
-      const confirmedRuntime = getActiveRuntime();
-      if (typeof onRebind === 'function') {
-        try {
-          await Promise.resolve(onRebind(confirmedRuntime));
-        } catch {}
-      }
       let teardownPromise = null;
       let safetyTimer = null;
 
@@ -495,24 +540,13 @@ function createServerLifecycleManager(deps) {
         }
         teardownPromise = (async () => {
           try {
-            if (typeof broadcast === 'function') {
-              try {
-                broadcast({
-                  type: 'server_restarting',
-                  httpPort: confirmedRuntime.httpPort,
-                  httpsPort: confirmedRuntime.httpsPort,
-                  httpsEnabled: confirmedRuntime.httpsEnabled,
-                });
-              } catch {}
-            }
-
-            if (wsDrainDelayMs > 0) {
-              await new Promise((resolve) =>
-                setTimeout(resolve, wsDrainDelayMs),
-              );
-            }
-
-            await closeAllWebSockets(
+            await broadcastAndDrainWebSockets(
+              {
+                type: 'server_restarting',
+                httpPort: confirmedRuntime.httpPort,
+                httpsPort: confirmedRuntime.httpsPort,
+                httpsEnabled: confirmedRuntime.httpsEnabled,
+              },
               WS_CLOSE_SERVER_RESTARTING,
               'Server restarting',
               oldClients,
@@ -558,22 +592,16 @@ function createServerLifecycleManager(deps) {
     // Close-then-bind fallback for transitions that reuse an unchanged port
     try {
       // Notify connected WebSocket peers before closing sockets
-      if (typeof broadcast === 'function') {
-        try {
-          broadcast({
-            type: 'server_restarting',
-            httpPort: target.httpPort,
-            httpsPort: target.httpsEnabled ? target.httpsPort : null,
-            httpsEnabled: target.httpsEnabled,
-          });
-        } catch {}
-      }
-
-      if (wsDrainDelayMs > 0) {
-        await new Promise((resolve) => setTimeout(resolve, wsDrainDelayMs));
-      }
-
-      await closeAllWebSockets(WS_CLOSE_SERVER_RESTARTING, 'Server restarting');
+      await broadcastAndDrainWebSockets(
+        {
+          type: 'server_restarting',
+          httpPort: target.httpPort,
+          httpsPort: target.httpsEnabled ? target.httpsPort : null,
+          httpsEnabled: target.httpsEnabled,
+        },
+        WS_CLOSE_SERVER_RESTARTING,
+        'Server restarting',
+      );
 
       // Close existing HTTPS and HTTP listeners and drain keep-alive sockets
       if (currentHttpsServer) {
@@ -596,22 +624,15 @@ function createServerLifecycleManager(deps) {
         );
         setActiveHttpPort(boundHttpPort);
 
-        if (
-          target.httpsEnabled &&
-          target.httpsPort > 0 &&
-          target.httpsPort <= 65535
-        ) {
-          const httpsResult = await bindHttpsListener(target.httpsPort);
+        const httpsResult = await bindOptionalHttpsListener(target);
+        if (httpsResult) {
           boundHttpsServer = httpsResult.httpsServer;
           boundHttpsPort = httpsResult.httpsPort;
           setHttpsServer(boundHttpsServer);
           setActiveHttpsPort(boundHttpsPort);
         }
       } catch (bindErr) {
-        const failedLabel = boundHttpPort === null ? 'HTTP' : 'HTTPS';
-        const failedPort =
-          boundHttpPort === null ? target.httpPort : target.httpsPort;
-        const message = formatBindError(bindErr, failedPort, failedLabel);
+        const message = formatRebindError(bindErr, boundHttpPort, target);
 
         // Tear down any partially opened listener before rolling back
         if (boundHttpsServer) {
@@ -648,14 +669,12 @@ function createServerLifecycleManager(deps) {
             setActiveHttpsPort(null);
           }
 
-          setAllowedOriginPorts({
+          await commitRuntimeState({
             httpPort: getActiveHttpPort(),
             httpsPort: getActiveHttpsPort(),
+            previousTokenPort: boundHttpPort,
+            notifyRebind: false,
           });
-          rotateRuntimeToken(boundHttpPort, getActiveHttpPort());
-          if (mdnsResponder && typeof mdnsResponder.refresh === 'function') {
-            mdnsResponder.refresh();
-          }
           rolledBack = true;
         } catch {}
 
@@ -672,22 +691,11 @@ function createServerLifecycleManager(deps) {
         };
       }
 
-      setAllowedOriginPorts({
+      const nextRuntime = await commitRuntimeState({
         httpPort: boundHttpPort,
         httpsPort: boundHttpsPort,
+        previousTokenPort: previous.tokenPort,
       });
-      rotateRuntimeToken(previous.tokenPort, boundHttpPort);
-
-      if (mdnsResponder && typeof mdnsResponder.refresh === 'function') {
-        mdnsResponder.refresh();
-      }
-
-      const nextRuntime = getActiveRuntime();
-      if (typeof onRebind === 'function') {
-        try {
-          await Promise.resolve(onRebind(nextRuntime));
-        } catch {}
-      }
 
       return {
         ok: true,
@@ -716,20 +724,14 @@ function createServerLifecycleManager(deps) {
     stopping = true;
 
     try {
-      if (typeof broadcast === 'function') {
-        try {
-          broadcast({
-            type: 'server_stopping',
-            reason: 'host_request',
-          });
-        } catch {}
-      }
-
-      if (wsDrainDelayMs > 0) {
-        await new Promise((resolve) => setTimeout(resolve, wsDrainDelayMs));
-      }
-
-      await closeAllWebSockets(WS_CLOSE_SERVER_STOPPING, 'Server stopping');
+      await broadcastAndDrainWebSockets(
+        {
+          type: 'server_stopping',
+          reason: 'host_request',
+        },
+        WS_CLOSE_SERVER_STOPPING,
+        'Server stopping',
+      );
 
       if (mdnsResponder && typeof mdnsResponder.stop === 'function') {
         await Promise.resolve(mdnsResponder.stop()).catch(() => {});
