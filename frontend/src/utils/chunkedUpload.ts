@@ -29,6 +29,7 @@ import {
   computeServerPacedResponseTimeoutMs,
   watchUploadActivity,
 } from './uploadActivityWatchdog';
+import { runUploadPreflight } from './uploadPreflight.ts';
 
 export { computeServerPacedResponseTimeoutMs, watchUploadActivity };
 
@@ -409,12 +410,8 @@ async function requestUploadPreflight(
   onProgress?: (info: UploadProgressInfo) => void,
   options?: UploadOptions
 ): Promise<PreflightResult> {
-  if (typeof fetch !== 'function' || items.length === 0) {
+  if (items.length === 0) {
     return { proceed: true, skippedPaths: new Set() };
-  }
-  const signal = options?.signal;
-  if (signal?.aborted) {
-    return { proceed: false, skippedPaths: new Set(), outcomeStatus: 'cancelled' };
   }
 
   const manifestFiles = items.map((item) => ({
@@ -423,40 +420,16 @@ async function requestUploadPreflight(
     size: getPlannedItemSize(item, options?.e2ee),
   }));
 
-  try {
-    const res = await fetch(serverUrl('/api/upload-preflight'), {
-      method: 'POST',
-      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ sender, files: manifestFiles }),
-      signal,
-    });
-    if (res.status === 404 || res.status === 501) {
-      return { proceed: true, skippedPaths: new Set() };
-    }
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      return {
-        proceed: false,
-        skippedPaths: new Set(),
-        outcomeStatus: 'failed',
-        error: translatePreflightError(
-          getActiveLocale(),
-          typeof data.errorCode === 'string' ? data.errorCode : undefined,
-          data.error || `Upload preflight failed (HTTP ${res.status})`
-        ),
-      };
-    }
-
-    if (data.status === 'approved') {
-      return {
-        proceed: true,
-        transferToken: typeof data.transferToken === 'string' ? data.transferToken : undefined,
-        skippedPaths: new Set(),
-      };
-    }
-
-    if (data.status === 'pending' && typeof data.sessionId === 'string') {
-      const sessionId = data.sessionId;
+  const outcome = await runUploadPreflight({
+    files: manifestFiles,
+    sender,
+    preflightUrl: serverUrl('/api/upload-preflight'),
+    preflightStatusUrl: (sessionId) =>
+      serverUrl(`/api/upload-preflight/${encodeURIComponent(sessionId)}/status?waitMs=5000`),
+    getAuthHeaders,
+    translateError: (errorCode, fallback) =>
+      translatePreflightError(getActiveLocale(), errorCode, fallback),
+    onPending: () => {
       onProgress?.({
         percent: 0,
         currentFileName: translate(getActiveLocale(), 'app.waitingApproval'),
@@ -465,88 +438,38 @@ async function requestUploadPreflight(
         speedMBs: 0,
         elapsedSecs: 0,
       });
+    },
+    signal: options?.signal,
+  });
 
-      while (!signal?.aborted) {
-        const statusRes = await fetch(
-          serverUrl(`/api/upload-preflight/${encodeURIComponent(sessionId)}/status?waitMs=5000`),
-          {
-            method: 'GET',
-            headers: getAuthHeaders(),
-            signal,
-          }
-        );
-        const statusData = await statusRes.json().catch(() => ({}));
-        if (!statusRes.ok) {
-          return {
-            proceed: false,
-            skippedPaths: new Set(),
-            outcomeStatus: 'failed',
-            error: translatePreflightError(
-              getActiveLocale(),
-              typeof statusData.errorCode === 'string' ? statusData.errorCode : undefined,
-              statusData.error || 'Failed to check host transfer approval'
-            ),
-          };
-        }
-
-        if (statusData.status === 'approved') {
-          const skippedPaths = new Set<string>();
-          if (statusData.conflictActions && typeof statusData.conflictActions === 'object') {
-            for (const [relPath, action] of Object.entries(statusData.conflictActions)) {
-              if (action === 'skip') {
-                skippedPaths.add(relPath);
-              }
-            }
-          }
-          return {
-            proceed: true,
-            transferToken: typeof statusData.transferToken === 'string' ? statusData.transferToken : undefined,
-            skippedPaths,
-          };
-        }
-
-        if (statusData.status === 'declined') {
-          return {
-            proceed: false,
-            skippedPaths: new Set(),
-            outcomeStatus: 'cancelled',
-            error: translatePreflightError(
-              getActiveLocale(),
-              typeof statusData.errorCode === 'string' ? statusData.errorCode : 'PREFLIGHT_TRANSFER_DECLINED',
-              statusData.error || 'Transfer declined by host'
-            ),
-          };
-        }
-
-        if (statusData.status === 'expired') {
-          return {
-            proceed: false,
-            skippedPaths: new Set(),
-            outcomeStatus: 'failed',
-            error: translatePreflightError(
-              getActiveLocale(),
-              typeof statusData.errorCode === 'string' ? statusData.errorCode : 'PREFLIGHT_TRANSFER_TIMED_OUT',
-              statusData.error || 'Host did not respond before the transfer review timed out'
-            ),
-          };
-        }
-      }
-
-      return { proceed: false, skippedPaths: new Set(), outcomeStatus: 'cancelled' };
-    }
-
-    return { proceed: true, skippedPaths: new Set() };
-  } catch (err) {
-    if (isAbortError(err) || signal?.aborted) {
-      return { proceed: false, skippedPaths: new Set(), outcomeStatus: 'cancelled' };
-    }
+  if (outcome.status === 'approved') {
     return {
-      proceed: false,
-      skippedPaths: new Set(),
-      outcomeStatus: 'failed',
-      error: err instanceof Error ? err.message : 'Upload preflight failed',
+      proceed: true,
+      transferToken: outcome.transferToken,
+      skippedPaths: outcome.skippedPaths,
     };
   }
+  if (outcome.status === 'cancelled') {
+    return {
+      proceed: false,
+      skippedPaths: outcome.skippedPaths,
+      outcomeStatus: 'cancelled',
+    };
+  }
+  if (outcome.status === 'declined') {
+    return {
+      proceed: false,
+      skippedPaths: outcome.skippedPaths,
+      outcomeStatus: 'cancelled',
+      error: outcome.error,
+    };
+  }
+  return {
+    proceed: false,
+    skippedPaths: outcome.skippedPaths,
+    outcomeStatus: 'failed',
+    error: outcome.error,
+  };
 }
 
 function getPlannedItemSize(item: TraversedFile, e2ee?: UploadE2eeOptions): number {
