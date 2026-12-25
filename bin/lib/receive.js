@@ -16,6 +16,7 @@ const {
 } = require('./zipExtract');
 const { SerializableSha256 } = require('./serializableSha256');
 const { buildAuthHeaders, parseErrorResponse } = require('./httpHelpers');
+const { createAbortError, unlinkQuietly } = require('./transferHelpers');
 const {
   isEncryptedPayloadFilename,
   decryptFileAesGcm,
@@ -395,15 +396,6 @@ function makeTempPath(dir, prefix) {
   return path.join(dir, `.airbridge-${prefix}-${process.pid}-${id}.tmp`);
 }
 
-async function unlinkQuietly(filePath) {
-  if (!filePath) return;
-  try {
-    await fs.promises.unlink(filePath);
-  } catch {
-    // Ignore ENOENT and cleanup failures
-  }
-}
-
 async function commitTempFile(tempPath, destPath, overwrite) {
   if (overwrite) {
     await fs.promises.rename(tempPath, destPath);
@@ -427,10 +419,7 @@ async function commitTempFile(tempPath, destPath, overwrite) {
 function sleepAbortable(ms, signal) {
   return new Promise((resolve, reject) => {
     if (signal && signal.aborted) {
-      const err = new Error('Download cancelled.');
-      err.name = 'AbortError';
-      err.code = 'ABORT_ERR';
-      reject(err);
+      reject(createAbortError('Download cancelled.'));
       return;
     }
     const timer = setTimeout(() => {
@@ -441,10 +430,7 @@ function sleepAbortable(ms, signal) {
     }, ms);
     const onAbort = () => {
       clearTimeout(timer);
-      const err = new Error('Download cancelled.');
-      err.name = 'AbortError';
-      err.code = 'ABORT_ERR';
-      reject(err);
+      reject(createAbortError('Download cancelled.'));
     };
     if (signal) {
       signal.addEventListener('abort', onAbort, { once: true });
@@ -615,10 +601,7 @@ async function pipeResponseBodyToStream(
 
   for await (const chunk of iterable) {
     if (signal && signal.aborted) {
-      const err = new Error('Download cancelled.');
-      err.name = 'AbortError';
-      err.code = 'ABORT_ERR';
-      throw err;
+      throw createAbortError('Download cancelled.');
     }
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     if (buf.length > 0) {
@@ -1497,10 +1480,7 @@ async function streamFileToWritable(
   for await (const chunk of readStream) {
     if (signal && signal.aborted) {
       readStream.destroy();
-      const err = new Error('Download cancelled.');
-      err.name = 'AbortError';
-      err.code = 'ABORT_ERR';
-      throw err;
+      throw createAbortError('Download cancelled.');
     }
     await writeChunkWithBackpressure(destinationStream, chunk);
   }

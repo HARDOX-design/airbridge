@@ -6,6 +6,7 @@ const https = require('node:https');
 const crypto = require('node:crypto');
 const tls = require('node:tls');
 const { Readable } = require('node:stream');
+const { createAbortError } = require('./transferHelpers');
 
 const TLS_CERT_ERROR_CODES = new Set([
   'DEPTH_ZERO_SELF_SIGNED_CERT',
@@ -241,13 +242,6 @@ class AirBridgeTlsAgent extends https.Agent {
     }
     return socket;
   }
-}
-
-function createAbortError(message = 'The operation was aborted.') {
-  const err = new Error(message);
-  err.name = 'AbortError';
-  err.code = 'ABORT_ERR';
-  return err;
 }
 
 function normalizeRequestHeaders(rawHeaders) {

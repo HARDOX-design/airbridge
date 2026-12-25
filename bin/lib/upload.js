@@ -12,6 +12,7 @@ const {
   mapWithConcurrency,
 } = require('../../server/lib/concurrency');
 const { buildAuthHeaders, parseJsonResponse } = require('./httpHelpers');
+const { createAbortError } = require('./transferHelpers');
 
 const DEFAULT_PARALLEL_THRESHOLD_BYTES = 8 * 1024 * 1024; // 8 MiB
 const DEFAULT_PARALLEL_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MiB
@@ -41,13 +42,6 @@ function resolveThrottledSmallBatchMaxBytes(baseMaxBytes, limiter) {
       Math.floor(limiter.getRate() * 2),
     ),
   );
-}
-
-function createAbortError(message = 'Upload cancelled.') {
-  const err = new Error(message);
-  err.name = 'AbortError';
-  err.code = 'ABORT_ERR';
-  return err;
 }
 
 function isAbortError(err, signal) {
