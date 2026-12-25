@@ -129,53 +129,59 @@ export const OnTheGoModal: React.FC<OnTheGoModalProps> = ({
         )}
 
         {/* 2-Step Horizontal Wizard Progress Header */}
-        <div className="mt-4 flex items-center justify-center gap-3">
-          {state.step === 2 ? (
-            <button
-              type="button"
-              onClick={goToDeviceSelection}
-              className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-sm font-medium text-ab-textSecondary hover:text-[#111827] dark:hover:text-[#FAFAFA] hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors min-h-[28px]"
-            >
-              <span className="w-5 h-5 rounded-full bg-[#10B981]/15 text-ab-statusSuccess flex items-center justify-center">
-                <Check className="w-3 h-3 stroke-[3]" aria-hidden="true" />
-              </span>
-              <span>{t('onTheGo.stepDevices')}</span>
-            </button>
-          ) : (
-            <div className="inline-flex items-center gap-1.5 px-2 py-1">
-              <span className="w-5 h-5 rounded-full bg-[#111827] dark:bg-[#FAFAFA] text-white dark:text-[#111113] text-[11px] font-semibold flex items-center justify-center">
-                1
-              </span>
-              <span className="text-sm font-semibold text-[#111827] dark:text-[#FAFAFA]">
-                {t('onTheGo.stepDevices')}
-              </span>
-            </div>
-          )}
+        <nav aria-label={t('onTheGo.setupProgress')} className="mt-4">
+          <ol className="flex items-center justify-center gap-3">
+            <li>
+              {state.step === 2 ? (
+                <button
+                  type="button"
+                  onClick={goToDeviceSelection}
+                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-sm font-medium text-ab-textSecondary hover:text-[#111827] dark:hover:text-[#FAFAFA] hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors min-h-[28px]"
+                >
+                  <span className="w-5 h-5 rounded-full bg-[#10B981]/15 text-ab-statusSuccess flex items-center justify-center">
+                    <Check className="w-3 h-3 stroke-[3]" aria-hidden="true" />
+                  </span>
+                  <span>{t('onTheGo.stepDevices')}</span>
+                </button>
+              ) : (
+                <div aria-current="step" className="inline-flex items-center gap-1.5 px-2 py-1">
+                  <span className="w-5 h-5 rounded-full bg-[#111827] dark:bg-[#FAFAFA] text-white dark:text-[#111113] text-[11px] font-semibold flex items-center justify-center">
+                    1
+                  </span>
+                  <span className="text-sm font-semibold text-[#111827] dark:text-[#FAFAFA]">
+                    {t('onTheGo.stepDevices')}
+                  </span>
+                </div>
+              )}
+            </li>
 
-          <div className="w-12 h-[1.5px] bg-[#D1D5DB] dark:bg-white/[0.16]" aria-hidden="true" />
+            <li className="w-12 h-[1.5px] bg-[#D1D5DB] dark:bg-white/[0.16]" aria-hidden="true" />
 
-          {state.step === 2 ? (
-            <div className="inline-flex items-center gap-1.5 px-2 py-1">
-              <span className="w-5 h-5 rounded-full bg-[#111827] dark:bg-[#FAFAFA] text-white dark:text-[#111113] text-[11px] font-semibold flex items-center justify-center">
-                2
-              </span>
-              <span className="text-sm font-semibold text-[#111827] dark:text-[#FAFAFA]">
-                {t('onTheGo.stepSetup')}
-              </span>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={confirmDevicesAndContinue}
-              className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-sm font-medium text-ab-textSecondary hover:text-[#111827] dark:hover:text-[#FAFAFA] hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors min-h-[28px]"
-            >
-              <span className="w-5 h-5 rounded-full border border-[#D1D5DB] dark:border-white/[0.22] text-ab-textSecondary text-[11px] font-semibold flex items-center justify-center">
-                2
-              </span>
-              <span>{t('onTheGo.stepSetup')}</span>
-            </button>
-          )}
-        </div>
+            <li>
+              {state.step === 2 ? (
+                <div aria-current="step" className="inline-flex items-center gap-1.5 px-2 py-1">
+                  <span className="w-5 h-5 rounded-full bg-[#111827] dark:bg-[#FAFAFA] text-white dark:text-[#111113] text-[11px] font-semibold flex items-center justify-center">
+                    2
+                  </span>
+                  <span className="text-sm font-semibold text-[#111827] dark:text-[#FAFAFA]">
+                    {t('onTheGo.stepSetup')}
+                  </span>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={confirmDevicesAndContinue}
+                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-sm font-medium text-ab-textSecondary hover:text-[#111827] dark:hover:text-[#FAFAFA] hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors min-h-[28px]"
+                >
+                  <span className="w-5 h-5 rounded-full border border-[#D1D5DB] dark:border-white/[0.22] text-ab-textSecondary text-[11px] font-semibold flex items-center justify-center">
+                    2
+                  </span>
+                  <span>{t('onTheGo.stepSetup')}</span>
+                </button>
+              )}
+            </li>
+          </ol>
+        </nav>
       </div>
 
       {/* Wizard Step Content */}
