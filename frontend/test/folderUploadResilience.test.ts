@@ -648,4 +648,239 @@ describe('folderUpload hidden filtering and uploadFilesSmartly batch bisection',
     assert.match(await runFailureCase('batch', 'network'), /Network error during batch upload/);
     assert.match(await runFailureCase('batch', 'timeout'), /Batch upload timed out/);
   });
+
+  it('prunes hidden directories and files without reading them and emits zero-byte placeholders for partitionHiddenFiles', async () => {
+    const readFileNames: string[] = [];
+    const openedDirs: string[] = [];
+
+    const makeFileEntry = (name: string, content = 'visible-content') => ({
+      isFile: true,
+      isDirectory: false,
+      name,
+      file(resolve: (f: File) => void) {
+        readFileNames.push(name);
+        queueMicrotask(() => resolve(new File([content], name)));
+      },
+    });
+
+    const makeDirEntry = (name: string, children: any[], batchSize = 50) => ({
+      isFile: false,
+      isDirectory: true,
+      name,
+      createReader() {
+        openedDirs.push(name);
+        let offset = 0;
+        return {
+          readEntries(resolve: (entries: any[]) => void) {
+            queueMicrotask(() => {
+              const slice = children.slice(offset, offset + batchSize);
+              offset += slice.length;
+              resolve(slice);
+            });
+          },
+        };
+      },
+    });
+
+    const makeDataTransferList = (entries: any[]) => {
+      const list: Record<number, any> & { length: number } = { length: entries.length };
+      entries.forEach((entry, idx) => {
+        list[idx] = {
+          kind: 'file',
+          webkitGetAsEntry: () => entry,
+          getAsFile: () => null,
+        };
+      });
+      return list as unknown as DataTransferItemList;
+    };
+
+    const projectRoot = makeDirEntry('my-project', [
+      makeDirEntry('.git', [
+        makeFileEntry('HEAD'),
+        makeFileEntry('config'),
+        makeDirEntry('objects', [makeFileEntry('pack-123.pack')]),
+      ]),
+      makeDirEntry('.cache', [makeFileEntry('cached.bin')]),
+      makeFileEntry('.env', 'SECRET=1'),
+      makeFileEntry('.DS_Store', 'junk'),
+      makeFileEntry('README.md', '# Hello'),
+      makeDirEntry('src', [
+        makeFileEntry('index.ts', 'export const x = 1;'),
+        makeFileEntry('app.v2.tsx', 'export default function App() {}'),
+      ]),
+    ]);
+
+    const scanned = await folderMod.scanDataTransferItems(makeDataTransferList([projectRoot]));
+
+    // Zero createReader/readEntries/entry.file calls inside .git, .cache, .env, .DS_Store
+    assert.deepEqual(openedDirs.sort(), ['my-project', 'src']);
+    assert.deepEqual(readFileNames.sort(), ['README.md', 'app.v2.tsx', 'index.ts']);
+
+    const { shareable, skippedHidden } = folderMod.partitionHiddenFiles(scanned);
+    assert.deepEqual(
+      shareable.map((item) => item.relativePath).sort(),
+      ['my-project/README.md', 'my-project/src/app.v2.tsx', 'my-project/src/index.ts'],
+    );
+    assert.deepEqual(
+      skippedHidden.map((item) => item.relativePath).sort(),
+      ['my-project/.DS_Store', 'my-project/.cache', 'my-project/.env', 'my-project/.git'],
+    );
+    for (const placeholder of skippedHidden) {
+      assert.equal(placeholder.file.size, 0, `Expected zero-byte placeholder for ${placeholder.relativePath}`);
+      assert.equal(
+        folderMod.hasHiddenPathSegment(placeholder.file.name),
+        true,
+        `Expected placeholder file.name (${placeholder.file.name}) to classify as hidden for PeerChat`,
+      );
+    }
+
+    // Hidden-only drop returns a placeholder instead of empty array (preventing DataTransfer.files fallback)
+    const hiddenOnlyScanned = await folderMod.scanDataTransferItems(
+      makeDataTransferList([makeDirEntry('.git', [makeFileEntry('config')]), makeFileEntry('.env', 'SECRET=1')]),
+    );
+    assert.equal(hiddenOnlyScanned.length, 2);
+    const hiddenOnlyPartitioned = folderMod.partitionHiddenFiles(hiddenOnlyScanned);
+    assert.equal(hiddenOnlyPartitioned.shareable.length, 0);
+    assert.equal(hiddenOnlyPartitioned.skippedHidden.length, 2);
+
+    // PeerChat passes file.name as relativePath to partitionHiddenFiles
+    const peerChatPartitioned = folderMod.partitionHiddenFiles(
+      hiddenOnlyScanned.map((entry) => ({ file: entry.file, relativePath: entry.file.name })),
+    );
+    assert.equal(peerChatPartitioned.shareable.length, 0);
+    assert.equal(peerChatPartitioned.skippedHidden.length, 2);
+  });
+
+  it('enforces bounded concurrency (<= 16) across readEntries and entry.file without deadlocking on deep trees', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+
+    const trackAsync = <T,>(fn: () => T, delayMs = 2): Promise<T> => {
+      inFlight++;
+      if (inFlight > maxInFlight) maxInFlight = inFlight;
+      return new Promise((resolve) => {
+        setTimeout(() => {
+          inFlight--;
+          resolve(fn());
+        }, delayMs);
+      });
+    };
+
+    const makeDelayedFile = (name: string) => ({
+      isFile: true,
+      isDirectory: false,
+      name,
+      file(resolve: (f: File) => void) {
+        void trackAsync(() => new File(['data'], name)).then(resolve);
+      },
+    });
+
+    const makeDelayedDir = (name: string, children: any[], batchSize = 10) => ({
+      isFile: false,
+      isDirectory: true,
+      name,
+      createReader() {
+        let offset = 0;
+        return {
+          readEntries(resolve: (entries: any[]) => void) {
+            void trackAsync(() => {
+              const slice = children.slice(offset, offset + batchSize);
+              offset += slice.length;
+              return slice;
+            }).then(resolve);
+          },
+        };
+      },
+    });
+
+    // Build a 20-level deep directory chain (> 16 concurrency limit) plus 48 sibling files
+    let deepNode: any = makeDelayedFile('leaf.txt');
+    for (let depth = 20; depth >= 1; depth--) {
+      deepNode = makeDelayedDir(`level-${depth}`, [deepNode]);
+    }
+    const flatFiles = Array.from({ length: 48 }, (_, i) => makeDelayedFile(`file-${i}.txt`));
+    const rootDir = makeDelayedDir('bench-root', [deepNode, ...flatFiles], 16);
+
+    const items = {
+      length: 1,
+      0: {
+        kind: 'file',
+        webkitGetAsEntry: () => rootDir,
+        getAsFile: () => null,
+      },
+    } as unknown as DataTransferItemList;
+
+    const scanned = await folderMod.scanDataTransferItems(items);
+    assert.equal(scanned.length, 49);
+    assert.ok(maxInFlight > 1, `Expected concurrent scanning (maxInFlight > 1), got ${maxInFlight}`);
+    assert.ok(maxInFlight <= 16, `Expected bounded concurrency <= 16, got ${maxInFlight}`);
+    assert.equal(inFlight, 0, 'Expected all in-flight operations to settle');
+  });
+
+  it('propagates existing error messages when entry.file() or dirReader.readEntries() fails on visible entries', async () => {
+    const makeList = (entry: any) =>
+      ({
+        length: 1,
+        0: {
+          kind: 'file',
+          webkitGetAsEntry: () => entry,
+          getAsFile: () => null,
+        },
+      }) as unknown as DataTransferItemList;
+
+    // 1. Failing entry.file() inside a visible directory
+    const failingFileDir = {
+      isFile: false,
+      isDirectory: true,
+      name: 'docs',
+      createReader() {
+        let done = false;
+        return {
+          readEntries(resolve: (entries: any[]) => void) {
+            queueMicrotask(() => {
+              if (done) {
+                resolve([]);
+                return;
+              }
+              done = true;
+              resolve([
+                {
+                  isFile: true,
+                  isDirectory: false,
+                  name: 'unreadable.pdf',
+                  file(_resolve: (f: File) => void, reject: (err: Error) => void) {
+                    queueMicrotask(() => reject(new Error('NotReadableError')));
+                  },
+                },
+              ]);
+            });
+          },
+        };
+      },
+    };
+
+    await assert.rejects(
+      () => folderMod.scanDataTransferItems(makeList(failingFileDir)),
+      { message: 'Could not read docs/unreadable.pdf. Select the folder again using the Folder button.' },
+    );
+
+    // 2. Failing dirReader.readEntries() on a visible directory
+    const failingDir = {
+      isFile: false,
+      isDirectory: true,
+      name: 'locked-folder',
+      createReader() {
+        return {
+          readEntries(_resolve: (entries: any[]) => void, reject: (err: Error) => void) {
+            queueMicrotask(() => reject(new Error('SecurityError')));
+          },
+        };
+      },
+    };
+
+    await assert.rejects(
+      () => folderMod.scanDataTransferItems(makeList(failingDir)),
+      { message: 'Could not read locked-folder. Select the folder again using the Folder button.' },
+    );
+  });
 });

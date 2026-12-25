@@ -53,54 +53,32 @@ export function chunkFileArray<T>(items: T[], batchSize = 200): T[][] {
   return batches;
 }
 
+const SCAN_CONCURRENCY = 16;
+
 /**
  * Recursively scans files and directories from DataTransfer items (drag and drop)
- * using the HTML5 FileSystem API (webkitGetAsEntry).
- * Reads full binary files without dropping or filtering any files.
+ * using the HTML5 FileSystem API (webkitGetAsEntry) with bounded concurrency.
+ *
+ * Dot-prefixed hidden files and directories (matching `hasHiddenPathSegment`) are
+ * pruned without invoking `entry.file()` or `entry.createReader()` and are returned
+ * as zero-byte placeholder `TraversedFile` entries (one placeholder per skipped
+ * hidden file or directory). Callers must filter results through
+ * `partitionHiddenFiles` before uploading so placeholders are excluded and
+ * hidden-item notices are preserved.
  */
 export async function scanDataTransferItems(items: DataTransferItemList | null): Promise<TraversedFile[]> {
   if (!items || items.length === 0) return [];
 
   const results: TraversedFile[] = [];
+  const rootEntries: any[] = [];
 
-  async function traverseEntry(entry: any, currentPath = ''): Promise<void> {
-    if (!entry) return;
-
-    if (entry.isFile) {
-      const rel = currentPath ? `${currentPath}/${entry.name}` : entry.name;
-      return new Promise<void>((resolve, reject) => {
-        entry.file(
-          (file: File) => {
-            results.push({ file, relativePath: rel });
-            resolve();
-          },
-          () => reject(new Error(`Could not read ${rel}. Select the folder again using the Folder button.`))
-        );
-      });
-    } else if (entry.isDirectory) {
-      const dirReader = entry.createReader();
-      const nextPath = currentPath ? `${currentPath}/${entry.name}` : entry.name;
-
-      while (true) {
-        const entries = await new Promise<any[]>((resolve, reject) => {
-          dirReader.readEntries(resolve, () => reject(new Error(`Could not read ${nextPath}. Select the folder again using the Folder button.`)));
-        });
-        if (entries.length === 0) return;
-        for (const child of entries) {
-          await traverseEntry(child, nextPath);
-        }
-      }
-    }
-  }
-
-  const promises: Promise<void>[] = [];
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
     if (item.kind === 'file') {
       if (typeof item.webkitGetAsEntry === 'function') {
         const entry = item.webkitGetAsEntry();
         if (entry) {
-          promises.push(traverseEntry(entry));
+          rootEntries.push(entry);
           continue;
         }
       }
@@ -113,7 +91,113 @@ export async function scanDataTransferItems(items: DataTransferItemList | null):
     }
   }
 
-  await Promise.all(promises);
+  if (rootEntries.length === 0) return results;
+
+  interface ScanTask {
+    entry: any;
+    currentPath: string;
+  }
+
+  const queue: ScanTask[] = [];
+  let queueHead = 0;
+  let activeWorkers = 0;
+
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+
+    const fail = (err: unknown) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    };
+
+    const enqueueEntry = (entry: any, currentPath = '') => {
+      if (!entry || settled) return;
+      const entryName = typeof entry.name === 'string' ? entry.name : '';
+      const rel = currentPath ? `${currentPath}/${entryName}` : entryName;
+      if (hasHiddenPathSegment(entryName)) {
+        results.push({
+          file: new File([], entryName),
+          relativePath: rel,
+        });
+        return;
+      }
+      if (entry.isFile || entry.isDirectory) {
+        queue.push({ entry, currentPath });
+      }
+    };
+
+    const processTask = async (task: ScanTask): Promise<void> => {
+      const { entry, currentPath } = task;
+      const entryName = typeof entry.name === 'string' ? entry.name : '';
+      const rel = currentPath ? `${currentPath}/${entryName}` : entryName;
+
+      if (entry.isFile) {
+        const file = await new Promise<File>((resolveFile, rejectFile) => {
+          entry.file(
+            resolveFile,
+            () => rejectFile(new Error(`Could not read ${rel}. Select the folder again using the Folder button.`))
+          );
+        });
+        if (!settled) {
+          results.push({ file, relativePath: rel });
+        }
+      } else if (entry.isDirectory) {
+        const dirReader = entry.createReader();
+        while (!settled) {
+          const entries = await new Promise<any[]>((resolveEntries, rejectEntries) => {
+            dirReader.readEntries(
+              resolveEntries,
+              () => rejectEntries(new Error(`Could not read ${rel}. Select the folder again using the Folder button.`))
+            );
+          });
+          if (entries.length === 0) return;
+          for (const child of entries) {
+            enqueueEntry(child, rel);
+          }
+          schedule();
+        }
+      }
+    };
+
+    const schedule = () => {
+      if (settled) return;
+      while (activeWorkers < SCAN_CONCURRENCY && queueHead < queue.length) {
+        const task = queue[queueHead++];
+        if (queueHead === queue.length) {
+          queue.length = 0;
+          queueHead = 0;
+        }
+        activeWorkers++;
+        void processTask(task).then(
+          () => {
+            activeWorkers--;
+            if (settled) return;
+            schedule();
+            if (activeWorkers === 0 && queueHead >= queue.length) {
+              settled = true;
+              resolve();
+            }
+          },
+          (err) => {
+            activeWorkers--;
+            fail(err);
+          }
+        );
+      }
+      if (activeWorkers === 0 && queueHead >= queue.length && !settled) {
+        settled = true;
+        resolve();
+      }
+    };
+
+    for (const rootEntry of rootEntries) {
+      enqueueEntry(rootEntry, '');
+    }
+    schedule();
+  });
+
   return results;
 }
 
