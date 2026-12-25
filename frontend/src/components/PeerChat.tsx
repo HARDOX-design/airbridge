@@ -48,6 +48,7 @@ import { appendAuthQueryParams, getAuthHeaders } from '../utils/device';
 import { useTranslation } from '../i18n';
 import { extractFirstSafeUrl } from '../utils/urlLinks';
 import { useTabList } from '../hooks/useTabList';
+import { useFocusTransition } from '../hooks/useFocusTransition';
 import { formatByteCount } from '../utils/formatDuration';
 import { isPreviewableFile } from '../utils/filePreview';
 import { partitionHiddenFiles, extractFilesFromList, scanDataTransferItems } from '../utils/folderUpload';
@@ -215,6 +216,8 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const stagedRemoveButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const pendingComposerFocusAfterUploadCancelRef = useRef(false);
   const dragCounterRef = useRef(0);
   const draftsByChannelRef = useRef<Record<string, ChannelChatDraft>>(draftsByChannel);
   const uploadAbortControllerRef = useRef<AbortController | null>(null);
@@ -244,6 +247,17 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   const stagedFiles = currentDraft.stagedFiles;
   const pendingUploadedAttachments = currentDraft.pendingUploadedAttachments;
   const isUploadingForActiveChannel = activeUpload?.channelId === activeTabId;
+
+  const { scheduleFocus, scheduleListRemovalFocus } = useFocusTransition({
+    transitionKey: isUploadingForActiveChannel,
+    resolveTarget: (uploading, wasUploading) => {
+      if (wasUploading && !uploading && pendingComposerFocusAfterUploadCancelRef.current) {
+        pendingComposerFocusAfterUploadCancelRef.current = false;
+        return composerInputRef.current;
+      }
+      return null;
+    },
+  });
 
   const setChannelDraftText = useCallback((channelId: string, nextText: string) => {
     setDraftsByChannel((prev) => {
@@ -277,6 +291,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
 
   const removeStagedFile = useCallback(
     (id: string) => {
+      const orderedIds = stagedFiles.map((item) => item.id);
       setDraftsByChannel((prev) => {
         const existing = prev[activeTabId];
         if (!existing) return prev;
@@ -294,8 +309,14 @@ export const PeerChat: React.FC<PeerChatProps> = ({
         }
         return { ...prev, [activeTabId]: updated };
       });
+      scheduleListRemovalFocus({
+        orderedKeys: orderedIds,
+        removedKey: id,
+        getElement: (key) => stagedRemoveButtonRefs.current[key],
+        fallback: () => composerInputRef.current,
+      });
     },
-    [activeTabId]
+    [activeTabId, scheduleListRemovalFocus, stagedFiles]
   );
 
   const handleDiscardPendingAttachments = useCallback(() => {
@@ -319,9 +340,11 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       }
       return { ...prev, [activeTabId]: updated };
     });
-  }, [activeTabId]);
+    scheduleFocus(() => composerInputRef.current);
+  }, [activeTabId, scheduleFocus]);
 
   const handleCancelUpload = useCallback(() => {
+    pendingComposerFocusAfterUploadCancelRef.current = true;
     uploadAbortControllerRef.current?.abort();
   }, []);
 
@@ -1852,6 +1875,13 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                     {item.file.name} · {formatByteCount(item.file.size)}
                   </span>
                   <button
+                    ref={(el) => {
+                      if (el) {
+                        stagedRemoveButtonRefs.current[item.id] = el;
+                      } else {
+                        delete stagedRemoveButtonRefs.current[item.id];
+                      }
+                    }}
                     type="button"
                     onClick={() => removeStagedFile(item.id)}
                     disabled={isUploadingForActiveChannel}
