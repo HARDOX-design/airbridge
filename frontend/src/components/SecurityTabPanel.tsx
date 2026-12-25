@@ -235,7 +235,11 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
               className="ab-input w-16 text-center py-1 px-2 text-xs font-mono disabled:opacity-50 disabled:cursor-not-allowed"
             />
           </div>
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div
+            role="group"
+            aria-label={t('header.peopleLimit')}
+            className="flex flex-wrap items-center gap-1.5"
+          >
             {[
               { label: t('common.unlimited'), val: 0 },
               { label: '2', val: 2 },
@@ -248,6 +252,7 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
                 <button
                   key={p.val}
                   type="button"
+                  aria-pressed={active}
                   disabled={!isHost}
                   onClick={() => onSelectRoomLimitPreset(p.val)}
                   className={`apple-press px-2.5 py-1 rounded-full text-[11px] font-mono border transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
