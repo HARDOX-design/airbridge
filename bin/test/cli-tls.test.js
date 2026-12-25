@@ -14,13 +14,17 @@ const {
   normalizeSha256Fingerprint,
   loadCaCertPem,
   isTlsCertificateError,
+  createMultipartFormDataStream,
+  createBlobStream,
   createTlsClient,
 } = require('../lib/tlsClient');
+const { uploadFileParallel } = require('../lib/upload');
 const { probeAirBridge } = require('../lib/serverControl');
 const { fetchPeers, resolveWebSocketCtor } = require('../lib/wsPeers');
 const { runCli } = require('../airbridge');
 
 const WebSocketServer = require('../../server/node_modules/ws').WebSocketServer;
+const busboy = require('../../server/node_modules/busboy');
 
 function createCaptureIo(extra = {}) {
   let out = '';
@@ -874,5 +878,631 @@ describe('End-to-end self-signed HTTPS and WSS CLI workflows', () => {
     );
 
     assert.equal(process.env.NODE_TLS_REJECT_UNAUTHORIZED, prevEnvVal);
+  });
+});
+
+function parseMultipartWithBusboy(headers, rawBuffer) {
+  return new Promise((resolve, reject) => {
+    const fields = [];
+    const files = [];
+    const bb = busboy({ headers, defParamCharset: 'utf8' });
+    bb.on('field', (name, val) => {
+      fields.push({ name, value: val });
+    });
+    bb.on('file', (name, stream, info) => {
+      const chunks = [];
+      stream.on('data', (chunk) => chunks.push(chunk));
+      stream.on('end', () => {
+        files.push({
+          name,
+          filename: info.filename,
+          mimeType: info.mimeType,
+          content: Buffer.concat(chunks),
+        });
+      });
+    });
+    bb.on('error', reject);
+    bb.on('close', () => resolve({ fields, files }));
+    bb.end(rawBuffer);
+  });
+}
+
+describe('Streaming FormData and Blob uploads with fixed Content-Length', () => {
+  let tmpDir;
+  let certBundle;
+
+  before(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ab-tls-stream-'));
+    certBundle = generateSelfSignedCert(tmpDir, 'IP:127.0.0.1,DNS:localhost');
+  });
+
+  after(() => {
+    if (tmpDir) {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('serializes FormData with byte-accurate Content-Length, Unicode/quoted filenames, empty files, and without calling arrayBuffer()', async () => {
+    let receivedHeaders = null;
+    let receivedBody = null;
+
+    const server = https.createServer(
+      { key: certBundle.keyPem, cert: certBundle.certPem },
+      (req, res) => {
+        receivedHeaders = req.headers;
+        const chunks = [];
+        req.on('data', (c) => chunks.push(c));
+        req.on('end', () => {
+          receivedBody = Buffer.concat(chunks);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, bytes: receivedBody.length }));
+        });
+      },
+    );
+
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    const baseUrl = `https://127.0.0.1:${port}`;
+
+    try {
+      const filePayload = Buffer.from('Hello streaming TLS payload!\n', 'utf8');
+      const samplePath = path.join(tmpDir, 'disk-sample.bin');
+      fs.writeFileSync(samplePath, filePayload);
+      const diskBlob = await fs.openAsBlob(samplePath, {
+        type: 'application/octet-stream',
+      });
+
+      const originalBlobArrayBuffer = Blob.prototype.arrayBuffer;
+      const originalResponseArrayBuffer = Response.prototype.arrayBuffer;
+      let arrayBufferCalls = 0;
+      Blob.prototype.arrayBuffer = async function patchedBlobArrayBuffer() {
+        arrayBufferCalls += 1;
+        return originalBlobArrayBuffer.call(this);
+      };
+      Response.prototype.arrayBuffer = async function patchedResArrayBuffer() {
+        arrayBufferCalls += 1;
+        return originalResponseArrayBuffer.call(this);
+      };
+
+      try {
+        const form = new FormData();
+        form.append('sender', 'CLI-Stream-Test');
+        form.append('note"quote\r\nline', 'value-with-unicode-日本語');
+        form.append('files', diskBlob, 'report "final" — 日本語.txt');
+        form.append(
+          'files',
+          new Blob([], { type: 'text/plain' }),
+          'empty-file.txt',
+        );
+
+        const tlsClient = createTlsClient({ caCert: certBundle.certPath });
+        const res = await tlsClient.fetchImpl(`${baseUrl}/api/upload`, {
+          method: 'POST',
+          body: form,
+        });
+        assert.equal(res.status, 200);
+        const json = await res.json();
+        assert.equal(json.ok, true);
+        assert.equal(
+          arrayBufferCalls,
+          0,
+          'FormData streaming must not call arrayBuffer()',
+        );
+      } finally {
+        Blob.prototype.arrayBuffer = originalBlobArrayBuffer;
+        Response.prototype.arrayBuffer = originalResponseArrayBuffer;
+      }
+
+      assert.ok(
+        receivedHeaders['content-length'],
+        'Content-Length must be set',
+      );
+      assert.equal(
+        Number(receivedHeaders['content-length']),
+        receivedBody.length,
+        'Content-Length must match exact transmitted wire bytes',
+      );
+      assert.equal(receivedHeaders['transfer-encoding'], undefined);
+      assert.match(
+        receivedHeaders['content-type'],
+        /^multipart\/form-data; boundary=----AirBridgeFormBoundary[0-9a-f]{32}$/,
+      );
+
+      // Verify wire bytes include RFC 7578 escaping for quotes and CRLF
+      const wireText = receivedBody.toString('utf8');
+      assert.match(wireText, /name="note%22quote%0D%0Aline"/);
+      assert.match(wireText, /filename="report %22final%22 — 日本語\.txt"/);
+
+      // Verify busboy (AirBridge's server multipart parser) decodes every part cleanly
+      const parsed = await parseMultipartWithBusboy(
+        receivedHeaders,
+        receivedBody,
+      );
+      assert.equal(parsed.fields.length, 2);
+      assert.equal(parsed.fields[0].name, 'sender');
+      assert.equal(parsed.fields[0].value, 'CLI-Stream-Test');
+      assert.equal(parsed.fields[1].value, 'value-with-unicode-日本語');
+
+      assert.equal(parsed.files.length, 2);
+      assert.deepEqual(parsed.files[0].content, filePayload);
+      assert.equal(parsed.files[0].mimeType, 'application/octet-stream');
+      assert.equal(parsed.files[1].filename, 'empty-file.txt');
+      assert.equal(parsed.files[1].mimeType, 'text/plain');
+      assert.equal(parsed.files[1].content.length, 0);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('streams standalone Blob bodies with exact Content-Length and Content-Type without calling arrayBuffer()', async () => {
+    let receivedHeaders = null;
+    let receivedBody = null;
+
+    const server = https.createServer(
+      { key: certBundle.keyPem, cert: certBundle.certPem },
+      (req, res) => {
+        receivedHeaders = req.headers;
+        const chunks = [];
+        req.on('data', (c) => chunks.push(c));
+        req.on('end', () => {
+          receivedBody = Buffer.concat(chunks);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true }));
+        });
+      },
+    );
+
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    const baseUrl = `https://127.0.0.1:${port}`;
+
+    try {
+      const payload = crypto.randomBytes(256 * 1024);
+      const blobPath = path.join(tmpDir, 'standalone.bin');
+      fs.writeFileSync(blobPath, payload);
+      const blob = await fs.openAsBlob(blobPath, {
+        type: 'application/x-airbridge-blob',
+      });
+
+      const originalBlobArrayBuffer = Blob.prototype.arrayBuffer;
+      let arrayBufferCalls = 0;
+      Blob.prototype.arrayBuffer = async function patchedBlobArrayBuffer() {
+        arrayBufferCalls += 1;
+        return originalBlobArrayBuffer.call(this);
+      };
+
+      try {
+        const tlsClient = createTlsClient({ caCert: certBundle.certPath });
+        const res = await tlsClient.fetchImpl(`${baseUrl}/blob`, {
+          method: 'POST',
+          body: blob,
+        });
+        assert.equal(res.status, 200);
+        assert.equal(arrayBufferCalls, 0);
+      } finally {
+        Blob.prototype.arrayBuffer = originalBlobArrayBuffer;
+      }
+
+      assert.equal(Number(receivedHeaders['content-length']), payload.length);
+      assert.equal(
+        receivedHeaders['content-type'],
+        'application/x-airbridge-blob',
+      );
+      assert.equal(receivedHeaders['transfer-encoding'], undefined);
+      assert.deepEqual(receivedBody, payload);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('detects Blob size mismatch (shrunk or grown) and aborts with ERR_CONTENT_LENGTH_MISMATCH instead of hanging', async () => {
+    const server = https.createServer(
+      { key: certBundle.keyPem, cert: certBundle.certPem },
+      (req, res) => {
+        req.on('error', () => {});
+        req.resume();
+        req.on('end', () => {
+          res.writeHead(200);
+          res.end('ok');
+        });
+      },
+    );
+
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    const baseUrl = `https://127.0.0.1:${port}`;
+
+    try {
+      const tlsClient = createTlsClient({ caCert: certBundle.certPath });
+
+      // Case 1: Real file truncated on disk after fs.openAsBlob (aborts without hanging)
+      const shrunkPath = path.join(tmpDir, 'shrunk.bin');
+      fs.writeFileSync(shrunkPath, Buffer.alloc(64 * 1024, 0x61));
+      const shrunkBlob = await fs.openAsBlob(shrunkPath);
+      fs.truncateSync(shrunkPath, 1024);
+
+      const shrunkForm = new FormData();
+      shrunkForm.append('files', shrunkBlob, 'shrunk.bin');
+      await assert.rejects(
+        () =>
+          tlsClient.fetchImpl(`${baseUrl}/api/upload`, {
+            method: 'POST',
+            body: shrunkForm,
+          }),
+        (err) => {
+          assert.ok(
+            err.code === 'ERR_CONTENT_LENGTH_MISMATCH' ||
+              err.name === 'NotReadableError',
+            `Expected size mismatch or NotReadableError, got: ${err.name} (${err.code})`,
+          );
+          return true;
+        },
+      );
+
+      // Case 2: Blob stream yields fewer bytes than declared blob.size
+      class ShrinkingBlob extends Blob {
+        get size() {
+          return 64;
+        }
+        stream() {
+          return new ReadableStream({
+            start(controller) {
+              controller.enqueue(new Uint8Array(16).fill(0x41));
+              controller.close();
+            },
+          });
+        }
+      }
+
+      const shrunkMultipart = createMultipartFormDataStream({
+        entries: () => [['files', new ShrinkingBlob([])]][Symbol.iterator](),
+      });
+      await assert.rejects(
+        async () => {
+          for await (const _chunk of shrunkMultipart.stream) {
+            // drain
+          }
+        },
+        (err) => {
+          assert.equal(err.code, 'ERR_CONTENT_LENGTH_MISMATCH');
+          assert.match(err.message, /expected 64 bytes, received 16 bytes/);
+          return true;
+        },
+      );
+
+      await assert.rejects(
+        () =>
+          tlsClient.fetchImpl(`${baseUrl}/blob-shrunk`, {
+            method: 'POST',
+            body: new ShrinkingBlob([]),
+          }),
+        (err) => {
+          assert.equal(err.code, 'ERR_CONTENT_LENGTH_MISMATCH');
+          assert.match(err.message, /expected 64 bytes, received 16 bytes/);
+          return true;
+        },
+      );
+
+      // Case 3: Blob stream yields more bytes than declared blob.size
+      class GrowingBlob extends Blob {
+        get size() {
+          return 16;
+        }
+        stream() {
+          return new ReadableStream({
+            start(controller) {
+              controller.enqueue(new Uint8Array(32).fill(0x42));
+              controller.close();
+            },
+          });
+        }
+      }
+
+      const grownForm = new FormData();
+      // Directly validate createMultipartFormDataStream + createBlobStream with growing source
+      const grownBlob = new GrowingBlob([]);
+      const blobResult = createBlobStream(grownBlob);
+      await assert.rejects(async () => {
+        for await (const _chunk of blobResult.stream) {
+          // drain
+        }
+      }, /ERR_CONTENT_LENGTH_MISMATCH|Payload size mismatch/);
+
+      await assert.rejects(
+        () =>
+          tlsClient.fetchImpl(`${baseUrl}/blob`, {
+            method: 'POST',
+            body: new GrowingBlob([]),
+          }),
+        (err) => {
+          assert.equal(err.code, 'ERR_CONTENT_LENGTH_MISMATCH');
+          assert.match(err.message, /received more than 16 bytes/);
+          return true;
+        },
+      );
+
+      // Ensure empty FormData also computes exact closing boundary length
+      const emptyMp = createMultipartFormDataStream(grownForm);
+      const emptyChunks = [];
+      for await (const chunk of emptyMp.stream) {
+        emptyChunks.push(chunk);
+      }
+      const emptyBuf = Buffer.concat(emptyChunks);
+      assert.equal(emptyBuf.length, emptyMp.contentLength);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('streams concurrent uploadFileParallel chunks over custom TLS with exact Content-Length', async () => {
+    const chunkSize = 64 * 1024;
+    const totalSize = chunkSize * 6 + 12345;
+    const originalData = crypto.randomBytes(totalSize);
+    const filePath = path.join(tmpDir, 'parallel-test.bin');
+    fs.writeFileSync(filePath, originalData);
+
+    const receivedChunks = new Map();
+    const contentLengthChecks = [];
+
+    const server = https.createServer(
+      { key: certBundle.keyPem, cert: certBundle.certPem },
+      (req, res) => {
+        const chunks = [];
+        req.on('data', (c) => chunks.push(c));
+        req.on('end', async () => {
+          try {
+            const raw = Buffer.concat(chunks);
+            contentLengthChecks.push({
+              header: Number(req.headers['content-length']),
+              actual: raw.length,
+              transferEncoding: req.headers['transfer-encoding'],
+            });
+            const parsed = await parseMultipartWithBusboy(req.headers, raw);
+            const fieldMap = Object.fromEntries(
+              parsed.fields.map((f) => [f.name, f.value]),
+            );
+            const chunkIndex = Number(fieldMap.chunkIndex);
+            const totalChunks = Number(fieldMap.totalChunks);
+            receivedChunks.set(chunkIndex, parsed.files[0].content);
+
+            const completed = receivedChunks.size === totalChunks;
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                ok: true,
+                completed,
+                file: completed
+                  ? {
+                      name: fieldMap.filename,
+                      relativePath: fieldMap.relativePath,
+                      size: totalSize,
+                    }
+                  : null,
+              }),
+            );
+          } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: err.message }));
+          }
+        });
+      },
+    );
+
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    const baseUrl = `https://127.0.0.1:${port}`;
+
+    try {
+      const tlsClient = createTlsClient({ caCert: certBundle.certPath });
+      const result = await uploadFileParallel({
+        baseUrl,
+        item: {
+          fullPath: filePath,
+          filename: 'parallel-test.bin',
+          relativePath: 'parallel-test.bin',
+          size: totalSize,
+        },
+        sender: 'TLS-Parallel-CLI',
+        fetchImpl: tlsClient.fetchImpl,
+        chunkSizeBytes: chunkSize,
+        concurrency: 4,
+      });
+
+      assert.equal(result.name, 'parallel-test.bin');
+      assert.equal(result.size, totalSize);
+      assert.equal(contentLengthChecks.length, 7);
+      for (const check of contentLengthChecks) {
+        assert.equal(check.header, check.actual);
+        assert.equal(check.transferEncoding, undefined);
+      }
+
+      const ordered = [];
+      for (let i = 0; i < 7; i += 1) {
+        ordered.push(receivedChunks.get(i));
+      }
+      assert.deepEqual(Buffer.concat(ordered), originalData);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('immediately destroys active entry stream and outer multipart Readable on AbortSignal cancellation and server disconnect', async () => {
+    // 1. Unit-level verification of outer stream.destroy() cascading to active entry stream
+    let entryCancelled = false;
+    let resolvePullStarted;
+    const pullStarted = new Promise((resolve) => {
+      resolvePullStarted = resolve;
+    });
+
+    class SlowBlob extends Blob {
+      get size() {
+        return 1024 * 1024;
+      }
+      stream() {
+        let pulled = 0;
+        return new ReadableStream({
+          pull(controller) {
+            pulled += 1;
+            if (pulled === 1) {
+              controller.enqueue(new Uint8Array(1024).fill(0x55));
+              resolvePullStarted();
+              return;
+            }
+            // Stall indefinitely on second pull until cancelled
+            return new Promise(() => {});
+          },
+          cancel() {
+            entryCancelled = true;
+          },
+        });
+      }
+    }
+
+    const fakeForm = {
+      entries() {
+        return [['files', new SlowBlob([])]][Symbol.iterator]();
+      },
+    };
+    const multipart = createMultipartFormDataStream(fakeForm);
+    multipart.stream.on('error', () => {});
+    // Trigger initial reads until the entry stream is active
+    multipart.stream.resume();
+    await pullStarted;
+    multipart.stream.destroy(new Error('manual-cancel'));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(multipart.stream.destroyed, true);
+    assert.equal(
+      entryCancelled,
+      true,
+      'destroying outer multipart stream must immediately cancel active Blob entry stream',
+    );
+
+    // 2. End-to-end AbortSignal cancellation over HTTPS with standalone SlowBlob
+    let abortBlobCancelled = false;
+    let resolveServerGotFirstChunk;
+    const serverGotFirstChunk = new Promise((resolve) => {
+      resolveServerGotFirstChunk = resolve;
+    });
+
+    const server = https.createServer(
+      { key: certBundle.keyPem, cert: certBundle.certPem },
+      (req, _res) => {
+        req.on('error', () => {});
+        req.once('data', () => {
+          resolveServerGotFirstChunk();
+        });
+      },
+    );
+
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    const baseUrl = `https://127.0.0.1:${port}`;
+
+    try {
+      class AbortableBlob extends Blob {
+        get size() {
+          return 10 * 1024 * 1024;
+        }
+        stream() {
+          let first = true;
+          return new ReadableStream({
+            pull(controller) {
+              if (first) {
+                first = false;
+                controller.enqueue(new Uint8Array(16 * 1024).fill(0x77));
+                return;
+              }
+              return new Promise(() => {});
+            },
+            cancel() {
+              abortBlobCancelled = true;
+            },
+          });
+        }
+      }
+
+      const tlsClient = createTlsClient({ caCert: certBundle.certPath });
+      const ac = new AbortController();
+      const reqPromise = tlsClient.fetchImpl(`${baseUrl}/abort-test`, {
+        method: 'POST',
+        body: new AbortableBlob([]),
+        signal: ac.signal,
+      });
+
+      await serverGotFirstChunk;
+      ac.abort();
+
+      await assert.rejects(reqPromise, (err) => {
+        assert.equal(err.name, 'AbortError');
+        return true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.equal(
+        abortBlobCancelled,
+        true,
+        'AbortSignal must immediately cancel active Blob stream',
+      );
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+    }
+
+    // 3. Server disconnect mid-stream destroys active Blob stream
+    let disconnectBlobCancelled = false;
+    const disconnectServer = https.createServer(
+      { key: certBundle.keyPem, cert: certBundle.certPem },
+      (req, _res) => {
+        req.on('error', () => {});
+        req.once('data', () => {
+          req.socket.destroy();
+        });
+      },
+    );
+
+    await new Promise((resolve) =>
+      disconnectServer.listen(0, '127.0.0.1', resolve),
+    );
+    const disconnectPort = disconnectServer.address().port;
+
+    try {
+      class DisconnectBlob extends Blob {
+        get size() {
+          return 10 * 1024 * 1024;
+        }
+        stream() {
+          let first = true;
+          return new ReadableStream({
+            pull(controller) {
+              if (first) {
+                first = false;
+                controller.enqueue(new Uint8Array(16 * 1024).fill(0x88));
+                return;
+              }
+              return new Promise(() => {});
+            },
+            cancel() {
+              disconnectBlobCancelled = true;
+            },
+          });
+        }
+      }
+
+      const tlsClient = createTlsClient({ caCert: certBundle.certPath });
+      await assert.rejects(() =>
+        tlsClient.fetchImpl(`https://127.0.0.1:${disconnectPort}/drop`, {
+          method: 'POST',
+          body: new DisconnectBlob([]),
+        }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.equal(
+        disconnectBlobCancelled,
+        true,
+        'Server disconnect must immediately destroy active Blob stream',
+      );
+    } finally {
+      disconnectServer.closeAllConnections?.();
+      await new Promise((resolve) => disconnectServer.close(resolve));
+    }
   });
 });

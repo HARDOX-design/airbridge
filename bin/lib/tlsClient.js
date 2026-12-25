@@ -305,6 +305,308 @@ function isBlobBody(body) {
   return typeof Blob !== 'undefined' && body instanceof Blob;
 }
 
+const CRLF_BUFFER = Buffer.from('\r\n', 'utf8');
+
+function escapeMultipartFieldName(name) {
+  return String(name)
+    .replace(/\r(?!\n)|(?<!\r)\n/g, '\r\n')
+    .replace(/\r/g, '%0D')
+    .replace(/\n/g, '%0A')
+    .replace(/"/g, '%22');
+}
+
+function escapeMultipartFilename(filename) {
+  return String(filename)
+    .replace(/\r/g, '%0D')
+    .replace(/\n/g, '%0A')
+    .replace(/"/g, '%22');
+}
+
+function createContentLengthMismatchError(
+  label,
+  expectedSize,
+  actualSize,
+  exceeded,
+) {
+  const detail = exceeded
+    ? `received more than ${expectedSize} bytes`
+    : `received ${actualSize} bytes`;
+  const err = new Error(
+    `Payload size mismatch for ${label}: expected ${expectedSize} bytes, ${detail} (source may have changed during upload).`,
+  );
+  err.code = 'ERR_CONTENT_LENGTH_MISMATCH';
+  err.expectedSize = expectedSize;
+  err.actualSize = actualSize;
+  return err;
+}
+
+function attachActiveStreamCleanup(
+  outerStream,
+  getActive,
+  clearActive,
+  onCancel,
+) {
+  const cleanup = () => {
+    onCancel();
+    const active = getActive();
+    if (active) {
+      clearActive();
+      if (!active.destroyed) {
+        active.destroy();
+      }
+    }
+  };
+
+  const origDestroy = outerStream.destroy.bind(outerStream);
+  outerStream.destroy = (err) => {
+    cleanup();
+    return origDestroy(err);
+  };
+  outerStream.on('close', cleanup);
+  return outerStream;
+}
+
+function createMultipartFormDataStream(formData) {
+  const boundary = `----AirBridgeFormBoundary${crypto.randomBytes(16).toString('hex')}`;
+  const parts = [];
+  let contentLength = 0;
+
+  for (const [name, value] of formData.entries()) {
+    const escapedName = escapeMultipartFieldName(name);
+    if (isBlobBody(value)) {
+      const hasFilename =
+        typeof value.name === 'string'
+          ? value.name.length > 0
+          : value.name === undefined;
+      const filenameSegment = hasFilename
+        ? `; filename="${escapeMultipartFilename(
+            typeof value.name === 'string' ? value.name : 'blob',
+          )}"`
+        : '';
+      const rawType =
+        typeof value.type === 'string' && value.type.length > 0
+          ? value.type.replace(/[\r\n]/g, '')
+          : 'application/octet-stream';
+      const headerBuf = Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="${escapedName}"${filenameSegment}\r\nContent-Type: ${rawType}\r\n\r\n`,
+        'utf8',
+      );
+      const expectedSize = Number(value.size);
+      if (!Number.isFinite(expectedSize) || expectedSize < 0) {
+        throw new Error(
+          `Invalid Blob size for multipart field "${name}": ${value.size}`,
+        );
+      }
+      parts.push({
+        kind: 'blob',
+        label: `multipart field "${name}"`,
+        headerBuf,
+        blob: value,
+        expectedSize,
+      });
+      contentLength += headerBuf.length + expectedSize + CRLF_BUFFER.length;
+    } else {
+      const headerBuf = Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="${escapedName}"\r\n\r\n`,
+        'utf8',
+      );
+      const valueBuf = Buffer.from(String(value), 'utf8');
+      parts.push({
+        kind: 'string',
+        headerBuf,
+        valueBuf,
+      });
+      contentLength += headerBuf.length + valueBuf.length + CRLF_BUFFER.length;
+    }
+  }
+
+  const closingBuf = Buffer.from(`--${boundary}--\r\n`, 'utf8');
+  contentLength += closingBuf.length;
+
+  let activeEntryStream = null;
+  let cancelled = false;
+
+  async function* generateMultipart() {
+    try {
+      for (const part of parts) {
+        if (cancelled) return;
+        yield part.headerBuf;
+
+        if (part.kind === 'string') {
+          if (part.valueBuf.length > 0) {
+            yield part.valueBuf;
+          }
+          yield CRLF_BUFFER;
+          continue;
+        }
+
+        const entryStream = Readable.fromWeb(part.blob.stream());
+        activeEntryStream = entryStream;
+        if (cancelled) {
+          activeEntryStream = null;
+          if (!entryStream.destroyed) {
+            entryStream.destroy();
+          }
+          return;
+        }
+
+        let bytesRead = 0;
+        try {
+          for await (const chunk of entryStream) {
+            if (cancelled) return;
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            if (buf.length === 0) continue;
+            bytesRead += buf.length;
+            if (bytesRead > part.expectedSize) {
+              if (!entryStream.destroyed) {
+                entryStream.destroy();
+              }
+              throw createContentLengthMismatchError(
+                part.label,
+                part.expectedSize,
+                bytesRead,
+                true,
+              );
+            }
+            yield buf;
+          }
+        } finally {
+          if (activeEntryStream === entryStream) {
+            activeEntryStream = null;
+          }
+          if (!entryStream.destroyed) {
+            entryStream.destroy();
+          }
+        }
+
+        if (cancelled) return;
+        if (bytesRead !== part.expectedSize) {
+          throw createContentLengthMismatchError(
+            part.label,
+            part.expectedSize,
+            bytesRead,
+            false,
+          );
+        }
+
+        yield CRLF_BUFFER;
+      }
+
+      if (cancelled) return;
+      yield closingBuf;
+    } finally {
+      if (activeEntryStream) {
+        const current = activeEntryStream;
+        activeEntryStream = null;
+        if (!current.destroyed) {
+          current.destroy();
+        }
+      }
+    }
+  }
+
+  const stream = attachActiveStreamCleanup(
+    Readable.from(generateMultipart()),
+    () => activeEntryStream,
+    () => {
+      activeEntryStream = null;
+    },
+    () => {
+      cancelled = true;
+    },
+  );
+
+  return {
+    stream,
+    contentType: `multipart/form-data; boundary=${boundary}`,
+    contentLength,
+    boundary,
+  };
+}
+
+function createBlobStream(blob) {
+  const expectedSize = Number(blob.size);
+  if (!Number.isFinite(expectedSize) || expectedSize < 0) {
+    throw new Error(`Invalid Blob size: ${blob.size}`);
+  }
+  const contentType =
+    typeof blob.type === 'string' && blob.type.length > 0
+      ? blob.type.replace(/[\r\n]/g, '')
+      : '';
+
+  let activeEntryStream = null;
+  let cancelled = false;
+
+  async function* generateBlob() {
+    if (cancelled) return;
+    const entryStream = Readable.fromWeb(blob.stream());
+    activeEntryStream = entryStream;
+    if (cancelled) {
+      activeEntryStream = null;
+      if (!entryStream.destroyed) {
+        entryStream.destroy();
+      }
+      return;
+    }
+
+    let bytesRead = 0;
+    try {
+      for await (const chunk of entryStream) {
+        if (cancelled) return;
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        if (buf.length === 0) continue;
+        bytesRead += buf.length;
+        if (bytesRead > expectedSize) {
+          if (!entryStream.destroyed) {
+            entryStream.destroy();
+          }
+          throw createContentLengthMismatchError(
+            'Blob body',
+            expectedSize,
+            bytesRead,
+            true,
+          );
+        }
+        yield buf;
+      }
+    } finally {
+      if (activeEntryStream === entryStream) {
+        activeEntryStream = null;
+      }
+      if (!entryStream.destroyed) {
+        entryStream.destroy();
+      }
+    }
+
+    if (cancelled) return;
+    if (bytesRead !== expectedSize) {
+      throw createContentLengthMismatchError(
+        'Blob body',
+        expectedSize,
+        bytesRead,
+        false,
+      );
+    }
+  }
+
+  const stream = attachActiveStreamCleanup(
+    Readable.from(generateBlob()),
+    () => activeEntryStream,
+    () => {
+      activeEntryStream = null;
+    },
+    () => {
+      cancelled = true;
+    },
+  );
+
+  return {
+    stream,
+    contentType,
+    contentLength: expectedSize,
+  };
+}
+
 function createTlsFetch(httpsAgent, fallbackFetch = fetch) {
   return async function tlsFetch(input, init = {}) {
     const rawUrl =
@@ -330,35 +632,45 @@ function createTlsFetch(httpsAgent, fallbackFetch = fetch) {
     let bodyMode = 'none';
     let bufferBody = null;
     let streamBody = null;
+    let knownContentLength = null;
 
     if (init.body !== undefined && init.body !== null) {
       const body = init.body;
       if (typeof body === 'string') {
         bodyMode = 'buffer';
         bufferBody = Buffer.from(body, 'utf8');
+        knownContentLength = bufferBody.length;
       } else if (Buffer.isBuffer(body)) {
         bodyMode = 'buffer';
         bufferBody = body;
+        knownContentLength = bufferBody.length;
       } else if (body instanceof ArrayBuffer) {
         bodyMode = 'buffer';
         bufferBody = Buffer.from(body);
+        knownContentLength = bufferBody.length;
       } else if (ArrayBuffer.isView(body)) {
         bodyMode = 'buffer';
         bufferBody = Buffer.from(body.buffer, body.byteOffset, body.byteLength);
+        knownContentLength = bufferBody.length;
       } else if (isFormDataBody(body)) {
-        const serialized = new Response(body);
-        const contentType = serialized.headers.get('content-type');
-        if (contentType && !hasHeaderCaseInsensitive(headers, 'content-type')) {
-          headers['Content-Type'] = contentType;
+        const multipart = createMultipartFormDataStream(body);
+        if (!hasHeaderCaseInsensitive(headers, 'content-type')) {
+          headers['Content-Type'] = multipart.contentType;
         }
-        bodyMode = 'buffer';
-        bufferBody = Buffer.from(await serialized.arrayBuffer());
+        bodyMode = 'stream';
+        streamBody = multipart.stream;
+        knownContentLength = multipart.contentLength;
       } else if (isBlobBody(body)) {
-        if (body.type && !hasHeaderCaseInsensitive(headers, 'content-type')) {
-          headers['Content-Type'] = body.type;
+        const blobStream = createBlobStream(body);
+        if (
+          blobStream.contentType &&
+          !hasHeaderCaseInsensitive(headers, 'content-type')
+        ) {
+          headers['Content-Type'] = blobStream.contentType;
         }
-        bodyMode = 'buffer';
-        bufferBody = Buffer.from(await body.arrayBuffer());
+        bodyMode = 'stream';
+        streamBody = blobStream.stream;
+        knownContentLength = blobStream.contentLength;
       } else if (typeof body.getReader === 'function') {
         bodyMode = 'stream';
         streamBody = Readable.fromWeb(body);
@@ -371,15 +683,15 @@ function createTlsFetch(httpsAgent, fallbackFetch = fetch) {
       } else {
         bodyMode = 'buffer';
         bufferBody = Buffer.from(String(body), 'utf8');
+        knownContentLength = bufferBody.length;
       }
     }
 
     if (
-      bodyMode === 'buffer' &&
-      bufferBody !== null &&
+      knownContentLength !== null &&
       !hasHeaderCaseInsensitive(headers, 'content-length')
     ) {
-      headers['Content-Length'] = String(bufferBody.length);
+      headers['Content-Length'] = String(knownContentLength);
     }
 
     return new Promise((resolve, reject) => {
@@ -468,6 +780,12 @@ function createTlsFetch(httpsAgent, fallbackFetch = fetch) {
 
       req.on('error', (err) => {
         settleReject(err);
+      });
+
+      req.on('close', () => {
+        if (!req.writableFinished && streamBody && !streamBody.destroyed) {
+          streamBody.destroy();
+        }
       });
 
       if (bodyMode === 'buffer' && bufferBody !== null) {
@@ -588,6 +906,8 @@ module.exports = {
   formatTlsErrorHint,
   verifyPeerCertificateFingerprint,
   AirBridgeTlsAgent,
+  createMultipartFormDataStream,
+  createBlobStream,
   createTlsFetch,
   createTlsClient,
 };
