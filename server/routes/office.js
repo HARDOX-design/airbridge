@@ -63,6 +63,7 @@ function createOfficeRouter(options) {
     getRoomDirectoryWithStatus,
     broadcastDevicesList,
     onRoomSettingsUpdated,
+    onOfficeSecurityUpdated,
     maxSseClientsTotal = MAX_SSE_CLIENTS_TOTAL,
     maxSseClientsPerIp = MAX_SSE_CLIENTS_PER_IP,
     sseHeartbeatIntervalMs = SSE_HEARTBEAT_INTERVAL_MS,
@@ -1079,6 +1080,9 @@ function createOfficeRouter(options) {
         ip: getNormalizedRemoteAddress(req),
         detail: `Office security ${state.officeSecurity.enabled ? 'enabled' : 'disabled'}${state.officeSecurity.requireApproval ? ' (approval required)' : ''}`,
       });
+      try {
+        onOfficeSecurityUpdated?.(state.officeSecurity);
+      } catch {}
     }
 
     broadcast({

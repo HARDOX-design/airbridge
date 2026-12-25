@@ -544,3 +544,371 @@ describe('duplicate instance detection with --hidden', () => {
     }
   });
 });
+
+describe('createTrayController event-driven in-process updates and coalescing', () => {
+  it('uses in-process snapshot without HTTP polling or disk token reads and updates immediately on state changes', async () => {
+    let httpCalls = 0;
+    let tokenReads = 0;
+    let autostartChecks = 0;
+    let snapshotCalls = 0;
+
+    const state = {
+      port: 5050,
+      url: 'http://192.168.1.42:5050',
+      httpsUrl: 'https://192.168.1.42:5443',
+      connectedCount: 0,
+      officeSecurity: { enabled: false, pin: '774411' },
+    };
+
+    const fakeProc = createFakeTrayProcess();
+    const copiedTexts = [];
+
+    const controller = createTrayController({
+      getPort: () => state.port,
+      appDataDir: path.join(TMP_ROOT, 'inproc-unused'),
+      platform: 'darwin',
+      env: {},
+      argv: [],
+      refreshDebounceMs: 15,
+      fallbackPollIntervalMs: 60000,
+      helperPath: '/fake/airbridge-tray',
+      spawnImpl: () => fakeProc,
+      getStateSnapshot: () => {
+        snapshotCalls += 1;
+        return {
+          port: state.port,
+          url: state.url,
+          httpsUrl: state.httpsUrl,
+          connectedCount: state.connectedCount,
+          officeSecurity: { ...state.officeSecurity },
+        };
+      },
+      getAutostartStatus: async () => {
+        autostartChecks += 1;
+        return { enabled: false, supported: true };
+      },
+      getHostToken: () => 'in-memory-host-token',
+      requestLocalApi: async () => {
+        httpCalls += 1;
+        throw new Error('Unexpected HTTP poll in in-process mode');
+      },
+      readHostTokenImpl: () => {
+        tokenReads += 1;
+        throw new Error('Unexpected sync disk token read in in-process mode');
+      },
+      writeClipboardImpl: (text) => {
+        copiedTexts.push(text);
+        return true;
+      },
+    });
+
+    try {
+      const startRes = controller.start();
+      assert.equal(startRes.started, true);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+
+      assert.equal(httpCalls, 0);
+      assert.equal(tokenReads, 0);
+      assert.equal(autostartChecks, 1);
+      assert.equal(snapshotCalls, 1);
+      assert.equal(fakeProc.receivedCommands.length, 1);
+      assert.match(fakeProc.receivedCommands[0].tooltip, /0 peers/);
+
+      // Peer connects
+      const peerStart = Date.now();
+      state.connectedCount = 2;
+      controller.scheduleRefresh();
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      assert.ok(Date.now() - peerStart < 250);
+      let latest =
+        fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
+      assert.match(latest.tooltip, /2 peers/);
+      assert.equal(autostartChecks, 1, 'Autostart should not be re-polled');
+
+      // Office security enabled
+      state.officeSecurity = { enabled: true, pin: '774411' };
+      controller.scheduleRefresh();
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      latest = fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
+      assert.ok(
+        latest.items.some((item) => item.id === 'copy_room_pin'),
+        'Expected Copy Room PIN menu item after enabling office security',
+      );
+      assert.equal(latest.tooltip.includes('774411'), false);
+      for (const item of latest.items) {
+        assert.equal(String(item.label || '').includes('774411'), false);
+      }
+
+      // Copy room PIN in-process without HTTP or disk token read
+      await controller.handleAction('copy_room_pin');
+      assert.equal(copiedTexts[0], '774411');
+
+      // Autostart toggled via server notification (no filesystem check)
+      controller.setAutostartEnabled(true);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      latest = fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
+      const autostartItem = latest.items.find(
+        (item) => item.id === 'toggle_autostart',
+      );
+      assert.equal(autostartItem.checked, true);
+      assert.equal(autostartChecks, 1);
+
+      // Port rebind updates menu immediately
+      state.port = 5060;
+      state.url = 'http://192.168.1.42:5060';
+      controller.updatePort(5060);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      latest = fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
+      assert.match(latest.tooltip, /192\.168\.1\.42:5060/);
+
+      // Idle check: zero HTTP requests and zero disk token reads
+      assert.equal(httpCalls, 0);
+      assert.equal(tokenReads, 0);
+    } finally {
+      controller.stop();
+    }
+  });
+
+  it('coalesces 50 rapid state notifications with at most 1 refresh in flight at a time', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let totalExecutions = 0;
+    let peerCount = 0;
+
+    const fakeProc = createFakeTrayProcess();
+
+    const controller = createTrayController({
+      getPort: () => 5050,
+      platform: 'darwin',
+      env: {},
+      argv: [],
+      fallbackPollIntervalMs: 0,
+      refreshDebounceMs: 20,
+      helperPath: '/fake/airbridge-tray',
+      spawnImpl: () => fakeProc,
+      getStateSnapshot: async () => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        totalExecutions += 1;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        const currentPeers = peerCount;
+        inFlight -= 1;
+        return {
+          port: 5050,
+          url: 'http://192.168.1.50:5050',
+          connectedCount: currentPeers,
+          officeSecurity: { enabled: false },
+        };
+      },
+    });
+
+    try {
+      assert.equal(controller.start().started, true);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+
+      const executionsBeforeBurst = totalExecutions;
+      for (let i = 1; i <= 50; i += 1) {
+        peerCount = i;
+        controller.scheduleRefresh();
+      }
+
+      // Wait for debounce + single async refresh pass
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      assert.equal(maxInFlight, 1, 'Expected at most 1 refresh in flight');
+      assert.equal(
+        totalExecutions - executionsBeforeBurst,
+        1,
+        'Expected 50 rapid notifications to coalesce into 1 refresh pass',
+      );
+      const latest =
+        fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
+      assert.match(latest.tooltip, /50 peers/);
+
+      // Also verify concurrent direct refresh() calls never overlap
+      peerCount = 51;
+      const p1 = controller.refresh();
+      peerCount = 52;
+      const p2 = controller.refresh();
+      peerCount = 53;
+      const p3 = controller.refresh();
+      await Promise.all([p1, p2, p3]);
+
+      assert.equal(maxInFlight, 1);
+      const afterDirect =
+        fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
+      assert.match(afterDirect.tooltip, /53 peers/);
+    } finally {
+      controller.stop();
+    }
+  });
+
+  it('reflects external LAN IP changes on low-frequency fallback timer and immediately on copy_lan_url', async () => {
+    let currentIp = '192.168.1.10';
+    const copiedTexts = [];
+    const fakeProc = createFakeTrayProcess();
+
+    const controller = createTrayController({
+      getPort: () => 5050,
+      platform: 'darwin',
+      env: {},
+      argv: [],
+      fallbackPollIntervalMs: 60,
+      refreshDebounceMs: 10,
+      helperPath: '/fake/airbridge-tray',
+      spawnImpl: () => fakeProc,
+      getStateSnapshot: () => ({
+        port: 5050,
+        url: `http://${currentIp}:5050`,
+        connectedCount: 1,
+        officeSecurity: { enabled: false },
+      }),
+      writeClipboardImpl: (text) => {
+        copiedTexts.push(text);
+        return true;
+      },
+    });
+
+    try {
+      assert.equal(controller.start().started, true);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      assert.match(
+        fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1].tooltip,
+        /192\.168\.1\.10:5050/,
+      );
+
+      // External DHCP IP change picked up by fallback timer
+      currentIp = '10.0.0.88';
+      await new Promise((resolve) => setTimeout(resolve, 90));
+      assert.match(
+        fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1].tooltip,
+        /10\.0\.0\.88:5050/,
+      );
+
+      // Immediate pickup on copy_lan_url without waiting for timer
+      currentIp = '172.16.4.20';
+      await controller.handleAction('copy_lan_url');
+      assert.equal(copiedTexts[0], 'http://172.16.4.20:5050');
+      assert.match(
+        fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1].tooltip,
+        /172\.16\.4\.20:5050/,
+      );
+    } finally {
+      controller.stop();
+    }
+  });
+
+  it('notifies callbacks from networkSettings autostart and office configure routes', async () => {
+    const express = require('express');
+    const {
+      createNetworkSettingsRouter,
+    } = require('../routes/networkSettings');
+    const { createOfficeRouter } = require('../routes/office');
+    const { BOOT_HOST_SECRET } = require('../middleware/auth');
+
+    const autostartEvents = [];
+    const officeSecurityEvents = [];
+    const mockState = {
+      networkSettings: {},
+      officeSecurity: { enabled: false, pin: '123456', requireApproval: false },
+      approvedDevices: [],
+      pendingApprovalRequests: [],
+    };
+    const mockStateStore = {
+      getState: () => mockState,
+      save: async () => {},
+    };
+
+    const app = express();
+    app.use(express.json());
+    app.use(
+      '/api',
+      createNetworkSettingsRouter({
+        stateStore: mockStateStore,
+        getNetworkIps: () => ({
+          primaryIp: '192.168.1.42',
+          allIps: ['192.168.1.42'],
+          allIgnored: false,
+        }),
+        getHttpPort: () => 5050,
+        getHttpsPort: () => null,
+        broadcast: () => {},
+        serverLifecycle: {},
+        autostart: {
+          getAutostartStatus: async () => ({
+            enabled: false,
+            supported: true,
+            platform: 'darwin',
+            method: 'launchd',
+          }),
+          enableAutostart: async () => ({
+            enabled: true,
+            supported: true,
+            platform: 'darwin',
+            method: 'launchd',
+          }),
+          disableAutostart: async () => ({
+            enabled: false,
+            supported: true,
+            platform: 'darwin',
+            method: 'launchd',
+          }),
+        },
+        onAutostartUpdated: (enabled) => autostartEvents.push(enabled),
+      }),
+    );
+    app.use(
+      '/api/office',
+      createOfficeRouter({
+        stateStore: mockStateStore,
+        broadcast: () => {},
+        isRoomFullForDevice: () => ({ full: false }),
+        kickDeviceById: () => {},
+        getCertInfo: () => null,
+        getUniqueDevices: () => [],
+        getLiveDeviceById: () => null,
+        getRoomDirectoryWithStatus: () => [],
+        broadcastDevicesList: () => {},
+        onOfficeSecurityUpdated: (sec) =>
+          officeSecurityEvents.push({ enabled: sec.enabled }),
+      }),
+    );
+
+    const server = http.createServer(app);
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+
+    try {
+      const autoRes = await fetch(
+        `http://127.0.0.1:${port}/api/network-settings/autostart`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ enabled: true }),
+        },
+      );
+      assert.equal(autoRes.status, 200);
+      assert.deepEqual(autostartEvents, [true]);
+
+      const secRes = await fetch(
+        `http://127.0.0.1:${port}/api/office/configure`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ enabled: true }),
+        },
+      );
+      assert.equal(secRes.status, 200);
+      assert.deepEqual(officeSecurityEvents, [{ enabled: true }]);
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});
