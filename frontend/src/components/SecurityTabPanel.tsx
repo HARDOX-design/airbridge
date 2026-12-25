@@ -253,7 +253,7 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
                   className={`apple-press px-2.5 py-1 rounded-full text-[11px] font-mono border transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
                     active
                       ? 'bg-[#111827] text-white dark:bg-[#FAFAFA] dark:text-[#111113] border-transparent font-semibold'
-                      : 'border-black/10 dark:border-white/10 text-[#64748B] dark:text-[#94A3B8]'
+                      : 'border-ab-inputBorder text-[#64748B] dark:text-[#94A3B8]'
                   }`}
                 >
                   {p.label}

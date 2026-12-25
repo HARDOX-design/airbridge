@@ -14,6 +14,7 @@ export default {
           surfaceAlt: 'var(--surface-alt)',
           border: 'var(--border)',
           borderHover: 'var(--border-hover)',
+          inputBorder: 'var(--input-border)',
           textPrimary: 'var(--text-primary)',
           textSecondary: 'var(--text-secondary)',
           textTertiary: 'var(--text-tertiary)',

@@ -716,6 +716,149 @@ async function runCheckableStepContrastCheck(page, label, failures, minRatio = 3
   }
 }
 
+async function runControlBorderContrastCheck(
+  page,
+  label,
+  selector,
+  failures,
+  { minRatio = 3.0, minCount = 1 } = {}
+) {
+  await page.waitForTimeout(180);
+  const checks = await page.evaluate((sel) => {
+    function parseRgba(cssColor) {
+      if (!cssColor || cssColor === 'transparent') {
+        return { r: 0, g: 0, b: 0, a: 0 };
+      }
+      const match = cssColor.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+      if (!match) return null;
+      return {
+        r: Number(match[1]),
+        g: Number(match[2]),
+        b: Number(match[3]),
+        a: match[4] !== undefined ? Number(match[4]) : 1,
+      };
+    }
+
+    function compositeOver(fg, bg) {
+      const a = fg.a;
+      return {
+        r: fg.r * a + bg.r * (1 - a),
+        g: fg.g * a + bg.g * (1 - a),
+        b: fg.b * a + bg.b * (1 - a),
+        a: 1,
+      };
+    }
+
+    function resolveEffectiveBackground(element) {
+      const layers = [];
+      let current = element;
+      while (current && current.nodeType === 1) {
+        const parsed = parseRgba(getComputedStyle(current).backgroundColor);
+        if (parsed && parsed.a > 0) {
+          layers.push(parsed);
+          if (parsed.a >= 0.999) break;
+        }
+        current = current.parentElement;
+      }
+      let result = { r: 255, g: 255, b: 255, a: 1 };
+      for (let i = layers.length - 1; i >= 0; i -= 1) {
+        result = compositeOver(layers[i], result);
+      }
+      return result;
+    }
+
+    function toLinear(channel) {
+      const s = channel / 255;
+      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    }
+
+    function relativeLuminance(color) {
+      return 0.2126 * toLinear(color.r) + 0.7152 * toLinear(color.g) + 0.0722 * toLinear(color.b);
+    }
+
+    function contrastRatio(c1, c2) {
+      const l1 = relativeLuminance(c1);
+      const l2 = relativeLuminance(c2);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    }
+
+    function toHex(color) {
+      return (
+        '#' +
+        [color.r, color.g, color.b]
+          .map((v) => Math.round(v).toString(16).padStart(2, '0'))
+          .join('')
+          .toUpperCase()
+      );
+    }
+
+    const elements = Array.from(document.querySelectorAll(sel));
+    return elements.map((el, index) => {
+      const style = getComputedStyle(el);
+      const rawBorder = parseRgba(style.borderTopColor);
+      const innerBg = resolveEffectiveBackground(el);
+      const outerBg = el.parentElement ? resolveEffectiveBackground(el.parentElement) : innerBg;
+      const borderOverInner = rawBorder ? compositeOver(rawBorder, innerBg) : null;
+      const borderOverOuter = rawBorder ? compositeOver(rawBorder, outerBg) : null;
+      const ratioVsInner = borderOverInner ? contrastRatio(borderOverInner, innerBg) : 0;
+      const ratioVsOuter = borderOverOuter ? contrastRatio(borderOverOuter, outerBg) : 0;
+      return {
+        index,
+        text: (el.textContent || '').trim().slice(0, 50),
+        borderHex: borderOverInner ? toHex(borderOverInner) : 'none',
+        innerBgHex: toHex(innerBg),
+        outerBgHex: toHex(outerBg),
+        ratioVsInner: Number(ratioVsInner.toFixed(2)),
+        ratioVsOuter: Number(ratioVsOuter.toFixed(2)),
+        html: el.outerHTML.slice(0, 240),
+      };
+    });
+  }, selector);
+
+  if (checks.length < minCount) {
+    failures.push({
+      label,
+      target: selector,
+      summary: `Expected at least ${minCount} element(s) matching "${selector}" for SC 1.4.11 border contrast verification, found ${checks.length}.`,
+      html: '',
+    });
+    console.error(`  [FAIL] ${label}: expected >= ${minCount} element(s), found ${checks.length}`);
+    return;
+  }
+
+  let failedCount = 0;
+  for (const check of checks) {
+    if (check.ratioVsInner < minRatio) {
+      failedCount += 1;
+      failures.push({
+        label,
+        target: `${selector}[${check.index}] "${check.text}" (border vs element bg)`,
+        summary: `SC 1.4.11 non-text contrast failed: border ${check.borderHex} vs element bg ${check.innerBgHex} is ${check.ratioVsInner}:1 (minimum ${minRatio.toFixed(1)}:1).`,
+        html: check.html,
+      });
+    }
+    if (check.ratioVsOuter < minRatio) {
+      failedCount += 1;
+      failures.push({
+        label,
+        target: `${selector}[${check.index}] "${check.text}" (border vs parent bg)`,
+        summary: `SC 1.4.11 non-text contrast failed: border ${check.borderHex} vs parent bg ${check.outerBgHex} is ${check.ratioVsOuter}:1 (minimum ${minRatio.toFixed(1)}:1).`,
+        html: check.html,
+      });
+    }
+  }
+
+  if (failedCount > 0) {
+    console.error(`  [FAIL] ${label}: ${failedCount} SC 1.4.11 border contrast check(s) failed`);
+  } else {
+    const minInner = Math.min(...checks.map((c) => c.ratioVsInner)).toFixed(2);
+    const minOuter = Math.min(...checks.map((c) => c.ratioVsOuter)).toFixed(2);
+    console.log(
+      `  [PASS] ${label} [${checks.length} control(s), min border/inner ${minInner}:1, min border/outer ${minOuter}:1]`
+    );
+  }
+}
+
 async function setupAppRoutes(page, { isHost = true, officeEnabled = true, devices = [], sendRingRef = null } = {}) {
   const serverInfo = createMockServerInfo({ isHost, officeEnabled });
   const now = Date.now();
@@ -1054,12 +1197,47 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await page.waitForSelector('text=Continue to Setup', { timeout: 5000 });
     await runHeadingOrderCheck(page, `${theme}: OnTheGoModal (Step 1 - Devices headings)`, failures);
     await runContrastCheck(page, `${theme}: OnTheGoModal (Step 1 - Devices)`, failures);
+    await runControlBorderContrastCheck(
+      page,
+      `${theme}: OnTheGoModal (Step 1 - inactive step badge border)`,
+      '[role="dialog"] button:not([aria-pressed]) > span.rounded-full',
+      failures,
+      { minCount: 1 }
+    );
+    await runControlBorderContrastCheck(
+      page,
+      `${theme}: OnTheGoModal (Step 1 - unselected choice button borders)`,
+      '[role="dialog"] button[aria-pressed="false"]',
+      failures,
+      { minCount: 5 }
+    );
+    await page.locator('[role="dialog"] button[aria-pressed="false"]').first().hover();
+    await runControlBorderContrastCheck(
+      page,
+      `${theme}: OnTheGoModal (Step 1 - hovered unselected choice button borders)`,
+      '[role="dialog"] button[aria-pressed="false"]',
+      failures,
+      { minCount: 5 }
+    );
+    if (process.env.CONTRAST_SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `onthego-step1-${theme}.png`) });
+    }
 
     // Step 2: Setup checklist with Install Web App CTA (deferredPrompt present)
     await page.getByRole('button', { name: 'Continue to Setup' }).click();
     await page.waitForSelector('text=Setup progress', { timeout: 5000 });
     await runHeadingOrderCheck(page, `${theme}: OnTheGoModal (Step 2 - Install headings)`, failures);
     await runContrastCheck(page, `${theme}: OnTheGoModal (Step 2 - Install CTA)`, failures);
+    await runControlBorderContrastCheck(
+      page,
+      `${theme}: OnTheGoModal (Step 2 - unchecked checklist circle borders)`,
+      '[role="dialog"] button[aria-pressed="false"] > span:first-child',
+      failures,
+      { minCount: 2 }
+    );
+    if (process.env.CONTRAST_SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `onthego-step2-unchecked-${theme}.png`) });
+    }
     await runCheckableStepContrastCheck(
       page,
       `${theme}: OnTheGoModal (Step 2 - Install checked steps)`,
@@ -1243,7 +1421,16 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await page.waitForSelector('button[title="Approve access"]', { timeout: 5000 });
     await page.waitForSelector('text=1234', { timeout: 5000 });
     await runContrastCheck(page, `${theme}: OfficeSecuritySettingsModal (Security tab)`, failures);
+    await runControlBorderContrastCheck(
+      page,
+      `${theme}: OfficeSecuritySettingsModal (unselected room limit preset borders)`,
+      '.ab-card:has(input[type="number"]) button:not(.border-transparent)',
+      failures,
+      { minCount: 4 }
+    );
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
+      await page.locator('.ab-card:has(input[type="number"])').scrollIntoViewIfNeeded();
+      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `host-settings-presets-${theme}.png`) });
       await page.locator('text=1234').scrollIntoViewIfNeeded();
       await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `host-settings-security-${theme}.png`) });
     }
