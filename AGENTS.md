@@ -96,7 +96,7 @@ zizmor --strict-collection --collect=workflows .
 
 ### Standalone Toolchain
 
-If modifying `tools/standalone/`, `scripts/standalone-node-runtime.json`, or standalone release workflows (`.github/workflows/build-standalone.yml` and `.github/workflows/release.yml`):
+If modifying `tools/standalone/`, `scripts/standalone-node-runtime.json`, or standalone release workflows (`.github/workflows/reusable-build-standalone.yml`, `.github/workflows/build-standalone.yml`, and `.github/workflows/release.yml`):
 
 ```bash
 npm --prefix tools/standalone ci --ignore-scripts --no-audit --no-fund
