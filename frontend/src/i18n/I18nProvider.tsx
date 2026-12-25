@@ -1,6 +1,7 @@
 import React, {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useState,
 } from 'react';
@@ -115,7 +116,7 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const { locale, version } = activeState;
   const dir = useMemo(() => getLocaleDirection(locale), [locale]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     applyDocumentLocale(locale, dir);
   }, [locale, dir]);
 

@@ -97,8 +97,30 @@ export const SlidingIndicator: React.FC<SlidingIndicatorProps> = ({
     prevKeyRef.current = activeKey;
     measureAndApply(keyChanged);
 
+    // Re-measure on the next frame in case an ancestor updates document.dir or layout right after child layout effects.
+    let rafId = 0;
+    if (typeof requestAnimationFrame !== 'undefined') {
+      rafId = requestAnimationFrame(() => {
+        measureAndApply(false);
+      });
+    }
+
+    // Snap immediately whenever <html dir> or <html lang> flips (ResizeObserver does not fire on direction changes).
+    let dirObserver: MutationObserver | null = null;
+    if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined') {
+      dirObserver = new MutationObserver(() => {
+        measureAndApply(false);
+      });
+      dirObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['dir', 'lang'],
+      });
+    }
+
     if (typeof ResizeObserver === 'undefined') {
       return () => {
+        if (rafId) cancelAnimationFrame(rafId);
+        dirObserver?.disconnect();
         stopAnimations();
       };
     }
@@ -143,6 +165,8 @@ export const SlidingIndicator: React.FC<SlidingIndicatorProps> = ({
     if (activeTarget) observer.observe(activeTarget);
 
     return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      dirObserver?.disconnect();
       observer.disconnect();
       stopAnimations();
     };
