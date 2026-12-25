@@ -44,6 +44,7 @@ import { IncomingTransferModal } from '/src/components/IncomingTransferModal.tsx
 import { LazyBoundary } from '/src/components/LazyBoundary.tsx';
 import { LiveAnnouncerProvider } from '/src/components/LiveAnnouncer.tsx';
 import { RoomDirectoryCard } from '/src/components/RoomDirectoryCard.tsx';
+import { PeerChat } from '/src/components/PeerChat.tsx';
 import { MediaPreviewSurface } from '/src/components/MediaPreviewSurface.tsx';
 import { TransferManagerContext } from '/src/hooks/useTransferManager.ts';
 
@@ -270,6 +271,143 @@ function TransferTrayHarness() {
       ),
       React.createElement(TransferTray, { showToast: () => {} })
     )
+  );
+}
+
+function RoomDirectoryPendingRemovalsHarness() {
+  const initialEntries = React.useMemo(
+    () => [
+      {
+        deviceId: 'dev-peer-1',
+        roomAlias: 'Studio iPad',
+        isPinned: false,
+        lastKnownName: 'iPad Pro',
+        os: 'iOS',
+        lastSeenAt: Date.now(),
+        isOnline: true,
+        battery: null,
+      },
+      {
+        deviceId: 'dev-peer-2',
+        roomAlias: 'Pixel 8',
+        isPinned: false,
+        lastKnownName: 'Pixel 8',
+        os: 'Android',
+        lastSeenAt: Date.now(),
+        isOnline: false,
+        battery: null,
+      },
+    ],
+    []
+  );
+  const [entries, setEntries] = React.useState(initialEntries);
+  const [pendingRemovals, setPendingRemovals] = React.useState([]);
+
+  const queueRemoval = (deviceId) => {
+    const target = entries.find((entry) => entry.deviceId === deviceId);
+    if (!target) return;
+    setEntries((prev) => prev.filter((entry) => entry.deviceId !== deviceId));
+    setPendingRemovals((prev) => [...prev, target]);
+  };
+
+  const undoRemoval = (deviceId) => {
+    const target = pendingRemovals.find((entry) => entry.deviceId === deviceId);
+    if (!target) return;
+    setPendingRemovals((prev) => prev.filter((entry) => entry.deviceId !== deviceId));
+    setEntries((prev) => [...prev, target]);
+  };
+
+  const undoAll = () => {
+    setEntries((prev) => [...prev, ...pendingRemovals]);
+    setPendingRemovals([]);
+  };
+
+  return React.createElement(
+    'main',
+    { className: 'min-h-screen p-6 max-w-3xl mx-auto space-y-4', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+    React.createElement('h1', { className: 'sr-only' }, 'Room Directory Pending Removals Harness'),
+    React.createElement(
+      'div',
+      { className: 'flex flex-wrap gap-2' },
+      React.createElement('button', { type: 'button', onClick: () => queueRemoval('dev-peer-1') }, 'Queue Remove Studio iPad'),
+      React.createElement('button', { type: 'button', onClick: () => queueRemoval('dev-peer-2') }, 'Queue Remove Pixel 8')
+    ),
+    React.createElement(RoomDirectoryCard, {
+      entries,
+      isHost: true,
+      myDeviceId: 'dev-host',
+      isConnected: true,
+      pendingRemovals,
+      onUndoRemoveEntry: undoRemoval,
+      onUndoAllRemovals: undoAll,
+    })
+  );
+}
+
+function PeerChatUploadHarness() {
+  const sendShouldFailRef = React.useRef(false);
+  const activeUploadRef = React.useRef(null);
+
+  React.useEffect(() => {
+    window.__setChatSendShouldFail = (next) => {
+      sendShouldFailRef.current = Boolean(next);
+    };
+    window.__emitChatUploadProgress = (progress) => {
+      activeUploadRef.current?.onProgress?.(progress);
+    };
+    window.__resolveChatUpload = (attachments) => {
+      const current = activeUploadRef.current;
+      activeUploadRef.current = null;
+      current?.resolve(attachments);
+    };
+    window.__rejectChatUpload = (message) => {
+      const current = activeUploadRef.current;
+      activeUploadRef.current = null;
+      current?.reject(new Error(message));
+    };
+    return () => {
+      delete window.__setChatSendShouldFail;
+      delete window.__emitChatUploadProgress;
+      delete window.__resolveChatUpload;
+      delete window.__rejectChatUpload;
+    };
+  }, []);
+
+  const devices = React.useMemo(
+    () => [
+      { id: 'dev-host', name: 'MacBook Pro', os: 'macOS', connectedAt: Date.now() - 60000 },
+      { id: 'peer-1', name: 'Pixel 8', os: 'Android', connectedAt: Date.now() - 30000 },
+    ],
+    []
+  );
+
+  return React.createElement(
+    'main',
+    { className: 'min-h-screen p-6 max-w-4xl mx-auto', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+    React.createElement('h1', { className: 'sr-only' }, 'PeerChat Upload Live Region Harness'),
+    React.createElement(PeerChat, {
+      chatMessages: [],
+      devices,
+      myDeviceId: 'dev-host',
+      deviceName: 'MacBook Pro',
+      isHost: true,
+      isMac: true,
+      onRingDevice: () => {},
+      onSendMessage: () => !sendShouldFailRef.current,
+      onUploadChatAttachments: (_files, _targetId, options) =>
+        new Promise((resolve, reject) => {
+          activeUploadRef.current = {
+            resolve,
+            reject,
+            onProgress: options?.onProgress,
+          };
+          options?.signal?.addEventListener('abort', () => {
+            activeUploadRef.current = null;
+            resolve(null);
+          });
+        }),
+      showToast: () => {},
+    })
   );
 }
 
@@ -560,6 +698,14 @@ function ColocatedLiveRegionsHarness() {
 
   if (flow === 'room-directory') {
     return React.createElement(RoomDirectoryHarness);
+  }
+
+  if (flow === 'room-directory-removals') {
+    return React.createElement(RoomDirectoryPendingRemovalsHarness);
+  }
+
+  if (flow === 'peer-chat-upload') {
+    return React.createElement(PeerChatUploadHarness);
   }
 
   if (flow === 'media-preview') {
@@ -1937,14 +2083,26 @@ async function testShareLinkModalCustomCapAndErrors(browser, baseUrl) {
     await createBtn.waitFor({ state: 'visible' });
     const initialGetCount = getListCount;
 
+    // Persistent custom-limit alert LiveStatusRegion is pre-mounted empty (sr-only) even before clicking Custom
+    const inlineError = page.locator(
+      '[data-testid="share-link-custom-limit-error"][role="alert"][aria-live="assertive"][aria-atomic="true"]'
+    );
+    assert.equal(await inlineError.count(), 1, 'Custom limit error LiveStatusRegion must be pre-mounted');
+    assert.equal(await inlineError.evaluate((el) => el.classList.contains('sr-only')), true);
+    assert.equal(((await inlineError.textContent()) || '').trim(), '');
+
     await page.getByRole('button', { name: 'Custom' }).click();
     const customInput = page.locator('[data-testid="share-link-custom-limit-input"]');
-    const inlineError = page.locator('[data-testid="share-link-custom-limit-error"]');
     const modalError = page.locator('[data-testid="share-link-error"]');
 
     // Invalid value: 0
     await customInput.fill('0');
-    await inlineError.waitFor({ state: 'visible' });
+    await page.waitForFunction(
+      () => {
+        const el = document.querySelector('[data-testid="share-link-custom-limit-error"]');
+        return Boolean(el && !el.classList.contains('sr-only') && (el.textContent || '').trim().length > 0);
+      }
+    );
     assert.equal(await customInput.getAttribute('aria-invalid'), 'true');
     const errorId = await inlineError.getAttribute('id');
     assert.ok(errorId);
@@ -1963,7 +2121,12 @@ async function testShareLinkModalCustomCapAndErrors(browser, baseUrl) {
 
     // Valid value: 25 + toggle sibling settings
     await customInput.fill('25');
-    await inlineError.waitFor({ state: 'hidden' });
+    await page.waitForFunction(
+      () => {
+        const el = document.querySelector('[data-testid="share-link-custom-limit-error"]');
+        return Boolean(el && el.classList.contains('sr-only') && (el.textContent || '').trim() === '');
+      }
+    );
     assert.equal(await customInput.getAttribute('aria-invalid'), null);
     assert.equal(await page.locator('[data-testid="share-link-limit-usage"]').textContent(), '0 / 25 used');
     assert.equal(await createBtn.isDisabled(), false);
@@ -2774,12 +2937,21 @@ async function testPairingQrLiveRegions(browser, baseUrl) {
     const page = await context.newPage();
 
     let callCount = 0;
+    let failPairingCode = false;
     let releaseFirst;
     const firstGate = new Promise((resolve) => {
       releaseFirst = resolve;
     });
 
     await page.route('**/api/office/pairing-code**', async (route) => {
+      if (failPairingCode) {
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'Pairing code service unavailable' }),
+        });
+        return;
+      }
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -2823,12 +2995,21 @@ async function testPairingQrLiveRegions(browser, baseUrl) {
     const loadingSelector = '[data-testid="pairing-qr-loading"][role="status"][aria-live="polite"][aria-atomic="true"]';
     const errorSelector = '[data-testid="pairing-qr-error"][role="alert"][aria-live="assertive"][aria-atomic="true"]';
     const autoRefreshSelector = '[data-testid="pairing-qr-autorefresh-status"][role="status"][aria-live="polite"][aria-atomic="true"].sr-only';
+    const modalTicketRotatedSel = '[data-testid="pairing-modal-ticket-rotated-notice"][role="status"][aria-live="polite"][aria-atomic="true"]';
+    const modalCodeRotatedSel = '[data-testid="pairing-modal-code-rotated-notice"][role="status"][aria-live="polite"][aria-atomic="true"]';
+    const modalCodeErrorSel = '[data-testid="pairing-modal-code-error"][role="alert"][aria-live="assertive"][aria-atomic="true"]';
 
     await page.locator(loadingSelector).waitFor({ state: 'visible' });
     assert.equal(await page.locator(errorSelector).count(), 1, 'Pairing error LiveStatusRegion must be pre-mounted');
     assert.equal(await page.locator(errorSelector).evaluate((el) => el.classList.contains('sr-only')), true);
     assert.equal(await page.locator(autoRefreshSelector).count(), 1, 'Pairing auto-refresh LiveStatusRegion must be pre-mounted');
     assert.equal(((await page.locator(autoRefreshSelector).textContent()) || '').trim(), '');
+    assert.equal(await page.locator(modalTicketRotatedSel).count(), 1, 'Modal ticket rotated LiveStatusRegion must be pre-mounted');
+    assert.equal(await page.locator(modalTicketRotatedSel).evaluate((el) => el.classList.contains('sr-only')), true);
+    assert.equal(await page.locator(modalCodeRotatedSel).count(), 1, 'Modal code rotated LiveStatusRegion must be pre-mounted');
+    assert.equal(await page.locator(modalCodeRotatedSel).evaluate((el) => el.classList.contains('sr-only')), true);
+    assert.equal(await page.locator(modalCodeErrorSel).count(), 1, 'Modal code error LiveStatusRegion must be pre-mounted');
+    assert.equal(await page.locator(modalCodeErrorSel).evaluate((el) => el.classList.contains('sr-only')), true);
 
     // Release first ticket fetch as 500 error
     releaseFirst();
@@ -2849,21 +3030,104 @@ async function testPairingQrLiveRegions(browser, baseUrl) {
 
     const refreshText = await waitForStatusText(page, autoRefreshSelector, 'Pairing QR code refreshed', 5000);
     assert.equal(refreshText.trim(), 'Pairing QR code refreshed');
-    await runAxeAudit(page, 'DevicePairingQR (auto-refreshed)');
 
-    // Verify FirstRunPairingStage also mounts persistent LiveStatusRegion containers and announces auto-refresh
+    // Consumed credential events populate the pre-mounted modal rotation LiveStatusRegion shells
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent('airbridge_pairing_credential_consumed', {
+          detail: { kind: 'ticket', deviceName: 'iPhone', consumedAt: Date.now() },
+        })
+      );
+      window.dispatchEvent(
+        new CustomEvent('airbridge_pairing_credential_consumed', {
+          detail: { kind: 'code', deviceName: 'iPad', consumedAt: Date.now() },
+        })
+      );
+    });
+    await page.waitForFunction(
+      (sel) => {
+        const el = document.querySelector(sel);
+        return Boolean(el && !el.classList.contains('sr-only') && (el.textContent || '').trim().length > 0);
+      },
+      modalTicketRotatedSel,
+      { timeout: 3000 }
+    );
+    await page.waitForFunction(
+      (sel) => {
+        const el = document.querySelector(sel);
+        return Boolean(el && !el.classList.contains('sr-only') && (el.textContent || '').trim().length > 0);
+      },
+      modalCodeRotatedSel,
+      { timeout: 3000 }
+    );
+
+    // Trigger pairing code refresh failure -> populates pre-mounted assertive codeError LiveStatusRegion
+    failPairingCode = true;
+    await page.locator('[data-testid="pairing-modal-code-refresh"]').click();
+    await page.waitForFunction(
+      (sel) => {
+        const el = document.querySelector(sel);
+        return Boolean(el && !el.classList.contains('sr-only') && (el.textContent || '').includes('Unable to generate pairing code'));
+      },
+      modalCodeErrorSel,
+      { timeout: 3000 }
+    );
+    assert.match((await page.locator(modalCodeErrorSel).textContent()) || '', /Unable to generate pairing code/);
+    failPairingCode = false;
+    await runAxeAudit(page, 'DevicePairingQR (auto-refreshed & code error)');
+
+    // Verify FirstRunPairingStage also mounts persistent LiveStatusRegion containers and announces auto-refresh & rotations
     callCount = 1; // Next call returns short-lived ticket (callCount becomes 2), then auto-refreshes
     await page.goto(`${baseUrl}/colocated-live-regions.html?flow=pairing-qr&mode=first-run`, { waitUntil: 'domcontentloaded' });
     const firstRunError = '[data-testid="first-run-qr-error"][role="alert"][aria-live="assertive"][aria-atomic="true"]';
     const firstRunLoading = '[data-testid="first-run-qr-loading"][role="status"][aria-live="polite"][aria-atomic="true"]';
     const firstRunAutoRefresh = '[data-testid="first-run-qr-autorefresh-status"][role="status"][aria-live="polite"][aria-atomic="true"].sr-only';
+    const firstRunTicketRotated = '[data-testid="first-run-ticket-rotated-notice"][role="status"][aria-live="polite"][aria-atomic="true"]';
+    const firstRunCodeRotated = '[data-testid="first-run-code-rotated-notice"][role="status"][aria-live="polite"][aria-atomic="true"]';
     await page.locator(firstRunError).waitFor({ state: 'attached' });
     assert.equal(await page.locator(firstRunError).count(), 1);
     assert.equal(await page.locator(firstRunLoading).count(), 1);
     assert.equal(await page.locator(firstRunAutoRefresh).count(), 1);
+    assert.equal(await page.locator(firstRunTicketRotated).count(), 1, 'FirstRun ticket rotated LiveStatusRegion must be pre-mounted');
+    assert.equal(await page.locator(firstRunTicketRotated).evaluate((el) => el.classList.contains('sr-only')), true);
+    assert.equal(await page.locator(firstRunCodeRotated).count(), 1, 'FirstRun code rotated LiveStatusRegion must be pre-mounted unconditionally');
+    assert.equal(await page.locator(firstRunCodeRotated).evaluate((el) => el.classList.contains('sr-only')), true);
     const firstRunRefreshText = await waitForStatusText(page, firstRunAutoRefresh, 'Pairing QR code refreshed', 5000);
     assert.equal(firstRunRefreshText.trim(), 'Pairing QR code refreshed');
-    await runAxeAudit(page, 'FirstRunPairingStage (auto-refreshed)');
+
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent('airbridge_pairing_credential_consumed', {
+          detail: { kind: 'ticket', deviceName: 'Android Phone', consumedAt: Date.now() },
+        })
+      );
+    });
+    await page.waitForFunction(
+      (sel) => {
+        const el = document.querySelector(sel);
+        return Boolean(el && !el.classList.contains('sr-only') && (el.textContent || '').trim().length > 0);
+      },
+      firstRunTicketRotated,
+      { timeout: 3000 }
+    );
+    await page.getByRole('tab', { name: '6-Digit Code' }).click();
+    await page.locator('[data-testid="first-run-pairing-code"]').waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent('airbridge_pairing_credential_consumed', {
+          detail: { kind: 'code', deviceName: 'Laptop', consumedAt: Date.now() },
+        })
+      );
+    });
+    await page.waitForFunction(
+      (sel) => {
+        const el = document.querySelector(sel);
+        return Boolean(el && !el.classList.contains('sr-only') && (el.textContent || '').trim().length > 0);
+      },
+      firstRunCodeRotated,
+      { timeout: 3000 }
+    );
+    await runAxeAudit(page, 'FirstRunPairingStage (auto-refreshed & rotated)');
 
     console.log('  [PASS] Pairing QR live regions & auto-refresh');
   } finally {
@@ -3102,11 +3366,15 @@ async function testLiveAnnouncerMigratedFlows(browser, baseUrl) {
     const repeatedAliasAlert = await waitForStatusText(dirPage, assertiveSel, 'Could not save alias');
     assert.match(repeatedAliasAlert, /Could not save alias/);
 
-    // Toggle offline -> announces via polite region without conditional role="status"
+    // Toggle offline -> announces via polite region without conditional role="status" on offline banner
     await dirPage.getByRole('button', { name: 'Go Offline' }).click();
     const dirOfflineText = await waitForStatusText(dirPage, politeSel, 'Host offline');
     assert.match(dirOfflineText, /Host offline/);
-    assert.equal(await dirPage.locator('section [role="status"]').count(), 0, 'Offline banner must not mount conditional role="status"');
+    assert.equal(
+      await dirPage.locator('section [role="status"]:not([data-testid="room-directory-pending-removals-status"])').count(),
+      0,
+      'Offline banner must not mount conditional role="status"'
+    );
     await maybeScreenshot(dirPage, 'a11y-room-directory-live-announcer.png');
     await runAxeAudit(dirPage, 'RoomDirectoryCard (LiveAnnouncerProvider)');
     await dirPage.close();
@@ -3222,6 +3490,203 @@ async function testLiveAnnouncerMigratedFlows(browser, baseUrl) {
   }
 }
 
+async function testRoomDirectoryPendingRemovalsStandalone(browser, baseUrl) {
+  console.log('Testing RoomDirectoryCard persistent pending removals LiveStatusRegion (standalone)...');
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  try {
+    const page = await context.newPage();
+    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=room-directory-removals`);
+
+    const liveSel = '[data-testid="room-directory-pending-removals-status"][role="status"][aria-live="polite"][aria-atomic="true"].sr-only';
+    const liveEl = page.locator(liveSel);
+    await liveEl.waitFor({ state: 'attached' });
+    assert.equal(await liveEl.count(), 1, 'Pending removals LiveStatusRegion must be pre-mounted');
+    assert.equal(((await liveEl.textContent()) || '').trim(), '');
+
+    // Queue first removal -> announces device name without countdown seconds; Undo Strip has no aria-live
+    await page.getByRole('button', { name: 'Queue Remove Studio iPad' }).click();
+    const strip = page.locator('[data-testid="room-directory-pending-removals-strip"]');
+    await strip.waitFor({ state: 'visible' });
+    assert.equal(await strip.getAttribute('role'), 'region');
+    assert.equal(await strip.getAttribute('aria-live'), null, 'Pending Removals Undo Strip must not have aria-live');
+    assert.equal(
+      await page.locator('[role="status"] button, [role="alert"] button, [aria-live] button').count(),
+      0,
+      'No buttons may be nested inside live regions in RoomDirectoryCard'
+    );
+    const firstNotice = await waitForStatusText(page, liveSel, 'Removed Studio iPad from room directory');
+    assert.doesNotMatch(firstNotice, /\d+s/, 'Pending removal announcement must not include countdown seconds');
+
+    // Queue second removal -> announces newly added removal and shows Undo All outside live regions
+    await page.getByRole('button', { name: 'Queue Remove Pixel 8' }).click();
+    const secondNotice = await waitForStatusText(page, liveSel, 'Removed Pixel 8 from room directory');
+    assert.doesNotMatch(secondNotice, /\d+s/);
+    await maybeScreenshot(page, 'a11y-room-directory-pending-removals.png');
+    await runAxeAudit(page, 'RoomDirectoryCard (pending removals standalone)');
+
+    // Undo first removal -> must not re-announce Pixel 8
+    await page.evaluate((sel) => {
+      window.__removalMutations = 0;
+      const target = document.querySelector(sel);
+      if (!target) return;
+      new MutationObserver(() => {
+        window.__removalMutations += 1;
+      }).observe(target, { childList: true, characterData: true, subtree: true });
+    }, liveSel);
+    await page.getByRole('button', { name: /Undo removing Studio iPad/i }).click();
+    await page.waitForTimeout(100);
+    assert.equal(await page.evaluate(() => window.__removalMutations), 0, 'Undoing one item must not re-announce remaining items');
+
+    // Undo remaining removal -> clears announcement
+    await page.getByRole('button', { name: /Undo removing Pixel 8/i }).click();
+    await page.waitForFunction(
+      (sel) => ((document.querySelector(sel)?.textContent) || '').trim() === '',
+      liveSel
+    );
+
+    console.log('  [PASS] RoomDirectoryCard persistent pending removals LiveStatusRegion');
+  } finally {
+    await context.close();
+  }
+}
+
+async function testPeerChatUploadLiveRegionsStandalone(browser, baseUrl) {
+  console.log('Testing PeerChat persistent LiveStatusRegion shells & milestone throttling (standalone)...');
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  try {
+    const page = await context.newPage();
+    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=peer-chat-upload`);
+
+    const politeSel = '[data-testid="peer-chat-upload-status"][role="status"][aria-live="polite"][aria-atomic="true"].sr-only';
+    const assertiveSel = '[data-testid="peer-chat-upload-error"][role="alert"][aria-live="assertive"][aria-atomic="true"].sr-only';
+
+    await page.locator(politeSel).waitFor({ state: 'attached' });
+    await page.locator(assertiveSel).waitFor({ state: 'attached' });
+    assert.equal(((await page.locator(politeSel).textContent()) || '').trim(), '');
+    assert.equal(((await page.locator(assertiveSel).textContent()) || '').trim(), '');
+
+    // Record every polite live region text change
+    await page.evaluate((sel) => {
+      window.__politeAnnouncements = [];
+      const target = document.querySelector(sel);
+      if (!target) return;
+      new MutationObserver(() => {
+        const text = (target.textContent || '').trim();
+        if (text) window.__politeAnnouncements.push(text);
+      }).observe(target, { childList: true, characterData: true, subtree: true });
+    }, politeSel);
+
+    const fileInput = page.locator('input[type="file"]');
+    const sendBtn = page.locator('form button[type="submit"]');
+
+    // 1. Milestone throttling + completion
+    await fileInput.setInputFiles({
+      name: 'report.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('hello world'),
+    });
+    await sendBtn.click();
+
+    const uploadBanner = page.locator('[data-testid="peer-chat-upload-banner"]');
+    await uploadBanner.waitFor({ state: 'visible' });
+    assert.equal(await uploadBanner.getAttribute('role'), null, 'Upload banner must not have role="status"');
+    assert.equal(await uploadBanner.getAttribute('aria-live'), null, 'Upload banner must not have aria-live');
+    assert.equal(
+      await page.locator('[role="status"] button, [role="alert"] button, [role="status"] [role="progressbar"], [role="alert"] [role="progressbar"]').count(),
+      0,
+      'Buttons and progressbar must not be inside live regions'
+    );
+
+    await waitForStatusText(page, politeSel, 'Uploading report.pdf');
+
+    // Emit non-milestone and milestone ticks
+    for (const percent of [10, 24, 25, 40, 50, 70, 75, 95]) {
+      await page.evaluate((pct) => {
+        window.__emitChatUploadProgress({
+          loadedBytes: pct * 1024,
+          totalBytes: 100 * 1024,
+          percent: pct,
+          fileCount: 1,
+          phase: 'uploading',
+        });
+      }, percent);
+      await page.waitForTimeout(20);
+    }
+
+    await maybeScreenshot(page, 'a11y-peer-chat-upload-banner.png');
+    await runAxeAudit(page, 'PeerChat (active upload banner)');
+
+    await page.evaluate(() => {
+      window.__resolveChatUpload([
+        { name: 'report.pdf', relativePath: 'report.pdf', path: '/uploads/report.pdf', size: 11 },
+      ]);
+    });
+    await waitForStatusText(page, politeSel, 'Upload complete: report.pdf');
+
+    const recorded = await page.evaluate(() => window.__politeAnnouncements);
+    assert.deepEqual(recorded, [
+      'Uploading report.pdf',
+      'Uploading report.pdf, 25% complete',
+      'Uploading report.pdf, 50% complete',
+      'Uploading report.pdf, 75% complete',
+      'Upload complete: report.pdf',
+    ]);
+
+    // 2. Cancellation announces politely
+    await fileInput.setInputFiles({
+      name: 'clip.mp4',
+      mimeType: 'video/mp4',
+      buffer: Buffer.from('video'),
+    });
+    await sendBtn.click();
+    await uploadBanner.waitFor({ state: 'visible' });
+    await page.getByRole('button', { name: 'Cancel' }).click();
+    await waitForStatusText(page, politeSel, 'Upload canceled');
+
+    // 3. Upload failure announces assertively
+    await fileInput.setInputFiles({
+      name: 'broken.zip',
+      mimeType: 'application/zip',
+      buffer: Buffer.from('zip'),
+    });
+    await sendBtn.click();
+    await uploadBanner.waitFor({ state: 'visible' });
+    await page.evaluate(() => window.__rejectChatUpload('Disk full'));
+    await waitForStatusText(page, assertiveSel, 'Upload failed: Disk full');
+
+    // 4. Send-failure recovery banner has no live region attributes and announces politely
+    await page.evaluate(() => window.__setChatSendShouldFail(true));
+    await fileInput.setInputFiles({
+      name: 'slides.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('slides'),
+    });
+    await sendBtn.click();
+    await uploadBanner.waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      window.__resolveChatUpload([
+        { name: 'slides.pdf', relativePath: 'slides.pdf', path: '/uploads/slides.pdf', size: 6 },
+      ]);
+    });
+    const recoveryBanner = page.locator('[data-testid="peer-chat-recovery-banner"]');
+    await recoveryBanner.waitFor({ state: 'visible' });
+    assert.equal(await recoveryBanner.getAttribute('role'), null, 'Recovery banner must not have role="status"');
+    assert.equal(await recoveryBanner.getAttribute('aria-live'), null, 'Recovery banner must not have aria-live');
+    assert.equal(
+      await page.locator('[role="status"] button, [role="alert"] button').count(),
+      0,
+      'Retry Send and Discard Draft buttons must not be inside live regions'
+    );
+    await waitForStatusText(page, politeSel, 'Message not sent');
+    await maybeScreenshot(page, 'a11y-peer-chat-recovery-banner.png');
+    await runAxeAudit(page, 'PeerChat (recovery banner)');
+
+    console.log('  [PASS] PeerChat persistent LiveStatusRegion shells & milestone throttling');
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   const server = await createServer({
     root: frontendRoot,
@@ -3289,12 +3754,14 @@ async function main() {
     await testDecryptionProgressBar(browser, baseUrl);
     await testLazyBoundary(browser, baseUrl);
     await testLiveAnnouncerMigratedFlows(browser, baseUrl);
+    await testRoomDirectoryPendingRemovalsStandalone(browser, baseUrl);
+    await testPeerChatUploadLiveRegionsStandalone(browser, baseUrl);
   } finally {
     await browser.close();
     await server.close();
   }
 
-  console.log('\nAll 19 colocated live region and LiveAnnouncerProvider flows passed.');
+  console.log('\nAll 21 colocated live region and LiveAnnouncerProvider flows passed.');
 }
 
 main().catch((err) => {

@@ -77,9 +77,11 @@ import {
 import type { PeerPreference } from '../utils/peerPreferences';
 
 import { ModalLoadingShell } from './LoadingShells';
+import { LiveStatusRegion } from './LiveStatusRegion';
 import { LazyFilePreviewModal } from '../utils/lazyRegistry';
 
 const FilePreviewModal = LazyFilePreviewModal.Component;
+const UPLOAD_PROGRESS_MILESTONES = [25, 50, 75] as const;
 
 function splitAttachmentName(filename: string): { base: string; ext: string; extLabel: string } {
   const dotIdx = filename.lastIndexOf('.');
@@ -209,6 +211,8 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     channelId: string;
     progress: ChatAttachmentUploadProgress;
   } | null>(null);
+  const [uploadPoliteAnnouncement, setUploadPoliteAnnouncement] = useState('');
+  const [uploadAssertiveAnnouncement, setUploadAssertiveAnnouncement] = useState('');
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [rawFallbackKeys, setRawFallbackKeys] = useState<Set<string>>(() => new Set());
   const [unavailableKeys, setUnavailableKeys] = useState<Set<string>>(() => new Set());
@@ -340,6 +344,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       }
       return { ...prev, [activeTabId]: updated };
     });
+    setUploadPoliteAnnouncement('');
     scheduleFocus(() => composerInputRef.current);
   }, [activeTabId, scheduleFocus]);
 
@@ -875,8 +880,15 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       const filesToUpload = stagedFiles;
       const existingPending = pendingUploadedAttachments;
       const totalBytes = filesToUpload.reduce((sum, item) => sum + (item.file.size || 0), 0);
+      const uploadTargetLabel =
+        filesToUpload.length === 1
+          ? filesToUpload[0].file.name.trim() || t('liveAnnouncer.defaultTarget')
+          : `${filesToUpload.length} ${t('common.files')}`;
+      let lastMilestone = 0;
       const controller = new AbortController();
       uploadAbortControllerRef.current = controller;
+      setUploadAssertiveAnnouncement('');
+      setUploadPoliteAnnouncement(t('liveAnnouncer.uploading', { target: uploadTargetLabel }));
       setActiveUpload({
         channelId: targetChannelId,
         progress: {
@@ -899,10 +911,35 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                   ? { channelId: targetChannelId, progress }
                   : prev
               );
+              if (progress.phase === 'uploading' && Number.isFinite(progress.percent)) {
+                const clamped = Math.max(0, Math.min(100, Math.round(progress.percent)));
+                let nextMilestone = 0;
+                for (const milestone of UPLOAD_PROGRESS_MILESTONES) {
+                  if (clamped >= milestone && milestone > lastMilestone) {
+                    nextMilestone = milestone;
+                  }
+                }
+                if (nextMilestone > 0) {
+                  lastMilestone = nextMilestone;
+                  setUploadPoliteAnnouncement(
+                    t('liveAnnouncer.uploadingProgress', {
+                      target: uploadTargetLabel,
+                      percent: nextMilestone,
+                    })
+                  );
+                }
+              }
             },
           }
         );
-        if (controller.signal.aborted || !uploaded || uploaded.length === 0) {
+        if (controller.signal.aborted) {
+          setUploadPoliteAnnouncement(t('shareDownload.uploadCanceled'));
+          return;
+        }
+        if (!uploaded || uploaded.length === 0) {
+          setUploadAssertiveAnnouncement(
+            t('liveAnnouncer.uploadFailedFor', { target: uploadTargetLabel })
+          );
           return;
         }
         const combinedAttachments = [...existingPending, ...uploaded];
@@ -911,6 +948,9 @@ export const PeerChat: React.FC<PeerChatProps> = ({
           : onSendMessage(trimmed, targetChannelId, targetPeerName, combinedAttachments);
         if (sent) {
           clearChannelDraft(targetChannelId);
+          setUploadPoliteAnnouncement(
+            t('liveAnnouncer.uploadComplete', { target: uploadTargetLabel })
+          );
         } else {
           setDraftsByChannel((prev) => {
             const existing = prev[targetChannelId] ?? EMPTY_CHANNEL_DRAFT;
@@ -928,6 +968,22 @@ export const PeerChat: React.FC<PeerChatProps> = ({
               },
             };
           });
+          setUploadPoliteAnnouncement(
+            combinedAttachments.length === 1
+              ? t('chat.sendFailedRecoverySingle')
+              : t('chat.sendFailedRecoveryPlural', { count: combinedAttachments.length })
+          );
+        }
+      } catch (err) {
+        if (controller.signal.aborted) {
+          setUploadPoliteAnnouncement(t('shareDownload.uploadCanceled'));
+        } else {
+          const reason = err instanceof Error ? err.message.trim() : '';
+          setUploadAssertiveAnnouncement(
+            reason
+              ? t('liveAnnouncer.uploadFailed', { reason })
+              : t('liveAnnouncer.uploadFailedFor', { target: uploadTargetLabel })
+          );
         }
       } finally {
         if (uploadAbortControllerRef.current === controller) {
@@ -939,11 +995,18 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     }
 
     if (hasPendingUploaded) {
+      const retryTargetLabel =
+        pendingUploadedAttachments.length === 1
+          ? pendingUploadedAttachments[0].name.trim() || t('liveAnnouncer.defaultTarget')
+          : `${pendingUploadedAttachments.length} ${t('common.files')}`;
       const sent = isTargetBroadcast
         ? onSendMessage(trimmed, undefined, undefined, pendingUploadedAttachments)
         : onSendMessage(trimmed, targetChannelId, targetPeerName, pendingUploadedAttachments);
       if (sent) {
         clearChannelDraft(targetChannelId);
+        setUploadPoliteAnnouncement(
+          t('liveAnnouncer.uploadComplete', { target: retryTargetLabel })
+        );
       }
       return;
     }
@@ -1904,8 +1967,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                 background: 'var(--surface-alt)',
                 border: '1px solid var(--border)',
               }}
-              role="status"
-              aria-live="polite"
+              data-testid="peer-chat-upload-banner"
             >
               <div className="flex items-center justify-between gap-4">
                 <span
@@ -1963,8 +2025,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                 background: 'rgba(245, 158, 11, 0.1)',
                 border: '1px solid rgba(245, 158, 11, 0.25)',
               }}
-              role="status"
-              aria-live="polite"
+              data-testid="peer-chat-recovery-banner"
             >
               <span
                 className="text-xs font-medium min-w-0 truncate"
@@ -2107,6 +2168,22 @@ export const PeerChat: React.FC<PeerChatProps> = ({
               )}
             </button>
           </form>
+          <LiveStatusRegion
+            politeness="polite"
+            visuallyHidden
+            active={Boolean(uploadPoliteAnnouncement)}
+            data-testid="peer-chat-upload-status"
+          >
+            {uploadPoliteAnnouncement}
+          </LiveStatusRegion>
+          <LiveStatusRegion
+            politeness="assertive"
+            visuallyHidden
+            active={Boolean(uploadAssertiveAnnouncement)}
+            data-testid="peer-chat-upload-error"
+          >
+            {uploadAssertiveAnnouncement}
+          </LiveStatusRegion>
         </div>
         </div>
       </div>
