@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { AnimatePresence, m } from 'framer-motion';
+import { m } from 'framer-motion';
 import {
   Bell,
   Check,
@@ -871,7 +871,7 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
 
   const filteredSettings = isSearching
     ? allSettings.filter((item) => {
-        const haystack = `${item.label} ${item.keywords} ${sectionMeta[item.section].label} ${sectionMeta[item.section].desc}`.toLowerCase();
+        const haystack = `${item.label} ${item.keywords} ${sectionMeta[item.section].label}`.toLowerCase();
         return haystack.includes(trimmedQuery);
       })
     : [];
@@ -1098,97 +1098,93 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
       )}
 
       {/* Active Section Card or Live Search Results */}
-      <AnimatePresence mode="wait" initial={false}>
-        {isSearching ? (
-          <m.div
-            key="customize-search-results"
-            initial={{ opacity: 0, y: 4 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -2 }}
-            transition={{ duration: 0.14, ease: 'easeOut' }}
-            className={`rounded-xl border overflow-hidden ${islandCard}`}
-          >
-            {filteredSettings.length > 0 ? (
-              filteredSettings.map((item) => item.row)
-            ) : (
-              <div className="py-6 px-4 text-center space-y-2">
-                <p className={`text-[12px] font-medium ${islandMuted}`}>
-                  {t('header.noSettingsFound')}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setQuery('')}
-                  className="apple-press ab-btn ab-btn-primary h-7 px-3 text-[11px]"
-                >
-                  {t('header.clearSearch')}
-                </button>
-              </div>
-            )}
-          </m.div>
-        ) : (
-          <m.div
-            {...getTabPanelProps()}
-            key={`customize-section-${section}`}
-            initial={{ opacity: 0, y: 4 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -2 }}
-            transition={{ duration: 0.14, ease: 'easeOut' }}
-            className={`rounded-xl border overflow-hidden ${islandCard}`}
-          >
-            {/* Compact section hint so users immediately know what lives here */}
-            <div className={`px-3 py-1.5 border-b flex items-center justify-between gap-2 ${islandBorder}`}>
-              <span className={`text-[11px] truncate ${islandMuted}`}>
-                {sectionMeta[section].desc}
-              </span>
-              <span className={`text-[10px] font-mono shrink-0 ${islandMuted}`}>
-                {activeSectionSettings.length}
-              </span>
+      {isSearching ? (
+        <m.div
+          key="customize-search-results"
+          initial={{ opacity: 0, y: 4 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.14, ease: 'easeOut' }}
+          className={`rounded-xl border overflow-hidden ${islandCard}`}
+        >
+          {filteredSettings.length > 0 ? (
+            filteredSettings.map((item) => item.row)
+          ) : (
+            <div className="py-6 px-4 text-center space-y-2">
+              <p className={`text-[12px] font-medium ${islandMuted}`}>
+                {t('header.noSettingsFound')}
+              </p>
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                className="apple-press ab-btn ab-btn-primary h-7 px-3 text-[11px]"
+              >
+                {t('header.clearSearch')}
+              </button>
             </div>
+          )}
+        </m.div>
+      ) : (
+        <m.div
+          {...getTabPanelProps()}
+          key={`customize-section-${section}`}
+          initial={{ opacity: 0, y: 4 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.14, ease: 'easeOut' }}
+          className={`rounded-xl border overflow-hidden ${islandCard}`}
+        >
+          {/* Compact section hint so users immediately know what lives here */}
+          <div className={`px-3 py-1.5 border-b flex items-center justify-between gap-2 ${islandBorder}`}>
+            <span className={`text-[11px] truncate ${islandMuted}`}>
+              {sectionMeta[section].desc}
+            </span>
+            <span className={`text-[10px] font-mono shrink-0 ${islandMuted}`}>
+              {activeSectionSettings.length}
+            </span>
+          </div>
 
-            {section === 'style' ? (
-              <div role="group" aria-label={t('header.appearanceStyle')}>
-                {activeSectionSettings.map((item) => item.row)}
-              </div>
-            ) : section === 'chat' ? (
-              <>
-                <div
-                  className={`px-3 py-2 flex items-center justify-between gap-3 border-b ${islandBorder}`}
-                  aria-hidden="true"
-                >
-                  <span className={`text-[11px] font-medium ${islandMuted}`}>
-                    {t('header.livePreview')}
+          {section === 'style' ? (
+            <div role="group" aria-label={t('header.appearanceStyle')}>
+              {activeSectionSettings.map((item) => item.row)}
+            </div>
+          ) : section === 'chat' ? (
+            <>
+              <div
+                className={`px-3 py-2 flex items-center justify-between gap-3 border-b ${islandBorder}`}
+                aria-hidden="true"
+              >
+                <span className={`text-[11px] font-medium ${islandMuted}`}>
+                  {t('header.livePreview')}
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span
+                    className="px-2.5 py-1 rounded-2xl rounded-es-sm text-[11px]"
+                    style={{
+                      background: isOutlinedPreview ? 'transparent' : 'var(--surface)',
+                      border: `1px solid ${isOutlinedPreview ? 'var(--border-hover)' : 'var(--border)'}`,
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    {t('chat.starterHello')}
                   </span>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <span
-                      className="px-2.5 py-1 rounded-2xl rounded-es-sm text-[11px]"
-                      style={{
-                        background: isOutlinedPreview ? 'transparent' : 'var(--surface)',
-                        border: `1px solid ${isOutlinedPreview ? 'var(--border-hover)' : 'var(--border)'}`,
-                        color: 'var(--text-primary)',
-                      }}
-                    >
-                      {t('chat.starterHello')}
-                    </span>
-                    <span
-                      className="px-2.5 py-1 rounded-2xl rounded-ee-sm text-[11px]"
-                      style={{
-                        background: isOutlinedPreview ? 'transparent' : 'var(--surface-alt)',
-                        border: '1px solid var(--border-hover)',
-                        color: 'var(--text-primary)',
-                      }}
-                    >
-                      OK
-                    </span>
-                  </div>
+                  <span
+                    className="px-2.5 py-1 rounded-2xl rounded-ee-sm text-[11px]"
+                    style={{
+                      background: isOutlinedPreview ? 'transparent' : 'var(--surface-alt)',
+                      border: '1px solid var(--border-hover)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    OK
+                  </span>
                 </div>
-                {activeSectionSettings.map((item) => item.row)}
-              </>
-            ) : (
-              activeSectionSettings.map((item) => item.row)
-            )}
-          </m.div>
-        )}
-      </AnimatePresence>
+              </div>
+              {activeSectionSettings.map((item) => item.row)}
+            </>
+          ) : (
+            activeSectionSettings.map((item) => item.row)
+          )}
+        </m.div>
+      )}
     </m.div>
   );
 };
