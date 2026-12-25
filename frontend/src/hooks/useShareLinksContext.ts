@@ -1,4 +1,12 @@
-import { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   useShareLinks,
   type ShareLinkRecord,
@@ -41,20 +49,23 @@ export interface ShareLinksContextValue {
 
 export const ShareLinksContext = createContext<ShareLinksContextValue | null>(null);
 
-export interface UseShareLinksContextOptions {
-  /**
-   * When mounted standalone outside ShareLinksProvider (for example in
-   * standalone FileTransfer test harnesses), opt in to fetching /api/share-links.
-   */
-  standaloneFetch?: boolean;
+export interface UseShareLinksControllerOptions {
+  enabled: boolean;
+  isProvided: boolean;
+  allowEnableOverride: boolean;
+  showToast?: ShareToastFn;
 }
 
-export function useShareLinksContext(
-  options?: UseShareLinksContextOptions
-): ShareLinksContextValue {
-  const ctx = useContext(ShareLinksContext);
-  const shouldRunStandalone = !ctx && Boolean(options?.standaloneFetch);
+export function useShareLinksController({
+  enabled,
+  isProvided,
+  allowEnableOverride,
+  showToast,
+}: UseShareLinksControllerOptions): ShareLinksContextValue {
   const { t } = useTranslation();
+  const [overrideEnabled, setOverrideEnabled] = useState<boolean | undefined>(undefined);
+  const effectiveEnabled = allowEnableOverride ? (overrideEnabled ?? enabled) : enabled;
+
   const {
     links,
     linksByPath,
@@ -62,27 +73,35 @@ export function useShareLinksContext(
     refresh,
     revokeLink,
     decideRequest,
-  } = useShareLinks(shouldRunStandalone);
+  } = useShareLinks(effectiveEnabled);
 
-  const [localDecidingShareRequestId, setLocalDecidingShareRequestId] = useState<string | null>(
-    null
-  );
-  const localDecidingRef = useRef<string | null>(null);
-  const [localOpenShareModalLinkId, setLocalOpenShareModalLinkId] = useState<string | null>(null);
-  const localToastRef = useRef<ShareToastFn | undefined>(undefined);
+  const [decidingShareRequestId, setDecidingShareRequestId] = useState<string | null>(null);
+  const decidingRequestIdRef = useRef<string | null>(null);
+  const [openShareModalLinkId, setOpenShareModalLinkId] = useState<string | null>(null);
+
+  const showToastRef = useRef<ShareToastFn | undefined>(showToast);
+  useEffect(() => {
+    if (isProvided) {
+      showToastRef.current = showToast;
+    }
+  }, [isProvided, showToast]);
 
   const setShowToast = useCallback((fn: ShareToastFn | undefined) => {
-    localToastRef.current = fn;
+    showToastRef.current = fn;
   }, []);
 
-  const setEnabled = useCallback((_enabled: boolean) => {
-    // No-op in standalone fallback mode.
-  }, []);
+  const setEnabled = useCallback(
+    (nextEnabled: boolean) => {
+      if (!allowEnableOverride) return;
+      setOverrideEnabled(nextEnabled);
+    },
+    [allowEnableOverride]
+  );
 
   const revokeShareLink = useCallback(
     async (id: string, callOptions?: ShareMutationOptions): Promise<ShareLinkRevokeResult> => {
       const result = await revokeLink(id);
-      const toast = callOptions?.showToast ?? localToastRef.current;
+      const toast = callOptions?.showToast ?? showToastRef.current;
       if (result.ok) {
         toast?.(t('shareLink.revoked'));
       } else {
@@ -100,14 +119,14 @@ export function useShareLinksContext(
       decision: 'accept' | 'decline',
       callOptions?: ShareMutationOptions
     ): Promise<ShareRequestDecisionResult> => {
-      if (localDecidingRef.current) {
+      if (decidingRequestIdRef.current) {
         return { ok: false };
       }
-      localDecidingRef.current = requestId;
-      setLocalDecidingShareRequestId(requestId);
+      decidingRequestIdRef.current = requestId;
+      setDecidingShareRequestId(requestId);
       try {
         const result = await decideRequest(linkId, requestId, decision);
-        const toast = callOptions?.showToast ?? localToastRef.current;
+        const toast = callOptions?.showToast ?? showToastRef.current;
         if (result.ok) {
           toast?.(decision === 'accept' ? 'Guest request accepted' : 'Guest request declined');
         } else {
@@ -115,16 +134,16 @@ export function useShareLinksContext(
         }
         return result;
       } finally {
-        if (localDecidingRef.current === requestId) {
-          localDecidingRef.current = null;
+        if (decidingRequestIdRef.current === requestId) {
+          decidingRequestIdRef.current = null;
         }
-        setLocalDecidingShareRequestId((curr) => (curr === requestId ? null : curr));
+        setDecidingShareRequestId((curr) => (curr === requestId ? null : curr));
       }
     },
     [decideRequest]
   );
 
-  const standaloneValue = useMemo<ShareLinksContextValue>(
+  return useMemo<ShareLinksContextValue>(
     () => ({
       links,
       linksByPath,
@@ -132,12 +151,12 @@ export function useShareLinksContext(
       refresh,
       revokeShareLink,
       decideShareRequest,
-      decidingShareRequestId: localDecidingShareRequestId,
-      openShareModalLinkId: localOpenShareModalLinkId,
-      setOpenShareModalLinkId: setLocalOpenShareModalLinkId,
+      decidingShareRequestId,
+      openShareModalLinkId,
+      setOpenShareModalLinkId,
       setEnabled,
       setShowToast,
-      isProvided: false,
+      isProvided,
     }),
     [
       links,
@@ -146,12 +165,33 @@ export function useShareLinksContext(
       refresh,
       revokeShareLink,
       decideShareRequest,
-      localDecidingShareRequestId,
-      localOpenShareModalLinkId,
+      decidingShareRequestId,
+      openShareModalLinkId,
       setEnabled,
       setShowToast,
+      isProvided,
     ]
   );
+}
+
+export interface UseShareLinksContextOptions {
+  /**
+   * When mounted standalone outside ShareLinksProvider (for example in
+   * standalone FileTransfer test harnesses), opt in to fetching /api/share-links.
+   */
+  standaloneFetch?: boolean;
+}
+
+export function useShareLinksContext(
+  options?: UseShareLinksContextOptions
+): ShareLinksContextValue {
+  const ctx = useContext(ShareLinksContext);
+  const shouldRunStandalone = !ctx && Boolean(options?.standaloneFetch);
+  const standaloneValue = useShareLinksController({
+    enabled: shouldRunStandalone,
+    isProvided: false,
+    allowEnableOverride: false,
+  });
 
   return ctx ?? standaloneValue;
 }
