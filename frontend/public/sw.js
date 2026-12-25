@@ -253,6 +253,15 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+function isHashedAssetRequest(request, parsedUrl) {
+  return (
+    request.method === 'GET' &&
+    parsedUrl.origin === self.location.origin &&
+    parsedUrl.pathname.startsWith('/assets/') &&
+    parsedUrl.pathname.length > '/assets/'.length
+  );
+}
+
 self.addEventListener('fetch', (event) => {
   const url = event.request.url;
   const parsedUrl = new URL(url);
@@ -304,7 +313,36 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Stale-while-revalidate for fingerprinted JS/CSS assets
+  // Cache-first for Vite content-hashed /assets/* bundles (immutable by filename)
+  if (isHashedAssetRequest(event.request, parsedUrl)) {
+    event.respondWith(
+      caches.match(event.request).then((cachedResponse) => {
+        if (cachedResponse) {
+          return cachedResponse;
+        }
+        return fetch(event.request).then((networkResponse) => {
+          if (
+            networkResponse &&
+            networkResponse.status === 200 &&
+            networkResponse.type === 'basic'
+          ) {
+            const responseToCache = networkResponse.clone();
+            const cacheWrite = caches
+              .open(CACHE_NAME)
+              .then((cache) => cache.put(event.request, responseToCache))
+              .catch(() => {});
+            if (typeof event.waitUntil === 'function') {
+              event.waitUntil(cacheWrite);
+            }
+          }
+          return networkResponse;
+        });
+      })
+    );
+    return;
+  }
+
+  // Stale-while-revalidate for non-hashed static assets (boot.js, manifest, icons)
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
       const fetchPromise = fetch(event.request).then((networkResponse) => {
