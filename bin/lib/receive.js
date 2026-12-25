@@ -1652,6 +1652,13 @@ async function downloadAndMaybeDecryptFile(options) {
   }
 }
 
+function normalizeDecryptionConcurrency(concurrency) {
+  return Math.min(
+    normalizeConcurrency(concurrency),
+    Math.max(1, os.availableParallelism()),
+  );
+}
+
 async function decryptExtractedFilesIfNeeded(entries, options) {
   const {
     outDir,
@@ -1659,47 +1666,75 @@ async function decryptExtractedFilesIfNeeded(entries, options) {
     decrypt = false,
     keepEncrypted = false,
     getPassphrase = null,
+    concurrency = DEFAULT_CONCURRENCY,
     createdDirs = null,
     inFlightDirs = null,
     signal = null,
+    decryptFile = decryptDownloadedFile,
   } = options;
 
   if (keepEncrypted || !Array.isArray(entries) || entries.length === 0) {
     return entries;
   }
 
-  const output = [];
-  for (const entry of entries) {
-    if (
-      !entry ||
-      !entry.localPath ||
-      !shouldDecryptTarget(entry.remotePath, { decrypt, keepEncrypted })
-    ) {
-      output.push(entry);
-      continue;
-    }
+  const needsDecryption = entries.map((entry) =>
+    Boolean(
+      entry &&
+      entry.localPath &&
+      shouldDecryptTarget(entry.remotePath, { decrypt, keepEncrypted }),
+    ),
+  );
 
-    const passphrase = await getPassphrase();
-    const decrypted = await decryptDownloadedFile({
-      encryptedPath: entry.localPath,
-      removeEncryptedSource: true,
-      targetDir: path.dirname(entry.localPath),
-      outDir,
-      fallbackName: path.basename(entry.localPath),
-      overwrite,
-      passphrase,
-      createdDirs,
-      inFlightDirs,
-      signal,
-    });
-    output.push({
-      remotePath: decrypted.remotePath,
-      localPath: decrypted.localPath,
-      size: decrypted.size,
-      decrypted: true,
-    });
+  if (!needsDecryption.some(Boolean)) {
+    return entries.slice();
   }
-  return output;
+
+  if (signal && signal.aborted) {
+    const abortErr = new Error('Decryption cancelled.');
+    abortErr.name = 'AbortError';
+    abortErr.code = 'ABORT_ERR';
+    throw abortErr;
+  }
+
+  const passphrase = await getPassphrase();
+  const decryptConcurrency = normalizeDecryptionConcurrency(concurrency);
+
+  return mapWithConcurrency(
+    entries,
+    decryptConcurrency,
+    async (entry, idx) => {
+      if (!needsDecryption[idx]) {
+        return entry;
+      }
+
+      if (signal && signal.aborted) {
+        const abortErr = new Error('Decryption cancelled.');
+        abortErr.name = 'AbortError';
+        abortErr.code = 'ABORT_ERR';
+        throw abortErr;
+      }
+
+      const decrypted = await decryptFile({
+        encryptedPath: entry.localPath,
+        removeEncryptedSource: true,
+        targetDir: path.dirname(entry.localPath),
+        outDir,
+        fallbackName: path.basename(entry.localPath),
+        overwrite,
+        passphrase,
+        createdDirs,
+        inFlightDirs,
+        signal,
+      });
+      return {
+        remotePath: decrypted.remotePath,
+        localPath: decrypted.localPath,
+        size: decrypted.size,
+        decrypted: true,
+      };
+    },
+    { abortOnError: true },
+  );
 }
 
 async function fetchShareLinkMeta({
@@ -1960,6 +1995,7 @@ async function downloadShareLink(options) {
     decrypt = false,
     keepEncrypted = false,
     getPassphrase = null,
+    concurrency = DEFAULT_CONCURRENCY,
     promptPin = null,
     stdin = process.stdin,
     stderr = process.stderr,
@@ -2116,6 +2152,7 @@ async function downloadShareLink(options) {
       decrypt,
       keepEncrypted,
       getPassphrase,
+      concurrency,
       createdDirs,
       inFlightDirs,
       signal,
@@ -2359,6 +2396,7 @@ async function downloadTargets(options) {
       decrypt,
       keepEncrypted,
       getPassphrase,
+      concurrency,
       createdDirs,
       inFlightDirs,
       signal,
@@ -2380,6 +2418,7 @@ async function downloadTargets(options) {
           decrypt,
           keepEncrypted,
           getPassphrase,
+          concurrency,
           promptPin,
           stdin,
           stderr,
@@ -2419,6 +2458,7 @@ async function downloadTargets(options) {
           decrypt,
           keepEncrypted,
           getPassphrase,
+          concurrency,
           promptPin,
           stdin,
           stderr,
@@ -2526,6 +2566,7 @@ async function downloadTargets(options) {
             decrypt,
             keepEncrypted,
             getPassphrase,
+            concurrency,
             createdDirs,
             inFlightDirs,
             signal,
@@ -2838,6 +2879,7 @@ module.exports = {
   listRemoteFiles,
   statRemoteTargets,
   downloadUrlToFile,
+  decryptExtractedFilesIfNeeded,
   downloadShareLink,
   downloadTargets,
 };

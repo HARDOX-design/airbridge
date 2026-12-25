@@ -30,7 +30,11 @@ const {
   decryptFileAesGcm,
   resolvePassphrase,
 } = require('../lib/e2ee');
-const { parseShareLinkUrl, downloadTargets } = require('../lib/receive');
+const {
+  parseShareLinkUrl,
+  decryptExtractedFilesIfNeeded,
+  downloadTargets,
+} = require('../lib/receive');
 const { runCli } = require('../airbridge');
 
 const { app, stateStore, BOOT_HOST_SECRET } = require('../../server/index');
@@ -997,6 +1001,382 @@ describe('Live server E2E: share-link pulling and ABENC1 auto-decryption', () =>
           }),
         /Cannot combine --resume with decryption/,
       );
+    });
+  });
+
+  describe('Post-extraction parallel decryption', () => {
+    it('runs multiple decryptions concurrently, caps at os.availableParallelism(), resolves passphrase once, and preserves input order', async () => {
+      const outDir = fs.mkdtempSync(
+        path.join(TEST_ROOT_DIR, 'out-parallel-unit-'),
+      );
+      const entries = [
+        {
+          remotePath: 'plain-0.txt',
+          localPath: path.join(outDir, 'plain-0.txt'),
+          size: 5,
+        },
+        {
+          remotePath: 'a.txt.abenc',
+          localPath: path.join(outDir, 'a.txt.abenc'),
+          size: 100,
+        },
+        {
+          remotePath: 'b.txt.abenc',
+          localPath: path.join(outDir, 'b.txt.abenc'),
+          size: 100,
+        },
+        {
+          remotePath: 'plain-1.txt',
+          localPath: path.join(outDir, 'plain-1.txt'),
+          size: 7,
+        },
+        {
+          remotePath: 'c.txt.abenc',
+          localPath: path.join(outDir, 'c.txt.abenc'),
+          size: 100,
+        },
+        {
+          remotePath: 'd.txt.abenc',
+          localPath: path.join(outDir, 'd.txt.abenc'),
+          size: 100,
+        },
+        {
+          remotePath: 'e.txt.abenc',
+          localPath: path.join(outDir, 'e.txt.abenc'),
+          size: 100,
+        },
+        {
+          remotePath: 'f.txt.abenc',
+          localPath: path.join(outDir, 'f.txt.abenc'),
+          size: 100,
+        },
+      ];
+
+      let passphraseCalls = 0;
+      let inFlight = 0;
+      let maxInFlight = 0;
+      const expectedCap = Math.max(1, os.availableParallelism());
+
+      const result = await decryptExtractedFilesIfNeeded(entries, {
+        outDir,
+        concurrency: expectedCap + 8,
+        getPassphrase: async () => {
+          passphraseCalls += 1;
+          return 'batch-passphrase';
+        },
+        decryptFile: async (opts) => {
+          inFlight += 1;
+          if (inFlight > maxInFlight) {
+            maxInFlight = inFlight;
+          }
+          // Vary completion times so out-of-order finishes test index ordering
+          const delayMs = opts.fallbackName.startsWith('a.') ? 40 : 15;
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+          inFlight -= 1;
+          const plainName = stripEncryptedExtension(opts.fallbackName);
+          return {
+            remotePath: plainName,
+            localPath: path.join(opts.targetDir, plainName),
+            size: plainName.length,
+            decrypted: true,
+          };
+        },
+      });
+
+      assert.equal(passphraseCalls, 1);
+      if (expectedCap >= 2) {
+        assert.ok(
+          maxInFlight >= 2,
+          `Expected concurrent decryption (maxInFlight >= 2), got ${maxInFlight}`,
+        );
+      }
+      assert.ok(
+        maxInFlight <= expectedCap,
+        `Expected maxInFlight (${maxInFlight}) <= os.availableParallelism() (${expectedCap})`,
+      );
+
+      assert.equal(result.length, entries.length);
+      assert.deepEqual(result[0], entries[0]);
+      assert.deepEqual(result[1], {
+        remotePath: 'a.txt',
+        localPath: path.join(outDir, 'a.txt'),
+        size: 5,
+        decrypted: true,
+      });
+      assert.deepEqual(result[2], {
+        remotePath: 'b.txt',
+        localPath: path.join(outDir, 'b.txt'),
+        size: 5,
+        decrypted: true,
+      });
+      assert.deepEqual(result[3], entries[3]);
+      assert.equal(result[4].remotePath, 'c.txt');
+      assert.equal(result[5].remotePath, 'd.txt');
+      assert.equal(result[6].remotePath, 'e.txt');
+      assert.equal(result[7].remotePath, 'f.txt');
+    });
+
+    it('skips getPassphrase when no entries require decryption or when keepEncrypted is true', async () => {
+      const outDir = fs.mkdtempSync(
+        path.join(TEST_ROOT_DIR, 'out-parallel-noop-'),
+      );
+      let passphraseCalls = 0;
+      const getPassphrase = async () => {
+        passphraseCalls += 1;
+        return 'should-not-be-called';
+      };
+
+      const plainEntries = [
+        { remotePath: 'a.txt', localPath: path.join(outDir, 'a.txt'), size: 3 },
+        { remotePath: 'b.txt', localPath: path.join(outDir, 'b.txt'), size: 4 },
+      ];
+      const plainOut = await decryptExtractedFilesIfNeeded(plainEntries, {
+        outDir,
+        concurrency: 4,
+        getPassphrase,
+      });
+      assert.deepEqual(plainOut, plainEntries);
+      assert.equal(passphraseCalls, 0);
+
+      const encEntries = [
+        {
+          remotePath: 'secret.txt.abenc',
+          localPath: path.join(outDir, 'secret.txt.abenc'),
+          size: 42,
+        },
+      ];
+      const keepOut = await decryptExtractedFilesIfNeeded(encEntries, {
+        outDir,
+        keepEncrypted: true,
+        concurrency: 4,
+        getPassphrase,
+      });
+      assert.deepEqual(keepOut, encEntries);
+      assert.equal(passphraseCalls, 0);
+    });
+
+    it('stops dispatching new work on wrong passphrase or AbortSignal and leaves no orphaned .dec temp files', async () => {
+      const passphrase = 'correct-batch-password';
+
+      // 1. Wrong passphrase with real ABENC1 files leaves zero .dec temp files
+      const outWrong = fs.mkdtempSync(
+        path.join(TEST_ROOT_DIR, 'out-parallel-wrong-'),
+      );
+      const wrongEntries = [];
+      for (let i = 0; i < 6; i += 1) {
+        const encName = `file-${i}.txt.abenc`;
+        const encPath = path.join(outWrong, encName);
+        fs.writeFileSync(
+          encPath,
+          craftRawAbenc1Payload({
+            rawMetaName: `file-${i}.txt`,
+            bodyBytes: Buffer.from(`payload-${i}`),
+            passphrase,
+          }),
+        );
+        wrongEntries.push({
+          remotePath: encName,
+          localPath: encPath,
+          size: fs.statSync(encPath).size,
+        });
+      }
+
+      let wrongPassCalls = 0;
+      await assert.rejects(
+        () =>
+          decryptExtractedFilesIfNeeded(wrongEntries, {
+            outDir: outWrong,
+            concurrency: 2,
+            getPassphrase: async () => {
+              wrongPassCalls += 1;
+              return 'wrong-password';
+            },
+          }),
+        /Incorrect passphrase or tampered encrypted file/,
+      );
+      assert.equal(wrongPassCalls, 1);
+      const remainingWrongFiles = fs.readdirSync(outWrong);
+      assert.equal(
+        remainingWrongFiles.some((f) => f.includes('.dec.')),
+        false,
+        `Found orphaned .dec temp files: ${remainingWrongFiles.join(', ')}`,
+      );
+
+      // 2. AbortSignal mid-batch stops remaining work immediately and leaves no .dec temp files
+      const outAbort = fs.mkdtempSync(
+        path.join(TEST_ROOT_DIR, 'out-parallel-abort-'),
+      );
+      const abortEntries = Array.from({ length: 8 }, (_, i) => ({
+        remotePath: `item-${i}.txt.abenc`,
+        localPath: path.join(outAbort, `item-${i}.txt.abenc`),
+        size: 64,
+      }));
+      const controller = new AbortController();
+      let startedCount = 0;
+      await assert.rejects(
+        () =>
+          decryptExtractedFilesIfNeeded(abortEntries, {
+            outDir: outAbort,
+            concurrency: 2,
+            signal: controller.signal,
+            getPassphrase: async () => passphrase,
+            decryptFile: async (opts) => {
+              startedCount += 1;
+              if (startedCount === 1) {
+                controller.abort();
+                const abortErr = new Error('Decryption cancelled.');
+                abortErr.name = 'AbortError';
+                abortErr.code = 'ABORT_ERR';
+                throw abortErr;
+              }
+              await new Promise((resolve) => setTimeout(resolve, 10));
+              if (opts.signal && opts.signal.aborted) {
+                const abortErr = new Error('Decryption cancelled.');
+                abortErr.name = 'AbortError';
+                abortErr.code = 'ABORT_ERR';
+                throw abortErr;
+              }
+              return {
+                remotePath: stripEncryptedExtension(opts.fallbackName),
+                localPath: path.join(
+                  opts.targetDir,
+                  stripEncryptedExtension(opts.fallbackName),
+                ),
+                size: 1,
+                decrypted: true,
+              };
+            },
+          }),
+        /Decryption cancelled/,
+      );
+      assert.ok(
+        startedCount <= 2,
+        `Expected abortOnError to stop dispatching after initial workers, started ${startedCount}`,
+      );
+      assert.equal(
+        fs.readdirSync(outAbort).some((f) => f.includes('.dec.')),
+        false,
+      );
+    });
+
+    it('decrypts multi-file encrypted share-link bundles, folders, and --all archives via downloadTargets', async () => {
+      const passphrase = 'e2e-parallel-bundle-passphrase';
+      const folderName = 'enc-bundle';
+      const folderPath = path.join(UPLOADS_DIR, folderName);
+      fs.mkdirSync(folderPath, { recursive: true });
+
+      const expectedBodies = new Map();
+      for (let i = 0; i < 4; i += 1) {
+        const plainName = `doc-${i}.txt`;
+        const body = Buffer.from(`secret-content-${i}-${'x'.repeat(128)}`);
+        expectedBodies.set(plainName, body);
+        const encBuf = craftRawAbenc1Payload({
+          rawMetaName: plainName,
+          bodyBytes: body,
+          passphrase,
+        });
+        fs.writeFileSync(path.join(folderPath, `${plainName}.abenc`), encBuf);
+      }
+      fs.writeFileSync(path.join(folderPath, 'readme.txt'), 'plain-readme');
+
+      await withLiveServer(async (baseUrl) => {
+        // 1. Encrypted folder via downloadTargetFolder
+        const outFolder = fs.mkdtempSync(
+          path.join(TEST_ROOT_DIR, 'out-enc-folder-'),
+        );
+        let folderPromptCount = 0;
+        const folderRes = await downloadTargets({
+          baseUrl,
+          targets: [folderName],
+          outDir: outFolder,
+          concurrency: 4,
+          promptPassphrase: async () => {
+            folderPromptCount += 1;
+            return passphrase;
+          },
+          env: {},
+        });
+        assert.equal(folderPromptCount, 1);
+        assert.equal(folderRes.files.length, 5);
+        for (const [plainName, body] of expectedBodies) {
+          assert.deepEqual(
+            fs.readFileSync(path.join(outFolder, folderName, plainName)),
+            body,
+          );
+        }
+        assert.equal(
+          fs.readFileSync(
+            path.join(outFolder, folderName, 'readme.txt'),
+            'utf8',
+          ),
+          'plain-readme',
+        );
+
+        // 2. Multi-file encrypted share-link bundle via downloadShareLink
+        const bundleLink = await createHostShareLink(baseUrl, {
+          path: folderName,
+          expiresIn: '1h',
+          requirePin: false,
+          autoAccept: true,
+        });
+        const outShare = fs.mkdtempSync(
+          path.join(TEST_ROOT_DIR, 'out-enc-share-'),
+        );
+        let sharePromptCount = 0;
+        const shareRes = await downloadTargets({
+          baseUrl,
+          targets: [`${baseUrl}/s/${bundleLink.token}`],
+          outDir: outShare,
+          concurrency: 4,
+          promptPassphrase: async () => {
+            sharePromptCount += 1;
+            return passphrase;
+          },
+          env: {},
+        });
+        assert.equal(sharePromptCount, 1);
+        assert.equal(shareRes.files.length, 5);
+        for (const [plainName, body] of expectedBodies) {
+          assert.deepEqual(
+            fs.readFileSync(path.join(outShare, folderName, plainName)),
+            body,
+          );
+        }
+        assert.equal(
+          fs.readFileSync(
+            path.join(outShare, folderName, 'readme.txt'),
+            'utf8',
+          ),
+          'plain-readme',
+        );
+
+        // 3. --all archive download via downloadTargets
+        const outAll = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'out-enc-all-'));
+        let allPromptCount = 0;
+        const allRes = await downloadTargets({
+          baseUrl,
+          all: true,
+          outDir: outAll,
+          concurrency: 4,
+          promptPassphrase: async () => {
+            allPromptCount += 1;
+            return passphrase;
+          },
+          env: {},
+        });
+        assert.equal(allPromptCount, 1);
+        assert.ok(allRes.files.length >= 5);
+        for (const [plainName, body] of expectedBodies) {
+          assert.deepEqual(
+            fs.readFileSync(path.join(outAll, folderName, plainName)),
+            body,
+          );
+        }
+        assert.equal(
+          fs.readFileSync(path.join(outAll, folderName, 'readme.txt'), 'utf8'),
+          'plain-readme',
+        );
+      });
     });
   });
 });
