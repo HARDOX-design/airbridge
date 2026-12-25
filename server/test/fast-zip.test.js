@@ -882,11 +882,26 @@ describe('Fast Stored ZIP Streamer', () => {
 
         let wrappedLimiter = limiter;
         if (limiter) {
-          const origConsume = limiter.consume.bind(limiter);
-          limiter.consume = async (bytes, abortSignal) => {
-            consumeSizes.push(bytes);
-            return origConsume(bytes, abortSignal);
-          };
+          if (typeof limiter.acquireStream === 'function') {
+            const origAcquire = limiter.acquireStream.bind(limiter);
+            limiter.acquireStream = (abortSignal) => {
+              const lease = origAcquire(abortSignal);
+              const origLeaseConsume = lease.consume;
+              return {
+                ...lease,
+                consume: async (bytes) => {
+                  consumeSizes.push(bytes);
+                  return origLeaseConsume(bytes);
+                },
+              };
+            };
+          } else {
+            const origConsume = limiter.consume.bind(limiter);
+            limiter.consume = async (bytes, abortSignal) => {
+              consumeSizes.push(bytes);
+              return origConsume(bytes, abortSignal);
+            };
+          }
           wrappedLimiter = limiter;
         }
 
@@ -924,10 +939,10 @@ describe('Fast Stored ZIP Streamer', () => {
         null,
       );
 
-      // Throttled stored at 50 MiB/s (64 KiB slice size)
+      // Throttled stored at 50 MiB/s (1 MiB max slice size)
       const storedLimiter = createBandwidthLimiter(50 * 1024 * 1024);
       const storedSlice = storedLimiter.getSliceSize();
-      assert.equal(storedSlice, 64 * 1024);
+      assert.equal(storedSlice, 1024 * 1024);
       const throttledStored = await captureStream(
         streamStoredZipResponse,
         storedLimiter,
@@ -1073,11 +1088,11 @@ describe('Fast Stored ZIP Streamer', () => {
         return { zipBuf: Buffer.concat(chunks), writeSizes };
       };
 
-      // 1. 0 -> positive (1 MiB unthrottled coalescing -> 64 KiB throttled slices)
+      // 1. 0 -> positive (1 MiB unthrottled coalescing -> 64 KiB throttled slices at 1 MiB/s)
       let switchedToPositiveAt = -1;
       const zeroToPos = await runWithTransitions(0, (count, limiter) => {
         if (count === 1) {
-          limiter.setRate(20 * 1024 * 1024); // 64 KiB slices
+          limiter.setRate(1 * 1024 * 1024); // 64 KiB slices
           switchedToPositiveAt = count;
         }
       });
@@ -1093,19 +1108,19 @@ describe('Fast Stored ZIP Streamer', () => {
         `Expected all writes after 0->positive <= 64 KiB, max was ${Math.max(...afterPosSizes)}`,
       );
 
-      // 2. positive -> smaller positive (64 KiB slices -> 32 KiB slices)
+      // 2. positive -> smaller positive (256 KiB slices at 4 MiB/s -> 32 KiB slices at 512 KiB/s)
       let switchedToSmallerAt = -1;
       const posToSmaller = await runWithTransitions(
-        20 * 1024 * 1024,
+        4 * 1024 * 1024,
         (count, limiter) => {
-          if (count === 26) {
+          if (count === 6) {
             // 512 KiB/s -> floor(512 KiB / 16) = 32 KiB slice size
             limiter.setRate(512 * 1024);
             switchedToSmallerAt = count;
           }
         },
       );
-      assert.equal(switchedToSmallerAt, 26);
+      assert.equal(switchedToSmallerAt, 6);
       const afterSmallerSizes =
         posToSmaller.writeSizes.slice(switchedToSmallerAt);
       assert.ok(afterSmallerSizes.length >= 4);
@@ -1117,7 +1132,7 @@ describe('Fast Stored ZIP Streamer', () => {
       // 3. positive -> 0 (uncapping mid-transfer resumes > 64 KiB coalescing)
       let uncappedAt = -1;
       const posToZero = await runWithTransitions(
-        20 * 1024 * 1024,
+        1 * 1024 * 1024,
         (count, limiter) => {
           if (count === 4) {
             limiter.setRate(0);
