@@ -26,7 +26,6 @@ import {
   Pin,
   Star,
   RefreshCw,
-  Globe,
 } from 'lucide-react';
 import type { ConnectedDevice, ConnectionState, ServerInfo, ClipboardItem, RoomSettings, ToastInfo } from '../hooks/useWebSocket';
 import {
@@ -54,13 +53,14 @@ import { CompactButton } from './CompactButton';
 import { SlidingIndicator } from './SlidingIndicator';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { getHostLabel } from '../utils/deviceOs';
-import { ACCENT_PRESETS, type AccentPreset, type TabType, type UiPreferences } from '../utils/uiPreferences';
+import { type TabType, type UiPreferences } from '../utils/uiPreferences';
 
 import { LazyBoundary } from './LazyBoundary';
 import { ModalLoadingShell } from './LoadingShells';
 import {
   LazyCommandPaletteModal,
   LazyDevicePairingQR,
+  LazyHeaderCustomizeTab,
   LazyHeaderQuickQr,
   LazyNetworkTroubleshooterModal,
   LazyOfficeSecuritySettingsModal,
@@ -72,6 +72,7 @@ import {
 import { useSuspenseLoadingState } from '../utils/suspenseProgress';
 
 const HeaderQuickQr = LazyHeaderQuickQr.Component;
+const HeaderCustomizeTab = LazyHeaderCustomizeTab.Component;
 const PeerRenamePopover = LazyPeerRenamePopover.Component;
 export type { AccentPreset, TabType, UiPreferences } from '../utils/uiPreferences';
 import {
@@ -88,8 +89,7 @@ import {
   PairingTicketRefreshButton,
 } from './PairingControls';
 import { formatSecondsCompact } from '../utils/formatDuration';
-import { useTranslation, LOCALE_METADATA, getLocaleMetadata } from '../i18n';
-import { requestDesktopNotificationPermission } from '../utils/desktopNotifications';
+import { useTranslation } from '../i18n';
 
 interface HeaderProps {
   isConnected: boolean;
@@ -189,7 +189,6 @@ export const Header: React.FC<HeaderProps> = ({
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [savingRoom, setSavingRoom] = useState(false);
   const { t, dir, locale } = useTranslation();
-  const activeLocaleMeta = getLocaleMetadata(locale);
   const idPrefix = useId();
   const leftToggleRef = useRef<HTMLButtonElement | null>(null);
   const rightToggleRef = useRef<HTMLButtonElement | null>(null);
@@ -1500,240 +1499,24 @@ export const Header: React.FC<HeaderProps> = ({
 
                   {/* TAB 3: CUSTOMIZE */}
                   {islandTab === 'customize' && (
-                    <m.div
-                      {...getIslandTabPanelProps('customize')}
-                      key="island-tab-customize"
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      transition={{ duration: 0.14, ease: 'easeOut' }}
-                      className="space-y-3"
-                    >
-                      <div className={`rounded-2xl border p-3.5 space-y-2.5 ${islandCard}`}>
-                        <div className="flex items-center justify-between">
-                          <span className={`text-[10px] font-mono uppercase tracking-wider ${islandMuted}`}>
-                            {t('header.accentColor')}
-                          </span>
-                          <span className={`text-[11px] font-mono ${islandMuted}`}>
-                            {t(`accent.${uiPrefs.accentColor}`)}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-3">
-                          {(Object.keys(ACCENT_PRESETS) as AccentPreset[]).map((key) => {
-                            const preset = ACCENT_PRESETS[key];
-                            const active = uiPrefs.accentColor === key;
-                            const accentLabel = t(`accent.${key}`);
-                            return (
-                              <m.button
-                                key={key}
-                                type="button"
-                                whileTap={{ scale: 0.9 }}
-                                onClick={() => onUpdateUiPrefs({ accentColor: key })}
-                                className="relative w-8 h-8 rounded-full flex items-center justify-center"
-                                style={{ background: preset.hex }}
-                                title={accentLabel}
-                                aria-label={accentLabel}
-                                aria-pressed={active}
-                              >
-                                {active && (
-                                  <m.span
-                                    initial={{ scale: 0.78, opacity: 0 }}
-                                    animate={{ scale: 1, opacity: 1 }}
-                                    className={`absolute -inset-1 rounded-full border-2 pointer-events-none ${
-                                      isDark ? 'border-white' : 'border-[#111827]'
-                                    }`}
-                                    transition={{ type: 'spring', stiffness: 520, damping: 34 }}
-                                  />
-                                )}
-                                {active && <Check className="w-3.5 h-3.5 text-white relative z-10" />}
-                              </m.button>
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      {/* Language Selector Card */}
-                      <div className={`rounded-2xl border p-3.5 space-y-2.5 ${islandCard}`}>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className={`text-[10px] font-mono uppercase tracking-wider flex items-center gap-1.5 ${islandMuted}`}>
-                            <Globe className="w-3 h-3 shrink-0" aria-hidden="true" />
-                            <span>{t('header.language')}</span>
-                          </span>
-                          <span className={`text-[11px] font-mono truncate ${islandMuted}`}>
-                            {uiPrefs.language === 'auto'
-                              ? `${t('header.languageAuto')} · ${activeLocaleMeta.nativeName}`
-                              : activeLocaleMeta.nativeName}
-                          </span>
-                        </div>
-                        <fieldset className="flex flex-wrap items-center gap-1.5 border-0 p-0 m-0 min-w-0">
-                          <legend className="sr-only">{t('header.language')}</legend>
-                          <label
-                            className={`relative cursor-pointer apple-press inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-[var(--focus-ring)] has-[:focus-visible]:outline-offset-2 ${
-                              uiPrefs.language === 'auto'
-                                ? `${islandPillActive} border-transparent font-semibold`
-                                : `${islandSoftBg} ${islandHoverBg} ${islandBorder} ${islandText}`
-                            }`}
-                          >
-                            <input
-                              type="radio"
-                              className="sr-only peer"
-                              name={`${idPrefix}-language`}
-                              value="auto"
-                              checked={uiPrefs.language === 'auto'}
-                              onChange={() => onUpdateUiPrefs({ language: 'auto' })}
-                            />
-                            <span>{t('header.languageAuto')}</span>
-                          </label>
-                          {LOCALE_METADATA.map((item) => {
-                            const active = uiPrefs.language === item.code;
-                            return (
-                              <label
-                                key={item.code}
-                                className={`relative cursor-pointer apple-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-[var(--focus-ring)] has-[:focus-visible]:outline-offset-2 ${
-                                  active
-                                    ? `${islandPillActive} border-transparent font-semibold`
-                                    : `${islandSoftBg} ${islandHoverBg} ${islandBorder} ${islandText}`
-                                }`}
-                              >
-                                <input
-                                  type="radio"
-                                  className="sr-only peer"
-                                  name={`${idPrefix}-language`}
-                                  value={item.code}
-                                  checked={active}
-                                  onChange={() => onUpdateUiPrefs({ language: item.code })}
-                                />
-                                <span lang={item.code} dir={item.dir} className="inline-flex items-center gap-1.5">
-                                  <span>{item.nativeName}</span>
-                                  {item.dir === 'rtl' && (
-                                    <span
-                                      lang={locale}
-                                      dir={dir}
-                                      className={`text-[9px] font-mono uppercase px-1 py-0.25 rounded ${
-                                        active
-                                          ? isDark
-                                            ? 'bg-black/15 text-[#0B0B0E]'
-                                            : 'bg-white/20 text-white'
-                                          : isDark
-                                          ? 'bg-white/10 text-zinc-300'
-                                          : 'bg-black/[0.08] text-gray-700'
-                                      }`}
-                                    >
-                                      {t('header.languageRtlBadge')}
-                                    </span>
-                                  )}
-                                </span>
-                              </label>
-                            );
-                          })}
-                        </fieldset>
-                      </div>
-
-                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                        <m.button
-                          type="button"
-                          whileTap={{ scale: 0.97 }}
-                          onClick={onToggleTheme}
-                          className={`p-2.5 rounded-xl border text-start transition-colors ${islandCard} ${islandHoverBg}`}
-                        >
-                          <span className="text-[11px] font-semibold block">{t('header.theme')}</span>
-                          <span className={`text-[10px] font-mono ${islandMuted}`}>
-                            {isDark ? t('header.themeDark') : t('header.themeLight')}
-                          </span>
-                        </m.button>
-
-                        {(
-                          [
-                            {
-                              key: 'confettiEnabled',
-                              label: t('header.confetti'),
-                              onLabel: t('common.on'),
-                              offLabel: t('common.off'),
-                              val: uiPrefs.confettiEnabled,
-                            },
-                            {
-                              key: 'soundEnabled',
-                              label: t('header.alertVibration'),
-                              onLabel: t('common.on'),
-                              offLabel: t('common.off'),
-                              val: uiPrefs.soundEnabled,
-                            },
-                            {
-                              key: 'compactStage',
-                              label: t('header.dropZone'),
-                              onLabel: t('header.dropZoneCompact'),
-                              offLabel: t('header.dropZoneSpacious'),
-                              val: uiPrefs.compactStage,
-                            },
-                            {
-                              key: 'autoClearCompletedTransfers',
-                              label: t('header.autoClearTray'),
-                              onLabel: t('common.on'),
-                              offLabel: t('common.off'),
-                              val: uiPrefs.autoClearCompletedTransfers,
-                            },
-                          ] as const
-                        ).map((pref) => (
-                          <m.button
-                            key={pref.key}
-                            type="button"
-                            role="switch"
-                            aria-checked={pref.val}
-                            whileTap={{ scale: 0.97 }}
-                            onClick={() => onUpdateUiPrefs({ [pref.key]: !pref.val })}
-                            className={`p-2.5 rounded-xl border text-start transition-colors ${
-                              pref.val
-                                ? isDark
-                                  ? 'bg-white/[0.08] border-white/20'
-                                  : 'bg-black/[0.06] border-black/15'
-                                : `${islandCard} ${islandMuted}`
-                            }`}
-                          >
-                            <span className="text-[11px] font-semibold block">{pref.label}</span>
-                            <span className={`text-[10px] font-mono ${pref.val ? islandMuted : ''}`}>
-                              {pref.val ? pref.onLabel : pref.offLabel}
-                            </span>
-                          </m.button>
-                        ))}
-
-                        <m.button
-                          type="button"
-                          role="switch"
-                          aria-checked={uiPrefs.desktopNotificationsEnabled}
-                          whileTap={{ scale: 0.97 }}
-                          onClick={async () => {
-                            if (uiPrefs.desktopNotificationsEnabled) {
-                              onUpdateUiPrefs({ desktopNotificationsEnabled: false });
-                              return;
-                            }
-                            const permission = await requestDesktopNotificationPermission();
-                            if (permission === 'granted') {
-                              onUpdateUiPrefs({ desktopNotificationsEnabled: true });
-                            } else if (permission === 'denied') {
-                              onUpdateUiPrefs({ desktopNotificationsEnabled: false });
-                              onShowToast?.(t('header.desktopAlertsBlocked'), 'warning');
-                            } else if (permission === 'unsupported') {
-                              onUpdateUiPrefs({ desktopNotificationsEnabled: false });
-                              onShowToast?.(t('header.desktopAlertsUnsupported'), 'warning');
-                            } else {
-                              onUpdateUiPrefs({ desktopNotificationsEnabled: false });
-                              onShowToast?.(t('header.desktopAlertsDenied'), 'info');
-                            }
-                          }}
-                          className={`p-2.5 rounded-xl border text-start transition-colors ${
-                            uiPrefs.desktopNotificationsEnabled
-                              ? isDark
-                                ? 'bg-white/[0.08] border-white/20'
-                                : 'bg-black/[0.06] border-black/15'
-                              : `${islandCard} ${islandMuted}`
-                          }`}
-                        >
-                          <span className="text-[11px] font-semibold block">{t('header.desktopAlerts')}</span>
-                          <span className={`text-[10px] font-mono ${uiPrefs.desktopNotificationsEnabled ? islandMuted : ''}`}>
-                            {uiPrefs.desktopNotificationsEnabled ? t('common.on') : t('common.off')}
-                          </span>
-                        </m.button>
-                      </div>
-                    </m.div>
+                    <React.Suspense fallback={<div className="min-h-[240px]" />}>
+                      <HeaderCustomizeTab
+                        idPrefix={idPrefix}
+                        isDark={isDark}
+                        uiPrefs={uiPrefs}
+                        onUpdateUiPrefs={onUpdateUiPrefs}
+                        onToggleTheme={onToggleTheme}
+                        onShowToast={onShowToast}
+                        islandCard={islandCard}
+                        islandMuted={islandMuted}
+                        islandText={islandText}
+                        islandPillActive={islandPillActive}
+                        islandSoftBg={islandSoftBg}
+                        islandHoverBg={islandHoverBg}
+                        islandBorder={islandBorder}
+                        tabPanelProps={getIslandTabPanelProps('customize')}
+                      />
+                    </React.Suspense>
                   )}
                 </div>
               </m.div>

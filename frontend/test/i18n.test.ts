@@ -289,7 +289,9 @@ describe('i18n core locale resolution & typed catalogs', () => {
     assert.ok(!traySrc.includes('pl-8'));
     assert.ok(!traySrc.includes('pl-5'));
 
-    const headerSrc = fs.readFileSync(path.join(componentsDir, 'Header.tsx'), 'utf8');
+    const headerSrc = ['Header.tsx', 'HeaderCustomizeTab.tsx']
+      .map((file) => fs.readFileSync(path.join(componentsDir, file), 'utf8'))
+      .join('\n');
     assert.ok(headerSrc.includes("t('header.desktopAlerts')"));
     assert.ok(headerSrc.includes("t('header.autoClearTray')"));
     assert.ok(!headerSrc.includes('border text-left transition-colors'));

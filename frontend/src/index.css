@@ -388,6 +388,31 @@ button, [role="button"], a {
   }
 }
 
+html[data-reduced-motion="true"] *,
+html[data-reduced-motion="true"] *::before,
+html[data-reduced-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+html[data-reduced-motion="true"] .ab-indeterminate-bar {
+  animation: none !important;
+  transform: none !important;
+  width: 100% !important;
+  opacity: 0.65;
+}
+
+html[data-reduced-motion="true"] .ab-loading-spinner {
+  animation: none !important;
+}
+
+html[data-reduced-motion="true"] .ab-skeleton-pulse {
+  animation: none !important;
+  opacity: 1 !important;
+}
+
 /* Prevent iOS Safari auto-zoom on form focus while keeping desktop typography unchanged */
 @media (max-width: 767px), (pointer: coarse) {
   input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not(.text-lg):not(.text-xl):not(.text-2xl):not(.text-3xl),

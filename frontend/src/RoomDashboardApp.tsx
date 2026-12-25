@@ -3,7 +3,13 @@ import { LazyMotion, m, AnimatePresence, MotionConfig } from 'framer-motion';
 import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check, Activity, WifiOff, Link2, Power, ExternalLink, FileText } from 'lucide-react';
 import { Header } from './components/Header';
 import { SlidingIndicator } from './components/SlidingIndicator';
-import { ACCENT_PRESETS, type UiPreferences } from './utils/uiPreferences';
+import {
+  ACCENT_PRESETS,
+  FONT_SCALE_VALUES,
+  type ChatDensity,
+  type FontScalePreset,
+  type UiPreferences,
+} from './utils/uiPreferences';
 import type { OnTheGoTab } from './components/OnTheGoModal';
 import { SkipLink } from './components/SkipLink';
 import { AirDropRadar } from './components/AirDropRadar';
@@ -214,6 +220,10 @@ const RoomDashboardContent: React.FC = () => {
       const saved = localStorage.getItem('airbridge_ui_prefs');
       if (saved) {
         const parsed = JSON.parse(saved);
+        const fontScale: FontScalePreset =
+          parsed.fontScale === 'small' || parsed.fontScale === 'large' ? parsed.fontScale : 'default';
+        const chatDensity: ChatDensity =
+          parsed.chatDensity === 'compact' ? 'compact' : 'comfortable';
         return {
           accentColor: parsed.accentColor && ACCENT_PRESETS[parsed.accentColor as keyof typeof ACCENT_PRESETS] ? parsed.accentColor : 'blue',
           confettiEnabled: parsed.confettiEnabled !== false,
@@ -222,6 +232,11 @@ const RoomDashboardContent: React.FC = () => {
           language: normalizeLanguagePreference(parsed.language),
           desktopNotificationsEnabled: Boolean(parsed.desktopNotificationsEnabled),
           autoClearCompletedTransfers: Boolean(parsed.autoClearCompletedTransfers),
+          fontScale,
+          chatDensity,
+          showChatTimestamps: parsed.showChatTimestamps !== false,
+          reducedMotion: Boolean(parsed.reducedMotion),
+          sendWithCtrlEnter: Boolean(parsed.sendWithCtrlEnter),
         };
       }
     } catch {}
@@ -233,6 +248,11 @@ const RoomDashboardContent: React.FC = () => {
       language: 'auto',
       desktopNotificationsEnabled: false,
       autoClearCompletedTransfers: false,
+      fontScale: 'default',
+      chatDensity: 'comfortable',
+      showChatTimestamps: true,
+      reducedMotion: false,
+      sendWithCtrlEnter: false,
     };
   });
 
@@ -432,6 +452,26 @@ const RoomDashboardContent: React.FC = () => {
     root.setProperty('--accent', theme === 'dark' ? preset.darkHex : preset.hex);
     root.setProperty('--accent-soft', preset.soft);
   }, [uiPrefs.accentColor, theme]);
+
+  useEffect(() => {
+    const scaleKey = uiPrefs.fontScale || 'default';
+    const scaleValue = FONT_SCALE_VALUES[scaleKey] ?? '';
+    document.documentElement.style.fontSize = scaleValue;
+    return () => {
+      document.documentElement.style.fontSize = '';
+    };
+  }, [uiPrefs.fontScale]);
+
+  useEffect(() => {
+    if (uiPrefs.reducedMotion) {
+      document.documentElement.setAttribute('data-reduced-motion', 'true');
+    } else {
+      document.documentElement.removeAttribute('data-reduced-motion');
+    }
+    return () => {
+      document.documentElement.removeAttribute('data-reduced-motion');
+    };
+  }, [uiPrefs.reducedMotion]);
 
   useEffect(() => {
     SoundEffects.setMuted(!uiPrefs.soundEnabled);
@@ -1339,7 +1379,7 @@ const RoomDashboardContent: React.FC = () => {
     null;
 
   return (
-    <MotionConfig reducedMotion="user">
+    <MotionConfig reducedMotion={uiPrefs.reducedMotion ? 'always' : 'user'}>
     <LazyMotion features={loadMotionFeatures} strict>
     <div
       className="min-h-screen flex flex-col font-sans selection:bg-[#3B82F6] selection:text-white relative overflow-x-hidden transition-colors duration-150"
@@ -2086,6 +2126,9 @@ const RoomDashboardContent: React.FC = () => {
                 activeChannelId={activeChatChannelId}
                 onSelectChannel={handleSelectChatChannel}
                 unreadByChannel={unreadByChannel}
+                chatDensity={uiPrefs.chatDensity || 'comfortable'}
+                showTimestamps={uiPrefs.showChatTimestamps !== false}
+                sendWithCtrlEnter={Boolean(uiPrefs.sendWithCtrlEnter)}
               />
             </Suspense>
           </m.div>

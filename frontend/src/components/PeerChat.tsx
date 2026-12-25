@@ -24,6 +24,7 @@ import {
   FileArchive,
   Loader2,
   Upload,
+  ArrowDown,
 } from 'lucide-react';
 import type {
   ConnectedDevice,
@@ -75,6 +76,7 @@ import {
   resolveChatSenderLabel,
 } from '../utils/chatChannels';
 import type { PeerPreference } from '../utils/peerPreferences';
+import type { ChatDensity } from '../utils/uiPreferences';
 
 import { ModalLoadingShell } from './LoadingShells';
 import { LiveStatusRegion } from './LiveStatusRegion';
@@ -82,6 +84,40 @@ import { LazyFilePreviewModal } from '../utils/lazyRegistry';
 
 const FilePreviewModal = LazyFilePreviewModal.Component;
 const UPLOAD_PROGRESS_MILESTONES = [25, 50, 75] as const;
+const MESSAGE_GROUP_WINDOW_MS = 3 * 60 * 1000;
+
+function isSameCalendarDay(aMs: number, bMs: number): boolean {
+  const a = new Date(aMs);
+  const b = new Date(bMs);
+  return (
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate()
+  );
+}
+
+function formatChatDayLabel(
+  timestamp: number,
+  locale: string,
+  todayLabel: string,
+  yesterdayLabel: string
+): string {
+  const now = Date.now();
+  if (isSameCalendarDay(timestamp, now)) {
+    return todayLabel;
+  }
+  const yesterday = now - 24 * 60 * 60 * 1000;
+  if (isSameCalendarDay(timestamp, yesterday)) {
+    return yesterdayLabel;
+  }
+  const targetYear = new Date(timestamp).getFullYear();
+  const currentYear = new Date(now).getFullYear();
+  return new Intl.DateTimeFormat(locale, {
+    month: 'short',
+    day: 'numeric',
+    ...(targetYear !== currentYear ? { year: 'numeric' } : {}),
+  }).format(new Date(timestamp));
+}
 
 function splitAttachmentName(filename: string): { base: string; ext: string; extLabel: string } {
   const dotIdx = filename.lastIndexOf('.');
@@ -151,6 +187,9 @@ interface PeerChatProps {
   activeChannelId?: string;
   onSelectChannel?: (channelId: string) => void;
   unreadByChannel?: Record<string, number>;
+  chatDensity?: ChatDensity;
+  showTimestamps?: boolean;
+  sendWithCtrlEnter?: boolean;
 }
 
 export const PeerChat: React.FC<PeerChatProps> = ({
@@ -186,7 +225,11 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   activeChannelId: controlledChannelId,
   onSelectChannel,
   unreadByChannel = {},
+  chatDensity = 'comfortable',
+  showTimestamps = true,
+  sendWithCtrlEnter = false,
 }) => {
+  const isCompactChat = chatDensity === 'compact';
   const { t, locale } = useTranslation();
   const composerInputId = useId();
   const [draftsByChannel, setDraftsByChannel] = useState<Record<string, ChannelChatDraft>>(
@@ -217,6 +260,8 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   const [rawFallbackKeys, setRawFallbackKeys] = useState<Set<string>>(() => new Set());
   const [unavailableKeys, setUnavailableKeys] = useState<Set<string>>(() => new Set());
   const [previewAttachment, setPreviewAttachment] = useState<PreviewableFileItem | null>(null);
+  const [isScrolledUp, setIsScrolledUp] = useState(false);
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -517,6 +562,18 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     },
     [activeEditingOutbox, activeTabId, setChannelDraftText]
   );
+
+  const handleMessagesScroll = useCallback(() => {
+    const el = messagesContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setIsScrolledUp(distanceFromBottom > 140);
+  }, []);
+
+  const scrollToBottom = useCallback(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    setIsScrolledUp(false);
+  }, []);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -1356,26 +1413,34 @@ export const PeerChat: React.FC<PeerChatProps> = ({
         </div>
 
         {/* Messages Stream */}
+        <div className="relative flex-1 min-h-0 flex flex-col">
         <div
+          ref={messagesContainerRef}
+          onScroll={handleMessagesScroll}
           role="log"
           aria-live="polite"
           aria-relevant="additions text"
           aria-label={headerTitle}
-          className="flex-1 p-4 sm:p-5 overflow-y-auto space-y-3"
+          className={`flex-1 overflow-y-auto ${isCompactChat ? 'px-3.5 py-3' : 'p-4 sm:p-5'}`}
         >
           {visibleMessages.length === 0 && visibleOutboxMessages.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center px-4 max-w-sm mx-auto">
-              {isBroadcastChannel ? (
-                <M3AirDropIcon className="w-7 h-7 mb-3" filled style={{ color: 'var(--text-tertiary)' }} aria-hidden="true" />
-              ) : (
-                <Lock className="w-6 h-6 mb-3" style={{ color: 'var(--text-tertiary)' }} aria-hidden="true" />
-              )}
+              <div
+                className="w-12 h-12 rounded-2xl flex items-center justify-center mb-3.5"
+                style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+              >
+                {isBroadcastChannel ? (
+                  <M3AirDropIcon className="w-6 h-6" filled style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />
+                ) : (
+                  <Lock className="w-5 h-5" style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />
+                )}
+              </div>
               <p className="font-display text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
                 {isBroadcastChannel
                   ? t('chat.roomBroadcast')
                   : t('chat.privateEmptyTitle', { name: selectedPeerName })}
               </p>
-              <p className="text-xs mt-1" style={{ color: 'var(--text-tertiary)' }}>
+              <p className="text-xs mt-1 leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
                 {isBroadcastChannel
                   ? t('chat.broadcastEmptyHint')
                   : t('chat.privateEmptyHint', { name: selectedPeerName })}
@@ -1394,17 +1459,23 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                   <>
                     <button
                       type="button"
-                      onClick={() => setInputText('Hello from ' + deviceName)}
-                      className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+                      onClick={() => {
+                        setInputText('Hello from ' + deviceName);
+                        composerInputRef.current?.focus();
+                      }}
+                      className="ab-btn ab-btn-ghost h-8 px-3 text-xs rounded-full"
                     >
-                      {t('chat.send')}
+                      {t('chat.starterHello')}
                     </button>
                     <button
                       type="button"
-                      onClick={() => setInputText('https://')}
-                      className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+                      onClick={() => {
+                        setInputText('https://');
+                        composerInputRef.current?.focus();
+                      }}
+                      className="ab-btn ab-btn-ghost h-8 px-3 text-xs rounded-full"
                     >
-                      {t('common.share')}
+                      {t('chat.starterLink')}
                     </button>
                   </>
                 )}
@@ -1414,61 +1485,148 @@ export const PeerChat: React.FC<PeerChatProps> = ({
             <AnimatePresence initial={false}>
               {visibleMessages.map((msg, idx) => {
                 const isMine = isOwnChatMessage(msg, myDeviceId, deviceName);
+                const senderLabel = resolveChatSenderLabel(msg, {
+                  devicesById,
+                  directoryById,
+                  peerPreferences,
+                });
+                const prevMsg = idx > 0 ? visibleMessages[idx - 1] : null;
+                const nextMsg = idx < visibleMessages.length - 1 ? visibleMessages[idx + 1] : null;
+                const showDateSeparator =
+                  !prevMsg || !isSameCalendarDay(prevMsg.timestamp, msg.timestamp);
+                const prevIsMine = prevMsg
+                  ? isOwnChatMessage(prevMsg, myDeviceId, deviceName)
+                  : null;
+                const prevSenderLabel = prevMsg
+                  ? resolveChatSenderLabel(prevMsg, {
+                      devicesById,
+                      directoryById,
+                      peerPreferences,
+                    })
+                  : null;
+                const nextIsMine = nextMsg
+                  ? isOwnChatMessage(nextMsg, myDeviceId, deviceName)
+                  : null;
+                const nextSenderLabel = nextMsg
+                  ? resolveChatSenderLabel(nextMsg, {
+                      devicesById,
+                      directoryById,
+                      peerPreferences,
+                    })
+                  : null;
+                const isGroupedWithPrev =
+                  Boolean(prevMsg) &&
+                  !showDateSeparator &&
+                  prevIsMine === isMine &&
+                  prevSenderLabel === senderLabel &&
+                  Math.abs(msg.timestamp - (prevMsg?.timestamp || 0)) <= MESSAGE_GROUP_WINDOW_MS;
+                const isGroupedWithNext =
+                  Boolean(nextMsg) &&
+                  isSameCalendarDay(msg.timestamp, nextMsg!.timestamp) &&
+                  nextIsMine === isMine &&
+                  nextSenderLabel === senderLabel &&
+                  Math.abs((nextMsg?.timestamp || 0) - msg.timestamp) <= MESSAGE_GROUP_WINDOW_MS;
+
                 const detectedUrl = extractFirstSafeUrl(msg.text);
                 const isCopied = copiedId === msg.id;
+                const spacingClass =
+                  idx === 0
+                    ? ''
+                    : isGroupedWithPrev
+                      ? isCompactChat
+                        ? 'mt-0.5'
+                        : 'mt-1'
+                      : isCompactChat
+                        ? 'mt-2'
+                        : 'mt-3';
+                const bubbleRadiusClass = isMine
+                  ? isGroupedWithPrev && isGroupedWithNext
+                    ? 'rounded-2xl rounded-e-md'
+                    : isGroupedWithPrev
+                      ? 'rounded-2xl rounded-se-md rounded-ee-sm'
+                      : isGroupedWithNext
+                        ? 'rounded-2xl rounded-ee-md'
+                        : 'rounded-2xl rounded-ee-sm'
+                  : isGroupedWithPrev && isGroupedWithNext
+                    ? 'rounded-2xl rounded-s-md'
+                    : isGroupedWithPrev
+                      ? 'rounded-2xl rounded-ss-md rounded-es-sm'
+                      : isGroupedWithNext
+                        ? 'rounded-2xl rounded-es-md'
+                        : 'rounded-2xl rounded-es-sm';
 
                 return (
-                  <m.div
-                    key={msg.id || idx}
-                    initial={{ opacity: 0, y: 4 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.14 }}
-                    className={`flex items-end gap-2 ${isMine ? 'justify-end' : 'justify-start'}`}
-                  >
-                    {!isMine && (
+                  <React.Fragment key={msg.id || idx}>
+                    {showDateSeparator && (
                       <div
-                        className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mb-0.5"
-                        style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+                        className={`flex items-center justify-center ${idx === 0 ? 'mb-3' : 'my-4'}`}
                       >
-                        <DeviceOsIcon os={msg.from || selectedPeerOs} className="w-4 h-4" active />
+                        <span
+                          className="px-2.5 py-0.5 rounded-full text-[10px] font-mono uppercase tracking-wider"
+                          style={{
+                            background: 'var(--surface-alt)',
+                            border: '1px solid var(--border)',
+                            color: 'var(--text-tertiary)',
+                          }}
+                        >
+                          {formatChatDayLabel(
+                            msg.timestamp,
+                            locale,
+                            t('chat.dateToday'),
+                            t('chat.dateYesterday')
+                          )}
+                        </span>
                       </div>
                     )}
+                    <m.div
+                      initial={{ opacity: 0, y: 4 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ duration: 0.14 }}
+                      className={`group flex items-end gap-2 ${spacingClass} ${isMine ? 'justify-end' : 'justify-start'}`}
+                    >
+                      {!isMine &&
+                        (isGroupedWithNext ? (
+                          <div className="w-7 shrink-0" aria-hidden="true" />
+                        ) : (
+                          <div
+                            className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mb-0.5"
+                            style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+                          >
+                            <DeviceOsIcon os={msg.from || selectedPeerOs} className="w-4 h-4" active />
+                          </div>
+                        ))}
 
-                    <div className="flex flex-col max-w-[82%] sm:max-w-[70%]">
-                      {!isMine && (
-                        <span className="text-[10px] font-medium mb-1 ps-1" style={{ color: 'var(--text-tertiary)' }}>
-                          {resolveChatSenderLabel(msg, {
-                            devicesById,
-                            directoryById,
-                            peerPreferences,
-                          })}
-                        </span>
-                      )}
-
-                      <div
-                        className={`rounded-2xl px-3.5 py-2.5 ${isMine ? 'rounded-ee-sm' : 'rounded-es-sm'}`}
-                        style={
-                          isMine
-                            ? {
-                                background: 'var(--surface-alt)',
-                                border: '1px solid var(--border-hover)',
-                                color: 'var(--text-primary)',
-                              }
-                            : {
-                                background: 'var(--surface)',
-                                border: '1px solid var(--border)',
-                                color: 'var(--text-primary)',
-                              }
-                        }
-                      >
-                        {msg.text.trim().length > 0 && (
-                          <p className="text-xs sm:text-sm leading-relaxed break-words whitespace-pre-wrap select-text">
-                            <LinkifiedText
-                              text={msg.text}
-                              linkClassName="underline underline-offset-2 text-[var(--accent)] hover:opacity-80 select-text"
-                            />
-                          </p>
+                      <div className="flex flex-col max-w-[82%] sm:max-w-[70%]">
+                        {!isMine && !isGroupedWithPrev && (
+                          <span className="text-[10px] font-medium mb-1 ps-1" style={{ color: 'var(--text-tertiary)' }}>
+                            {senderLabel}
+                          </span>
                         )}
+
+                        <div
+                          className={`${bubbleRadiusClass} ${isCompactChat ? 'px-3 py-1.5' : 'px-3.5 py-2.5'}`}
+                          style={
+                            isMine
+                              ? {
+                                  background: 'var(--surface-alt)',
+                                  border: '1px solid var(--border-hover)',
+                                  color: 'var(--text-primary)',
+                                }
+                              : {
+                                  background: 'var(--surface)',
+                                  border: '1px solid var(--border)',
+                                  color: 'var(--text-primary)',
+                                }
+                          }
+                        >
+                          {msg.text.trim().length > 0 && (
+                            <p className={`${isCompactChat ? 'text-xs sm:text-[13px]' : 'text-xs sm:text-sm'} leading-relaxed break-words whitespace-pre-wrap select-text`}>
+                              <LinkifiedText
+                                text={msg.text}
+                                linkClassName="underline underline-offset-2 text-[var(--accent)] hover:opacity-80 select-text"
+                              />
+                            </p>
+                          )}
 
                         {Array.isArray(msg.attachments) && msg.attachments.length > 0 && (
                           <div className={`${msg.text.trim().length > 0 ? 'mt-2.5' : ''} space-y-2`}>
@@ -1739,25 +1897,35 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                           </div>
                         )}
 
-                        <div className="mt-1 flex items-center justify-end gap-1.5 text-[10px] font-mono opacity-60">
-                          <span>
-                            {new Date(msg.timestamp).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}
-                          </span>
-                          {msg.text.trim().length > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => handleCopy(msg.text, msg.id)}
-                              className="apple-press min-w-6 min-h-6 p-1.5 inline-flex items-center justify-center shrink-0 rounded"
-                              title={t('common.copy')}
-                              aria-label={t('common.copy')}
-                            >
-                              {isCopied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                            </button>
-                          )}
-                        </div>
+                        {(showTimestamps || msg.text.trim().length > 0) && (
+                          <div className="mt-1 flex items-center justify-end gap-1.5 text-[10px] font-mono">
+                            {showTimestamps && (
+                              <span style={{ color: 'var(--text-tertiary)' }}>
+                                {new Date(msg.timestamp).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}
+                              </span>
+                            )}
+                            {msg.text.trim().length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => handleCopy(msg.text, msg.id)}
+                                className={`apple-press min-w-6 min-h-6 p-1 inline-flex items-center justify-center shrink-0 rounded transition-opacity ${
+                                  isCopied
+                                    ? 'opacity-100'
+                                    : 'opacity-65 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 focus-visible:opacity-100'
+                                }`}
+                                style={{ color: isCopied ? 'var(--status-success-text)' : 'var(--text-tertiary)' }}
+                                title={t('common.copy')}
+                                aria-label={t('common.copy')}
+                              >
+                                {isCopied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
                   </m.div>
+                  </React.Fragment>
                 );
               })}
 
@@ -1776,18 +1944,18 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                     initial={{ opacity: 0, y: 4 }}
                     animate={{ opacity: 1, y: 0 }}
                     transition={{ duration: 0.14 }}
-                    className="flex items-end justify-end gap-2"
+                    className={`flex items-end justify-end gap-2 ${isCompactChat ? 'mt-1.5' : 'mt-2.5'}`}
                   >
                     <div className="flex flex-col max-w-[82%] sm:max-w-[74%]">
                       <div
-                        className="rounded-2xl rounded-ee-sm px-3.5 py-2.5 border border-dashed"
+                        className={`rounded-2xl rounded-ee-sm border border-dashed ${isCompactChat ? 'px-3 py-1.5' : 'px-3.5 py-2.5'}`}
                         style={{
-                          background: 'var(--accent-soft)',
+                          background: 'var(--surface-alt)',
                           borderColor: isEditingItem
-                            ? 'var(--accent)'
+                            ? 'var(--text-primary)'
                             : item.status === 'rejected'
-                              ? 'var(--status-warning-text, var(--accent))'
-                              : 'var(--accent)',
+                              ? 'var(--status-warning-bar)'
+                              : 'var(--border-hover)',
                           color: 'var(--text-primary)',
                         }}
                       >
@@ -1877,6 +2045,29 @@ export const PeerChat: React.FC<PeerChatProps> = ({
           )}
           <div ref={messagesEndRef} />
         </div>
+        <AnimatePresence>
+          {isScrolledUp && (
+            <m.button
+              type="button"
+              initial={{ opacity: 0, y: 6, scale: 0.92 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 6, scale: 0.92 }}
+              transition={{ duration: 0.14 }}
+              onClick={scrollToBottom}
+              aria-label={t('chat.scrollToBottom')}
+              title={t('chat.scrollToBottom')}
+              className={`apple-press absolute bottom-3 end-4 w-8 h-8 rounded-full shadow-sm inline-flex items-center justify-center ${INTERACTIVE_FOCUS_RING_CLASS}`}
+              style={{
+                background: 'var(--surface)',
+                border: '1px solid var(--border-hover)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              <ArrowDown className="w-4 h-4" aria-hidden="true" />
+            </m.button>
+          )}
+        </AnimatePresence>
+        </div>
 
         {/* Composer */}
         <div className="p-3 sm:p-4 shrink-0 space-y-2.5" style={{ borderTop: '1px solid var(--border)' }}>
@@ -1924,8 +2115,9 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                     <div
                       className="w-6 h-6 rounded-full flex items-center justify-center shrink-0"
                       style={{
-                        background: 'var(--accent-soft)',
-                        color: 'var(--accent)',
+                        background: 'var(--surface)',
+                        border: '1px solid var(--border)',
+                        color: 'var(--text-secondary)',
                       }}
                     >
                       <FileText className="w-3.5 h-3.5" aria-hidden="true" />
@@ -2119,9 +2311,11 @@ export const PeerChat: React.FC<PeerChatProps> = ({
               disabled={isUploadingForActiveChannel}
               className="ab-input flex-1 min-h-10 py-2.5 px-3.5 text-sm leading-5 resize-none"
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  void handleSend();
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                  if (sendWithCtrlEnter ? (e.metaKey || e.ctrlKey) : !e.shiftKey) {
+                    e.preventDefault();
+                    void handleSend();
+                  }
                 } else if (e.key === 'Escape' && activeEditingOutbox) {
                   e.preventDefault();
                   cancelEditingOutbox();
@@ -2168,6 +2362,12 @@ export const PeerChat: React.FC<PeerChatProps> = ({
               )}
             </button>
           </form>
+          <p
+            className="hidden sm:block px-1 text-[10px]"
+            style={{ color: 'var(--text-tertiary)' }}
+          >
+            {sendWithCtrlEnter ? t('chat.composerHintModEnter') : t('chat.composerHintEnter')}
+          </p>
           <LiveStatusRegion
             politeness="polite"
             visuallyHidden
