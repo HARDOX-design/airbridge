@@ -16,6 +16,15 @@ const VALID_QR_EXPIRE_PRESETS = new Set(QR_EXPIRE_PRESETS);
 const MAX_QR_DOWNLOADS = 1000;
 const SUPPORTED_COMPLETION_SHELLS = Object.freeze(['bash', 'zsh', 'fish']);
 const VALID_COMPLETION_SHELLS = new Set(SUPPORTED_COMPLETION_SHELLS);
+const VALID_TOGGLE_ACTIONS = new Set([
+  'on',
+  'enable',
+  'install',
+  'off',
+  'disable',
+  'uninstall',
+  'status',
+]);
 
 const CLI_SPEC = Object.freeze({
   program: 'airbridge',
@@ -579,6 +588,293 @@ function readEnvString(env, key) {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function parseToggleAction(arg, commandName) {
+  const normalized = String(arg).trim().toLowerCase();
+  if (!VALID_TOGGLE_ACTIONS.has(normalized)) {
+    throw new Error(
+      `Invalid ${commandName} action "${arg}". Expected one of: on, off, status.`,
+    );
+  }
+  return normalized;
+}
+
+function requireTrimmedValue(value, flagName) {
+  const trimmed = String(value).trim();
+  if (!trimmed) {
+    throw new Error(`Missing value for ${flagName}`);
+  }
+  return trimmed;
+}
+
+function requireNonBlankRawValue(value, flagName) {
+  if (!value || !String(value).trim()) {
+    throw new Error(`Missing value for ${flagName}`);
+  }
+  return value;
+}
+
+function applyOutOption(value, { parsed, flagName, fromEquals }) {
+  if (fromEquals && value.length === 0) {
+    throw new Error(`Missing value for ${flagName}`);
+  }
+  if (value === '-') {
+    parsed.stdout = true;
+    parsed.out = null;
+  } else {
+    parsed.out = value;
+  }
+}
+
+function applyRecipientOption(value, { parsed }) {
+  appendRecipients(parsed.recipients, value);
+}
+
+function applyPortOption(value, { parsed, cliFlags, flagName }) {
+  cliFlags.port = parsePort(value, flagName);
+  parsed.port = cliFlags.port;
+  parsed.portExplicit = true;
+}
+
+const VALUE_OPTION_HANDLERS = new Map([
+  [
+    '--passphrase',
+    {
+      apply(value, { parsed, flagName }) {
+        if (!value) {
+          throw new Error(`Missing value for ${flagName}`);
+        }
+        parsed.passphrase = value;
+      },
+    },
+  ],
+  [
+    '--passphrase-env',
+    {
+      apply(value, { parsed, flagName }) {
+        parsed.passphraseEnv = requireTrimmedValue(value, flagName);
+      },
+    },
+  ],
+  [
+    '--passphrase-file',
+    {
+      apply(value, { parsed, flagName }) {
+        parsed.passphraseFile = requireNonBlankRawValue(value, flagName);
+      },
+    },
+  ],
+  [
+    '--qr-pin',
+    {
+      apply(value, { parsed, flagName }) {
+        parsed.qrPin = parseQrPin(value, flagName);
+        parsed.qr = true;
+      },
+    },
+  ],
+  [
+    '--qr-expire',
+    {
+      apply(value, { parsed, flagName }) {
+        parsed.qrExpire = parseQrExpire(value, flagName);
+        parsed.qr = true;
+      },
+    },
+  ],
+  [
+    '--qr-max-downloads',
+    {
+      apply(value, { parsed, flagName }) {
+        parsed.qrMaxDownloads = parseQrMaxDownloads(value, flagName);
+        parsed.qr = true;
+      },
+    },
+  ],
+  [
+    '--name',
+    {
+      apply(value, { parsed, flagName }) {
+        parsed.name = requireTrimmedValue(value, flagName);
+      },
+    },
+  ],
+  [
+    '--exclude',
+    {
+      apply(value, { parsed }) {
+        parsed.exclude.push(value);
+      },
+    },
+  ],
+  [
+    '--exclude-file',
+    {
+      apply(value, { parsed, flagName }) {
+        parsed.excludeFiles.push(requireNonBlankRawValue(value, flagName));
+      },
+    },
+  ],
+  [
+    '--concurrency',
+    {
+      apply(value, { parsed, flagName }) {
+        parsed.concurrency = parseConcurrency(value, flagName);
+      },
+    },
+  ],
+  [
+    '--throttle',
+    {
+      apply(value, { parsed, flagName }) {
+        parsed.throttleBytesPerSec = parseBandwidthRate(value, flagName);
+      },
+    },
+  ],
+  ['-o', { allowEquals: false, apply: applyOutOption }],
+  ['--out', { apply: applyOutOption }],
+  ['--to', { apply: applyRecipientOption }],
+  ['--target', { apply: applyRecipientOption }],
+  ['--device', { apply: applyRecipientOption }],
+  [
+    '--host',
+    {
+      apply(value, { parsed, cliFlags }) {
+        cliFlags.host = value;
+        parsed.host = cliFlags.host;
+      },
+    },
+  ],
+  ['-p', { allowEquals: false, apply: applyPortOption }],
+  ['--port', { apply: applyPortOption }],
+  [
+    '--url',
+    {
+      apply(value, { parsed, cliFlags }) {
+        cliFlags.url = value;
+        parsed.url = cliFlags.url;
+        parsed.portExplicit = true;
+      },
+    },
+  ],
+  [
+    '--pin',
+    {
+      apply(value, { parsed, cliFlags }) {
+        cliFlags.pin = value;
+        parsed.pin = cliFlags.pin;
+      },
+    },
+  ],
+  [
+    '--ca-cert',
+    {
+      apply(value, { parsed, cliFlags, flagName }) {
+        const caVal = requireTrimmedValue(value, flagName);
+        cliFlags.caCert = caVal;
+        parsed.caCert = caVal;
+      },
+    },
+  ],
+  [
+    '--fingerprint',
+    {
+      apply(value, { parsed, cliFlags, flagName }) {
+        const fpVal = normalizeSha256Fingerprint(value, flagName);
+        cliFlags.fingerprint = fpVal;
+        parsed.fingerprint = fpVal;
+      },
+    },
+  ],
+  [
+    '--host-alias',
+    {
+      apply(value, { parsed, cliFlags, flagName }) {
+        const aliasVal = requireTrimmedValue(value, flagName);
+        cliFlags.hostAlias = aliasVal;
+        parsed.hostAlias = aliasVal;
+        parsed.hostAliasExplicit = true;
+      },
+    },
+  ],
+  [
+    '--remember-as',
+    {
+      apply(value, { parsed, flagName }) {
+        parsed.remember = normalizeHostAlias(
+          requireTrimmedValue(value, flagName),
+        );
+      },
+    },
+  ],
+  [
+    '--timeout',
+    {
+      apply(value, { parsed, flagName }) {
+        parsed.timeout = parseTimeoutMs(value, flagName);
+      },
+    },
+  ],
+  [
+    '--hostname',
+    {
+      apply(value, { parsed, flagName }) {
+        parsed.hostname = requireTrimmedValue(value, flagName);
+      },
+    },
+  ],
+  [
+    '--sender',
+    {
+      apply(value, { parsed }) {
+        parsed.sender = value;
+      },
+    },
+  ],
+  [
+    '--platform',
+    {
+      apply(value, { parsed }) {
+        parsed.platform = value;
+      },
+    },
+  ],
+]);
+
+function tryParseValueOption(argv, index, parsed, cliFlags) {
+  const arg = argv[index];
+  const eqIdx = arg.indexOf('=');
+
+  if (eqIdx !== -1) {
+    const flagName = arg.slice(0, eqIdx);
+    const descriptor = VALUE_OPTION_HANDLERS.get(flagName);
+    if (!descriptor || descriptor.allowEquals === false) {
+      return { matched: false, nextIndex: index };
+    }
+    descriptor.apply(arg.slice(eqIdx + 1), {
+      parsed,
+      cliFlags,
+      flagName,
+      fromEquals: true,
+    });
+    return { matched: true, nextIndex: index };
+  }
+
+  const descriptor = VALUE_OPTION_HANDLERS.get(arg);
+  if (!descriptor) {
+    return { matched: false, nextIndex: index };
+  }
+  if (index + 1 >= argv.length) {
+    throw new Error(`Missing value for ${arg}`);
+  }
+  descriptor.apply(argv[index + 1], {
+    parsed,
+    cliFlags,
+    flagName: arg,
+    fromEquals: false,
+  });
+  return { matched: true, nextIndex: index + 1 };
+}
+
 function getHelpText() {
   return [
     'Usage:',
@@ -871,69 +1167,6 @@ function parseArgs(argv, env = process.env) {
       continue;
     }
 
-    if (arg === '--passphrase') {
-      if (i + 1 >= argv.length) {
-        throw new Error('Missing value for --passphrase');
-      }
-      const passVal = argv[++i];
-      if (!passVal) {
-        throw new Error('Missing value for --passphrase');
-      }
-      parsed.passphrase = passVal;
-      continue;
-    }
-
-    if (arg.startsWith('--passphrase=')) {
-      const passVal = arg.slice('--passphrase='.length);
-      if (!passVal) {
-        throw new Error('Missing value for --passphrase');
-      }
-      parsed.passphrase = passVal;
-      continue;
-    }
-
-    if (arg === '--passphrase-env') {
-      if (i + 1 >= argv.length) {
-        throw new Error('Missing value for --passphrase-env');
-      }
-      const envVarName = String(argv[++i]).trim();
-      if (!envVarName) {
-        throw new Error('Missing value for --passphrase-env');
-      }
-      parsed.passphraseEnv = envVarName;
-      continue;
-    }
-
-    if (arg.startsWith('--passphrase-env=')) {
-      const envVarName = arg.slice('--passphrase-env='.length).trim();
-      if (!envVarName) {
-        throw new Error('Missing value for --passphrase-env');
-      }
-      parsed.passphraseEnv = envVarName;
-      continue;
-    }
-
-    if (arg === '--passphrase-file') {
-      if (i + 1 >= argv.length) {
-        throw new Error('Missing value for --passphrase-file');
-      }
-      const fileVal = argv[++i];
-      if (!fileVal || !fileVal.trim()) {
-        throw new Error('Missing value for --passphrase-file');
-      }
-      parsed.passphraseFile = fileVal;
-      continue;
-    }
-
-    if (arg.startsWith('--passphrase-file=')) {
-      const fileVal = arg.slice('--passphrase-file='.length);
-      if (!fileVal.trim()) {
-        throw new Error('Missing value for --passphrase-file');
-      }
-      parsed.passphraseFile = fileVal;
-      continue;
-    }
-
     if (arg === '--no-progress') {
       parsed.progress = false;
       continue;
@@ -944,178 +1177,25 @@ function parseArgs(argv, env = process.env) {
       continue;
     }
 
-    if (arg === '--qr-pin') {
-      if (i + 1 >= argv.length) {
-        throw new Error('Missing value for --qr-pin');
-      }
-      parsed.qrPin = parseQrPin(argv[++i], '--qr-pin');
-      parsed.qr = true;
-      continue;
-    }
-
-    if (arg.startsWith('--qr-pin=')) {
-      parsed.qrPin = parseQrPin(arg.slice('--qr-pin='.length), '--qr-pin');
-      parsed.qr = true;
-      continue;
-    }
-
-    if (arg === '--qr-expire') {
-      if (i + 1 >= argv.length) {
-        throw new Error('Missing value for --qr-expire');
-      }
-      parsed.qrExpire = parseQrExpire(argv[++i], '--qr-expire');
-      parsed.qr = true;
-      continue;
-    }
-
-    if (arg.startsWith('--qr-expire=')) {
-      parsed.qrExpire = parseQrExpire(
-        arg.slice('--qr-expire='.length),
-        '--qr-expire',
-      );
-      parsed.qr = true;
-      continue;
-    }
-
-    if (arg === '--qr-max-downloads') {
-      if (i + 1 >= argv.length) {
-        throw new Error('Missing value for --qr-max-downloads');
-      }
-      parsed.qrMaxDownloads = parseQrMaxDownloads(
-        argv[++i],
-        '--qr-max-downloads',
-      );
-      parsed.qr = true;
-      continue;
-    }
-
-    if (arg.startsWith('--qr-max-downloads=')) {
-      parsed.qrMaxDownloads = parseQrMaxDownloads(
-        arg.slice('--qr-max-downloads='.length),
-        '--qr-max-downloads',
-      );
-      parsed.qr = true;
-      continue;
-    }
-
     if (arg === '--qr-single-use') {
       parsed.qrSingleUse = true;
       parsed.qr = true;
       continue;
     }
 
-    if (arg === '--name') {
-      if (i + 1 >= argv.length) {
-        throw new Error('Missing value for --name');
-      }
-      const nameVal = argv[++i];
-      if (!nameVal || !nameVal.trim()) {
-        throw new Error('Missing value for --name');
-      }
-      parsed.name = nameVal.trim();
+    if (arg === '--insecure') {
+      cliFlags.insecure = true;
+      parsed.insecure = true;
       continue;
     }
 
-    if (arg.startsWith('--name=')) {
-      const nameVal = arg.slice('--name='.length).trim();
-      if (!nameVal) {
-        throw new Error('Missing value for --name');
-      }
-      parsed.name = nameVal;
+    if (arg === '--default') {
+      parsed.setDefault = true;
       continue;
     }
 
-    if (arg === '--exclude') {
-      if (i + 1 >= argv.length) {
-        throw new Error('Missing value for --exclude');
-      }
-      parsed.exclude.push(argv[++i]);
-      continue;
-    }
-
-    if (arg.startsWith('--exclude=')) {
-      parsed.exclude.push(arg.slice('--exclude='.length));
-      continue;
-    }
-
-    if (arg === '--exclude-file') {
-      if (i + 1 >= argv.length) {
-        throw new Error('Missing value for --exclude-file');
-      }
-      const fileVal = argv[++i];
-      if (!fileVal || !fileVal.trim()) {
-        throw new Error('Missing value for --exclude-file');
-      }
-      parsed.excludeFiles.push(fileVal);
-      continue;
-    }
-
-    if (arg.startsWith('--exclude-file=')) {
-      const fileVal = arg.slice('--exclude-file='.length);
-      if (!fileVal.trim()) {
-        throw new Error('Missing value for --exclude-file');
-      }
-      parsed.excludeFiles.push(fileVal);
-      continue;
-    }
-
-    if (arg === '--concurrency') {
-      if (i + 1 >= argv.length) {
-        throw new Error('Missing value for --concurrency');
-      }
-      parsed.concurrency = parseConcurrency(argv[++i], '--concurrency');
-      continue;
-    }
-
-    if (arg.startsWith('--concurrency=')) {
-      parsed.concurrency = parseConcurrency(
-        arg.slice('--concurrency='.length),
-        '--concurrency',
-      );
-      continue;
-    }
-
-    if (arg === '--throttle') {
-      if (i + 1 >= argv.length) {
-        throw new Error('Missing value for --throttle');
-      }
-      parsed.throttleBytesPerSec = parseBandwidthRate(argv[++i], '--throttle');
-      continue;
-    }
-
-    if (arg.startsWith('--throttle=')) {
-      parsed.throttleBytesPerSec = parseBandwidthRate(
-        arg.slice('--throttle='.length),
-        '--throttle',
-      );
-      continue;
-    }
-
-    if (arg === '-o' || arg === '--out') {
-      if (i + 1 >= argv.length) {
-        throw new Error(`Missing value for ${arg}`);
-      }
-      const outVal = argv[++i];
-      if (outVal === '-') {
-        parsed.stdout = true;
-        parsed.out = null;
-      } else {
-        parsed.out = outVal;
-      }
-      continue;
-    }
-
-    if (arg.startsWith('--out=')) {
-      const outVal = arg.slice('--out='.length);
-      if (outVal.length === 0) {
-        throw new Error('Missing value for --out');
-      }
-      if (outVal === '-') {
-        parsed.stdout = true;
-        parsed.out = null;
-      } else {
-        parsed.out = outVal;
-      }
+    if (arg === '--clear') {
+      parsed.clearDefault = true;
       continue;
     }
 
@@ -1147,161 +1227,6 @@ function parseArgs(argv, env = process.env) {
       continue;
     }
 
-    if (arg === '--to' || arg === '--target' || arg === '--device') {
-      if (i + 1 >= argv.length) {
-        throw new Error(`Missing value for ${arg}`);
-      }
-      appendRecipients(parsed.recipients, argv[++i]);
-      continue;
-    }
-
-    if (
-      arg.startsWith('--to=') ||
-      arg.startsWith('--target=') ||
-      arg.startsWith('--device=')
-    ) {
-      appendRecipients(parsed.recipients, arg.slice(arg.indexOf('=') + 1));
-      continue;
-    }
-
-    if (arg === '--host') {
-      if (i + 1 >= argv.length) {
-        throw new Error('Missing value for --host');
-      }
-      cliFlags.host = argv[++i];
-      parsed.host = cliFlags.host;
-      continue;
-    }
-
-    if (arg.startsWith('--host=')) {
-      cliFlags.host = arg.slice('--host='.length);
-      parsed.host = cliFlags.host;
-      continue;
-    }
-
-    if (arg === '-p' || arg === '--port') {
-      if (i + 1 >= argv.length) {
-        throw new Error(`Missing value for ${arg}`);
-      }
-      cliFlags.port = parsePort(argv[++i], arg);
-      parsed.port = cliFlags.port;
-      parsed.portExplicit = true;
-      continue;
-    }
-
-    if (arg.startsWith('--port=')) {
-      cliFlags.port = parsePort(arg.slice('--port='.length), '--port');
-      parsed.port = cliFlags.port;
-      parsed.portExplicit = true;
-      continue;
-    }
-
-    if (arg === '--url') {
-      if (i + 1 >= argv.length) {
-        throw new Error('Missing value for --url');
-      }
-      cliFlags.url = argv[++i];
-      parsed.url = cliFlags.url;
-      parsed.portExplicit = true;
-      continue;
-    }
-
-    if (arg.startsWith('--url=')) {
-      cliFlags.url = arg.slice('--url='.length);
-      parsed.url = cliFlags.url;
-      parsed.portExplicit = true;
-      continue;
-    }
-
-    if (arg === '--pin') {
-      if (i + 1 >= argv.length) {
-        throw new Error('Missing value for --pin');
-      }
-      cliFlags.pin = argv[++i];
-      parsed.pin = cliFlags.pin;
-      continue;
-    }
-
-    if (arg.startsWith('--pin=')) {
-      cliFlags.pin = arg.slice('--pin='.length);
-      parsed.pin = cliFlags.pin;
-      continue;
-    }
-
-    if (arg === '--ca-cert') {
-      if (i + 1 >= argv.length) {
-        throw new Error('Missing value for --ca-cert');
-      }
-      const caVal = String(argv[++i]).trim();
-      if (!caVal) {
-        throw new Error('Missing value for --ca-cert');
-      }
-      cliFlags.caCert = caVal;
-      parsed.caCert = caVal;
-      continue;
-    }
-
-    if (arg.startsWith('--ca-cert=')) {
-      const caVal = arg.slice('--ca-cert='.length).trim();
-      if (!caVal) {
-        throw new Error('Missing value for --ca-cert');
-      }
-      cliFlags.caCert = caVal;
-      parsed.caCert = caVal;
-      continue;
-    }
-
-    if (arg === '--fingerprint') {
-      if (i + 1 >= argv.length) {
-        throw new Error('Missing value for --fingerprint');
-      }
-      const fpVal = normalizeSha256Fingerprint(argv[++i], '--fingerprint');
-      cliFlags.fingerprint = fpVal;
-      parsed.fingerprint = fpVal;
-      continue;
-    }
-
-    if (arg.startsWith('--fingerprint=')) {
-      const fpVal = normalizeSha256Fingerprint(
-        arg.slice('--fingerprint='.length),
-        '--fingerprint',
-      );
-      cliFlags.fingerprint = fpVal;
-      parsed.fingerprint = fpVal;
-      continue;
-    }
-
-    if (arg === '--insecure') {
-      cliFlags.insecure = true;
-      parsed.insecure = true;
-      continue;
-    }
-
-    if (arg === '--host-alias') {
-      if (i + 1 >= argv.length) {
-        throw new Error('Missing value for --host-alias');
-      }
-      const aliasVal = String(argv[++i]).trim();
-      if (!aliasVal) {
-        throw new Error('Missing value for --host-alias');
-      }
-      cliFlags.hostAlias = aliasVal;
-      parsed.hostAlias = aliasVal;
-      parsed.hostAliasExplicit = true;
-      continue;
-    }
-
-    if (arg.startsWith('--host-alias=')) {
-      const aliasVal = arg.slice('--host-alias='.length).trim();
-      if (!aliasVal) {
-        throw new Error('Missing value for --host-alias');
-      }
-      cliFlags.hostAlias = aliasVal;
-      parsed.hostAlias = aliasVal;
-      parsed.hostAliasExplicit = true;
-      continue;
-    }
-
     if (arg === '--remember') {
       const next = argv[i + 1];
       if (
@@ -1328,97 +1253,9 @@ function parseArgs(argv, env = process.env) {
       continue;
     }
 
-    if (arg === '--remember-as') {
-      if (i + 1 >= argv.length) {
-        throw new Error('Missing value for --remember-as');
-      }
-      const aliasVal = String(argv[++i]).trim();
-      if (!aliasVal) {
-        throw new Error('Missing value for --remember-as');
-      }
-      parsed.remember = normalizeHostAlias(aliasVal);
-      continue;
-    }
-
-    if (arg.startsWith('--remember-as=')) {
-      const aliasVal = arg.slice('--remember-as='.length).trim();
-      if (!aliasVal) {
-        throw new Error('Missing value for --remember-as');
-      }
-      parsed.remember = normalizeHostAlias(aliasVal);
-      continue;
-    }
-
-    if (arg === '--timeout') {
-      if (i + 1 >= argv.length) {
-        throw new Error('Missing value for --timeout');
-      }
-      parsed.timeout = parseTimeoutMs(argv[++i], '--timeout');
-      continue;
-    }
-
-    if (arg.startsWith('--timeout=')) {
-      parsed.timeout = parseTimeoutMs(
-        arg.slice('--timeout='.length),
-        '--timeout',
-      );
-      continue;
-    }
-
-    if (arg === '--hostname') {
-      if (i + 1 >= argv.length) {
-        throw new Error('Missing value for --hostname');
-      }
-      const hostnameVal = String(argv[++i]).trim();
-      if (!hostnameVal) {
-        throw new Error('Missing value for --hostname');
-      }
-      parsed.hostname = hostnameVal;
-      continue;
-    }
-
-    if (arg.startsWith('--hostname=')) {
-      const hostnameVal = arg.slice('--hostname='.length).trim();
-      if (!hostnameVal) {
-        throw new Error('Missing value for --hostname');
-      }
-      parsed.hostname = hostnameVal;
-      continue;
-    }
-
-    if (arg === '--default') {
-      parsed.setDefault = true;
-      continue;
-    }
-
-    if (arg === '--clear') {
-      parsed.clearDefault = true;
-      continue;
-    }
-
-    if (arg === '--sender') {
-      if (i + 1 >= argv.length) {
-        throw new Error('Missing value for --sender');
-      }
-      parsed.sender = argv[++i];
-      continue;
-    }
-
-    if (arg.startsWith('--sender=')) {
-      parsed.sender = arg.slice('--sender='.length);
-      continue;
-    }
-
-    if (arg === '--platform') {
-      if (i + 1 >= argv.length) {
-        throw new Error('Missing value for --platform');
-      }
-      parsed.platform = argv[++i];
-      continue;
-    }
-
-    if (arg.startsWith('--platform=')) {
-      parsed.platform = arg.slice('--platform='.length);
+    const valueOption = tryParseValueOption(argv, i, parsed, cliFlags);
+    if (valueOption.matched) {
+      i = valueOption.nextIndex;
       continue;
     }
 
@@ -1443,44 +1280,12 @@ function parseArgs(argv, env = process.env) {
       parsed.command === 'context-menu' &&
       parsed.contextMenuAction === null
     ) {
-      const normalized = String(arg).trim().toLowerCase();
-      if (
-        ![
-          'on',
-          'enable',
-          'install',
-          'off',
-          'disable',
-          'uninstall',
-          'status',
-        ].includes(normalized)
-      ) {
-        throw new Error(
-          `Invalid context-menu action "${arg}". Expected one of: on, off, status.`,
-        );
-      }
-      parsed.contextMenuAction = normalized;
+      parsed.contextMenuAction = parseToggleAction(arg, 'context-menu');
       continue;
     }
 
     if (parsed.command === 'autostart' && parsed.autostartAction === null) {
-      const normalized = String(arg).trim().toLowerCase();
-      if (
-        ![
-          'on',
-          'enable',
-          'install',
-          'off',
-          'disable',
-          'uninstall',
-          'status',
-        ].includes(normalized)
-      ) {
-        throw new Error(
-          `Invalid autostart action "${arg}". Expected one of: on, off, status.`,
-        );
-      }
-      parsed.autostartAction = normalized;
+      parsed.autostartAction = parseToggleAction(arg, 'autostart');
       continue;
     }
 
