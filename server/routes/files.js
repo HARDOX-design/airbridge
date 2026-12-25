@@ -66,6 +66,7 @@ const {
   normalizeThumbnailWidth,
 } = require('../lib/thumbnails');
 const { mapWithConcurrency } = require('../lib/concurrency');
+const { openBrowserUrl } = require('../lib/openBrowserUrl');
 
 const MIN_FREE_DISK_BYTES = 256 * 1024 * 1024; // 256MB safety margin
 const DISK_SPACE_CACHE_TTL_MS = 1000; // 1s TTL cache for async statfs checks
@@ -6161,30 +6162,21 @@ function createFilesRouter(options) {
         .json({ error: 'Only HTTP and HTTPS URLs are permitted' });
     }
 
-    if (isWindows) {
-      execFile(
-        'rundll32.exe',
-        ['url.dll,FileProtocolHandler', parsedUrl.href],
-        (err) => {
-          if (err) return res.status(500).json({ error: 'Failed to open URL' });
-          res.json({
-            success: true,
-            opened: parsedUrl.href,
-            platform: 'windows',
-          });
-        },
-      );
-    } else if (isMac) {
-      execFile('open', ['--', parsedUrl.href], (err) => {
-        if (err) return res.status(500).json({ error: 'Failed to open URL' });
-        res.json({ success: true, opened: parsedUrl.href, platform: 'macos' });
-      });
-    } else {
-      execFile('xdg-open', [parsedUrl.href], (err) => {
-        if (err) return res.status(500).json({ error: 'Failed to open URL' });
-        res.json({ success: true, opened: parsedUrl.href, platform: 'linux' });
-      });
-    }
+    const targetPlatform = isWindows ? 'win32' : isMac ? 'darwin' : 'linux';
+    const responsePlatform = isWindows ? 'windows' : isMac ? 'macos' : 'linux';
+    openBrowserUrl(parsedUrl.href, {
+      platform: targetPlatform,
+      onComplete: (err) => {
+        if (err) {
+          return res.status(500).json({ error: 'Failed to open URL' });
+        }
+        res.json({
+          success: true,
+          opened: parsedUrl.href,
+          platform: responsePlatform,
+        });
+      },
+    });
   });
 
   router.serveScopedFile = (req, res, targetRelPath, options = {}) =>
