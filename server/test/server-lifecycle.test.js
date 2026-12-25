@@ -901,4 +901,118 @@ describe('Host-only lifecycle and autostart API endpoints', () => {
       await closeServer(currentHttpServer);
     }
   });
+
+  it('formats fallback HTTPS bind failure and restores rollback metadata without firing onRebind', async () => {
+    const appDataDir = path.join(TEST_ROOT_DIR, 'fallback-rollback-data');
+    fs.mkdirSync(appDataDir, { recursive: true });
+
+    const portA = await getFreePort();
+    const occupiedHttpsPort = await getFreePort();
+    const blocker = await occupyPort(occupiedHttpsPort);
+
+    const app = express();
+    app.get('/ping', (_req, res) => res.json({ restored: true }));
+    const httpServer = http.createServer(app);
+    await new Promise((resolve) =>
+      httpServer.listen(portA, '0.0.0.0', resolve),
+    );
+
+    let activeHttpPort = portA;
+    let activeHttpsPort = null;
+    let httpsServer = null;
+    let writtenTokenPort = portA;
+    writeHostRuntimeToken({
+      appDataDir,
+      port: portA,
+      token: BOOT_HOST_SECRET,
+      pid: process.pid,
+    });
+
+    const allowedPortUpdates = [];
+    let mdnsRefreshed = 0;
+    let onRebindCalls = 0;
+
+    const lifecycle = createServerLifecycleManager({
+      app,
+      server: httpServer,
+      getHttpsServer: () => httpsServer,
+      setHttpsServer: (next) => {
+        httpsServer = next;
+      },
+      getActiveHttpPort: () => activeHttpPort,
+      setActiveHttpPort: (next) => {
+        activeHttpPort = next;
+      },
+      getActiveHttpsPort: () => activeHttpsPort,
+      setActiveHttpsPort: (next) => {
+        activeHttpsPort = next;
+      },
+      getWrittenRuntimeTokenPort: () => writtenTokenPort,
+      setWrittenRuntimeTokenPort: (next) => {
+        writtenTokenPort = next;
+      },
+      wss: { clients: new Set() },
+      broadcast: () => {},
+      mdnsResponder: {
+        refresh: () => {
+          mdnsRefreshed += 1;
+        },
+        stop: async () => {},
+      },
+      setAllowedOriginPorts: (ports) => allowedPortUpdates.push(ports),
+      writeHostRuntimeToken,
+      removeHostRuntimeToken,
+      stateStore: { appDataDir, flush: async () => {} },
+      BOOT_HOST_SECRET,
+      getNetworkIps: () => ({ primaryIp: '127.0.0.1', allIps: [] }),
+      ensureSelfSignedCert: () => ({ key: 'dummy', cert: 'dummy' }),
+      httpsModule: {
+        createServer: (_opts, handler) => http.createServer(handler),
+      },
+      onRebind: () => {
+        onRebindCalls += 1;
+      },
+      wsDrainDelayMs: 5,
+    });
+
+    try {
+      const result = await lifecycle.rebind({
+        httpPort: portA,
+        httpsEnabled: true,
+        httpsPort: occupiedHttpsPort,
+      });
+
+      assert.equal(result.ok, false);
+      assert.equal(result.staged, false);
+      assert.equal(result.statusCode, 409);
+      assert.equal(result.code, 'EADDRINUSE');
+      assert.equal(result.rolledBack, true);
+      assert.equal(
+        result.error,
+        `HTTPS port ${occupiedHttpsPort} is already in use by another application. Rolled back to HTTP port ${portA}.`,
+      );
+      assert.equal(activeHttpPort, portA);
+      assert.equal(activeHttpsPort, null);
+      assert.equal(httpsServer, null);
+      assert.equal(onRebindCalls, 0);
+      assert.equal(mdnsRefreshed, 1);
+      assert.deepEqual(allowedPortUpdates, [
+        { httpPort: portA, httpsPort: null },
+      ]);
+      assert.equal(writtenTokenPort, portA);
+      assert.equal(
+        fs.existsSync(getHostTokenFilePath(appDataDir, portA)),
+        true,
+      );
+
+      const pingRes = await fetch(`http://127.0.0.1:${portA}/ping`);
+      assert.equal(pingRes.status, 200);
+      assert.deepEqual(await pingRes.json(), { restored: true });
+    } finally {
+      await closeServer(blocker);
+      await closeServer(httpsServer);
+      await closeServer(lifecycle.getHttpServer());
+      await closeServer(httpServer);
+    }
+  });
 });
