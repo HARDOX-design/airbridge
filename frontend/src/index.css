@@ -14,6 +14,8 @@
   --text-secondary: #4B5563;
   --text-tertiary: #59606D;
   --accent: #1D4ED8;
+  --accent-hover: #1E40AF;
+  --accent-on: #FFFFFF;
   --accent-soft: #EFF6FF;
   --focus-ring: #2563EB;
   --focus-ring-offset: var(--surface);
@@ -112,7 +114,9 @@ html[data-layout-width="wide"] .ab-main-container {
   --text-secondary: #A1A1AA;
   --text-tertiary: #8E8E98;
   --accent: #60A5FA;
-  --accent-soft: rgba(96, 165, 250, 0.08);
+  --accent-hover: #93C5FD;
+  --accent-on: #0B0B0E;
+  --accent-soft: rgba(96, 165, 250, 0.12);
   --focus-ring: #60A5FA;
   --focus-ring-offset: var(--surface);
   --success: #34D399;
@@ -128,8 +132,8 @@ html[data-layout-width="wide"] .ab-main-container {
   --btn-success-hover: #065F46;
   --btn-danger-bg: #DC2626;
   --btn-danger-hover: #B91C1C;
-  --btn-accent-bg: #2563EB;
-  --btn-accent-hover: #1D4ED8;
+  --btn-accent-bg: #60A5FA;
+  --btn-accent-hover: #93C5FD;
   --btn-on-solid: #FFFFFF;
 }
 
@@ -238,12 +242,11 @@ button, [role="button"], a {
   }
 
   .ab-btn-primary {
-    background: var(--text-primary);
-    color: var(--surface);
+    background: var(--accent);
+    color: var(--accent-on);
   }
-  .dark .ab-btn-primary {
-    background: #FAFAFA;
-    color: #111113;
+  .ab-btn-primary:hover {
+    background: var(--accent-hover);
   }
 
   .ab-btn-ghost {
@@ -274,11 +277,11 @@ button, [role="button"], a {
   }
 
   .ab-btn-accent {
-    background: var(--btn-accent-bg);
-    color: var(--btn-on-solid);
+    background: var(--accent);
+    color: var(--accent-on);
   }
   .ab-btn-accent:hover {
-    background: var(--btn-accent-hover);
+    background: var(--accent-hover);
   }
 
   .ab-icon-btn-muted {

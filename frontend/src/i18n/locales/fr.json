@@ -1239,7 +1239,13 @@
   "header.shortcutHints": "Raccourcis",
   "header.compactHeader": "En-tete compact",
   "header.livePreview": "Apercu en direct",
-  "header.customTabGeneral": "General",
-  "header.customTabStyle": "Style",
-  "header.customTabChat": "Chat"
+  "header.customTabGeneral": "Disposition",
+  "header.customTabStyle": "Apparence",
+  "header.customTabChat": "Chat",
+  "header.searchSettings": "Rechercher un reglage...",
+  "header.clearSearch": "Effacer la recherche",
+  "header.noSettingsFound": "Aucun reglage correspondant",
+  "header.customDescLayout": "Zone, vue, largeur et alertes",
+  "header.customDescAppearance": "Theme, contraste, coins, police et mouvement",
+  "header.customDescChat": "Bulles, densite, envoi et details"
 }

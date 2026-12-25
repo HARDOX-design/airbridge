@@ -1239,7 +1239,13 @@
   "header.shortcutHints": "Atajos",
   "header.compactHeader": "Barra compacta",
   "header.livePreview": "Vista previa",
-  "header.customTabGeneral": "General",
-  "header.customTabStyle": "Estilo",
-  "header.customTabChat": "Chat"
+  "header.customTabGeneral": "Diseno",
+  "header.customTabStyle": "Apariencia",
+  "header.customTabChat": "Chat",
+  "header.searchSettings": "Buscar un ajuste...",
+  "header.clearSearch": "Limpiar busqueda",
+  "header.noSettingsFound": "No hay ajustes que coincidan",
+  "header.customDescLayout": "Zona, vista, ancho y alertas",
+  "header.customDescAppearance": "Tema, contraste, bordes, fuente y movimiento",
+  "header.customDescChat": "Burbujas, espacio, envio y detalles"
 }

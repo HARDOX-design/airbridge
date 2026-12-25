@@ -157,16 +157,16 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
             >
               <SlidingIndicator
                 activeKey={activeTab}
-                className="rounded-lg bg-[#111827] dark:bg-[#F8FAFC] shadow-sm"
+                className="rounded-lg bg-[var(--accent)] shadow-sm"
                 stiffness={500}
                 damping={36}
               />
               <button
                 {...getTabProps('qr')}
                 data-sliding-active={activeTab === 'qr' ? 'true' : undefined}
-                className={`apple-press ab-target-min relative z-10 py-1.5 px-3 rounded-lg text-xs transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] ${
+                className={`apple-press ab-target-min relative z-10 py-1.5 px-3 rounded-lg text-xs transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${
                   activeTab === 'qr'
-                    ? 'font-semibold text-white dark:text-[#0B0D11]'
+                    ? 'font-semibold text-[var(--accent-on)]'
                     : 'font-medium text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white'
                 }`}
               >
@@ -175,9 +175,9 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
               <button
                 {...getTabProps('code')}
                 data-sliding-active={activeTab === 'code' ? 'true' : undefined}
-                className={`apple-press ab-target-min relative z-10 py-1.5 px-3 rounded-lg text-xs transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] ${
+                className={`apple-press ab-target-min relative z-10 py-1.5 px-3 rounded-lg text-xs transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${
                   activeTab === 'code'
-                    ? 'font-semibold text-white dark:text-[#0B0D11]'
+                    ? 'font-semibold text-[var(--accent-on)]'
                     : 'font-medium text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white'
                 }`}
               >

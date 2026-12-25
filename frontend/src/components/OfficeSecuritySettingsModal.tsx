@@ -1243,7 +1243,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               <SlidingIndicator
                 activeKey={effectiveHostTab}
                 measureKey={locale}
-                className="rounded-full bg-[#111827] dark:bg-white shadow-sm"
+                className="rounded-full bg-[var(--accent)] shadow-sm"
                 stiffness={500}
                 damping={36}
               />
@@ -1262,7 +1262,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                     data-sliding-active={selected ? 'true' : undefined}
                     className={`apple-press relative z-10 min-w-0 py-1.5 px-2 sm:px-3 rounded-full text-xs leading-tight text-center transition-colors duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] ${
                       selected
-                        ? 'text-white dark:text-zinc-950 font-semibold'
+                        ? 'text-[var(--accent-on)] font-semibold'
                         : 'text-[#475569] hover:text-[#0F1115] dark:text-zinc-400 dark:hover:text-zinc-200 font-medium'
                     }`}
                   >
@@ -1441,7 +1441,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 type="button"
                 onClick={() => void handleSaveNetworkSettings()}
                 disabled={isSavingNetwork || networkInputsDisabled}
-                className="apple-press px-5 py-2 rounded-full bg-[#111827] hover:bg-[#1F2937] text-white dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 text-xs font-semibold shadow-sm transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
+                className="apple-press px-5 py-2 rounded-full bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on)] text-xs font-semibold shadow-sm transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
               >
                 {isSavingNetwork ? t('officeSecurity.saving') : t('networkSettings.saveButton')}
               </button>

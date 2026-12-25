@@ -1239,7 +1239,13 @@
   "header.shortcutHints": "शॉर्टकट हिंट",
   "header.compactHeader": "कॉम्पैक्ट हेडर",
   "header.livePreview": "लाइव प्रीव्यू",
-  "header.customTabGeneral": "सामान्य",
-  "header.customTabStyle": "स्टाइल",
-  "header.customTabChat": "चैट"
+  "header.customTabGeneral": "लेआउट",
+  "header.customTabStyle": "लुक और थीम",
+  "header.customTabChat": "चैट",
+  "header.searchSettings": "सेटिंग खोजें...",
+  "header.clearSearch": "खोज साफ करें",
+  "header.noSettingsFound": "कोई सेटिंग नहीं मिली",
+  "header.customDescLayout": "ड्रॉप ज़ोन, व्यू, चौड़ाई और अलर्ट",
+  "header.customDescAppearance": "थीम, कंट्रास्ट, कोने, फॉन्ट, साइज़ और मोशन",
+  "header.customDescChat": "बबल, गैप, सेंड की और डिटेल्स"
 }

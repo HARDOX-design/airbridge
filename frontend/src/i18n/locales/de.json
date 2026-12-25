@@ -1239,7 +1239,13 @@
   "header.shortcutHints": "Tastenhinweise",
   "header.compactHeader": "Kompakter Kopf",
   "header.livePreview": "Live-Vorschau",
-  "header.customTabGeneral": "Allgemein",
-  "header.customTabStyle": "Stil",
-  "header.customTabChat": "Chat"
+  "header.customTabGeneral": "Layout",
+  "header.customTabStyle": "Darstellung",
+  "header.customTabChat": "Chat",
+  "header.searchSettings": "Einstellung suchen...",
+  "header.clearSearch": "Suche leeren",
+  "header.noSettingsFound": "Keine passenden Einstellungen",
+  "header.customDescLayout": "Ablage, Tresoransicht, Breite & Hinweise",
+  "header.customDescAppearance": "Design, Kontrast, Ecken, Schrift & Bewegung",
+  "header.customDescChat": "Blasen, Abstand, Senden-Taste & Details"
 }

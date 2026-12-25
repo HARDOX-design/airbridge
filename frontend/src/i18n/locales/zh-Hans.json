@@ -1239,7 +1239,13 @@
   "header.shortcutHints": "快捷键提示",
   "header.compactHeader": "紧凑顶栏",
   "header.livePreview": "实时预览",
-  "header.customTabGeneral": "常规",
-  "header.customTabStyle": "风格",
-  "header.customTabChat": "聊天"
+  "header.customTabGeneral": "布局",
+  "header.customTabStyle": "外观",
+  "header.customTabChat": "聊天",
+  "header.searchSettings": "搜索设置...",
+  "header.clearSearch": "清除搜索",
+  "header.noSettingsFound": "未找到匹配设置",
+  "header.customDescLayout": "拖放区、文件视图、宽度与通知",
+  "header.customDescAppearance": "主题、对比度、圆角、字体、字号与动效",
+  "header.customDescChat": "气泡、间距、发送键与显示详情"
 }

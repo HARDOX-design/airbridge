@@ -488,8 +488,17 @@ const RoomDashboardContent: React.FC = () => {
   useEffect(() => {
     const preset = ACCENT_PRESETS[uiPrefs.accentColor] || ACCENT_PRESETS.blue;
     const root = document.documentElement.style;
-    root.setProperty('--accent', theme === 'dark' ? preset.darkHex : preset.hex);
+    const isDarkMode = theme === 'dark';
+    const accent = isDarkMode ? preset.darkHex : preset.hex;
+    const accentHover = isDarkMode ? preset.darkHoverHex : preset.hoverHex;
+    const accentOn = isDarkMode ? '#0B0B0E' : '#FFFFFF';
+    root.setProperty('--accent', accent);
+    root.setProperty('--accent-hover', accentHover);
+    root.setProperty('--accent-on', accentOn);
     root.setProperty('--accent-soft', preset.soft);
+    root.setProperty('--focus-ring', accent);
+    root.setProperty('--btn-accent-bg', accent);
+    root.setProperty('--btn-accent-hover', accentHover);
   }, [uiPrefs.accentColor, theme]);
 
   useEffect(() => {

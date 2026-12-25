@@ -66,13 +66,72 @@ export const DEFAULT_APPEARANCE_PREFS: Omit<UiPreferences, 'language' | 'desktop
   sendWithCtrlEnter: false,
 };
 
-export const ACCENT_PRESETS: Record<AccentPreset, { label: string; hex: string; darkHex: string; soft: string }> = {
-  blue: { label: 'Sky Blue', hex: '#1D4ED8', darkHex: '#60A5FA', soft: 'rgba(59, 130, 246, 0.10)' },
-  indigo: { label: 'Indigo', hex: '#4338CA', darkHex: '#818CF8', soft: 'rgba(99, 102, 241, 0.10)' },
-  teal: { label: 'Teal', hex: '#0F766E', darkHex: '#2DD4BF', soft: 'rgba(20, 184, 166, 0.10)' },
-  emerald: { label: 'Emerald', hex: '#047857', darkHex: '#34D399', soft: 'rgba(16, 185, 129, 0.10)' },
-  violet: { label: 'Violet', hex: '#6D28D9', darkHex: '#A78BFA', soft: 'rgba(139, 92, 246, 0.10)' },
-  amber: { label: 'Amber', hex: '#92400E', darkHex: '#FBBF24', soft: 'rgba(245, 158, 11, 0.10)' },
-  rose: { label: 'Rose', hex: '#BE123C', darkHex: '#FB7185', soft: 'rgba(244, 63, 94, 0.10)' },
-  slate: { label: 'Graphite', hex: '#3F3F46', darkHex: '#D4D4D8', soft: 'rgba(113, 113, 122, 0.10)' },
+export const ACCENT_PRESETS: Record<
+  AccentPreset,
+  { label: string; hex: string; hoverHex: string; darkHex: string; darkHoverHex: string; soft: string }
+> = {
+  blue: {
+    label: 'Sky Blue',
+    hex: '#1D4ED8',
+    hoverHex: '#1E40AF',
+    darkHex: '#60A5FA',
+    darkHoverHex: '#93C5FD',
+    soft: 'rgba(59, 130, 246, 0.12)',
+  },
+  indigo: {
+    label: 'Indigo',
+    hex: '#4338CA',
+    hoverHex: '#3730A3',
+    darkHex: '#818CF8',
+    darkHoverHex: '#A5B4FC',
+    soft: 'rgba(99, 102, 241, 0.12)',
+  },
+  teal: {
+    label: 'Teal',
+    hex: '#0F766E',
+    hoverHex: '#115E59',
+    darkHex: '#2DD4BF',
+    darkHoverHex: '#5EEAD4',
+    soft: 'rgba(20, 184, 166, 0.12)',
+  },
+  emerald: {
+    label: 'Emerald',
+    hex: '#047857',
+    hoverHex: '#065F46',
+    darkHex: '#34D399',
+    darkHoverHex: '#6EE7B7',
+    soft: 'rgba(16, 185, 129, 0.12)',
+  },
+  violet: {
+    label: 'Violet',
+    hex: '#6D28D9',
+    hoverHex: '#5B21B6',
+    darkHex: '#A78BFA',
+    darkHoverHex: '#C4B5FD',
+    soft: 'rgba(139, 92, 246, 0.12)',
+  },
+  amber: {
+    label: 'Amber',
+    hex: '#92400E',
+    hoverHex: '#78350F',
+    darkHex: '#FBBF24',
+    darkHoverHex: '#FCD34D',
+    soft: 'rgba(245, 158, 11, 0.12)',
+  },
+  rose: {
+    label: 'Rose',
+    hex: '#BE123C',
+    hoverHex: '#9F1239',
+    darkHex: '#FB7185',
+    darkHoverHex: '#FDA4AF',
+    soft: 'rgba(244, 63, 94, 0.12)',
+  },
+  slate: {
+    label: 'Graphite',
+    hex: '#3F3F46',
+    hoverHex: '#27272A',
+    darkHex: '#D4D4D8',
+    darkHoverHex: '#E4E4E7',
+    soft: 'rgba(113, 113, 122, 0.12)',
+  },
 };

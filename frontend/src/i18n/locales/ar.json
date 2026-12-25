@@ -1239,7 +1239,13 @@
   "header.shortcutHints": "تلميحات الاختصارات",
   "header.compactHeader": "شريط مدمج",
   "header.livePreview": "معاينة مباشرة",
-  "header.customTabGeneral": "عام",
-  "header.customTabStyle": "النمط",
-  "header.customTabChat": "الدردشة"
+  "header.customTabGeneral": "التخطيط",
+  "header.customTabStyle": "المظهر",
+  "header.customTabChat": "الدردشة",
+  "header.searchSettings": "ابحث عن إعداد...",
+  "header.clearSearch": "مسح البحث",
+  "header.noSettingsFound": "لا توجد إعدادات مطابقة",
+  "header.customDescLayout": "منطقة الإفلات والعرض والتنبيهات",
+  "header.customDescAppearance": "السمة والتباين والحواف والخط والحركة",
+  "header.customDescChat": "الفقاعات والتباعد ومفتاح الإرسال والتفاصيل"
 }

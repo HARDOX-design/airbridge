@@ -1239,7 +1239,13 @@
   "header.shortcutHints": "Shortcut Hints",
   "header.compactHeader": "Compact Header",
   "header.livePreview": "Live preview",
-  "header.customTabGeneral": "General",
-  "header.customTabStyle": "Style",
-  "header.customTabChat": "Chat"
+  "header.customTabGeneral": "Layout",
+  "header.customTabStyle": "Appearance",
+  "header.customTabChat": "Chat",
+  "header.searchSettings": "Find a setting...",
+  "header.clearSearch": "Clear search",
+  "header.noSettingsFound": "No matching settings",
+  "header.customDescLayout": "Drop zone, vault view, width & alerts",
+  "header.customDescAppearance": "Theme, contrast, corners, font, size & motion",
+  "header.customDescChat": "Bubbles, spacing, send key & details"
 }

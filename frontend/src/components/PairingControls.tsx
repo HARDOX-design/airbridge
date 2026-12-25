@@ -194,7 +194,7 @@ const SegmentedToggleGroup: React.FC<SegmentedToggleGroupProps> = ({
             ? (islandTheme?.pillActive ?? '')
             : (islandTheme?.muted ?? '')
           : option.pressed
-            ? 'bg-[#111827] dark:bg-[#F8FAFC] text-white dark:text-[#0B0D11]'
+            ? 'bg-[var(--accent)] text-[var(--accent-on)]'
             : 'text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white';
         const baseButtonClass = isIsland
           ? 'ab-target-pill text-[11px] font-semibold transition-colors'
