@@ -240,6 +240,23 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [seekBy, toggleFullscreen, toggleMute, togglePlay]);
 
+  const syncDuration = useCallback((vid: HTMLVideoElement | null) => {
+    if (!vid) return;
+    if (Number.isFinite(vid.duration) && vid.duration > 0) {
+      setDuration(vid.duration);
+    }
+  }, []);
+
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    if (vid.readyState >= 1 && Number.isFinite(vid.duration) && vid.duration > 0) {
+      queueMicrotask(() => {
+        setDuration(vid.duration);
+      });
+    }
+  }, [src, retryNonce]);
+
   const updateBuffered = () => {
     const vid = videoRef.current;
     if (!vid || vid.buffered.length === 0) return;
@@ -273,7 +290,7 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
           onDoubleClick={() => void toggleFullscreen()}
           onLoadedMetadata={(e) => {
             const vid = e.currentTarget;
-            if (Number.isFinite(vid.duration)) setDuration(vid.duration);
+            syncDuration(vid);
             vid.playbackRate = playbackRate;
             vid.loop = loop;
             setIsMuted(vid.muted);
@@ -281,16 +298,27 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
             updateBuffered();
             onReady();
           }}
-          onLoadedData={() => onReady()}
-          onCanPlay={() => onReady()}
-          onPlaying={() => {
+          onDurationChange={(e) => syncDuration(e.currentTarget)}
+          onLoadedData={(e) => {
+            syncDuration(e.currentTarget);
+            onReady();
+          }}
+          onCanPlay={(e) => {
+            syncDuration(e.currentTarget);
+            onReady();
+          }}
+          onPlaying={(e) => {
+            syncDuration(e.currentTarget);
             setIsPlaying(true);
             onReady();
           }}
           onPlay={() => setIsPlaying(true)}
           onPause={() => setIsPlaying(false)}
           onEnded={() => setIsPlaying(false)}
-          onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+          onTimeUpdate={(e) => {
+            syncDuration(e.currentTarget);
+            setCurrentTime(e.currentTarget.currentTime);
+          }}
           onProgress={updateBuffered}
           onVolumeChange={(e) => {
             setIsMuted(e.currentTarget.muted);
