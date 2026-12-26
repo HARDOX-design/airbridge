@@ -397,6 +397,12 @@ html.dark .btn-solid { box-shadow: 0 12px 30px -10px rgba(255,255,255,0.2); }
 .v-info { flex: 1; min-width: 0; } .v-info strong { display: block; font-size: 0.9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .v-info span { font-family: var(--font-mono); font-size: 0.74rem; color: var(--ink-3); }
 .v-rec { padding: 3px 9px; border-radius: 9999px; background: var(--accent-soft); border: 1px solid var(--accent-line); color: var(--accent); font-family: var(--font-mono); font-size: 0.68rem; font-weight: 600; }
 .v-rec[hidden] { display: none; }
+.dl-beta-head { margin: 28px 0 12px; display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; }
+.dl-beta-title h3 { margin: 4px 0 4px; font-size: 1.15rem; font-weight: 700; letter-spacing: -0.02em; color: var(--ink); }
+.dl-beta-title p { margin: 0; font-size: 0.84rem; color: var(--ink-3); max-width: 640px; }
+.dl-beta-title code { font-family: var(--font-mono); font-size: 0.78rem; color: var(--ink-2); background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; }
+.v-size-pill { display: inline-flex; align-items: center; gap: 7px; padding: 5px 11px; border-radius: 9999px; background: rgba(16,185,129,0.1); border: 1px solid rgba(16,185,129,0.3); color: var(--green); font-family: var(--font-mono); font-size: 0.72rem; font-weight: 600; white-space: nowrap; }
+.v-save { padding: 3px 8px; border-radius: 9999px; background: rgba(16,185,129,0.1); border: 1px solid rgba(16,185,129,0.28); color: var(--green); font-family: var(--font-mono); font-size: 0.68rem; font-weight: 600; white-space: nowrap; }
 .dl-meta-row { margin-top: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 0.82rem; color: var(--ink-3); }
 .dl-meta-row a:hover, .link-btn:hover { color: var(--ink); text-decoration: underline; }
 .link-btn { padding: 0; border: 0; background: transparent; color: var(--accent); font-size: 0.82rem; font-weight: 600; }

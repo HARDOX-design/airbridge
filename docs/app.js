@@ -848,9 +848,9 @@
     state.dlFilter = next;
     document.querySelectorAll('[data-dlfilter]').forEach((x) => x.classList.toggle('is-active', x.dataset.dlfilter === next));
     syncPillGroup(document.getElementById('dl-filters'));
-    document.querySelectorAll('#dl-list .vault-row').forEach((r) => { r.hidden = next !== 'all' && r.dataset.osCat !== next; });
+    document.querySelectorAll('.dl-card .vault-row').forEach((r) => { r.hidden = next !== 'all' && r.dataset.osCat !== next; });
     if (persist) {
-      animateRows('#dl-list .vault-row');
+      animateRows('.dl-card .vault-row');
       saveState();
     }
   }
@@ -900,6 +900,13 @@
     const open = csDrawer.hidden;
     csDrawer.hidden = !open;
     csToggle.setAttribute('aria-expanded', String(open));
+  });
+  const betaCsToggle = document.getElementById('toggle-beta-checksums');
+  const betaCsDrawer = document.getElementById('beta-checksum-drawer');
+  betaCsToggle?.addEventListener('click', () => {
+    const open = betaCsDrawer.hidden;
+    betaCsDrawer.hidden = !open;
+    betaCsToggle.setAttribute('aria-expanded', String(open));
   });
   document.querySelectorAll('[data-copy-hash]').forEach((b) => b.addEventListener('click', async () => {
     try { await navigator.clipboard.writeText(b.dataset.copyHash); } catch { /* ignore */ }
