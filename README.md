@@ -154,7 +154,7 @@ Try the preview rewrite of the AirBridge backend written in pure Go (`server-go/
   tar -xJf AirBridge-v2.0.0-beta.1-macos-arm64.tar.xz
   PORT=5051 HTTPS_PORT=5444 ./AirBridge-macos-arm64
   ```
-- **Beta status**: Core HTTP/HTTPS, WebSockets, Room Directory, clipboard/chat, file vault, streaming ZIP, upload preflight, nested folders, resumable parallel chunks, Office PIN, share links, and auto-updater work; some desktop/host helpers (thumbnails, `room-settings`, `diagnostics`, `network-settings*`, native tray launching, mDNS, and share-request SSE) are not ported yet. Unsigned beta binaries (macOS may require `xattr -d com.apple.quarantine` on first run).
+- **Beta status**: Core HTTP/HTTPS, WebSockets, Room Directory, clipboard/chat, file vault, streaming ZIP, upload preflight, nested folders, resumable parallel chunks, Office PIN, share links, and auto-updater work; some desktop/host helpers (thumbnails, `room-settings`, `diagnostics`, `network-settings*`, native tray launching, mDNS, and share-request SSE) are not ported yet. Unsigned beta binaries (macOS may require `xattr -d com.apple.quarantine` on first run). See [server-go/README.md](server-go/README.md) for architecture, API reference, and build instructions.
 
 ---
 
