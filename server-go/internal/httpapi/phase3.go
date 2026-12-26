@@ -1,0 +1,466 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"path"
+	"strings"
+
+	"github.com/ursishant/airbridge/server-go/internal/uploads"
+	"github.com/ursishant/airbridge/server-go/internal/vault"
+)
+
+const (
+	maxBatchZipPaths = 500
+	maxStatPaths     = 500
+)
+
+func (s *Server) registerPhase3Routes() {
+	s.mux.HandleFunc("POST /api/files/stat", s.handleFilesStat)
+	s.mux.HandleFunc("POST /api/files/rename", s.handleFileRename)
+	s.mux.HandleFunc("POST /api/files/bulk-delete", s.handleBulkDelete)
+	s.mux.HandleFunc("DELETE /api/files/bulk-delete", s.handleBulkDelete)
+	s.mux.HandleFunc("POST /api/files/delete", s.handlePostDelete)
+
+	s.mux.HandleFunc("GET /api/download-zip", s.handleDownloadZipRoot)
+	s.mux.HandleFunc("GET /api/download-folder/", s.handleDownloadFolder)
+	s.mux.HandleFunc("POST /api/download-batch-zip", s.handleDownloadBatchZip)
+
+	s.mux.HandleFunc("GET /api/folder-manifest", s.handleFolderManifestRoot)
+	s.mux.HandleFunc("GET /api/folder-manifest/", s.handleFolderManifestSub)
+
+	s.mux.HandleFunc("POST /api/upload-parallel", s.handleUploadParallel)
+	s.mux.HandleFunc("GET /api/upload-parallel/{fileId}/status", s.handleUploadParallelStatus)
+	s.mux.HandleFunc("POST /api/upload-parallel/{fileId}/pause", s.handleUploadParallelPause)
+	s.mux.HandleFunc("POST /api/upload-parallel/abort", s.handleUploadParallelAbortBody)
+	s.mux.HandleFunc("DELETE /api/upload-parallel/{fileId}", s.handleUploadParallelAbortPath)
+}
+
+func (s *Server) handleFilesStat(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Paths []string `json:"paths"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 512*1024)).Decode(&body); err != nil || len(body.Paths) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "paths must be a non-empty array"})
+		return
+	}
+	if len(body.Paths) > maxStatPaths {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("Stat request exceeds maximum of %d paths", maxStatPaths)})
+		return
+	}
+
+	results := make([]vault.StatResult, 0, len(body.Paths))
+	for _, raw := range body.Paths {
+		if strings.TrimSpace(raw) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Each requested path must be a non-empty string"})
+			return
+		}
+		st, err := s.store.StatEntry(strings.TrimSpace(raw))
+		if err != nil {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+			return
+		}
+		results = append(results, st)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": results})
+}
+
+func (s *Server) handleFileRename(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path     string `json:"path"`
+		Filename string `json:"filename"`
+		OldPath  string `json:"oldPath"`
+		NewName  string `json:"newName"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+		return
+	}
+	oldRel := body.Path
+	if strings.TrimSpace(oldRel) == "" {
+		oldRel = body.Filename
+	}
+	if strings.TrimSpace(oldRel) == "" {
+		oldRel = body.OldPath
+	}
+	if strings.TrimSpace(oldRel) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Source path is required"})
+		return
+	}
+
+	newRel, isDir, err := s.store.Rename(strings.TrimSpace(oldRel), body.NewName)
+	if err != nil {
+		switch {
+		case errors.Is(err, vault.ErrInvalidName):
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid new filename"})
+		case errors.Is(err, vault.ErrNotFound):
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "File or folder not found"})
+		case errors.Is(err, vault.ErrConflict):
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "An item with that name already exists"})
+		default:
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access denied: Invalid path"})
+		}
+		return
+	}
+	s.hub.Broadcast(map[string]any{
+		"type":    "files_renamed",
+		"oldPath": strings.TrimSpace(oldRel),
+		"newPath": newRel,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":     true,
+		"oldPath":     strings.TrimSpace(oldRel),
+		"newPath":     newRel,
+		"isDirectory": isDir,
+	})
+}
+
+func (s *Server) handlePostDelete(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Filename string `json:"filename"`
+		Path     string `json:"path"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+		return
+	}
+	target := strings.TrimSpace(body.Path)
+	if target == "" {
+		target = strings.TrimSpace(body.Filename)
+	}
+	if target == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "File path is required"})
+		return
+	}
+	if err := s.store.Delete(target); err != nil {
+		switch {
+		case errors.Is(err, vault.ErrNotFound):
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "File not found"})
+		default:
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+		}
+		return
+	}
+	s.hub.Broadcast(map[string]any{"type": "files_deleted", "filenames": []string{target}})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": target})
+}
+
+func (s *Server) handleBulkDelete(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Paths     []string `json:"paths"`
+		Filenames []string `json:"filenames"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 512*1024)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+		return
+	}
+	targets := body.Paths
+	if len(targets) == 0 {
+		targets = body.Filenames
+	}
+	if len(targets) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "paths must be a non-empty array"})
+		return
+	}
+
+	deleted := make([]string, 0, len(targets))
+	errs := make([]map[string]string, 0)
+
+	// Delete deepest paths first so child entries clear cleanly before parent folders.
+	sorted := make([]string, len(targets))
+	copy(sorted, targets)
+	for i := 0; i < len(sorted); i++ {
+		for j := i + 1; j < len(sorted); j++ {
+			if strings.Count(sorted[j], "/") > strings.Count(sorted[i], "/") {
+				sorted[i], sorted[j] = sorted[j], sorted[i]
+			}
+		}
+	}
+
+	for _, raw := range sorted {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			errs = append(errs, map[string]string{"filename": raw, "error": "Invalid path"})
+			continue
+		}
+		if err := s.store.Delete(name); err != nil {
+			msg := "Forbidden"
+			if errors.Is(err, vault.ErrNotFound) {
+				msg = "Not found"
+			}
+			errs = append(errs, map[string]string{"filename": name, "error": msg})
+			continue
+		}
+		deleted = append(deleted, name)
+	}
+	if len(deleted) > 0 {
+		s.hub.Broadcast(map[string]any{"type": "files_deleted", "filenames": deleted})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":      true,
+		"deletedCount": len(deleted),
+		"deleted":      deleted,
+		"errors":       errs,
+	})
+}
+
+func (s *Server) handleDownloadZipRoot(w http.ResponseWriter, _ *http.Request) {
+	s.serveFolderZip(w, "", "AirBridge_Files.zip")
+}
+
+func (s *Server) handleDownloadFolder(w http.ResponseWriter, r *http.Request) {
+	rawRel, err := decodeRequestSubpath(r, "/api/download-folder/")
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access denied: Invalid folder path"})
+		return
+	}
+	base := path.Base(strings.TrimSuffix(rawRel, "/"))
+	if base == "" || base == "." || base == "/" {
+		base = "folder"
+	}
+	safeName := strings.ReplaceAll(base, `"`, "_") + ".zip"
+	s.serveFolderZip(w, rawRel, safeName)
+}
+
+func (s *Server) serveFolderZip(w http.ResponseWriter, relDir, zipName string) {
+	if _, err := s.store.FolderManifest(relDir); err != nil {
+		switch {
+		case errors.Is(err, vault.ErrNotFound):
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "Folder not found"})
+		default:
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access denied: Invalid folder path"})
+		}
+		return
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, zipName))
+	w.Header().Set("Cache-Control", "no-store")
+	_ = s.store.StreamFolderZip(w, relDir)
+}
+
+func (s *Server) handleDownloadBatchZip(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Paths []string `json:"paths"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 512*1024)).Decode(&body); err != nil || len(body.Paths) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "paths must be a non-empty array"})
+		return
+	}
+	if len(body.Paths) > maxBatchZipPaths {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("Batch archive request exceeds maximum of %d files", maxBatchZipPaths)})
+		return
+	}
+	validated, err := s.store.ValidateBatchPaths(body.Paths)
+	if err != nil {
+		switch {
+		case errors.Is(err, vault.ErrNotFound):
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "One or more requested files were not found"})
+		default:
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access denied: Invalid file path"})
+		}
+		return
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", `attachment; filename="AirBridge_Batch.zip"`)
+	w.Header().Set("Cache-Control", "no-store")
+	_ = s.store.StreamBatchZip(w, validated)
+}
+
+func (s *Server) handleFolderManifestRoot(w http.ResponseWriter, _ *http.Request) {
+	m, err := s.store.FolderManifest("")
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to build folder manifest"})
+		return
+	}
+	writeJSON(w, http.StatusOK, m)
+}
+
+func (s *Server) handleFolderManifestSub(w http.ResponseWriter, r *http.Request) {
+	rawRel, err := decodeRequestSubpath(r, "/api/folder-manifest/")
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access denied: Invalid folder path"})
+		return
+	}
+	m, err := s.store.FolderManifest(rawRel)
+	if err != nil {
+		switch {
+		case errors.Is(err, vault.ErrNotFound):
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "Folder not found"})
+		default:
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access denied: Invalid folder path"})
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, m)
+}
+
+func (s *Server) handleUploadParallel(w http.ResponseWriter, r *http.Request) {
+	if s.uploads == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Parallel upload manager not configured"})
+		return
+	}
+	mr, err := r.MultipartReader()
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Expected multipart/form-data upload"})
+		return
+	}
+
+	fields := make(map[string]string)
+	for {
+		part, err := mr.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid multipart upload stream"})
+			return
+		}
+		if part.FileName() == "" {
+			val, _ := io.ReadAll(io.LimitReader(part, 4096))
+			_ = part.Close()
+			fields[part.FormName()] = strings.TrimSpace(string(val))
+			continue
+		}
+
+		fileID := fields["fileId"]
+		if fileID == "" {
+			fileID = r.Header.Get("X-File-Id")
+		}
+		filename := fields["relativePath"]
+		if filename == "" {
+			filename = fields["filename"]
+		}
+		if filename == "" {
+			filename = part.FileName()
+		}
+		chunkIdx, err1 := uploads.ParseChunkInt(fields["chunkIndex"])
+		totalChunks, err2 := uploads.ParseChunkInt(fields["totalChunks"])
+		if err1 != nil || err2 != nil {
+			_ = part.Close()
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "chunkIndex and totalChunks are required before file part"})
+			return
+		}
+
+		st, completed, saveErr := s.uploads.WriteChunk(fileID, requestDeviceID(r), filename, chunkIdx, totalChunks, part, s.store)
+		_ = part.Close()
+		if saveErr != nil {
+			writeUploadErr(w, saveErr)
+			return
+		}
+		if completed {
+			s.hub.Broadcast(map[string]any{
+				"type":  "files_uploaded",
+				"files": []map[string]any{{"name": path.Base(st.SavedName), "relativePath": st.SavedName, "size": st.SavedSize}},
+			})
+		}
+		writeJSON(w, http.StatusOK, parallelStatusPayload(st, true))
+		return
+	}
+	writeJSON(w, http.StatusBadRequest, map[string]string{"error": "No chunk file provided"})
+}
+
+func parallelStatusPayload(st uploads.Status, exists bool) map[string]any {
+	out := map[string]any{
+		"success":        true,
+		"exists":         exists,
+		"completed":      st.Status == "completed",
+		"aborted":        st.Status == "aborted",
+		"paused":         st.Status == "paused",
+		"fileId":         st.FileID,
+		"filename":       st.Filename,
+		"totalChunks":    st.TotalChunks,
+		"receivedChunks": st.ReceivedChunks,
+		"status":         st.Status,
+	}
+	if st.SavedName != "" {
+		out["savedName"] = st.SavedName
+		out["savedSize"] = st.SavedSize
+		out["file"] = map[string]any{
+			"name":         path.Base(st.SavedName),
+			"relativePath": st.SavedName,
+			"size":         st.SavedSize,
+		}
+	}
+	return out
+}
+
+func (s *Server) handleUploadParallelStatus(w http.ResponseWriter, r *http.Request) {
+	if s.uploads == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Parallel upload manager not configured"})
+		return
+	}
+	st, err := s.uploads.GetStatus(r.PathValue("fileId"), requestDeviceID(r))
+	if err != nil {
+		if errors.Is(err, uploads.ErrNotFound) {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"exists":         false,
+				"completed":      false,
+				"aborted":        false,
+				"receivedChunks": []int{},
+				"totalChunks":    0,
+				"chunkSize":      0,
+				"fileSize":       nil,
+				"paused":         false,
+			})
+			return
+		}
+		writeUploadErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, parallelStatusPayload(st, true))
+}
+
+func (s *Server) handleUploadParallelPause(w http.ResponseWriter, r *http.Request) {
+	if s.uploads == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Parallel upload manager not configured"})
+		return
+	}
+	st, err := s.uploads.Pause(r.PathValue("fileId"), requestDeviceID(r))
+	if err != nil {
+		writeUploadErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleUploadParallelAbortBody(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		FileID string `json:"fileId"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+	s.abortUploadID(w, r, body.FileID)
+}
+
+func (s *Server) handleUploadParallelAbortPath(w http.ResponseWriter, r *http.Request) {
+	s.abortUploadID(w, r, r.PathValue("fileId"))
+}
+
+func (s *Server) abortUploadID(w http.ResponseWriter, r *http.Request, fileID string) {
+	if s.uploads == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Parallel upload manager not configured"})
+		return
+	}
+	if err := s.uploads.Abort(strings.TrimSpace(fileID), requestDeviceID(r)); err != nil {
+		writeUploadErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "fileId": fileID, "status": "aborted"})
+}
+
+func writeUploadErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, uploads.ErrInvalidFileID), errors.Is(err, uploads.ErrInvalidChunk):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	case errors.Is(err, uploads.ErrNotFound):
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+	case errors.Is(err, uploads.ErrForbidden):
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": err.Error()})
+	case errors.Is(err, uploads.ErrAborted):
+		writeJSON(w, http.StatusGone, map[string]string{"error": err.Error()})
+	default:
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Upload failed"})
+	}
+}
