@@ -1,0 +1,476 @@
+package hub
+
+import (
+	"encoding/json"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ursishant/airbridge/server-go/internal/clipimg"
+	"github.com/ursishant/airbridge/server-go/internal/state"
+	"github.com/ursishant/airbridge/server-go/internal/ws"
+)
+
+type client struct {
+	conn   *ws.Conn
+	isHost bool
+	info   state.DeviceInfo
+}
+
+type Hub struct {
+	mu      sync.RWMutex
+	clients map[*client]struct{}
+	state   *state.Store
+	clips   *clipimg.Store
+}
+
+func New(st *state.Store, cs *clipimg.Store) *Hub {
+	return &Hub{
+		clients: make(map[*client]struct{}),
+		state:   st,
+		clips:   cs,
+	}
+}
+
+func (h *Hub) ConnectedCount() int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	seen := make(map[string]struct{}, len(h.clients))
+	for c := range h.clients {
+		seen[c.info.ID] = struct{}{}
+	}
+	return len(seen)
+}
+
+func (h *Hub) Devices() []state.DeviceInfo {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	byID := make(map[string]state.DeviceInfo, len(h.clients))
+	for c := range h.clients {
+		prev, exists := byID[c.info.ID]
+		if !exists || c.info.LastSeen >= prev.LastSeen {
+			byID[c.info.ID] = c.info
+		}
+	}
+	out := make([]state.DeviceInfo, 0, len(byID))
+	for _, d := range byID {
+		out = append(out, d)
+	}
+	return out
+}
+
+func (h *Hub) Broadcast(msg any) {
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		return
+	}
+	h.mu.RLock()
+	targets := make([]*client, 0, len(h.clients))
+	for c := range h.clients {
+		targets = append(targets, c)
+	}
+	h.mu.RUnlock()
+
+	for _, c := range targets {
+		_ = c.conn.WriteText(raw)
+	}
+}
+
+func (h *Hub) BroadcastDevices() {
+	devs := h.Devices()
+	h.Broadcast(map[string]any{
+		"type":          "devices_update",
+		"devices":       devs,
+		"roomDirectory": devs,
+	})
+}
+
+func (h *Hub) ServeConn(conn *ws.Conn, initial state.DeviceInfo, isHost bool, serverInfo map[string]any) {
+	now := time.Now().UnixMilli()
+	if initial.ID == "" {
+		initial.ID = state.GenerateID("dev")
+	}
+	if initial.Name == "" {
+		initial.Name = "LAN Device"
+	}
+	if initial.OS == "" {
+		initial.OS = "Browser"
+	}
+	initial.ConnectedAt = now
+	initial.LastSeen = now
+
+	c := &client{
+		conn:   conn,
+		isHost: isHost,
+		info:   initial,
+	}
+
+	h.mu.Lock()
+	h.clients[c] = struct{}{}
+	h.mu.Unlock()
+
+	devs := h.Devices()
+	rs := h.state.RoomSettings()
+	_ = conn.WriteJSON(map[string]any{
+		"type":             "init",
+		"clientId":         c.info.ID,
+		"deviceInfo":       c.info,
+		"devices":          devs,
+		"roomDirectory":    devs,
+		"chatHistory":      h.state.ChatHistoryFor(c.info.ID),
+		"clipboardHistory": h.state.ClipboardForInit(),
+		"serverInfo":       serverInfo,
+		"isHost":           isHost,
+		"roomSettings":     rs,
+		"officeSecurity": map[string]any{
+			"enabled":           false,
+			"requiresAuth":      false,
+			"requireApproval":   false,
+			"isPendingApproval": false,
+		},
+	})
+	h.BroadcastDevices()
+
+	defer func() {
+		h.mu.Lock()
+		delete(h.clients, c)
+		h.mu.Unlock()
+		_ = conn.Close()
+		h.BroadcastDevices()
+	}()
+
+	for {
+		raw, err := conn.ReadText()
+		if err != nil {
+			return
+		}
+		h.handleMessage(c, raw)
+	}
+}
+
+type wsEnvelope struct {
+	Type     string          `json:"type"`
+	Payload  json.RawMessage `json:"payload"`
+	DeviceID string          `json:"deviceId"`
+	ID       string          `json:"id"`
+}
+
+func (h *Hub) handleMessage(c *client, raw []byte) {
+	var env wsEnvelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return
+	}
+	switch env.Type {
+	case "identify":
+		var p struct {
+			ID         string         `json:"id"`
+			Name       string         `json:"name"`
+			OS         string         `json:"os"`
+			DeviceType string         `json:"deviceType"`
+			Battery    *state.Battery `json:"battery"`
+		}
+		_ = json.Unmarshal(env.Payload, &p)
+		if reqID := strings.TrimSpace(p.ID); reqID != "" && reqID != c.info.ID {
+			return
+		}
+		h.mu.Lock()
+		if name := strings.TrimSpace(p.Name); name != "" {
+			c.info.Name = trimStr(name, 80)
+		}
+		if osName := strings.TrimSpace(p.OS); osName != "" {
+			c.info.OS = trimStr(osName, 40)
+		}
+		if dt := strings.TrimSpace(p.DeviceType); dt != "" {
+			c.info.DeviceType = trimStr(dt, 40)
+		}
+		if p.Battery != nil && p.Battery.Level >= 0 && p.Battery.Level <= 100 {
+			c.info.Battery = p.Battery
+		}
+		c.info.LastSeen = time.Now().UnixMilli()
+		h.mu.Unlock()
+		h.BroadcastDevices()
+
+	case "battery_update":
+		var p struct {
+			Battery *state.Battery `json:"battery"`
+		}
+		if err := json.Unmarshal(env.Payload, &p); err != nil || p.Battery == nil {
+			_ = json.Unmarshal(raw, &p)
+		}
+		if p.Battery == nil || p.Battery.Level < 0 || p.Battery.Level > 100 {
+			return
+		}
+		h.mu.Lock()
+		c.info.Battery = p.Battery
+		c.info.LastSeen = time.Now().UnixMilli()
+		h.mu.Unlock()
+		h.BroadcastDevices()
+
+	case "clipboard_sync":
+		rs := h.state.RoomSettings()
+		if !c.isHost && !rs.AllowClipboard {
+			_ = c.conn.WriteJSON(map[string]any{
+				"type":    "toast",
+				"message": "Clipboard sync is disabled by the room host",
+			})
+			return
+		}
+		var p struct {
+			Text      string `json:"text"`
+			From      string `json:"from"`
+			Timestamp int64  `json:"timestamp"`
+		}
+		if err := json.Unmarshal(env.Payload, &p); err != nil || p.Text == "" || len(p.Text) > state.MaxClipboardBytes {
+			return
+		}
+		from := p.From
+		if strings.TrimSpace(from) == "" {
+			from = c.info.Name
+		}
+		item := h.state.NewTextClip(p.Text, from, c.info.ID, p.Timestamp)
+		h.state.AddClipboard(item)
+		h.Broadcast(map[string]any{
+			"type":    "clipboard_sync",
+			"payload": item,
+		})
+
+	case "send_message":
+		rs := h.state.RoomSettings()
+		if !c.isHost && !rs.AllowChat {
+			_ = c.conn.WriteJSON(map[string]any{
+				"type":    "toast",
+				"message": "Peer chat is disabled by the room host",
+			})
+			return
+		}
+		var p struct {
+			ID          string                 `json:"id"`
+			Text        string                 `json:"text"`
+			From        string                 `json:"from"`
+			TargetID    string                 `json:"targetId"`
+			TargetName  string                 `json:"targetName"`
+			Timestamp   int64                  `json:"timestamp"`
+			Attachments []state.ChatAttachment `json:"attachments"`
+		}
+		if err := json.Unmarshal(env.Payload, &p); err != nil {
+			return
+		}
+		text := trimStr(strings.TrimSpace(p.Text), state.MaxChatTextBytes)
+		attachments := state.SanitizeChatAttachments(p.Attachments)
+		if text == "" && len(attachments) == 0 {
+			return
+		}
+		targetID := trimStr(strings.TrimSpace(p.TargetID), 80)
+		targetName := trimStr(strings.TrimSpace(p.TargetName), 80)
+		msgID := trimStr(strings.TrimSpace(p.ID), 80)
+		if msgID == "" {
+			msgID = state.GenerateID("msg")
+		}
+		from := trimStr(strings.TrimSpace(p.From), 80)
+		if from == "" {
+			from = c.info.Name
+		}
+		ts := p.Timestamp
+		if ts <= 0 {
+			ts = time.Now().UnixMilli()
+		}
+
+		if targetID != "" {
+			recipients, resolvedName := h.privateTargets(c.info.ID, targetID)
+			if targetName == "" {
+				targetName = resolvedName
+			}
+			if !h.hasOnlineID(targetID) && targetID != c.info.ID {
+				label := targetName
+				if label == "" {
+					label = "Recipient"
+				}
+				_ = c.conn.WriteJSON(map[string]any{
+					"type":       "chat_message_rejected",
+					"id":         msgID,
+					"targetId":   targetID,
+					"targetName": targetName,
+					"reason":     "peer_offline",
+				})
+				_ = c.conn.WriteJSON(map[string]any{
+					"type":              "toast",
+					"toastType":         "error",
+					"message":           label + " is offline: private message not sent",
+					"rejectedMessageId": msgID,
+				})
+				return
+			}
+			chatMsg := state.ChatMessage{
+				ID:          msgID,
+				Text:        text,
+				From:        from,
+				FromID:      c.info.ID,
+				TargetID:    targetID,
+				TargetName:  targetName,
+				Timestamp:   ts,
+				Attachments: attachments,
+			}
+			h.state.AddChatMessage(chatMsg)
+			rawOut, _ := json.Marshal(map[string]any{"type": "chat_message", "payload": chatMsg})
+			for _, rc := range recipients {
+				_ = rc.conn.WriteText(rawOut)
+			}
+			return
+		}
+
+		chatMsg := state.ChatMessage{
+			ID:          msgID,
+			Text:        text,
+			From:        from,
+			FromID:      c.info.ID,
+			Timestamp:   ts,
+			Attachments: attachments,
+		}
+		h.state.AddChatMessage(chatMsg)
+		h.Broadcast(map[string]any{
+			"type":    "chat_message",
+			"payload": chatMsg,
+		})
+
+	case "clear_chat":
+		if !c.isHost {
+			_ = c.conn.WriteJSON(map[string]any{
+				"type":    "toast",
+				"message": "Only the host machine can clear chat history",
+			})
+			return
+		}
+		h.state.ClearBroadcastChat()
+		h.Broadcast(map[string]any{
+			"type":  "chat_cleared",
+			"scope": "broadcast",
+		})
+
+	case "delete_clipboard_item":
+		id := strings.TrimSpace(env.ID)
+		if id == "" {
+			var p struct {
+				ID string `json:"id"`
+			}
+			_ = json.Unmarshal(env.Payload, &p)
+			id = strings.TrimSpace(p.ID)
+		}
+		removed, err := h.state.DeleteClipboard(id, c.isHost, c.info.ID)
+		if err != nil {
+			_ = c.conn.WriteJSON(map[string]any{
+				"type":    "toast",
+				"message": "Could not delete clipboard item",
+			})
+			return
+		}
+		if removed.ImageID != "" && h.clips != nil {
+			h.clips.DeleteByID(removed.ImageID)
+		}
+		h.Broadcast(map[string]any{
+			"type": "clipboard_deleted",
+			"id":   removed.ID,
+		})
+
+	case "clear_clipboard":
+		if !c.isHost {
+			_ = c.conn.WriteJSON(map[string]any{
+				"type":    "toast",
+				"message": "Only the host machine can clear clipboard history",
+			})
+			return
+		}
+		var p struct {
+			IncludePinned bool `json:"includePinned"`
+		}
+		_ = json.Unmarshal(env.Payload, &p)
+		preserved, remaining := h.state.ClearClipboard(p.IncludePinned)
+		if h.clips != nil {
+			keep := make(map[string]struct{}, len(remaining))
+			for _, it := range remaining {
+				if it.ImageID != "" {
+					keep[it.ImageID] = struct{}{}
+				}
+			}
+			h.clips.PruneTo(keep)
+		}
+		h.Broadcast(map[string]any{
+			"type":            "clipboard_cleared",
+			"preservedPinned": preserved,
+		})
+
+	case "ring_device":
+		target := strings.TrimSpace(env.DeviceID)
+		if target == "" {
+			var p struct {
+				DeviceID string `json:"deviceId"`
+				TargetID string `json:"targetId"`
+			}
+			_ = json.Unmarshal(env.Payload, &p)
+			target = strings.TrimSpace(p.DeviceID)
+			if target == "" {
+				target = strings.TrimSpace(p.TargetID)
+			}
+		}
+		h.Broadcast(map[string]any{
+			"type":     "ring_device",
+			"deviceId": target,
+			"fromId":   c.info.ID,
+			"fromName": c.info.Name,
+		})
+
+	case "ping_host", "ping_mac":
+		h.mu.RLock()
+		hosts := make([]*client, 0)
+		for cl := range h.clients {
+			if cl.isHost {
+				hosts = append(hosts, cl)
+			}
+		}
+		h.mu.RUnlock()
+		msg := map[string]any{
+			"type":    "toast",
+			"message": c.info.Name + " pinged the host",
+		}
+		for _, hc := range hosts {
+			_ = hc.conn.WriteJSON(msg)
+		}
+	}
+}
+
+func (h *Hub) hasOnlineID(id string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for c := range h.clients {
+		if c.info.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *Hub) privateTargets(senderID, targetID string) ([]*client, string) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	out := make([]*client, 0, 2)
+	name := ""
+	for c := range h.clients {
+		if c.info.ID == senderID || c.info.ID == targetID {
+			out = append(out, c)
+		}
+		if c.info.ID == targetID && name == "" {
+			name = c.info.Name
+		}
+	}
+	return out, name
+}
+
+func trimStr(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max])
+}

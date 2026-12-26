@@ -12,21 +12,35 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/ursishant/airbridge/server-go/internal/clipimg"
 	"github.com/ursishant/airbridge/server-go/internal/config"
+	"github.com/ursishant/airbridge/server-go/internal/hub"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
+	"github.com/ursishant/airbridge/server-go/internal/state"
 	"github.com/ursishant/airbridge/server-go/internal/vault"
+	"github.com/ursishant/airbridge/server-go/internal/ws"
 )
 
 type Server struct {
 	cfg    config.Config
 	store  *vault.Store
 	net    netinfo.Info
+	state  *state.Store
+	clips  *clipimg.Store
+	hub    *hub.Hub
 	mux    *http.ServeMux
 	pubAbs string
 }
 
-func New(cfg config.Config, store *vault.Store, info netinfo.Info) *Server {
+type Options struct {
+	State *state.Store
+	Clips *clipimg.Store
+	Hub   *hub.Hub
+}
+
+func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Options) *Server {
 	pubAbs := ""
 	if cfg.PublicDir != "" {
 		if abs, err := filepath.Abs(cfg.PublicDir); err == nil {
@@ -36,10 +50,28 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info) *Server {
 		}
 	}
 
+	var st *state.Store
+	var cs *clipimg.Store
+	var hb *hub.Hub
+	if len(opts) > 0 {
+		st = opts[0].State
+		cs = opts[0].Clips
+		hb = opts[0].Hub
+	}
+	if st == nil {
+		st = state.New()
+	}
+	if hb == nil {
+		hb = hub.New(st, cs)
+	}
+
 	s := &Server{
 		cfg:    cfg,
 		store:  store,
 		net:    info,
+		state:  st,
+		clips:  cs,
+		hub:    hb,
 		mux:    http.NewServeMux(),
 		pubAbs: pubAbs,
 	}
@@ -48,44 +80,71 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info) *Server {
 }
 
 func (s *Server) Handler() http.Handler {
-	return withSecurityHeaders(s.mux)
+	return withSecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if ws.IsUpgrade(r) {
+			s.handleWSUpgrade(w, r)
+			return
+		}
+		s.mux.ServeHTTP(w, r)
+	}))
 }
 
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/info", s.handleInfo)
 	s.mux.HandleFunc("GET /api/update/status", s.handleUpdateStatus)
+
 	s.mux.HandleFunc("GET /api/files", s.handleListFiles)
 	s.mux.HandleFunc("POST /api/upload", s.handleUpload)
 	s.mux.HandleFunc("GET /api/files/", s.handleServeFile("/api/files/"))
 	s.mux.HandleFunc("GET /api/files-ranged/", s.handleServeFile("/api/files-ranged/"))
 	s.mux.HandleFunc("DELETE /api/files/", s.handleDeleteFile)
+
+	s.mux.HandleFunc("GET /api/chat", s.handleChatList)
+	s.mux.HandleFunc("POST /api/chat/clear", s.handleChatClear)
+
+	s.mux.HandleFunc("GET /api/clipboard", s.handleClipboardList)
+	s.mux.HandleFunc("POST /api/clipboard", s.handleClipboardAdd)
+	s.mux.HandleFunc("POST /api/clipboard/image", s.handleClipboardImageAdd)
+	s.mux.HandleFunc("GET /api/clipboard/image/{id}", s.handleClipboardImageGet)
+	s.mux.HandleFunc("PATCH /api/clipboard/{id}/pin", s.handleClipboardPin)
+	s.mux.HandleFunc("DELETE /api/clipboard/{id}", s.handleClipboardDelete)
+	s.mux.HandleFunc("POST /api/clipboard/clear", s.handleClipboardClear)
+
 	s.mux.HandleFunc("GET /", s.handleStatic)
 }
 
-func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":  "ok",
-		"engine":  "go",
-		"version": s.cfg.Version,
-	})
+func (s *Server) handleWSUpgrade(w http.ResponseWriter, r *http.Request) {
+	conn, err := ws.Upgrade(w, r, ws.DefaultMaxSize)
+	if err != nil {
+		return
+	}
+	remoteIP := clientIP(r)
+	isHost := isLoopbackRequest(r)
+	devID := strings.TrimSpace(r.URL.Query().Get("deviceId"))
+	if devID == "" {
+		devID = strings.TrimSpace(r.Header.Get("X-Device-Id"))
+	}
+	name := strings.TrimSpace(r.URL.Query().Get("name"))
+	if name == "" && isHost {
+		name = s.net.Hostname
+	}
+	initial := state.DeviceInfo{
+		ID:   devID,
+		Name: name,
+		OS:   sniffOSFromUA(r.UserAgent()),
+		IP:   remoteIP,
+	}
+	s.hub.ServeConn(conn, initial, isHost, s.serverInfoMap(isHost))
 }
 
-func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
-	hostOnly := r.RemoteAddr
-	if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		hostOnly = h
-	}
-	ip := net.ParseIP(hostOnly)
-	isHost := ip != nil && ip.IsLoopback()
-
+func (s *Server) serverInfoMap(isHost bool) map[string]any {
 	allIPs := s.net.AllIPs
 	if allIPs == nil {
 		allIPs = []string{}
 	}
-
 	baseURL := fmt.Sprintf("http://%s:%d", s.net.PrimaryIP, s.cfg.Port)
-	writeJSON(w, http.StatusOK, map[string]any{
+	return map[string]any{
 		"primaryIp":      s.net.PrimaryIP,
 		"allIps":         allIPs,
 		"port":           s.cfg.Port,
@@ -101,17 +160,27 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		"isLinux":        s.net.IsLinux,
 		"isHost":         isHost,
 		"downloadsDir":   s.store.Dir(),
-		"connectedCount": 0,
-		"roomSettings": map[string]any{
-			"name": "AirBridge Room",
-		},
+		"connectedCount": s.hub.ConnectedCount(),
+		"roomSettings":   s.state.RoomSettings(),
 		"officeSecurity": map[string]any{
 			"enabled":           false,
 			"requiresAuth":      false,
 			"requireApproval":   false,
 			"isPendingApproval": false,
 		},
+	}
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "ok",
+		"engine":  "go",
+		"version": s.cfg.Version,
 	})
+}
+
+func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.serverInfoMap(isLoopbackRequest(r)))
 }
 
 func (s *Server) handleUpdateStatus(w http.ResponseWriter, _ *http.Request) {
@@ -171,6 +240,10 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "No files provided"})
 		return
 	}
+	s.hub.Broadcast(map[string]any{
+		"type":  "files_uploaded",
+		"files": saved,
+	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":    true,
 		"files": saved,
@@ -223,9 +296,260 @@ func (s *Server) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func (s *Server) handleChatList(w http.ResponseWriter, r *http.Request) {
+	clientID := requestDeviceID(r)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"messages": s.state.ChatHistoryFor(clientID),
+	})
+}
+
+func (s *Server) handleChatClear(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Only the host machine can clear chat history"})
+		return
+	}
+	s.state.ClearBroadcastChat()
+	s.hub.Broadcast(map[string]any{
+		"type":  "chat_cleared",
+		"scope": "broadcast",
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"success": true})
+}
+
+func (s *Server) handleClipboardList(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": s.state.ClipboardHistory(),
+	})
+}
+
+func (s *Server) handleClipboardAdd(w http.ResponseWriter, r *http.Request) {
+	isHost := isLoopbackRequest(r)
+	if !isHost && !s.state.RoomSettings().AllowClipboard {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Clipboard sync is disabled by the room host"})
+		return
+	}
+	var body struct {
+		Text      string `json:"text"`
+		From      string `json:"from"`
+		Timestamp int64  `json:"timestamp"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, state.MaxClipboardBytes+4096)).Decode(&body); err != nil || body.Text == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Clipboard text is required"})
+		return
+	}
+	if len(body.Text) > state.MaxClipboardBytes {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "Clipboard text exceeds the 256 KiB limit"})
+		return
+	}
+	item := s.state.NewTextClip(body.Text, body.From, requestDeviceID(r), body.Timestamp)
+	s.state.AddClipboard(item)
+	s.hub.Broadcast(map[string]any{
+		"type":    "clipboard_sync",
+		"payload": item,
+	})
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"success": true,
+		"item":    item,
+	})
+}
+
+func (s *Server) handleClipboardImageAdd(w http.ResponseWriter, r *http.Request) {
+	isHost := isLoopbackRequest(r)
+	if !isHost && !s.state.RoomSettings().AllowClipboard {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Clipboard sync is disabled by the room host"})
+		return
+	}
+	if s.clips == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Clipboard image storage is not configured"})
+		return
+	}
+	data, err := io.ReadAll(io.LimitReader(r.Body, clipimg.MaxImageBytes+1))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Failed to read clipboard image"})
+		return
+	}
+	if len(data) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Clipboard image bytes are required"})
+		return
+	}
+	if len(data) > clipimg.MaxImageBytes {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "Clipboard image exceeds 10 MiB limit"})
+		return
+	}
+	decodedName, _ := url.PathUnescape(r.Header.Get("X-Clipboard-Filename"))
+	decodedFrom, _ := url.PathUnescape(r.Header.Get("X-Clipboard-From"))
+	saved, saveErr := s.clips.Save(data, decodedName)
+	if saveErr != nil {
+		if errors.Is(saveErr, clipimg.ErrUnsupportedType) {
+			writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "Only PNG, JPEG, WebP, and GIF clipboard images are supported"})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to save clipboard image"})
+		return
+	}
+
+	from := strings.TrimSpace(decodedFrom)
+	if from == "" {
+		from = "Host"
+	}
+	clipItem := state.ClipboardItem{
+		ID:        saved.ID,
+		Kind:      "image",
+		Text:      "",
+		ImageID:   saved.ImageID,
+		ImageURL:  saved.ImageURL,
+		MimeType:  saved.MimeType,
+		Size:      saved.Size,
+		Filename:  saved.Filename,
+		SHA256:    saved.SHA256,
+		From:      from,
+		FromID:    requestDeviceID(r),
+		Timestamp: saved.Timestamp,
+	}
+	s.state.AddClipboard(clipItem)
+	s.pruneClipImages()
+	s.hub.Broadcast(map[string]any{
+		"type":    "clipboard_sync",
+		"payload": clipItem,
+	})
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"success": true,
+		"item":    clipItem,
+	})
+}
+
+func (s *Server) handleClipboardImageGet(w http.ResponseWriter, r *http.Request) {
+	if s.clips == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Clipboard image not found"})
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	resolved, err := s.clips.Resolve(id)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Clipboard image not found"})
+		return
+	}
+	defer resolved.File.Close()
+
+	w.Header().Set("Content-Type", resolved.MimeType)
+	w.Header().Set("Cache-Control", "private, max-age=86400")
+	if r.URL.Query().Get("download") == "1" {
+		fname := fmt.Sprintf("%s.%s", id, resolved.Ext)
+		if entry, ok := s.state.FindClipboard(id); ok && entry.Filename != "" {
+			fname = strings.ReplaceAll(entry.Filename, `"`, "_")
+		}
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, fname))
+	}
+	http.ServeContent(w, r, id+"."+resolved.Ext, time.Time{}, resolved.File)
+}
+
+func (s *Server) handleClipboardPin(w http.ResponseWriter, r *http.Request) {
+	isHost := isLoopbackRequest(r)
+	if !isHost && !s.state.RoomSettings().AllowClipboard {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Clipboard sync is disabled by the room host"})
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	var body struct {
+		Pinned *bool `json:"pinned"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+	updated, err := s.state.PinClipboard(id, body.Pinned)
+	if err != nil {
+		switch {
+		case errors.Is(err, state.ErrClipNotFound):
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "Clipboard item not found"})
+		case errors.Is(err, state.ErrPinLimit):
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error":     fmt.Sprintf("Maximum of %d pinned clips reached. Unpin an item first.", state.MaxPinnedClips),
+				"code":      "CLIPBOARD_PIN_LIMIT",
+				"maxPinned": state.MaxPinnedClips,
+			})
+		default:
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update pin state"})
+		}
+		return
+	}
+	msg := map[string]any{
+		"type":   "clipboard_pin",
+		"id":     id,
+		"pinned": updated.Pinned,
+		"item":   updated,
+	}
+	if updated.Pinned {
+		msg["pinnedAt"] = updated.PinnedAt
+	}
+	s.hub.Broadcast(msg)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success": true,
+		"item":    updated,
+	})
+}
+
+func (s *Server) handleClipboardDelete(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	removed, err := s.state.DeleteClipboard(id, isLoopbackRequest(r), requestDeviceID(r))
+	if err != nil {
+		switch {
+		case errors.Is(err, state.ErrClipNotFound):
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "Clipboard item not found"})
+		case errors.Is(err, state.ErrForbidden):
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+		default:
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to delete clipboard item"})
+		}
+		return
+	}
+	if removed.ImageID != "" && s.clips != nil {
+		s.clips.DeleteByID(removed.ImageID)
+	}
+	s.hub.Broadcast(map[string]any{
+		"type": "clipboard_deleted",
+		"id":   removed.ID,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success": true,
+		"id":      removed.ID,
+	})
+}
+
+func (s *Server) handleClipboardClear(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Only the host machine can clear clipboard history"})
+		return
+	}
+	var body struct {
+		IncludePinned bool `json:"includePinned"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+	preserved, _ := s.state.ClearClipboard(body.IncludePinned)
+	s.pruneClipImages()
+	s.hub.Broadcast(map[string]any{
+		"type":            "clipboard_cleared",
+		"preservedPinned": preserved,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":         true,
+		"preservedPinned": preserved,
+	})
+}
+
+func (s *Server) pruneClipImages() {
+	if s.clips == nil {
+		return
+	}
+	keep := make(map[string]struct{})
+	for _, it := range s.state.ClipboardHistory() {
+		if it.ImageID != "" {
+			keep[it.ImageID] = struct{}{}
+		}
+	}
+	s.clips.PruneTo(keep)
+}
+
 func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api" {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Not implemented in Phase 1 Go server"})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Not implemented yet in Go server"})
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/sw-download/") {
@@ -235,7 +559,7 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	if s.pubAbs == "" {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
-		_, _ = io.WriteString(w, "<!doctype html><html><body><h1>AirBridge Go Server</h1><p>Phase 1 API ready. Pass AIRBRIDGE_PUBLIC_DIR to serve the React UI.</p></body></html>")
+		_, _ = io.WriteString(w, "<!doctype html><html><body><h1>AirBridge Go Server</h1><p>Phase 2 API &amp; WebSockets ready. Pass AIRBRIDGE_PUBLIC_DIR to serve the React UI.</p></body></html>")
 		return
 	}
 
@@ -289,6 +613,47 @@ func decodeRequestSubpath(r *http.Request, prefix string) (string, error) {
 		return "", vault.ErrForbidden
 	}
 	return decoded, nil
+}
+
+func clientIP(r *http.Request) string {
+	hostOnly := r.RemoteAddr
+	if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		hostOnly = h
+	}
+	return hostOnly
+}
+
+func isLoopbackRequest(r *http.Request) bool {
+	if r.Header.Get("X-Airbridge-Simulated-Peer") != "" {
+		return false
+	}
+	ip := net.ParseIP(clientIP(r))
+	return ip != nil && ip.IsLoopback()
+}
+
+func requestDeviceID(r *http.Request) string {
+	if id := strings.TrimSpace(r.Header.Get("X-Device-Id")); id != "" {
+		return id
+	}
+	return strings.TrimSpace(r.URL.Query().Get("deviceId"))
+}
+
+func sniffOSFromUA(ua string) string {
+	l := strings.ToLower(ua)
+	switch {
+	case strings.Contains(l, "iphone") || strings.Contains(l, "ipad"):
+		return "iOS"
+	case strings.Contains(l, "android"):
+		return "Android"
+	case strings.Contains(l, "mac os") || strings.Contains(l, "macintosh"):
+		return "macOS"
+	case strings.Contains(l, "windows"):
+		return "Windows"
+	case strings.Contains(l, "linux"):
+		return "Linux"
+	default:
+		return "Browser"
+	}
 }
 
 func withSecurityHeaders(next http.Handler) http.Handler {

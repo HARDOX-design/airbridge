@@ -37,10 +37,12 @@ PORT=5051 AIRBRIDGE_PUBLIC_DIR=../server/public go run ./cmd/airbridge
   - `internal/netinfo`: Cross-platform LAN IPv4 discovery and sanitized host metadata.
   - `internal/vault`: `os.Root`-confined file store (blocks traversal, dotfiles, and symlink escapes; collision auto-suffixing; streaming uploads).
   - `internal/httpapi`: `GET /api/health`, `GET /api/info`, `GET /api/update/status`, `GET /api/files`, `POST /api/upload`, `GET /api/files/*`, `GET /api/files-ranged/*` (full HTTP `Range`), `DELETE /api/files/*`, and SPA static serving (compatible with `.cache`-prefixed parent dirs on Linux).
-- [ ] **Phase 2 (Realtime & Collaboration)**
-  - WebSocket hub (device registry, presence, ring alerts, live stats).
-  - Clipboard text & image sync (`/api/clipboard/*`, host OS clipboard watcher).
-  - Peer chat (`/api/chat/*`).
+- [x] **Phase 2 (Realtime & Collaboration)**
+  - `internal/ws`: Pure-stdlib RFC 6455 WebSocket server (`maxPayload` 512 KiB, masking, fragmentation, ping/pong, close, UTF-8 validation).
+  - `internal/state`: Thread-safe room state (`clipboard` max 20 pinned + 50 unpinned, `chat` max 200 with private 1:1 isolation and attachment sanitization).
+  - `internal/clipimg`: `os.Root`-confined clipboard image store (magic-byte sniffing for PNG/JPEG/WebP/GIF, max 10 MiB, pruning).
+  - `internal/hub`: Device presence, `init`, `identify`, `battery_update`, `clipboard_sync`, broadcast & 1:1 `send_message` (with offline `chat_message_rejected`), `ring_device`, `ping_host`, `clear_chat`, `delete_clipboard_item`, `clear_clipboard`, and `files_uploaded` broadcasts.
+  - HTTP routes: `GET /api/chat`, `POST /api/chat/clear`, `GET/POST /api/clipboard`, `POST /api/clipboard/image`, `GET /api/clipboard/image/{id}`, `PATCH /api/clipboard/{id}/pin`, `DELETE /api/clipboard/{id}`, `POST /api/clipboard/clear`.
 - [ ] **Phase 3 (High-Throughput Transfers & Media)**
   - Resumable chunked/parallel uploads, preflight collision modal APIs, chunk reaper.
   - Streaming ZIP downloads (`archive/zip` / fast store/deflate) & folder manifests.

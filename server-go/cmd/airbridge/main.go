@@ -10,9 +10,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ursishant/airbridge/server-go/internal/clipimg"
 	"github.com/ursishant/airbridge/server-go/internal/config"
 	"github.com/ursishant/airbridge/server-go/internal/httpapi"
+	"github.com/ursishant/airbridge/server-go/internal/hub"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
+	"github.com/ursishant/airbridge/server-go/internal/state"
 	"github.com/ursishant/airbridge/server-go/internal/vault"
 )
 
@@ -24,8 +27,20 @@ func main() {
 	}
 	defer store.Close()
 
+	clipStore, err := clipimg.Open(cfg.DataDir)
+	if err != nil {
+		log.Fatalf("failed to open clipboard image store under %q: %v", cfg.DataDir, err)
+	}
+	defer clipStore.Close()
+
+	st := state.New()
+	hb := hub.New(st, clipStore)
 	info := netinfo.Detect()
-	api := httpapi.New(cfg, store, info)
+	api := httpapi.New(cfg, store, info, httpapi.Options{
+		State: st,
+		Clips: clipStore,
+		Hub:   hb,
+	})
 
 	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
 	srv := &http.Server{
@@ -35,11 +50,12 @@ func main() {
 	}
 
 	fmt.Println("============================================================")
-	fmt.Printf("   AirBridge (Go engine v%s) - Phase 1 Side-by-Side\n", cfg.Version)
+	fmt.Printf("   AirBridge (Go engine v%s) - Phase 2 Side-by-Side\n", cfg.Version)
 	fmt.Println("============================================================")
 	fmt.Printf("  Default (LAN IP):  http://%s:%d\n", info.PrimaryIP, cfg.Port)
 	fmt.Printf("  Localhost:         http://localhost:%d\n", cfg.Port)
 	fmt.Printf("  Save Directory:    %s\n", store.Dir())
+	fmt.Printf("  Data Directory:    %s\n", cfg.DataDir)
 	if cfg.PublicDir != "" {
 		fmt.Printf("  Public Dir:        %s\n", cfg.PublicDir)
 	}
