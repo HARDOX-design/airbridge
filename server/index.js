@@ -3628,7 +3628,7 @@ app.get('/join', apiLimiter, (req, res) => {
   );
   const publicIndexPath = path.join(publicDir, 'index.html');
   if (fs.existsSync(publicIndexPath)) {
-    return res.sendFile(publicIndexPath);
+    return res.sendFile('index.html', { root: path.resolve(publicDir) });
   }
   return res.type('text/html; charset=utf-8').send(JOIN_PAGE_HTML);
 });
@@ -3689,7 +3689,8 @@ if (fs.existsSync(publicDir)) {
           .send('Service worker download stream unavailable');
       }
       res.setHeader('Cache-Control', 'no-cache');
-      return res.sendFile(path.join(publicDir, 'index.html'), {
+      return res.sendFile('index.html', {
+        root: path.resolve(publicDir),
         cacheControl: false,
       });
     }
