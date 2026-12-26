@@ -2,6 +2,7 @@ package hub
 
 import (
 	"encoding/json"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -11,6 +12,20 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/ws"
 )
 
+// RoomDirectoryEntry matches Node's roomDirectory wire format so online/offline
+// status, aliases, and pinned ordering render identically in the React UI.
+type RoomDirectoryEntry struct {
+	DeviceID      string         `json:"deviceId"`
+	RoomAlias     *string        `json:"roomAlias"`
+	IsPinned      bool           `json:"isPinned"`
+	LastKnownName string         `json:"lastKnownName"`
+	OS            string         `json:"os"`
+	LastSeenAt    int64          `json:"lastSeenAt"`
+	IsOnline      bool           `json:"isOnline"`
+	Battery       *state.Battery `json:"battery"`
+	IP            string         `json:"ip,omitempty"`
+}
+
 type client struct {
 	conn   *ws.Conn
 	isHost bool
@@ -18,15 +33,18 @@ type client struct {
 }
 
 type Hub struct {
-	mu      sync.RWMutex
-	clients map[*client]struct{}
-	state   *state.Store
-	clips   *clipimg.Store
+	mu          sync.RWMutex
+	clients     map[*client]struct{}
+	roomDir     map[string]RoomDirectoryEntry
+	lastDevices string
+	state       *state.Store
+	clips       *clipimg.Store
 }
 
 func New(st *state.Store, cs *clipimg.Store) *Hub {
 	return &Hub{
 		clients: make(map[*client]struct{}),
+		roomDir: make(map[string]RoomDirectoryEntry),
 		state:   st,
 		clips:   cs,
 	}
@@ -56,7 +74,190 @@ func (h *Hub) Devices() []state.DeviceInfo {
 	for _, d := range byID {
 		out = append(out, d)
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
+}
+
+func (h *Hub) recordRoomDirLocked(info state.DeviceInfo) {
+	if info.ID == "" {
+		return
+	}
+	entry := h.roomDir[info.ID]
+	entry.DeviceID = info.ID
+	if info.Name != "" {
+		entry.LastKnownName = info.Name
+	} else if entry.LastKnownName == "" {
+		entry.LastKnownName = "Office Device"
+	}
+	if info.OS != "" {
+		entry.OS = info.OS
+	} else if entry.OS == "" {
+		entry.OS = "Browser"
+	}
+	if info.LastSeen > 0 {
+		entry.LastSeenAt = info.LastSeen
+	} else if entry.LastSeenAt == 0 {
+		entry.LastSeenAt = time.Now().UnixMilli()
+	}
+	if info.IP != "" {
+		entry.IP = info.IP
+	}
+	h.roomDir[info.ID] = entry
+}
+
+func (h *Hub) RoomDirectory() []RoomDirectoryEntry {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.roomDirectoryLocked()
+}
+
+func (h *Hub) roomDirectoryLocked() []RoomDirectoryEntry {
+	liveByID := make(map[string]state.DeviceInfo, len(h.clients))
+	for c := range h.clients {
+		prev, exists := liveByID[c.info.ID]
+		if !exists || c.info.LastSeen >= prev.LastSeen {
+			liveByID[c.info.ID] = c.info
+		}
+	}
+
+	merged := make([]RoomDirectoryEntry, 0, len(h.roomDir)+len(liveByID))
+	seen := make(map[string]struct{}, len(h.roomDir)+len(liveByID))
+	for id, entry := range h.roomDir {
+		seen[id] = struct{}{}
+		live, online := liveByID[id]
+		out := entry
+		out.DeviceID = id
+		out.IsOnline = online
+		if online {
+			if live.Name != "" {
+				out.LastKnownName = live.Name
+			}
+			if live.OS != "" {
+				out.OS = live.OS
+			}
+			out.LastSeenAt = live.LastSeen
+			out.Battery = live.Battery
+			if live.IP != "" {
+				out.IP = live.IP
+			}
+		} else {
+			out.Battery = nil
+		}
+		merged = append(merged, out)
+	}
+	for id, live := range liveByID {
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		name := live.Name
+		if name == "" {
+			name = "Office Device"
+		}
+		osName := live.OS
+		if osName == "" {
+			osName = "Browser"
+		}
+		merged = append(merged, RoomDirectoryEntry{
+			DeviceID:      id,
+			LastKnownName: name,
+			OS:            osName,
+			LastSeenAt:    live.LastSeen,
+			IsOnline:      true,
+			Battery:       live.Battery,
+			IP:            live.IP,
+		})
+	}
+	sort.Slice(merged, func(i, j int) bool {
+		a, b := merged[i], merged[j]
+		if a.IsPinned != b.IsPinned {
+			return a.IsPinned
+		}
+		if a.IsOnline != b.IsOnline {
+			return a.IsOnline
+		}
+		if a.IsOnline {
+			na := strings.ToLower(a.LastKnownName)
+			if a.RoomAlias != nil && *a.RoomAlias != "" {
+				na = strings.ToLower(*a.RoomAlias)
+			}
+			nb := strings.ToLower(b.LastKnownName)
+			if b.RoomAlias != nil && *b.RoomAlias != "" {
+				nb = strings.ToLower(*b.RoomAlias)
+			}
+			if na != nb {
+				return na < nb
+			}
+		}
+		if a.LastSeenAt != b.LastSeenAt {
+			return a.LastSeenAt > b.LastSeenAt
+		}
+		return a.DeviceID < b.DeviceID
+	})
+	return merged
+}
+
+func (h *Hub) UpdateRoomDirectoryEntry(deviceID string, hasAlias bool, alias *string, hasPinned bool, pinned bool) (RoomDirectoryEntry, []RoomDirectoryEntry) {
+	h.mu.Lock()
+	entry := h.roomDir[deviceID]
+	entry.DeviceID = deviceID
+	if hasAlias {
+		if alias == nil || strings.TrimSpace(*alias) == "" {
+			entry.RoomAlias = nil
+		} else {
+			clean := trimStr(strings.TrimSpace(*alias), 40)
+			entry.RoomAlias = &clean
+		}
+	}
+	if hasPinned {
+		entry.IsPinned = pinned
+	}
+	for c := range h.clients {
+		if c.info.ID == deviceID {
+			if c.info.Name != "" {
+				entry.LastKnownName = c.info.Name
+			}
+			if c.info.OS != "" {
+				entry.OS = c.info.OS
+			}
+			if c.info.IP != "" {
+				entry.IP = c.info.IP
+			}
+			entry.LastSeenAt = c.info.LastSeen
+			break
+		}
+	}
+	if entry.LastKnownName == "" {
+		entry.LastKnownName = "Office Device"
+	}
+	if entry.OS == "" {
+		entry.OS = "Browser"
+	}
+	if entry.LastSeenAt == 0 {
+		entry.LastSeenAt = time.Now().UnixMilli()
+	}
+	h.roomDir[deviceID] = entry
+	h.lastDevices = ""
+	dir := h.roomDirectoryLocked()
+	h.mu.Unlock()
+
+	h.BroadcastDevices()
+	for _, d := range dir {
+		if d.DeviceID == deviceID {
+			return d, dir
+		}
+	}
+	return entry, dir
+}
+
+func (h *Hub) RemoveRoomDirectoryEntry(deviceID string) []RoomDirectoryEntry {
+	h.mu.Lock()
+	delete(h.roomDir, deviceID)
+	h.lastDevices = ""
+	dir := h.roomDirectoryLocked()
+	h.mu.Unlock()
+
+	h.BroadcastDevices()
+	return dir
 }
 
 func (h *Hub) Broadcast(msg any) {
@@ -77,12 +278,44 @@ func (h *Hub) Broadcast(msg any) {
 }
 
 func (h *Hub) BroadcastDevices() {
-	devs := h.Devices()
-	h.Broadcast(map[string]any{
+	h.mu.Lock()
+	byID := make(map[string]state.DeviceInfo, len(h.clients))
+	for c := range h.clients {
+		prev, exists := byID[c.info.ID]
+		if !exists || c.info.LastSeen >= prev.LastSeen {
+			byID[c.info.ID] = c.info
+		}
+	}
+	devs := make([]state.DeviceInfo, 0, len(byID))
+	for _, d := range byID {
+		devs = append(devs, d)
+	}
+	sort.Slice(devs, func(i, j int) bool { return devs[i].ID < devs[j].ID })
+	dir := h.roomDirectoryLocked()
+	raw, err := json.Marshal(map[string]any{
 		"type":          "devices_update",
 		"devices":       devs,
-		"roomDirectory": devs,
+		"roomDirectory": dir,
 	})
+	if err != nil {
+		h.mu.Unlock()
+		return
+	}
+	key := string(raw)
+	if key == h.lastDevices {
+		h.mu.Unlock()
+		return
+	}
+	h.lastDevices = key
+	targets := make([]*client, 0, len(h.clients))
+	for c := range h.clients {
+		targets = append(targets, c)
+	}
+	h.mu.Unlock()
+
+	for _, c := range targets {
+		_ = c.conn.WriteText(raw)
+	}
 }
 
 func (h *Hub) ServeConn(conn *ws.Conn, initial state.DeviceInfo, isHost bool, serverInfo map[string]any) {
@@ -107,27 +340,33 @@ func (h *Hub) ServeConn(conn *ws.Conn, initial state.DeviceInfo, isHost bool, se
 
 	h.mu.Lock()
 	h.clients[c] = struct{}{}
+	h.recordRoomDirLocked(c.info)
+	dir := h.roomDirectoryLocked()
 	h.mu.Unlock()
 
 	devs := h.Devices()
 	rs := h.state.RoomSettings()
+	officeSec, ok := serverInfo["officeSecurity"]
+	if !ok || officeSec == nil {
+		officeSec = map[string]any{
+			"enabled":           false,
+			"requiresAuth":      false,
+			"requireApproval":   false,
+			"isPendingApproval": false,
+		}
+	}
 	_ = conn.WriteJSON(map[string]any{
 		"type":             "init",
 		"clientId":         c.info.ID,
 		"deviceInfo":       c.info,
 		"devices":          devs,
-		"roomDirectory":    devs,
+		"roomDirectory":    dir,
 		"chatHistory":      h.state.ChatHistoryFor(c.info.ID),
 		"clipboardHistory": h.state.ClipboardForInit(),
 		"serverInfo":       serverInfo,
 		"isHost":           isHost,
 		"roomSettings":     rs,
-		"officeSecurity": map[string]any{
-			"enabled":           false,
-			"requiresAuth":      false,
-			"requireApproval":   false,
-			"isPendingApproval": false,
-		},
+		"officeSecurity":   officeSec,
 	})
 	h.BroadcastDevices()
 
@@ -187,6 +426,7 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 			c.info.Battery = p.Battery
 		}
 		c.info.LastSeen = time.Now().UnixMilli()
+		h.recordRoomDirLocked(c.info)
 		h.mu.Unlock()
 		h.BroadcastDevices()
 
@@ -203,6 +443,7 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 		h.mu.Lock()
 		c.info.Battery = p.Battery
 		c.info.LastSeen = time.Now().UnixMilli()
+		h.recordRoomDirLocked(c.info)
 		h.mu.Unlock()
 		h.BroadcastDevices()
 

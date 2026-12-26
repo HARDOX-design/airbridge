@@ -163,6 +163,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/upload", s.handleUpload)
 	s.mux.HandleFunc("GET /api/files/", s.handleServeFile("/api/files/"))
 	s.mux.HandleFunc("GET /api/files-ranged/", s.handleServeFile("/api/files-ranged/"))
+	s.mux.HandleFunc("GET /api/files-raw/", s.handleServeFile("/api/files-raw/"))
 	s.mux.HandleFunc("DELETE /api/files/", s.handleDeleteFile)
 
 	s.mux.HandleFunc("GET /api/chat", s.handleChatList)
@@ -190,6 +191,9 @@ func (s *Server) handleWSUpgrade(w http.ResponseWriter, r *http.Request) {
 	remoteIP := clientIP(r)
 	isHost := isLoopbackRequest(r)
 	devID := strings.TrimSpace(r.URL.Query().Get("deviceId"))
+	if devID == "" {
+		devID = strings.TrimSpace(r.URL.Query().Get("id"))
+	}
 	if devID == "" {
 		devID = strings.TrimSpace(r.Header.Get("X-Device-Id"))
 	}

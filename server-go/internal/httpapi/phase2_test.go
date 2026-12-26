@@ -58,7 +58,7 @@ func dialTestWS(t *testing.T, serverURL, query string) *testWSClient {
 		t.Fatalf("expected 101, got %d", resp.StatusCode)
 	}
 	h := sha1.New()
-	_, _ = io.WriteString(h, key+"258EAFA5-E914-47DA-95AB-C5B6C935854D")
+	_, _ = io.WriteString(h, key+"258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
 	wantAccept := base64.StdEncoding.EncodeToString(h.Sum(nil))
 	if got := resp.Header.Get("Sec-WebSocket-Accept"); got != wantAccept {
 		t.Fatalf("bad accept header: got %q want %q", got, wantAccept)

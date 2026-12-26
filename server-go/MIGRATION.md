@@ -66,6 +66,10 @@ PORT=5051 HTTPS_PORT=5444 AIRBRIDGE_PUBLIC_DIR=../server/public go run ./cmd/air
   - `internal/updater`: Pure-stdlib auto-updater (`allowedHosts`, redirect checks, 60s download timeout fixing `v1.1.0`'s 10s timeout, `SHA256SUMS.txt` verification, pure-Go `archive/zip` extraction on Windows + `tar -xJf` on Unix, atomic swap + `.old` cleanup, `AIRBRIDGE_DISABLE_AUTO_UPDATE=1`, `POST /api/update/check` host-only, `GET /api/update/status`).
   - `internal/embedui` & `scripts/build.sh`: Build-taggable `//go:embed all:web` (`-tags embed_ui`) with immutable `/assets/*`, `no-cache` SPA/SW/manifest headers, dotfile `404` blocking, and reproducible 5-target packaging + `SHA256SUMS.txt`.
 - [ ] **Pre-Switchover Parity Gate (Before Replacing Node Releases)**
-  - Optional: pure-Go mDNS responder (`_http._tcp.local` / `.local`) if OS Bonjour/Avahi does not cover all targets.
-  - Optional: spawn existing native tray helper binaries from Go host binary.
-  - Full Playwright + API contract parity suite passing against Node `v1.2.0` before switching `.github/workflows/release.yml`.
+  - Verified live via headless Chrome (Playwright) against Go on `:5051` / `:5444` serving the built React UI: zero console errors, zero page errors, zero 4xx/5xx responses, RFC 6455 WebSocket vector verified, clipboard/chat tabs live, `/api/files-raw/*` `200`, and `Room Directory` online/offline rendering matches Node.
+  - Remaining route deltas found by audit (not yet ported):
+    - Office/host helpers: `POST /api/office/room-settings`, `POST /api/office/download-token`, `POST /api/office/join-ticket`, `POST /api/office/redeem-ticket`, `GET /api/office/pairing-events`.
+    - Desktop/settings helpers: `GET /api/thumbnails/*`, `POST /api/clipboard/image/:id/copy-host`, `POST /api/open-in-finder`, `POST /api/open-url`, `POST /api/vault/destination`, `POST /api/host/stage`, `GET /api/battery`, `GET /api/diagnostics`, `POST /api/diagnostics/open-firewall`, `GET/POST /api/network-settings*`, `POST /api/update/apply-restart`.
+    - Preflight & share-request SSE: `/api/upload-preflight/*`, `/api/share-links/:id/requests/:requestId/decision`, `/api/share/:token/events`, `/api/share/:token/request*`, `/api/share/:token/preview`.
+  - Optional: pure-Go mDNS responder (`_http._tcp.local` / `.local`) and spawning existing native tray helper binaries.
+  - Switch `.github/workflows/release.yml` only after the remaining required routes and full Playwright parity suite pass.

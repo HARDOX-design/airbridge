@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	wsGUID         = "258EAFA5-E914-47DA-95AB-C5B6C935854D"
+	wsGUID         = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 	DefaultMaxSize = 512 * 1024
 	opcodeCont     = 0x0
 	opcodeText     = 0x1

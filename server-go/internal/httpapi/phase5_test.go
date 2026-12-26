@@ -212,3 +212,72 @@ func TestEmbeddedStaticSPAAndDotfileBlock(t *testing.T) {
 		}
 	}
 }
+
+func TestRoomDirectoryParityAndWSQueryID(t *testing.T) {
+	store, err := vault.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("vault.Open: %v", err)
+	}
+	defer store.Close()
+
+	api := New(config.Config{Version: "1.2.0", Port: 5050, DataDir: t.TempDir()}, store, netinfo.Info{
+		PrimaryIP: "127.0.0.1",
+		Hostname:  "MacBook",
+	})
+	api.sec.ConfigureOffice(true, false, "123456")
+
+	ts := httptest.NewServer(api.Handler())
+	defer ts.Close()
+
+	ws := dialTestWS(t, ts.URL, "?id=dev_persistent_1&name=MacBook")
+	initMsg := ws.readJSON(t)
+	if initMsg["clientId"] != "dev_persistent_1" {
+		t.Fatalf("expected clientId dev_persistent_1 from ?id=, got %v", initMsg["clientId"])
+	}
+	offSec, _ := initMsg["officeSecurity"].(map[string]any)
+	if offSec == nil || offSec["enabled"] != true {
+		t.Fatalf("expected init officeSecurity.enabled=true, got %v", initMsg["officeSecurity"])
+	}
+	dirRaw, _ := initMsg["roomDirectory"].([]any)
+	if len(dirRaw) != 1 {
+		t.Fatalf("expected 1 roomDirectory entry, got %v", dirRaw)
+	}
+	entry, _ := dirRaw[0].(map[string]any)
+	if entry["deviceId"] != "dev_persistent_1" || entry["isOnline"] != true {
+		t.Fatalf("expected deviceId=dev_persistent_1 and isOnline=true, got %v", entry)
+	}
+
+	patchReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/office/room-directory/dev_persistent_1", strings.NewReader(`{"roomAlias":"Studio Mac","isPinned":true}`))
+	patchReq.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(patchReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH room-directory expected 200, got %d", resp.StatusCode)
+	}
+	var patchBody struct {
+		Entry struct {
+			RoomAlias string `json:"roomAlias"`
+			IsPinned  bool   `json:"isPinned"`
+			IsOnline  bool   `json:"isOnline"`
+		} `json:"entry"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&patchBody); err != nil {
+		t.Fatal(err)
+	}
+	if patchBody.Entry.RoomAlias != "Studio Mac" || !patchBody.Entry.IsPinned || !patchBody.Entry.IsOnline {
+		t.Fatalf("unexpected PATCH entry: %+v", patchBody.Entry)
+	}
+
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/office/room-directory/dev_persistent_1", nil)
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer delResp.Body.Close()
+	if delResp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE room-directory expected 200, got %d", delResp.StatusCode)
+	}
+}
