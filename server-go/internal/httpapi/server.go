@@ -16,28 +16,38 @@ import (
 
 	"github.com/ursishant/airbridge/server-go/internal/clipimg"
 	"github.com/ursishant/airbridge/server-go/internal/config"
+	"github.com/ursishant/airbridge/server-go/internal/diskinfo"
 	"github.com/ursishant/airbridge/server-go/internal/hub"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
+	"github.com/ursishant/airbridge/server-go/internal/security"
+	"github.com/ursishant/airbridge/server-go/internal/share"
 	"github.com/ursishant/airbridge/server-go/internal/state"
+	"github.com/ursishant/airbridge/server-go/internal/uploads"
 	"github.com/ursishant/airbridge/server-go/internal/vault"
 	"github.com/ursishant/airbridge/server-go/internal/ws"
 )
 
 type Server struct {
-	cfg    config.Config
-	store  *vault.Store
-	net    netinfo.Info
-	state  *state.Store
-	clips  *clipimg.Store
-	hub    *hub.Hub
-	mux    *http.ServeMux
-	pubAbs string
+	cfg     config.Config
+	store   *vault.Store
+	net     netinfo.Info
+	state   *state.Store
+	clips   *clipimg.Store
+	hub     *hub.Hub
+	uploads *uploads.Manager
+	sec     *security.Manager
+	shares  *share.Store
+	mux     *http.ServeMux
+	pubAbs  string
 }
 
 type Options struct {
-	State *state.Store
-	Clips *clipimg.Store
-	Hub   *hub.Hub
+	State    *state.Store
+	Clips    *clipimg.Store
+	Hub      *hub.Hub
+	Uploads  *uploads.Manager
+	Security *security.Manager
+	Shares   *share.Store
 }
 
 func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Options) *Server {
@@ -53,10 +63,16 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	var st *state.Store
 	var cs *clipimg.Store
 	var hb *hub.Hub
+	var up *uploads.Manager
+	var sec *security.Manager
+	var sh *share.Store
 	if len(opts) > 0 {
 		st = opts[0].State
 		cs = opts[0].Clips
 		hb = opts[0].Hub
+		up = opts[0].Uploads
+		sec = opts[0].Security
+		sh = opts[0].Shares
 	}
 	if st == nil {
 		st = state.New()
@@ -64,16 +80,25 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	if hb == nil {
 		hb = hub.New(st, cs)
 	}
+	if sec == nil {
+		sec = security.New()
+	}
+	if sh == nil {
+		sh = share.New()
+	}
 
 	s := &Server{
-		cfg:    cfg,
-		store:  store,
-		net:    info,
-		state:  st,
-		clips:  cs,
-		hub:    hb,
-		mux:    http.NewServeMux(),
-		pubAbs: pubAbs,
+		cfg:     cfg,
+		store:   store,
+		net:     info,
+		state:   st,
+		clips:   cs,
+		hub:     hb,
+		uploads: up,
+		sec:     sec,
+		shares:  sh,
+		mux:     http.NewServeMux(),
+		pubAbs:  pubAbs,
 	}
 	s.routes()
 	return s
@@ -84,6 +109,19 @@ func (s *Server) Handler() http.Handler {
 		if ws.IsUpgrade(r) {
 			s.handleWSUpgrade(w, r)
 			return
+		}
+		if s.requiresAuthPath(r.URL.Path) {
+			authed, pending := s.sec.IsAuthorized(r, isLoopbackRequest(r), requestDeviceID(r))
+			if !authed {
+				status := http.StatusUnauthorized
+				msg := "Room PIN required"
+				if pending {
+					status = http.StatusForbidden
+					msg = "Host approval required"
+				}
+				writeJSON(w, status, map[string]any{"error": msg, "requiresAuth": true, "isPendingApproval": pending})
+				return
+			}
 		}
 		s.mux.ServeHTTP(w, r)
 	}))
@@ -111,6 +149,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/clipboard/{id}", s.handleClipboardDelete)
 	s.mux.HandleFunc("POST /api/clipboard/clear", s.handleClipboardClear)
 
+	s.registerPhase3Routes()
+	s.registerPhase4Routes()
 	s.mux.HandleFunc("GET /", s.handleStatic)
 }
 
@@ -143,8 +183,18 @@ func (s *Server) serverInfoMap(isHost bool) map[string]any {
 	if allIPs == nil {
 		allIPs = []string{}
 	}
+	off := s.sec.OfficeStatus()
+	officeOut := map[string]any{
+		"enabled":           off.Enabled,
+		"requiresAuth":      off.Enabled && !isHost,
+		"requireApproval":   off.Enabled && off.RequireApproval,
+		"isPendingApproval": false,
+	}
+	if isHost && off.Enabled {
+		officeOut["pin"] = off.PIN
+	}
 	baseURL := fmt.Sprintf("http://%s:%d", s.net.PrimaryIP, s.cfg.Port)
-	return map[string]any{
+	out := map[string]any{
 		"primaryIp":      s.net.PrimaryIP,
 		"allIps":         allIPs,
 		"port":           s.cfg.Port,
@@ -162,13 +212,20 @@ func (s *Server) serverInfoMap(isHost bool) map[string]any {
 		"downloadsDir":   s.store.Dir(),
 		"connectedCount": s.hub.ConnectedCount(),
 		"roomSettings":   s.state.RoomSettings(),
-		"officeSecurity": map[string]any{
-			"enabled":           false,
-			"requiresAuth":      false,
-			"requireApproval":   false,
-			"isPendingApproval": false,
-		},
+		"officeSecurity": officeOut,
 	}
+	if isHost {
+		out["hostToken"] = s.sec.HostSecret()
+		if off.Enabled {
+			out["approvedDevices"] = s.sec.ApprovedList()
+			out["pendingApprovalRequests"] = s.sec.PendingList()
+		}
+	}
+	if sp, ok := diskinfo.Stat(s.store.Dir()); ok {
+		out["freeDiskBytes"] = sp.FreeBytes
+		out["availableUploadBytes"] = sp.AvailableBytes
+	}
+	return out
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {

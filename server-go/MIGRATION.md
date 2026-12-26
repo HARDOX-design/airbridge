@@ -43,14 +43,15 @@ PORT=5051 AIRBRIDGE_PUBLIC_DIR=../server/public go run ./cmd/airbridge
   - `internal/clipimg`: `os.Root`-confined clipboard image store (magic-byte sniffing for PNG/JPEG/WebP/GIF, max 10 MiB, pruning).
   - `internal/hub`: Device presence, `init`, `identify`, `battery_update`, `clipboard_sync`, broadcast & 1:1 `send_message` (with offline `chat_message_rejected`), `ring_device`, `ping_host`, `clear_chat`, `delete_clipboard_item`, `clear_clipboard`, and `files_uploaded` broadcasts.
   - HTTP routes: `GET /api/chat`, `POST /api/chat/clear`, `GET/POST /api/clipboard`, `POST /api/clipboard/image`, `GET /api/clipboard/image/{id}`, `PATCH /api/clipboard/{id}/pin`, `DELETE /api/clipboard/{id}`, `POST /api/clipboard/clear`.
-- [ ] **Phase 3 (High-Throughput Transfers & Media)**
-  - Resumable chunked/parallel uploads, preflight collision modal APIs, chunk reaper.
-  - Streaming ZIP downloads (`archive/zip` / fast store/deflate) & folder manifests.
-  - Thumbnails, disk space info, rename, bulk delete, reveal in file manager.
-- [ ] **Phase 4 (Security & Share Links)**
-  - Device identity HMAC cookies, Office Room PIN sessions, Host Approval SSE, audit log, per-IP rate limiting, CORS/origin hardening.
-  - Share links (send/receive/bundle, expiry, quota, ABENC2 header-prefix preflight endpoint).
-  - `stateStore` JSON persistence & expired targeted-file deny markers.
+- [x] **Phase 3 (High-Throughput Transfers & Media)**
+  - `internal/uploads`: `os.Root`-confined resumable parallel chunk manager (`POST /api/upload-parallel`, `GET /status`, `POST /pause`, `POST /abort`, `DELETE /{fileId}`, streaming merge via `io.Pipe`, `ReapExpired`).
+  - `internal/vault` (`phase3.go`): Streaming store-only ZIP (`GET /api/download-zip`, `GET /api/download-folder/*`, `POST /api/download-batch-zip`), `GET /api/folder-manifest*`, `POST /api/files/stat`, `POST /api/files/rename`, `POST /api/files/delete`, `POST|DELETE /api/files/bulk-delete` (deepest-first).
+  - `internal/diskinfo`: Cross-platform disk headroom (`syscall.Statfs` on macOS/Linux, `GetDiskFreeSpaceExW` on Windows) wired into `/api/info`.
+  - Remaining optional item for later pass: thumbnails generation.
+- [x] **Phase 4 (Security & Share Links)**
+  - `internal/security`: HMAC-SHA256 cookies, constant-time PIN & host token verification, Office Room PIN sessions (versioned rotation), Host Approval queue, single-use 6-digit pairing codes, per-IP rate limiting, bounded security audit log, and expired targeted-file deny markers.
+  - `internal/share`: Share link CRUD (`POST/GET/PATCH/DELETE /api/share-links*`), public `/api/share/{token}/meta`, `/verify`, bounded ABENC2 `/encrypted-header` (max `65594` bytes, `30/min` rate limit, zero quota burn), and atomic-quota `/download` (`GET`/`HEAD`).
+  - `internal/persist`: Atomic `state.json` persistence (`0600`, temp file + rename) across restarts with 5-minute background expiry + chunk reaper loop.
 - [ ] **Phase 5 (Desktop Integration, Packaging & Parity Switchover)**
   - Self-signed TLS cert provisioning (`crypto/x509` + `crypto/tls`) & dual HTTP/HTTPS listeners.
   - Pure-Go mDNS responder (`_http._tcp.local` / `.local`).

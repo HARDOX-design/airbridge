@@ -159,6 +159,20 @@ func (s *Store) NewTextClip(text, from, fromID string, ts int64) ClipboardItem {
 	}
 }
 
+func (s *Store) Restore(clips []ClipboardItem, chat []ChatMessage) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if clips != nil {
+		s.clipboard = trimClips(cloneClips(clips))
+	}
+	if chat != nil {
+		if len(chat) > MaxChatHistory {
+			chat = chat[len(chat)-MaxChatHistory:]
+		}
+		s.chat = append([]ChatMessage(nil), chat...)
+	}
+}
+
 func (s *Store) AddClipboard(item ClipboardItem) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
