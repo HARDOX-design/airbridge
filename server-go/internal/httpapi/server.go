@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
@@ -22,32 +23,43 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/security"
 	"github.com/ursishant/airbridge/server-go/internal/share"
 	"github.com/ursishant/airbridge/server-go/internal/state"
+	"github.com/ursishant/airbridge/server-go/internal/updater"
 	"github.com/ursishant/airbridge/server-go/internal/uploads"
 	"github.com/ursishant/airbridge/server-go/internal/vault"
 	"github.com/ursishant/airbridge/server-go/internal/ws"
 )
 
 type Server struct {
-	cfg     config.Config
-	store   *vault.Store
-	net     netinfo.Info
-	state   *state.Store
-	clips   *clipimg.Store
-	hub     *hub.Hub
-	uploads *uploads.Manager
-	sec     *security.Manager
-	shares  *share.Store
-	mux     *http.ServeMux
-	pubAbs  string
+	cfg            config.Config
+	store          *vault.Store
+	net            netinfo.Info
+	state          *state.Store
+	clips          *clipimg.Store
+	hub            *hub.Hub
+	uploads        *uploads.Manager
+	sec            *security.Manager
+	shares         *share.Store
+	upd            *updater.Updater
+	embedFS        fs.FS
+	tlsCertPEM     []byte
+	tlsFingerprint string
+	httpsPort      int
+	mux            *http.ServeMux
+	pubAbs         string
 }
 
 type Options struct {
-	State    *state.Store
-	Clips    *clipimg.Store
-	Hub      *hub.Hub
-	Uploads  *uploads.Manager
-	Security *security.Manager
-	Shares   *share.Store
+	State          *state.Store
+	Clips          *clipimg.Store
+	Hub            *hub.Hub
+	Uploads        *uploads.Manager
+	Security       *security.Manager
+	Shares         *share.Store
+	Updater        *updater.Updater
+	EmbedFS        fs.FS
+	TLSCertPEM     []byte
+	TLSFingerprint string
+	HTTPSPort      int
 }
 
 func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Options) *Server {
@@ -66,6 +78,11 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	var up *uploads.Manager
 	var sec *security.Manager
 	var sh *share.Store
+	var upd *updater.Updater
+	var embedFS fs.FS
+	var tlsCertPEM []byte
+	var tlsFingerprint string
+	var httpsPort int
 	if len(opts) > 0 {
 		st = opts[0].State
 		cs = opts[0].Clips
@@ -73,6 +90,11 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		up = opts[0].Uploads
 		sec = opts[0].Security
 		sh = opts[0].Shares
+		upd = opts[0].Updater
+		embedFS = opts[0].EmbedFS
+		tlsCertPEM = opts[0].TLSCertPEM
+		tlsFingerprint = opts[0].TLSFingerprint
+		httpsPort = opts[0].HTTPSPort
 	}
 	if st == nil {
 		st = state.New()
@@ -88,17 +110,22 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	}
 
 	s := &Server{
-		cfg:     cfg,
-		store:   store,
-		net:     info,
-		state:   st,
-		clips:   cs,
-		hub:     hb,
-		uploads: up,
-		sec:     sec,
-		shares:  sh,
-		mux:     http.NewServeMux(),
-		pubAbs:  pubAbs,
+		cfg:            cfg,
+		store:          store,
+		net:            info,
+		state:          st,
+		clips:          cs,
+		hub:            hb,
+		uploads:        up,
+		sec:            sec,
+		shares:         sh,
+		upd:            upd,
+		embedFS:        embedFS,
+		tlsCertPEM:     tlsCertPEM,
+		tlsFingerprint: tlsFingerprint,
+		httpsPort:      httpsPort,
+		mux:            http.NewServeMux(),
+		pubAbs:         pubAbs,
 	}
 	s.routes()
 	return s
@@ -151,6 +178,7 @@ func (s *Server) routes() {
 
 	s.registerPhase3Routes()
 	s.registerPhase4Routes()
+	s.registerPhase5Routes()
 	s.mux.HandleFunc("GET /", s.handleStatic)
 }
 
@@ -214,6 +242,14 @@ func (s *Server) serverInfoMap(isHost bool) map[string]any {
 		"roomSettings":   s.state.RoomSettings(),
 		"officeSecurity": officeOut,
 	}
+	if s.httpsPort > 0 {
+		out["httpsPort"] = s.httpsPort
+		out["httpsUrl"] = fmt.Sprintf("https://%s:%d", s.net.PrimaryIP, s.httpsPort)
+		out["tls"] = map[string]any{"enabled": true}
+		if s.tlsFingerprint != "" {
+			out["tlsFingerprint"] = s.tlsFingerprint
+		}
+	}
 	if isHost {
 		out["hostToken"] = s.sec.HostSecret()
 		if off.Enabled {
@@ -241,6 +277,10 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateStatus(w http.ResponseWriter, _ *http.Request) {
+	if s.upd != nil {
+		writeJSON(w, http.StatusOK, s.upd.Status())
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":         "disabled",
 		"enabled":        false,
@@ -614,9 +654,12 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.pubAbs == "" {
+		if s.embedFS != nil && s.serveEmbeddedStatic(w, r, s.embedFS) {
+			return
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
-		_, _ = io.WriteString(w, "<!doctype html><html><body><h1>AirBridge Go Server</h1><p>Phase 2 API &amp; WebSockets ready. Pass AIRBRIDGE_PUBLIC_DIR to serve the React UI.</p></body></html>")
+		_, _ = io.WriteString(w, "<!doctype html><html><body><h1>AirBridge Go Server</h1><p>Phase 5 API, WebSockets &amp; TLS ready. Pass AIRBRIDGE_PUBLIC_DIR or build with -tags embed_ui to serve the React UI.</p></body></html>")
 		return
 	}
 

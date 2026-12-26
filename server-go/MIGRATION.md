@@ -8,26 +8,35 @@ This directory houses a clean, isolated Go rewrite of the AirBridge host server 
 - `server-go/` has its own `go.mod` (Go `1.25`, pure stdlib in Phase 1).
 - Node.js continues to build and ship releases until Phase 5 parity checks pass and a separate switchover is approved.
 
-## Real Measured Size Comparison (Phase 1, no frontend embedded yet)
+## Real Measured Size Comparison (Phase 5, Full React UI Embedded)
 
-Measured on macOS arm64 (`go1.27.4`, `-trimpath -ldflags="-s -w"`, `XZ_OPT=-9` / `zip -9`):
+Measured on macOS arm64 (`go1.27.4`, `CGO_ENABLED=0`, `-tags embed_ui -trimpath -ldflags="-s -w"`, `XZ_OPT=-9` / `zip -9`) embedding the built `1.8 MB` React `server/public` bundle from the local checkout (note: `origin/main` `v1.2.0` has smaller `icon-512.png`/`icon-192.png` icons, so a fresh `v1.2.0` bundle is slightly smaller):
 
-| Target | Node SEA `v1.2.0` (compressed) | Go Phase 1 (compressed) | Go Phase 1 (raw binary) |
-|---|---:|---:|---:|
-| `macos-arm64` | `19.2 MB` (`89 MB` raw) | `1.9 MB` | `6.2 MB` |
-| `macos-x64` | `21.3 MB` | `2.2 MB` | `6.7 MB` |
-| `linux-arm64` | `22.5 MB` | `1.8 MB` | `6.1 MB` |
-| `linux-x64` | `23.3 MB` | `2.2 MB` | `6.5 MB` |
-| `windows-x64` | `26.2 MB` | `2.8 MB` | `6.7 MB` |
+| Target | Node SEA `v1.2.0` (compressed) | Go Phase 5 (compressed) | Go Phase 5 (raw binary) | Reduction |
+|---|---:|---:|---:|---:|
+| `macos-arm64` | `19.2 MB` (`20,133,304 B`) | `3.0 MB` (`3,144,708 B`) | `9.8 MB` (`10,262,466 B`) | `-84.4%` (`6.4x` smaller) |
+| `macos-x64` | `21.3 MB` (`22,310,804 B`) | `3.3 MB` (`3,507,424 B`) | `10.4 MB` (`10,916,432 B`) | `-84.3%` (`6.4x` smaller) |
+| `linux-arm64` | `22.5 MB` (`23,581,124 B`) | `2.9 MB` (`3,036,760 B`) | `9.6 MB` (`10,027,168 B`) | `-87.1%` (`7.8x` smaller) |
+| `linux-x64` | `23.3 MB` (`24,474,980 B`) | `3.3 MB` (`3,480,628 B`) | `10.2 MB` (`10,739,872 B`) | `-85.8%` (`7.0x` smaller) |
+| `windows-x64` | `26.2 MB` (`27,513,710 B`) | `4.3 MB` (`4,469,288 B`) | `10.5 MB` (`11,008,000 B`) | `-83.8%` (`6.2x` smaller) |
 
-Expected finished Go binary once React `server/public` (`1.8 MB` uncompressed, `~0.5 MB` compressed), WebSockets, TLS, ZIP streaming, mDNS, and tray helper are added: roughly `~2.5-3.5 MB` compressed (`~8-10 MB` raw) vs `19.2-26.2 MB` compressed (`89 MB` raw) for Node SEA.
+All five binaries use zero external Go dependencies (pure Go `1.25` standard library).
+
+## Build All 5 Standalone Archives
+
+```bash
+cd server-go
+PUBLIC_SRC=/path/to/server/public ./scripts/build.sh
+```
+
+`scripts/build.sh` stages `PUBLIC_SRC` into `internal/embedui/web/` (ignored by git and removed on exit via `trap`), cross-compiles all 5 targets, compresses each archive, and writes `SHA256SUMS.txt`.
 
 ## Run Side-by-Side (Does Not Touch Port 5050)
 
 ```bash
 cd server-go
 go test -race ./...
-PORT=5051 AIRBRIDGE_PUBLIC_DIR=../server/public go run ./cmd/airbridge
+PORT=5051 HTTPS_PORT=5444 AIRBRIDGE_PUBLIC_DIR=../server/public go run ./cmd/airbridge
 ```
 
 ## Migration Phases
@@ -52,9 +61,11 @@ PORT=5051 AIRBRIDGE_PUBLIC_DIR=../server/public go run ./cmd/airbridge
   - `internal/security`: HMAC-SHA256 cookies, constant-time PIN & host token verification, Office Room PIN sessions (versioned rotation), Host Approval queue, single-use 6-digit pairing codes, per-IP rate limiting, bounded security audit log, and expired targeted-file deny markers.
   - `internal/share`: Share link CRUD (`POST/GET/PATCH/DELETE /api/share-links*`), public `/api/share/{token}/meta`, `/verify`, bounded ABENC2 `/encrypted-header` (max `65594` bytes, `30/min` rate limit, zero quota burn), and atomic-quota `/download` (`GET`/`HEAD`).
   - `internal/persist`: Atomic `state.json` persistence (`0600`, temp file + rename) across restarts with 5-minute background expiry + chunk reaper loop.
-- [ ] **Phase 5 (Desktop Integration, Packaging & Parity Switchover)**
-  - Self-signed TLS cert provisioning (`crypto/x509` + `crypto/tls`) & dual HTTP/HTTPS listeners.
-  - Pure-Go mDNS responder (`_http._tcp.local` / `.local`).
-  - `//go:embed` React `server/public` + spawn existing native tray helper binaries.
-  - Auto-updater (`SHA256SUMS.txt` verification, extended download timeout, atomic binary swap).
-  - Full Playwright + API contract parity suite passing before switching releases.
+- [x] **Phase 5 (TLS, Auto-Updater, Embedded UI & 5-Target Packaging)**
+  - `internal/tlscert`: Self-signed ECDSA P-256 cert provisioning (`<dataDir>/tls/{cert,key}.pem`, 825 days, SANs for `localhost`, hostname/`.local`, and IPv4s) with SHA-256 fingerprint, dual HTTP/HTTPS listeners (`HTTPS_PORT`, default `5443`, non-fatal fallback if busy), and pre-PIN `GET /api/office/tls-cert`.
+  - `internal/updater`: Pure-stdlib auto-updater (`allowedHosts`, redirect checks, 60s download timeout fixing `v1.1.0`'s 10s timeout, `SHA256SUMS.txt` verification, pure-Go `archive/zip` extraction on Windows + `tar -xJf` on Unix, atomic swap + `.old` cleanup, `AIRBRIDGE_DISABLE_AUTO_UPDATE=1`, `POST /api/update/check` host-only, `GET /api/update/status`).
+  - `internal/embedui` & `scripts/build.sh`: Build-taggable `//go:embed all:web` (`-tags embed_ui`) with immutable `/assets/*`, `no-cache` SPA/SW/manifest headers, dotfile `404` blocking, and reproducible 5-target packaging + `SHA256SUMS.txt`.
+- [ ] **Pre-Switchover Parity Gate (Before Replacing Node Releases)**
+  - Optional: pure-Go mDNS responder (`_http._tcp.local` / `.local`) if OS Bonjour/Avahi does not cover all targets.
+  - Optional: spawn existing native tray helper binaries from Go host binary.
+  - Full Playwright + API contract parity suite passing against Node `v1.2.0` before switching `.github/workflows/release.yml`.

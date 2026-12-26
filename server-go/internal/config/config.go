@@ -15,6 +15,7 @@ var Version = "1.2.0"
 type Config struct {
 	Host       string
 	Port       int
+	HTTPSPort  int
 	UploadsDir string
 	DataDir    string
 	PublicDir  string
@@ -41,6 +42,13 @@ func Load() Config {
 		}
 	}
 
+	httpsPort := 5443
+	if raw := strings.TrimSpace(os.Getenv("HTTPS_PORT")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed >= 0 && parsed <= 65535 {
+			httpsPort = parsed
+		}
+	}
+
 	host := strings.TrimSpace(os.Getenv("HOST"))
 	if host == "" {
 		host = "0.0.0.0"
@@ -64,6 +72,7 @@ func Load() Config {
 	return Config{
 		Host:       host,
 		Port:       port,
+		HTTPSPort:  httpsPort,
 		UploadsDir: uploadsDir,
 		DataDir:    dataDir,
 		PublicDir:  publicDir,

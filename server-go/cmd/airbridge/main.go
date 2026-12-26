@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/ursishant/airbridge/server-go/internal/clipimg"
 	"github.com/ursishant/airbridge/server-go/internal/config"
+	"github.com/ursishant/airbridge/server-go/internal/embedui"
 	"github.com/ursishant/airbridge/server-go/internal/httpapi"
 	"github.com/ursishant/airbridge/server-go/internal/hub"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
@@ -19,11 +22,15 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/security"
 	"github.com/ursishant/airbridge/server-go/internal/share"
 	"github.com/ursishant/airbridge/server-go/internal/state"
+	"github.com/ursishant/airbridge/server-go/internal/tlscert"
+	"github.com/ursishant/airbridge/server-go/internal/updater"
 	"github.com/ursishant/airbridge/server-go/internal/uploads"
 	"github.com/ursishant/airbridge/server-go/internal/vault"
 )
 
 func main() {
+	updater.CleanupOldBinary()
+
 	cfg := config.Load()
 	store, err := vault.Open(cfg.UploadsDir)
 	if err != nil {
@@ -53,14 +60,52 @@ func main() {
 	}
 	hb := hub.New(st, clipStore)
 	info := netinfo.Detect()
-	api := httpapi.New(cfg, store, info, httpapi.Options{
-		State:    st,
-		Clips:    clipStore,
-		Hub:      hb,
-		Uploads:  uploadMgr,
-		Security: sec,
-		Shares:   sh,
-	})
+	embedded := embedui.FS()
+	upd := updater.New(cfg.Version, embedded != nil)
+
+	var tlsBundle *tlscert.Bundle
+	var httpsListener net.Listener
+	httpsPort := 0
+	if !cfg.DisableTLS {
+		bundle, tlsErr := tlscert.LoadOrCreate(cfg.DataDir, info.Hostname, info.AllIPs)
+		if tlsErr != nil {
+			log.Printf("warning: failed to prepare TLS certificate: %v (HTTPS disabled)", tlsErr)
+		} else {
+			httpsAddr := fmt.Sprintf("%s:%d", cfg.Host, cfg.HTTPSPort)
+			ln, lnErr := tls.Listen("tcp", httpsAddr, &tls.Config{
+				Certificates: []tls.Certificate{bundle.Cert},
+				MinVersion:   tls.VersionTLS12,
+			})
+			if lnErr != nil {
+				log.Printf("warning: failed to listen on HTTPS %s: %v (HTTPS disabled)", httpsAddr, lnErr)
+			} else {
+				tlsBundle = bundle
+				httpsListener = ln
+				if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok {
+					httpsPort = tcpAddr.Port
+				} else {
+					httpsPort = cfg.HTTPSPort
+				}
+			}
+		}
+	}
+
+	opts := httpapi.Options{
+		State:     st,
+		Clips:     clipStore,
+		Hub:       hb,
+		Uploads:   uploadMgr,
+		Security:  sec,
+		Shares:    sh,
+		Updater:   upd,
+		EmbedFS:   embedded,
+		HTTPSPort: httpsPort,
+	}
+	if tlsBundle != nil {
+		opts.TLSCertPEM = tlsBundle.CertPEM
+		opts.TLSFingerprint = tlsBundle.Fingerprint
+	}
+	api := httpapi.New(cfg, store, info, opts)
 
 	cleanupCtx, stopCleanup := context.WithCancel(context.Background())
 	defer stopCleanup()
@@ -86,32 +131,69 @@ func main() {
 		}
 	}()
 
+	if upd.Status().Enabled {
+		go func() {
+			timer := time.NewTimer(3 * time.Second)
+			defer timer.Stop()
+			select {
+			case <-cleanupCtx.Done():
+				return
+			case <-timer.C:
+				res := upd.CheckAndUpdate()
+				if res.Status == "ready" {
+					log.Printf("update downloaded: v%s (restart to apply)", res.DownloadedVersion)
+				} else if res.Status == "error" && res.Error != "" {
+					log.Printf("update check failed: %s", res.Error)
+				}
+			}
+		}()
+	}
+
 	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           api.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	var httpsSrv *http.Server
+	if httpsListener != nil {
+		httpsSrv = &http.Server{
+			Handler:           api.Handler(),
+			ReadHeaderTimeout: 10 * time.Second,
+		}
+	}
 
 	fmt.Println("============================================================")
-	fmt.Printf("   AirBridge (Go engine v%s) - Phase 4 Side-by-Side\n", cfg.Version)
+	fmt.Printf("   AirBridge (Go engine v%s) - Phase 5 Side-by-Side\n", cfg.Version)
 	fmt.Println("============================================================")
 	fmt.Printf("  Default (LAN IP):  http://%s:%d\n", info.PrimaryIP, cfg.Port)
 	fmt.Printf("  Localhost:         http://localhost:%d\n", cfg.Port)
+	if httpsPort > 0 && tlsBundle != nil {
+		fmt.Printf("  HTTPS (LAN IP):    https://%s:%d\n", info.PrimaryIP, httpsPort)
+		fmt.Printf("  TLS Fingerprint:   %s\n", tlsBundle.Fingerprint)
+	}
 	fmt.Printf("  Save Directory:    %s\n", store.Dir())
 	fmt.Printf("  Data Directory:    %s\n", cfg.DataDir)
 	if cfg.PublicDir != "" {
 		fmt.Printf("  Public Dir:        %s\n", cfg.PublicDir)
+	} else if embedded != nil {
+		fmt.Printf("  UI Bundle:         embedded\n")
 	}
 	fmt.Println("============================================================")
 
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 2)
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			errCh <- err
 		}
-		close(errCh)
 	}()
+	if httpsSrv != nil {
+		go func() {
+			if err := httpsSrv.Serve(httpsListener); err != nil && err != http.ErrServerClosed {
+				log.Printf("HTTPS server error: %v", err)
+			}
+		}()
+	}
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
@@ -133,6 +215,11 @@ func main() {
 		})
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		if httpsSrv != nil {
+			if err := httpsSrv.Shutdown(ctx); err != nil {
+				log.Printf("HTTPS graceful shutdown error: %v", err)
+			}
+		}
 		if err := srv.Shutdown(ctx); err != nil {
 			log.Printf("graceful shutdown error: %v", err)
 		}
