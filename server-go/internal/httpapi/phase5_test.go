@@ -281,3 +281,90 @@ func TestRoomDirectoryParityAndWSQueryID(t *testing.T) {
 		t.Fatalf("DELETE room-directory expected 200, got %d", delResp.StatusCode)
 	}
 }
+
+func TestUploadPreflightNestedPathsSnapAndUnmatchedAPI404(t *testing.T) {
+	uploadsDir := t.TempDir()
+	store, err := vault.Open(uploadsDir)
+	if err != nil {
+		t.Fatalf("vault.Open: %v", err)
+	}
+	defer store.Close()
+
+	api := New(config.Config{Version: "1.2.0", Port: 5050, DataDir: t.TempDir()}, store, netinfo.Info{PrimaryIP: "127.0.0.1"})
+
+	// 1. Unmatched POST /api/... returns 404 (not 405 from GET / fallback).
+	missReq := httptest.NewRequest(http.MethodPost, "/api/does-not-exist", nil)
+	missRec := httptest.NewRecorder()
+	api.Handler().ServeHTTP(missRec, missReq)
+	if missRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unmatched POST /api/, got %d", missRec.Code)
+	}
+
+	// 2. Upload preflight returns approved + collisionCount.
+	pfReq := httptest.NewRequest(http.MethodPost, "/api/upload-preflight", strings.NewReader(`{"sender":"Mac","files":[{"relativePath":"100 Days challenge/Day 89/notes.txt","name":"notes.txt","size":12}]}`))
+	pfReq.Header.Set("Content-Type", "application/json")
+	pfRec := httptest.NewRecorder()
+	api.Handler().ServeHTTP(pfRec, pfReq)
+	if pfRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 from upload-preflight, got %d: %s", pfRec.Code, pfRec.Body.String())
+	}
+	var pfResp struct {
+		Status         string `json:"status"`
+		CollisionCount int    `json:"collisionCount"`
+	}
+	if err := json.NewDecoder(pfRec.Body).Decode(&pfResp); err != nil {
+		t.Fatal(err)
+	}
+	if pfResp.Status != "approved" || pfResp.CollisionCount != 0 {
+		t.Fatalf("unexpected preflight response: %+v", pfResp)
+	}
+
+	// 3. Nested folder upload preserves directory structure via paths JSON field.
+	boundary := "abtestbound"
+	mpBody := "--" + boundary + "\r\n" +
+		"Content-Disposition: form-data; name=\"paths\"\r\n\r\n" +
+		"[\"100 Days challenge/Day 89/notes.txt\"]\r\n" +
+		"--" + boundary + "\r\n" +
+		"Content-Disposition: form-data; name=\"files\"; filename=\"notes.txt\"\r\n" +
+		"Content-Type: text/plain\r\n\r\n" +
+		"nested-hello\r\n" +
+		"--" + boundary + "--\r\n"
+	upReq := httptest.NewRequest(http.MethodPost, "/api/upload", strings.NewReader(mpBody))
+	upReq.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
+	upRec := httptest.NewRecorder()
+	api.Handler().ServeHTTP(upRec, upReq)
+	if upRec.Code != http.StatusOK {
+		t.Fatalf("nested upload failed %d: %s", upRec.Code, upRec.Body.String())
+	}
+	gotBytes, err := os.ReadFile(filepath.Join(uploadsDir, "100 Days challenge", "Day 89", "notes.txt"))
+	if err != nil || string(gotBytes) != "nested-hello" {
+		t.Fatalf("expected nested file with nested-hello, got %q (err=%v)", gotBytes, err)
+	}
+
+	// 4. Preflight now detects the collision.
+	pfReq2 := httptest.NewRequest(http.MethodPost, "/api/upload-preflight", strings.NewReader(`{"sender":"Mac","files":[{"relativePath":"100 Days challenge/Day 89/notes.txt","name":"notes.txt","size":12}]}`))
+	pfReq2.Header.Set("Content-Type", "application/json")
+	pfRec2 := httptest.NewRecorder()
+	api.Handler().ServeHTTP(pfRec2, pfReq2)
+	var pfResp2 struct {
+		CollisionCount int `json:"collisionCount"`
+	}
+	_ = json.NewDecoder(pfRec2.Body).Decode(&pfResp2)
+	if pfResp2.CollisionCount != 1 {
+		t.Fatalf("expected collisionCount=1, got %d", pfResp2.CollisionCount)
+	}
+
+	// 5. /api/upload-snap works.
+	snapBody := "--" + boundary + "\r\n" +
+		"Content-Disposition: form-data; name=\"file\"; filename=\"snap.jpg\"\r\n" +
+		"Content-Type: image/jpeg\r\n\r\n" +
+		"SNAPDATA\r\n" +
+		"--" + boundary + "--\r\n"
+	snapReq := httptest.NewRequest(http.MethodPost, "/api/upload-snap", strings.NewReader(snapBody))
+	snapReq.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
+	snapRec := httptest.NewRecorder()
+	api.Handler().ServeHTTP(snapRec, snapReq)
+	if snapRec.Code != http.StatusOK {
+		t.Fatalf("upload-snap failed %d: %s", snapRec.Code, snapRec.Body.String())
+	}
+}

@@ -26,7 +26,7 @@ var (
 	ErrForbidden     = errors.New("transfer belongs to another device")
 	ErrAborted       = errors.New("upload was cancelled")
 
-	reFileID = regexp.MustCompile(`^[A-Za-z0-9_-]{4,80}$`)
+	reFileID = regexp.MustCompile(`^[A-Za-z0-9_-]{4,128}$`)
 )
 
 type Status struct {
@@ -193,7 +193,7 @@ func (m *Manager) WriteChunk(fileID, ownerID, filename string, chunkIndex, total
 		errCh <- nil
 	}()
 
-	savedName, savedSize, saveErr := store.SaveStream(finalName, pr)
+	savedName, savedSize, _, saveErr := store.SaveStreamRel(finalName, "auto_suffix", pr)
 	_ = pr.Close()
 	pipeErr := <-errCh
 	if saveErr != nil {

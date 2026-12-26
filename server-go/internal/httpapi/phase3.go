@@ -329,7 +329,10 @@ func (s *Server) handleUploadParallel(w http.ResponseWriter, r *http.Request) {
 		if fileID == "" {
 			fileID = r.Header.Get("X-File-Id")
 		}
-		filename := fields["filename"]
+		filename := fields["relativePath"]
+		if filename == "" {
+			filename = fields["filename"]
+		}
 		if filename == "" {
 			filename = part.FileName()
 		}
@@ -350,13 +353,38 @@ func (s *Server) handleUploadParallel(w http.ResponseWriter, r *http.Request) {
 		if completed {
 			s.hub.Broadcast(map[string]any{
 				"type":  "files_uploaded",
-				"files": []map[string]any{{"name": st.SavedName, "size": st.SavedSize}},
+				"files": []map[string]any{{"name": path.Base(st.SavedName), "relativePath": st.SavedName, "size": st.SavedSize}},
 			})
 		}
-		writeJSON(w, http.StatusOK, st)
+		writeJSON(w, http.StatusOK, parallelStatusPayload(st, true))
 		return
 	}
 	writeJSON(w, http.StatusBadRequest, map[string]string{"error": "No chunk file provided"})
+}
+
+func parallelStatusPayload(st uploads.Status, exists bool) map[string]any {
+	out := map[string]any{
+		"success":        true,
+		"exists":         exists,
+		"completed":      st.Status == "completed",
+		"aborted":        st.Status == "aborted",
+		"paused":         st.Status == "paused",
+		"fileId":         st.FileID,
+		"filename":       st.Filename,
+		"totalChunks":    st.TotalChunks,
+		"receivedChunks": st.ReceivedChunks,
+		"status":         st.Status,
+	}
+	if st.SavedName != "" {
+		out["savedName"] = st.SavedName
+		out["savedSize"] = st.SavedSize
+		out["file"] = map[string]any{
+			"name":         path.Base(st.SavedName),
+			"relativePath": st.SavedName,
+			"size":         st.SavedSize,
+		}
+	}
+	return out
 }
 
 func (s *Server) handleUploadParallelStatus(w http.ResponseWriter, r *http.Request) {
@@ -366,10 +394,23 @@ func (s *Server) handleUploadParallelStatus(w http.ResponseWriter, r *http.Reque
 	}
 	st, err := s.uploads.GetStatus(r.PathValue("fileId"), requestDeviceID(r))
 	if err != nil {
+		if errors.Is(err, uploads.ErrNotFound) {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"exists":         false,
+				"completed":      false,
+				"aborted":        false,
+				"receivedChunks": []int{},
+				"totalChunks":    0,
+				"chunkSize":      0,
+				"fileSize":       nil,
+				"paused":         false,
+			})
+			return
+		}
 		writeUploadErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, st)
+	writeJSON(w, http.StatusOK, parallelStatusPayload(st, true))
 }
 
 func (s *Server) handleUploadParallelPause(w http.ResponseWriter, r *http.Request) {

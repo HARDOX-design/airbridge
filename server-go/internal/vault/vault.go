@@ -196,6 +196,160 @@ func (s *Store) Delete(rawRel string) error {
 	return s.root.Remove(clean)
 }
 
+// Exists reports whether a safe relative path already exists in the vault.
+func (s *Store) Exists(rawRel string) bool {
+	clean, err := normalizeRelPath(rawRel)
+	if err != nil {
+		return false
+	}
+	_, err = s.root.Lstat(clean)
+	return err == nil
+}
+
+// SaveStreamRel writes an uploaded file preserving safe nested relative directories.
+// Supported policies: "auto_suffix" (default), "overwrite", and "skip".
+// Returns (savedRelPosix, writtenBytes, skipped, err).
+func (s *Store) SaveStreamRel(rawRel, policy string, r io.Reader) (string, int64, bool, error) {
+	relPosix, err := sanitizeUploadRelPath(rawRel)
+	if err != nil {
+		return "", 0, false, err
+	}
+	dirPosix := path.Dir(relPosix)
+	base := path.Base(relPosix)
+	if dirPosix != "." && dirPosix != "" {
+		if err := s.mkdirAllRoot(dirPosix); err != nil {
+			return "", 0, false, err
+		}
+	}
+
+	normPolicy := strings.ToLower(strings.TrimSpace(policy))
+	if normPolicy == "skip" {
+		targetOS := filepath.FromSlash(relPosix)
+		if _, statErr := s.root.Lstat(targetOS); statErr == nil {
+			return relPosix, 0, true, nil
+		}
+		normPolicy = "auto_suffix"
+	}
+
+	if normPolicy == "overwrite" {
+		targetOS := filepath.FromSlash(relPosix)
+		if info, statErr := s.root.Lstat(targetOS); statErr == nil && (info.Mode()&os.ModeSymlink != 0 || info.IsDir()) {
+			return "", 0, false, ErrForbidden
+		}
+		f, err := s.root.OpenFile(targetOS, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+		if err != nil {
+			return "", 0, false, err
+		}
+		written, copyErr := io.Copy(f, r)
+		closeErr := f.Close()
+		if copyErr != nil || closeErr != nil {
+			if copyErr != nil {
+				return "", 0, false, copyErr
+			}
+			return "", 0, false, closeErr
+		}
+		return relPosix, written, false, nil
+	}
+
+	ext := path.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	var targetPosix string
+	var f *os.File
+	for attempt := 0; attempt < 1000; attempt++ {
+		name := base
+		if attempt > 0 {
+			name = fmt.Sprintf("%s (%d)%s", stem, attempt, ext)
+		}
+		if dirPosix != "." && dirPosix != "" {
+			targetPosix = dirPosix + "/" + name
+		} else {
+			targetPosix = name
+		}
+		f, err = s.root.OpenFile(filepath.FromSlash(targetPosix), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return "", 0, false, err
+		}
+	}
+	if f == nil {
+		return "", 0, false, errors.New("could not allocate unique filename")
+	}
+
+	written, copyErr := io.Copy(f, r)
+	closeErr := f.Close()
+	if copyErr != nil || closeErr != nil {
+		_ = s.root.Remove(filepath.FromSlash(targetPosix))
+		if copyErr != nil {
+			return "", 0, false, copyErr
+		}
+		return "", 0, false, closeErr
+	}
+	return targetPosix, written, false, nil
+}
+
+func (s *Store) mkdirAllRoot(dirPosix string) error {
+	curr := ""
+	for _, seg := range strings.Split(dirPosix, "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if curr == "" {
+			curr = seg
+		} else {
+			curr = curr + "/" + seg
+		}
+		targetOS := filepath.FromSlash(curr)
+		if err := s.root.Mkdir(targetOS, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		info, err := s.root.Lstat(targetOS)
+		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return ErrForbidden
+		}
+	}
+	return nil
+}
+
+func sanitizeUploadRelPath(raw string) (string, error) {
+	if strings.ContainsRune(raw, '\x00') {
+		return "", ErrForbidden
+	}
+	normalized := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+	normalized = strings.TrimLeft(normalized, "/")
+	if normalized == "" {
+		return "upload.bin", nil
+	}
+	parts := strings.Split(normalized, "/")
+	clean := make([]string, 0, len(parts))
+	for i, part := range parts {
+		part = strings.TrimSpace(strings.TrimLeft(part, "."))
+		if part == "" || part == "." || part == ".." {
+			if i == len(parts)-1 && len(clean) == 0 {
+				return "upload.bin", nil
+			}
+			continue
+		}
+		if len(part) > 200 {
+			if i == len(parts)-1 {
+				ext := path.Ext(part)
+				if len(ext) > 16 {
+					ext = ""
+				}
+				part = part[:200-len(ext)] + ext
+			} else {
+				part = part[:200]
+			}
+		}
+		clean = append(clean, part)
+	}
+	if len(clean) == 0 {
+		return "upload.bin", nil
+	}
+	return strings.Join(clean, "/"), nil
+}
+
 // SaveStream writes an uploaded file with collision auto-suffixing without buffering it in memory.
 func (s *Store) SaveStream(rawName string, r io.Reader) (string, int64, error) {
 	base := sanitizeFilename(rawName)

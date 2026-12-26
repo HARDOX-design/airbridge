@@ -2,11 +2,16 @@ package httpapi
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
 	"net/http"
 	"path"
 	"strings"
+	"time"
+
+	"github.com/ursishant/airbridge/server-go/internal/diskinfo"
+	"github.com/ursishant/airbridge/server-go/internal/state"
 )
 
 func (s *Server) registerPhase5Routes() {
@@ -15,6 +20,130 @@ func (s *Server) registerPhase5Routes() {
 	s.mux.HandleFunc("GET /api/office/room-directory", s.handleRoomDirectoryList)
 	s.mux.HandleFunc("PATCH /api/office/room-directory/{deviceId}", s.handleRoomDirectoryPatch)
 	s.mux.HandleFunc("DELETE /api/office/room-directory/{deviceId}", s.handleRoomDirectoryDelete)
+	s.mux.HandleFunc("POST /api/upload-preflight", s.handleUploadPreflight)
+	s.mux.HandleFunc("GET /api/upload-preflight/{sessionId}/status", s.handleUploadPreflightStatus)
+	s.mux.HandleFunc("POST /api/upload-snap", s.handleUploadSnap)
+}
+
+func (s *Server) handleUploadPreflight(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackRequest(r) && !s.state.RoomSettings().AllowUploads {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Uploads are disabled by the room host"})
+		return
+	}
+	var body struct {
+		Sender string `json:"sender"`
+		Files  []struct {
+			RelativePath string `json:"relativePath"`
+			Name         string `json:"name"`
+			Size         int64  `json:"size"`
+		} `json:"files"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4*1024*1024)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+		return
+	}
+
+	var totalBytes int64
+	collisionCount := 0
+	type fileOut struct {
+		RelativePath string `json:"relativePath"`
+		Name         string `json:"name"`
+		Size         int64  `json:"size"`
+		Collision    bool   `json:"collision"`
+	}
+	filesOut := make([]fileOut, 0, len(body.Files))
+	for _, f := range body.Files {
+		if f.Size > 0 {
+			totalBytes += f.Size
+		}
+		rel := strings.TrimSpace(f.RelativePath)
+		if rel == "" {
+			rel = strings.TrimSpace(f.Name)
+		}
+		coll := rel != "" && s.store.Exists(rel)
+		if coll {
+			collisionCount++
+		}
+		filesOut = append(filesOut, fileOut{
+			RelativePath: rel,
+			Name:         f.Name,
+			Size:         f.Size,
+			Collision:    coll,
+		})
+	}
+
+	resp := map[string]any{
+		"success":        true,
+		"status":         "approved",
+		"sessionId":      state.GenerateID("pf"),
+		"expiresAt":      time.Now().Add(15 * time.Minute).UnixMilli(),
+		"collisionCount": collisionCount,
+		"files":          filesOut,
+	}
+	if sp, ok := diskinfo.Stat(s.store.Dir()); ok {
+		resp["freeDiskBytes"] = sp.FreeBytes
+		resp["availableUploadBytes"] = sp.AvailableBytes
+		if totalBytes > 0 && uint64(totalBytes) > sp.AvailableBytes {
+			writeJSON(w, http.StatusInsufficientStorage, map[string]any{
+				"error":                "Insufficient disk space on host storage",
+				"freeDiskBytes":        sp.FreeBytes,
+				"availableUploadBytes": sp.AvailableBytes,
+				"requiredBytes":        totalBytes,
+			})
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleUploadPreflightStatus(w http.ResponseWriter, r *http.Request) {
+	sessionID := strings.TrimSpace(r.PathValue("sessionId"))
+	if sessionID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Missing sessionId"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":   true,
+		"status":    "approved",
+		"sessionId": sessionID,
+	})
+}
+
+func (s *Server) handleUploadSnap(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackRequest(r) && !s.state.RoomSettings().AllowUploads {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Uploads are disabled by the room host"})
+		return
+	}
+	mr, err := r.MultipartReader()
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Expected multipart/form-data upload"})
+		return
+	}
+	for {
+		part, err := mr.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid multipart upload stream"})
+			return
+		}
+		if part.FileName() == "" {
+			_ = part.Close()
+			continue
+		}
+		savedName, written, saveErr := s.store.SaveStream(part.FileName(), part)
+		_ = part.Close()
+		if saveErr != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to save snap"})
+			return
+		}
+		item := map[string]any{"name": savedName, "relativePath": savedName, "size": written}
+		s.hub.Broadcast(map[string]any{"type": "files_uploaded", "files": []map[string]any{item}})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "success": true, "file": item, "files": []map[string]any{item}})
+		return
+	}
+	writeJSON(w, http.StatusBadRequest, map[string]string{"error": "No file provided"})
 }
 
 func (s *Server) handleRoomDirectoryList(w http.ResponseWriter, _ *http.Request) {

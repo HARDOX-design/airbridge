@@ -180,7 +180,12 @@ func (s *Server) routes() {
 	s.registerPhase3Routes()
 	s.registerPhase4Routes()
 	s.registerPhase5Routes()
-	s.mux.HandleFunc("GET /", s.handleStatic)
+	s.mux.HandleFunc("/api/", s.handleAPIUnmatched)
+	s.mux.HandleFunc("/", s.handleStatic)
+}
+
+func (s *Server) handleAPIUnmatched(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusNotFound, map[string]string{"error": "Not implemented yet in Go server"})
 }
 
 func (s *Server) handleWSUpgrade(w http.ResponseWriter, r *http.Request) {
@@ -302,6 +307,11 @@ func (s *Server) handleListFiles(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
+	isHost := isLoopbackRequest(r)
+	if !isHost && !s.state.RoomSettings().AllowUploads {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Uploads are disabled by the room host"})
+		return
+	}
 	mr, err := r.MultipartReader()
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Expected multipart/form-data upload"})
@@ -309,10 +319,19 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	type uploadedItem struct {
-		Name string `json:"name"`
-		Size int64  `json:"size"`
+		Name         string `json:"name"`
+		RelativePath string `json:"relativePath"`
+		Size         int64  `json:"size"`
 	}
-	var saved []uploadedItem
+	type skippedItem struct {
+		Name         string `json:"name"`
+		RelativePath string `json:"relativePath"`
+	}
+	saved := make([]uploadedItem, 0)
+	skipped := make([]skippedItem, 0)
+	var pathsList []string
+	policy := strings.TrimSpace(r.URL.Query().Get("collisionPolicy"))
+	fileIdx := 0
 
 	for {
 		part, err := mr.NextPart()
@@ -325,29 +344,52 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		}
 		name := part.FileName()
 		if name == "" {
+			val, _ := io.ReadAll(io.LimitReader(part, 256*1024))
 			_ = part.Close()
+			switch part.FormName() {
+			case "paths":
+				_ = json.Unmarshal(val, &pathsList)
+			case "collisionPolicy":
+				if p := strings.TrimSpace(string(val)); p != "" {
+					policy = p
+				}
+			}
 			continue
 		}
-		savedName, written, saveErr := s.store.SaveStream(name, part)
+		relCandidate := name
+		if fileIdx < len(pathsList) && strings.TrimSpace(pathsList[fileIdx]) != "" {
+			relCandidate = pathsList[fileIdx]
+		}
+		fileIdx++
+		savedRel, written, wasSkipped, saveErr := s.store.SaveStreamRel(relCandidate, policy, part)
 		_ = part.Close()
 		if saveErr != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to save uploaded file"})
 			return
 		}
-		saved = append(saved, uploadedItem{Name: savedName, Size: written})
+		if wasSkipped {
+			skipped = append(skipped, skippedItem{Name: path.Base(savedRel), RelativePath: savedRel})
+			continue
+		}
+		saved = append(saved, uploadedItem{Name: path.Base(savedRel), RelativePath: savedRel, Size: written})
 	}
 
-	if len(saved) == 0 {
+	if len(saved) == 0 && len(skipped) == 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "No files provided"})
 		return
 	}
-	s.hub.Broadcast(map[string]any{
-		"type":  "files_uploaded",
-		"files": saved,
-	})
+	if len(saved) > 0 {
+		s.hub.Broadcast(map[string]any{
+			"type":  "files_uploaded",
+			"files": saved,
+		})
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":    true,
-		"files": saved,
+		"ok":           true,
+		"success":      true,
+		"files":        saved,
+		"skippedFiles": skipped,
+		"count":        len(saved),
 	})
 }
 
@@ -651,6 +693,10 @@ func (s *Server) pruneClipImages() {
 func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api" {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Not implemented yet in Go server"})
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/sw-download/") {

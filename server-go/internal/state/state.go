@@ -87,6 +87,7 @@ type ChatMessage struct {
 
 type RoomSettings struct {
 	Name           string `json:"name"`
+	AllowUploads   bool   `json:"allowUploads"`
 	AllowClipboard bool   `json:"allowClipboard"`
 	AllowChat      bool   `json:"allowChat"`
 }
@@ -105,6 +106,7 @@ func New() *Store {
 		chat:      []ChatMessage{},
 		roomSettings: RoomSettings{
 			Name:           "AirBridge Room",
+			AllowUploads:   true,
 			AllowClipboard: true,
 			AllowChat:      true,
 		},
