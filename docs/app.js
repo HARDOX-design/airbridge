@@ -867,7 +867,7 @@
     const ip = document.getElementById('qs-ip')?.value.trim() || '192.168.1.10';
     const port = document.getElementById('qs-port')?.value.trim() || '5050';
     return {
-      standalone: { code: '# macOS (Apple Silicon)\ntar -xf AirBridge-v1.1.0-macos-arm64.tar.xz\n./AirBridge-macos-arm64\n\n# Linux (x64)\ntar -xf AirBridge-v1.1.0-linux-x64.tar.xz\n./AirBridge-linux-x64', note: `Opens on http://${ip}:${port} and saves files to ~/Downloads/AirBridge.` },
+      standalone: { code: '# macOS (Apple Silicon)\ntar -xf AirBridge-v1.2.0-macos-arm64.tar.xz\n./AirBridge-macos-arm64\n\n# Linux (x64)\ntar -xf AirBridge-v1.2.0-linux-x64.tar.xz\n./AirBridge-linux-x64', note: `Opens on http://${ip}:${port} and saves files to ~/Downloads/AirBridge.` },
       source: { code: 'git clone https://github.com/ursishant/airbridge.git\ncd airbridge\nnpm start', note: 'Requires Node.js >= 20. Optional macOS service: ./install-service.sh.' },
       docker: { code: `docker run -d --name airbridge \\\n  --network host \\\n  -e PORT=${port} \\\n  -v "$HOME/Downloads/AirBridge:/app/uploads" \\\n  ghcr.io/ursishant/airbridge:latest`, note: 'Host networking exposes LAN discovery and mDNS automatically.' },
       cli: { code: `airbridge send ./video.mp4 --url http://${ip}:${port}\nairbridge clipboard "https://example.com"\nairbridge peers --url http://${ip}:${port} --pin ${state.pin}`, note: 'Uses your live Room PIN, IP, and port from the sandbox above.' },
@@ -1008,15 +1008,19 @@
 
   // Accurate OS detection (auto-highlights visitor's own platform instead of hardcoding Mac)
   const DL = {
-    'macos-arm64': ['Download for macOS', 'For your Mac', 'https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-macos-arm64.tar.xz'],
-    'macos-x64': ['Download for macOS Intel', 'For your Mac', 'https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-macos-x64.tar.xz'],
-    'windows-x64': ['Download for Windows', 'For your PC', 'https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-windows-x64.zip'],
-    'linux-x64': ['Download for Linux', 'For Linux', 'https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-linux-x64.tar.xz'],
+    'macos-arm64': ['Download for macOS', 'For your Mac', 'https://github.com/ursishant/airbridge/releases/download/v1.2.0/AirBridge-v1.2.0-macos-arm64.tar.xz'],
+    'macos-x64': ['Download for macOS Intel', 'For your Mac', 'https://github.com/ursishant/airbridge/releases/download/v1.2.0/AirBridge-v1.2.0-macos-x64.tar.xz'],
+    'windows-x64': ['Download for Windows', 'For your PC', 'https://github.com/ursishant/airbridge/releases/download/v1.2.0/AirBridge-v1.2.0-windows-x64.zip'],
+    'linux-x64': ['Download for Linux', 'For Linux', 'https://github.com/ursishant/airbridge/releases/download/v1.2.0/AirBridge-v1.2.0-linux-x64.tar.xz'],
+    'linux-arm64': ['Download for Linux ARM64', 'For Linux', 'https://github.com/ursishant/airbridge/releases/download/v1.2.0/AirBridge-v1.2.0-linux-arm64.tar.xz'],
   };
   async function detectVisitorOs() {
     const ua = navigator.userAgent || '';
     if (/Windows/i.test(ua)) return 'windows-x64';
-    if (/Linux/i.test(ua) && !/Android/i.test(ua)) return 'linux-x64';
+    if (/Linux/i.test(ua) && !/Android/i.test(ua)) {
+      if (/aarch64|arm64/i.test(ua)) return 'linux-arm64';
+      return 'linux-x64';
+    }
     if (/Mac/i.test(ua)) {
       if (navigator.userAgentData?.getHighEntropyValues) {
         try {

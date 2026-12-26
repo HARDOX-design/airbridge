@@ -121,19 +121,19 @@ AirBridge solves this friction. It runs a native host daemon on Windows, macOS, 
 
 Run AirBridge on your host computer without installing Node.js or cloning the repository. Receiver devices (Android, iOS, tablets, other laptops) need zero downloads and connect directly in any browser.
 
-| Platform | Download (`v1.1.0`) | Compressed Size |
+| Platform | Download (`v1.2.0`) | Compressed Size |
 |:---|:---|:---:|
-| macOS (Apple Silicon M1+) | [AirBridge-v1.1.0-macos-arm64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-macos-arm64.tar.xz) | 19.1 MB |
-| macOS (Intel x64) | [AirBridge-v1.1.0-macos-x64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-macos-x64.tar.xz) | 21.2 MB |
-| Linux (x64) | [AirBridge-v1.1.0-linux-x64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-linux-x64.tar.xz) | 23.3 MB |
-| Linux (ARM64) | [AirBridge-v<version>-linux-arm64.tar.xz](https://github.com/ursishant/airbridge/releases/latest) *(releases after v1.1.0)* | ~22 MB |
-| Windows (64-bit) | [AirBridge-v1.1.0-windows-x64.zip](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-windows-x64.zip) | 26.1 MB |
-| SHA-256 Checksums | [SHA256SUMS.txt](https://github.com/ursishant/airbridge/releases/download/v1.1.0/SHA256SUMS.txt) | < 1 KB |
+| macOS (Apple Silicon M1+) | [AirBridge-v1.2.0-macos-arm64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.2.0/AirBridge-v1.2.0-macos-arm64.tar.xz) | 19.2 MB |
+| macOS (Intel x64) | [AirBridge-v1.2.0-macos-x64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.2.0/AirBridge-v1.2.0-macos-x64.tar.xz) | 21.3 MB |
+| Linux (x64) | [AirBridge-v1.2.0-linux-x64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.2.0/AirBridge-v1.2.0-linux-x64.tar.xz) | 23.3 MB |
+| Linux (ARM64) | [AirBridge-v1.2.0-linux-arm64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.2.0/AirBridge-v1.2.0-linux-arm64.tar.xz) | 22.5 MB |
+| Windows (64-bit) | [AirBridge-v1.2.0-windows-x64.zip](https://github.com/ursishant/airbridge/releases/download/v1.2.0/AirBridge-v1.2.0-windows-x64.zip) | 26.2 MB |
+| SHA-256 Checksums | [SHA256SUMS.txt](https://github.com/ursishant/airbridge/releases/download/v1.2.0/SHA256SUMS.txt) | < 1 KB |
 
 - **Default LAN IP URL**: Opens `http://<LAN-IP>:5050` on launch so phones and laptops on the same Wi-Fi connect immediately.
 - **Built-in SHA-256 Auto-Updater**: Checks `releases/latest` in the background 3 seconds after startup, verifies the archive against `SHA256SUMS.txt` over HTTPS, and installs new version tags automatically (set `AIRBRIDGE_DISABLE_AUTO_UPDATE=1` to disable).
-- **Release Note**: Auto-updates trigger on published version tags. UI commits on `main` after `v1.1.0` are included in the next release tag.
-- **ARM64 Linux (Raspberry Pi / ARM servers)**: Native `linux-arm64` standalone binaries are included in releases after `v1.1.0`; you can also run the prebuilt multi-arch Docker image in [Option 3: Docker Compose](#option-3-docker-compose-self-hosted-linux--nas--homelab).
+- **Release Note**: Auto-updates trigger on published version tags. UI commits on `main` after `v1.2.0` are included in the next release tag.
+- **ARM64 Linux (Raspberry Pi / ARM servers)**: Native `linux-arm64` standalone binaries are included starting with `v1.2.0`; you can also run the prebuilt multi-arch Docker image in [Option 3: Docker Compose](#option-3-docker-compose-self-hosted-linux--nas--homelab).
 - See [downloads/README.md](downloads/README.md) for unsigned binary first-run notes and verification commands.
 
 ---
@@ -219,7 +219,7 @@ docker compose up -d
 
 AirBridge listens on `http://<HOST-IP>:5050` (HTTP) and `https://<HOST-IP>:5443` (self-signed HTTPS). Check container health with `docker compose ps`.
 
-> **Image tags & local builds:** `docker-compose.yml` pulls `ghcr.io/ursishant/airbridge:latest` by default (Docker Hub `ursishant/airbridge:latest` and version tags such as `v1.1.0` or `v1.1` are also published on each release). To build locally from a cloned repository instead, comment out `image:` and uncomment `build: .` in `docker-compose.yml`.
+> **Image tags & local builds:** `docker-compose.yml` pulls `ghcr.io/ursishant/airbridge:latest` by default (Docker Hub `ursishant/airbridge:latest` and version tags such as `v1.2.0` or `v1.2` are also published on each release). To build locally from a cloned repository instead, comment out `image:` and uncomment `build: .` in `docker-compose.yml`.
 
 When using Docker's default bridge networking, set `AIRBRIDGE_PUBLIC_URL` (and optionally `AIRBRIDGE_ALLOWED_ORIGINS` as a comma-separated list of extra origins, without wildcards) in `docker-compose.yml` so browser origin checks, WebSocket upgrades, pairing QR codes, and self-signed TLS certificate SANs use your host LAN IP instead of the container's bridge IP:
 

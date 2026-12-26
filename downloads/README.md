@@ -6,16 +6,16 @@ Receiver devices (Android, iOS, tablets, other laptops) do not need any download
 
 Latest release page: https://github.com/ursishant/airbridge/releases/latest
 
-## v1.1.0 Direct Downloads
+## v1.2.0 Direct Downloads
 
 | Platform | Download | Compressed Size |
 |:---|:---|:---:|
-| macOS (Apple Silicon M1+) | [AirBridge-v1.1.0-macos-arm64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-macos-arm64.tar.xz) | ~19 MB |
-| macOS (Intel x64) | [AirBridge-v1.1.0-macos-x64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-macos-x64.tar.xz) | ~21 MB |
-| Windows (64-bit) | [AirBridge-v1.1.0-windows-x64.zip](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-windows-x64.zip) | ~26 MB |
-| Linux (x64) | [AirBridge-v1.1.0-linux-x64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-linux-x64.tar.xz) | ~23 MB |
-| Linux (ARM64) | [AirBridge-v<version>-linux-arm64.tar.xz](https://github.com/ursishant/airbridge/releases/latest) *(releases after v1.1.0)* | ~22 MB |
-| SHA-256 Checksums | [SHA256SUMS.txt](https://github.com/ursishant/airbridge/releases/download/v1.1.0/SHA256SUMS.txt) | < 1 KB |
+| macOS (Apple Silicon M1+) | [AirBridge-v1.2.0-macos-arm64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.2.0/AirBridge-v1.2.0-macos-arm64.tar.xz) | 19.2 MB |
+| macOS (Intel x64) | [AirBridge-v1.2.0-macos-x64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.2.0/AirBridge-v1.2.0-macos-x64.tar.xz) | 21.3 MB |
+| Windows (64-bit) | [AirBridge-v1.2.0-windows-x64.zip](https://github.com/ursishant/airbridge/releases/download/v1.2.0/AirBridge-v1.2.0-windows-x64.zip) | 26.2 MB |
+| Linux (x64) | [AirBridge-v1.2.0-linux-x64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.2.0/AirBridge-v1.2.0-linux-x64.tar.xz) | 23.3 MB |
+| Linux (ARM64) | [AirBridge-v1.2.0-linux-arm64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.2.0/AirBridge-v1.2.0-linux-arm64.tar.xz) | 22.5 MB |
+| SHA-256 Checksums | [SHA256SUMS.txt](https://github.com/ursishant/airbridge/releases/download/v1.2.0/SHA256SUMS.txt) | < 1 KB |
 
 > **Docker / NAS / Raspberry Pi**: Multi-arch container images (`linux/amd64` and `linux/arm64`) are also published to `ghcr.io/ursishant/airbridge:latest`. Download [`docker-compose.yml`](../docker-compose.yml) and run `docker compose up -d` (upgrade with `docker compose pull && docker compose up -d`).
 
@@ -32,6 +32,6 @@ Latest release page: https://github.com/ursishant/airbridge/releases/latest
 - Binaries are currently unsigned:
   - **macOS:** right-click `AirBridge-macos-arm64` (or `x64`) -> **Open**, then confirm.
   - **Windows:** click **More info** -> **Run anyway** if SmartScreen prompts.
-  - **Linux (x64):** run `tar -xJf AirBridge-v1.1.0-linux-x64.tar.xz && chmod +x AirBridge-linux-x64 && ./AirBridge-linux-x64`.
-  - **Linux (ARM64):** run `tar -xJf AirBridge-v<version>-linux-arm64.tar.xz && chmod +x AirBridge-linux-arm64 && ./AirBridge-linux-arm64`.
+  - **Linux (x64):** run `tar -xJf AirBridge-v1.2.0-linux-x64.tar.xz && chmod +x AirBridge-linux-x64 && ./AirBridge-linux-x64`.
+  - **Linux (ARM64):** run `tar -xJf AirBridge-v1.2.0-linux-arm64.tar.xz && chmod +x AirBridge-linux-arm64 && ./AirBridge-linux-arm64`.
 - The default opened URL is your machine's LAN IP (`http://192.168.x.x:5050`) so other devices on the same Wi-Fi can connect immediately.
