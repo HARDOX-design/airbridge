@@ -70,9 +70,10 @@ func TestBugFixWSAuthOriginAndPINLeak(t *testing.T) {
 
 func TestBugFixApprovalDenySessionSpoofAndKick(t *testing.T) {
 	srv, _, _, sec := newPhase4TestServer(t)
+	hostTok := sec.HostSecret()
 
 	// Enable PIN + approval required.
-	cfgRes, _ := http.Post(srv.URL+"/api/office/configure", "application/json", strings.NewReader(`{"enabled":true,"requireApproval":true,"pin":"4829"}`))
+	cfgRes := doHostJSON(t, http.MethodPost, srv.URL+"/api/office/configure", hostTok, `{"enabled":true,"requireApproval":true,"pin":"4829"}`)
 	cfgRes.Body.Close()
 
 	// Alice submits PIN via x-airbridge-device-id (frontend header).
@@ -90,14 +91,14 @@ func TestBugFixApprovalDenySessionSpoofAndKick(t *testing.T) {
 	}
 
 	// Missing boolean on approve-device must return 400 (never silently approve).
-	missRes, _ := http.Post(srv.URL+"/api/office/approve-device", "application/json", strings.NewReader(`{"deviceId":"dev_alice"}`))
+	missRes := doHostJSON(t, http.MethodPost, srv.URL+"/api/office/approve-device", hostTok, `{"deviceId":"dev_alice"}`)
 	missRes.Body.Close()
 	if missRes.StatusCode != http.StatusBadRequest {
 		t.Fatalf("expected 400 on missing approved boolean, got %d", missRes.StatusCode)
 	}
 
 	// Deny using frontend field name "approved": false.
-	denyRes, _ := http.Post(srv.URL+"/api/office/approve-device", "application/json", strings.NewReader(`{"deviceId":"dev_alice","approved":false}`))
+	denyRes := doHostJSON(t, http.MethodPost, srv.URL+"/api/office/approve-device", hostTok, `{"deviceId":"dev_alice","approved":false}`)
 	denyRes.Body.Close()
 	if denyRes.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 deny, got %d", denyRes.StatusCode)
@@ -133,7 +134,7 @@ func TestBugFixApprovalDenySessionSpoofAndKick(t *testing.T) {
 	a2Res, _ := http.DefaultClient.Do(vpAlice2)
 	a2Cookies := a2Res.Cookies()
 	a2Res.Body.Close()
-	appRes, _ := http.Post(srv.URL+"/api/office/approve-device", "application/json", strings.NewReader(`{"deviceId":"dev_alice","approved":true}`))
+	appRes := doHostJSON(t, http.MethodPost, srv.URL+"/api/office/approve-device", hostTok, `{"deviceId":"dev_alice","approved":true}`)
 	appRes.Body.Close()
 
 	spoof, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/verify-pin", strings.NewReader(`{"pin":"4829","name":"Eve"}`))
@@ -165,7 +166,7 @@ func TestBugFixApprovalDenySessionSpoofAndKick(t *testing.T) {
 	bobCookies := bobRes.Cookies()
 	bobRes.Body.Close()
 
-	kRes, _ := http.Post(srv.URL+"/api/office/kick-device", "application/json", strings.NewReader(`{"deviceId":"dev_bob"}`))
+	kRes := doHostJSON(t, http.MethodPost, srv.URL+"/api/office/kick-device", hostTok, `{"deviceId":"dev_bob"}`)
 	kRes.Body.Close()
 	bobCheck, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/files", nil)
 	bobCheck.Header.Set("X-Airbridge-Simulated-Peer", "1")
@@ -180,7 +181,8 @@ func TestBugFixApprovalDenySessionSpoofAndKick(t *testing.T) {
 }
 
 func TestBugFixPrivateChatPersistDotfileOverflowAndShareQuota(t *testing.T) {
-	srv, upDir, dataDir, _ := newPhase4TestServer(t)
+	srv, upDir, dataDir, sec := newPhase4TestServer(t)
+	hostTok := sec.HostSecret()
 
 	// 1. Private 1:1 chat preserved via AllChatHistory() in savePersistentState().
 	st := state.New()
@@ -220,7 +222,7 @@ func TestBugFixPrivateChatPersistDotfileOverflowAndShareQuota(t *testing.T) {
 	// 4. Missing file does NOT burn single-use share link quota; verify returns verified=true; x-airbridge-share-access works.
 	filePath := filepath.Join(upDir, "once.txt")
 	_ = os.WriteFile(filePath, []byte("ONCE"), 0o644)
-	cr, _ := http.Post(srv.URL+"/api/share-links", "application/json", strings.NewReader(`{"path":"once.txt","pin":"1234","singleUse":true}`))
+	cr := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"path":"once.txt","pin":"1234","singleUse":true}`)
 	var created map[string]any
 	_ = json.NewDecoder(cr.Body).Decode(&created)
 	cr.Body.Close()
@@ -283,11 +285,12 @@ func TestBugFixPrivateChatPersistDotfileOverflowAndShareQuota(t *testing.T) {
 }
 
 func TestBugFixShareLinkRecordPatchAndTLSCertSANRefresh(t *testing.T) {
-	srv, upDir, dataDir, _ := newPhase4TestServer(t)
+	srv, upDir, dataDir, sec := newPhase4TestServer(t)
+	hostTok := sec.HostSecret()
 	_ = os.WriteFile(filepath.Join(upDir, "report.pdf"), []byte("%PDF-1.4"), 0o644)
 
 	// 1. Create with UI payload shape: requirePin=true (no pin string), expiresIn="1h".
-	cr, _ := http.Post(srv.URL+"/api/share-links", "application/json", strings.NewReader(`{"mode":"send","path":"report.pdf","expiresIn":"1h","requirePin":true,"singleUse":true,"autoAccept":true}`))
+	cr := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"report.pdf","expiresIn":"1h","requirePin":true,"singleUse":true,"autoAccept":true}`)
 	var created map[string]any
 	_ = json.NewDecoder(cr.Body).Decode(&created)
 	cr.Body.Close()
@@ -308,6 +311,7 @@ func TestBugFixShareLinkRecordPatchAndTLSCertSANRefresh(t *testing.T) {
 	// 2. PATCH updates expiresIn, maxDownloads, singleUse, and regeneratePin.
 	pReq, _ := http.NewRequest(http.MethodPatch, srv.URL+"/api/share-links/"+id, strings.NewReader(`{"expiresIn":"24h","maxDownloads":3,"singleUse":false,"regeneratePin":true}`))
 	pReq.Header.Set("Content-Type", "application/json")
+	pReq.Header.Set("X-AirBridge-Host-Token", hostTok)
 	pRes, _ := http.DefaultClient.Do(pReq)
 	var patched map[string]any
 	_ = json.NewDecoder(pRes.Body).Decode(&patched)

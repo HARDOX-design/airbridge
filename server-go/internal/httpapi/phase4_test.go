@@ -67,10 +67,11 @@ func makeAbenc2Fixture(metaCipherLen int) []byte {
 }
 
 func TestOfficePINApprovalPairingCodeAndPersistence(t *testing.T) {
-	srv, _, dataDir, _ := newPhase4TestServer(t)
+	srv, _, dataDir, sec := newPhase4TestServer(t)
+	hostTok := sec.HostSecret()
 
 	// Host enables Office Security with PIN + approval required.
-	cfgRes, _ := http.Post(srv.URL+"/api/office/configure", "application/json", strings.NewReader(`{"enabled":true,"requireApproval":true,"pin":"4829"}`))
+	cfgRes := doHostJSON(t, http.MethodPost, srv.URL+"/api/office/configure", hostTok, `{"enabled":true,"requireApproval":true,"pin":"4829"}`)
 	cfgRes.Body.Close()
 	if cfgRes.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 configure, got %d", cfgRes.StatusCode)
@@ -121,7 +122,7 @@ func TestOfficePINApprovalPairingCodeAndPersistence(t *testing.T) {
 	}
 
 	// Host approves device -> now 200.
-	appRes, _ := http.Post(srv.URL+"/api/office/approve-device", "application/json", strings.NewReader(`{"deviceId":"dev_ipad","approve":true}`))
+	appRes := doHostJSON(t, http.MethodPost, srv.URL+"/api/office/approve-device", hostTok, `{"deviceId":"dev_ipad","approve":true}`)
 	appRes.Body.Close()
 	if appRes.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 approve, got %d", appRes.StatusCode)
@@ -145,7 +146,7 @@ func TestOfficePINApprovalPairingCodeAndPersistence(t *testing.T) {
 	}
 
 	// Single-use 6-digit pairing code works once and rejects reuse.
-	codeRes, _ := http.Post(srv.URL+"/api/office/pairing-code", "application/json", nil)
+	codeRes := doHostJSON(t, http.MethodPost, srv.URL+"/api/office/pairing-code", hostTok, "")
 	var codeOut struct {
 		Code string `json:"code"`
 	}
@@ -169,7 +170,8 @@ func TestShareEncryptedHeaderDoesNotConsumeQuotaAndDenyMarkerPersists(t *testing
 	_ = os.WriteFile(filepath.Join(upDir, "legacy.abenc"), []byte("ABENC1legacydata"), 0o644)
 
 	// Create single-use PIN-protected share link for secret.abenc.
-	cr, _ := http.Post(srv.URL+"/api/share-links", "application/json", strings.NewReader(`{"path":"secret.abenc","pin":"7777","singleUse":true}`))
+	hostTok := sec.HostSecret()
+	cr := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"path":"secret.abenc","pin":"7777","singleUse":true}`)
 	var created struct {
 		Link share.Link `json:"link"`
 	}
@@ -212,7 +214,7 @@ func TestShareEncryptedHeaderDoesNotConsumeQuotaAndDenyMarkerPersists(t *testing
 	}
 
 	// Legacy ABENC1 rejected with 415.
-	cr2, _ := http.Post(srv.URL+"/api/share-links", "application/json", strings.NewReader(`{"path":"legacy.abenc"}`))
+	cr2 := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"path":"legacy.abenc"}`)
 	var created2 struct {
 		Link share.Link `json:"link"`
 	}

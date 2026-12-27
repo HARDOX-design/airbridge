@@ -247,8 +247,10 @@ func TestRoomDirectoryParityAndWSQueryID(t *testing.T) {
 		t.Fatalf("expected deviceId=dev_persistent_1 and isOnline=true, got %v", entry)
 	}
 
+	hostTok := api.sec.HostSecret()
 	patchReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/office/room-directory/dev_persistent_1", strings.NewReader(`{"roomAlias":"Studio Mac","isPinned":true}`))
 	patchReq.Header.Set("Content-Type", "application/json")
+	patchReq.Header.Set("X-AirBridge-Host-Token", hostTok)
 	resp, err := http.DefaultClient.Do(patchReq)
 	if err != nil {
 		t.Fatal(err)
@@ -272,6 +274,7 @@ func TestRoomDirectoryParityAndWSQueryID(t *testing.T) {
 	}
 
 	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/office/room-directory/dev_persistent_1", nil)
+	delReq.Header.Set("X-AirBridge-Host-Token", hostTok)
 	delResp, err := http.DefaultClient.Do(delReq)
 	if err != nil {
 		t.Fatal(err)
