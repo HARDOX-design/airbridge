@@ -27,9 +27,28 @@ type RoomDirectoryEntry struct {
 }
 
 type client struct {
+	initMu sync.RWMutex
 	conn   *ws.Conn
 	isHost bool
 	info   state.DeviceInfo
+}
+
+func (c *client) writeText(b []byte) error {
+	c.initMu.RLock()
+	defer c.initMu.RUnlock()
+	return c.conn.WriteText(b)
+}
+
+func (c *client) writeJSON(v any) error {
+	c.initMu.RLock()
+	defer c.initMu.RUnlock()
+	return c.conn.WriteJSON(v)
+}
+
+func (c *client) writeClose(code uint16, reason string) error {
+	c.initMu.RLock()
+	defer c.initMu.RUnlock()
+	return c.conn.WriteClose(code, reason)
 }
 
 type Hub struct {
@@ -193,11 +212,11 @@ func (h *Hub) BroadcastOfficeSecurity(hostCfg, peerCfg any) {
 	h.mu.RUnlock()
 	for _, c := range targets {
 		if c.isHost {
-			_ = c.conn.WriteText(hostRaw)
+			_ = c.writeText(hostRaw)
 		} else {
-			_ = c.conn.WriteText(peerRaw)
+			_ = c.writeText(peerRaw)
 			if shouldReauth {
-				_ = c.conn.WriteClose(4001, "reauthenticate")
+				_ = c.writeClose(4001, "reauthenticate")
 				_ = c.conn.Close()
 			}
 		}
@@ -219,8 +238,8 @@ func (h *Hub) KickDevice(devID string) {
 	}
 	h.mu.RUnlock()
 	for _, c := range targets {
-		_ = c.conn.WriteText(raw)
-		_ = c.conn.WriteClose(1000, "kicked")
+		_ = c.writeText(raw)
+		_ = c.writeClose(1000, "kicked")
 		_ = c.conn.Close()
 	}
 }
@@ -238,7 +257,7 @@ func (h *Hub) DisconnectNonHostPeers(reason string) {
 	}
 	h.mu.RUnlock()
 	for _, c := range targets {
-		_ = c.conn.WriteClose(4001, reason)
+		_ = c.writeClose(4001, reason)
 		_ = c.conn.Close()
 	}
 }
@@ -269,7 +288,7 @@ func (h *Hub) SendToDevice(targetID string, msg any) bool {
 		return false
 	}
 	for _, c := range targets {
-		_ = c.conn.WriteText(raw)
+		_ = c.writeText(raw)
 	}
 	return true
 }
@@ -442,7 +461,7 @@ func (h *Hub) Broadcast(msg any) {
 	h.mu.RUnlock()
 
 	for _, c := range targets {
-		_ = c.conn.WriteText(raw)
+		_ = c.writeText(raw)
 	}
 }
 
@@ -483,7 +502,7 @@ func (h *Hub) BroadcastDevices() {
 	h.mu.Unlock()
 
 	for _, c := range targets {
-		_ = c.conn.WriteText(raw)
+		_ = c.writeText(raw)
 	}
 }
 
@@ -507,15 +526,13 @@ func (h *Hub) ServeConn(conn *ws.Conn, initial state.DeviceInfo, isHost bool, se
 		info:   initial,
 	}
 
+	c.initMu.Lock()
 	h.mu.Lock()
 	h.clients[c] = struct{}{}
 	h.recordRoomDirLocked(c.info)
 	dir := h.roomDirectoryLocked()
 	onClients := h.onClientsChanged
 	h.mu.Unlock()
-	if onClients != nil {
-		onClients()
-	}
 
 	devs := h.Devices()
 	rs := h.state.RoomSettings()
@@ -541,6 +558,10 @@ func (h *Hub) ServeConn(conn *ws.Conn, initial state.DeviceInfo, isHost bool, se
 		"roomSettings":     rs,
 		"officeSecurity":   officeSec,
 	})
+	c.initMu.Unlock()
+	if onClients != nil {
+		onClients()
+	}
 	h.BroadcastDevices()
 
 	defer func() {
@@ -744,7 +765,7 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 			h.state.AddChatMessage(chatMsg)
 			rawOut, _ := json.Marshal(map[string]any{"type": "chat_message", "payload": chatMsg})
 			for _, rc := range recipients {
-				_ = rc.conn.WriteText(rawOut)
+				_ = rc.writeText(rawOut)
 			}
 			return
 		}
@@ -905,7 +926,7 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 			"message": c.info.Name + " pinged the host",
 		}
 		for _, hc := range hosts {
-			_ = hc.conn.WriteJSON(msg)
+			_ = hc.writeJSON(msg)
 		}
 
 	case "direct_signal":
