@@ -124,11 +124,13 @@ describe('directDropState builders', () => {
 
     const batchReceiving = buildPipeOfferState({
       offer,
+      peerName: 'Dispositivo LAN',
       downloadToken: undefined,
       role: 'receiving',
       autoAccepted: false,
     });
     assert.equal(batchReceiving.role, 'receiving');
+    assert.equal(batchReceiving.peerName, 'Dispositivo LAN');
     assert.equal(batchReceiving.autoAccepted, false);
     assert.equal(batchReceiving.downloadToken, undefined);
 

@@ -32,6 +32,7 @@ export interface DirectState {
   batchTotal: number;
   autoAccepted: boolean;
   error?: string;
+  errorLang?: 'en';
   pipeOffer?: DirectPipeOffer;
   downloadToken?: string;
 }
@@ -68,6 +69,7 @@ export interface SendingStateInput {
 
 export interface PipeOfferStateInput {
   offer: DirectPipeOffer;
+  peerName?: string;
   downloadToken?: string;
   role: 'receiving' | 'incoming';
   autoAccepted: boolean;
@@ -107,14 +109,14 @@ export function buildSendingState(input: SendingStateInput): DirectState {
 }
 
 export function buildPipeOfferState(input: PipeOfferStateInput): DirectState {
-  const { offer, downloadToken, role, autoAccepted } = input;
+  const { offer, peerName, downloadToken, role, autoAccepted } = input;
   return {
     ...INITIAL_STATE,
     role,
     mode: 'pipe',
     sessionId: offer.pipeId,
     peerId: offer.senderId,
-    peerName: offer.senderName || 'LAN Device',
+    peerName: peerName || offer.senderName || 'LAN Device',
     filename: offer.filename,
     size: offer.size,
     mime: offer.contentType || 'application/octet-stream',
