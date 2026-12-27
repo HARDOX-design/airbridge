@@ -58,6 +58,12 @@ type Manifest struct {
 
 // StatEntry inspects a relative vault path strictly inside os.Root.
 func (s *Store) StatEntry(rawRel string) (StatResult, error) {
+	return s.StatEntryFiltered(rawRel, nil)
+}
+
+// StatEntryFiltered inspects a relative vault path strictly inside os.Root,
+// filtering directory size calculations with permit when non-nil.
+func (s *Store) StatEntryFiltered(rawRel string, permit func(relPath string) bool) (StatResult, error) {
 	clean, err := normalizeRelPath(rawRel)
 	if err != nil {
 		return StatResult{}, err
@@ -74,7 +80,11 @@ func (s *Store) StatEntry(rawRel string) (StatResult, error) {
 	}
 	size := info.Size()
 	if info.IsDir() {
-		_, size = s.dirStats(filepath.ToSlash(clean))
+		count, total, excluded := s.dirStatsFiltered(filepath.ToSlash(clean), permit)
+		if excluded > 0 && count == 0 {
+			return StatResult{}, ErrForbidden
+		}
+		size = total
 	}
 	return StatResult{
 		Path:        rawRel,
@@ -135,6 +145,12 @@ func (s *Store) Rename(rawOldRel, rawNewLeaf string) (string, bool, error) {
 
 // FolderManifest enumerates all non-hidden regular files under relDir (or vault root if empty).
 func (s *Store) FolderManifest(relDir string) (Manifest, error) {
+	return s.FolderManifestFiltered(relDir, nil)
+}
+
+// FolderManifestFiltered enumerates non-hidden regular files under relDir (or
+// vault root if empty) for which permit(vaultRel) returns true.
+func (s *Store) FolderManifestFiltered(relDir string, permit func(relPath string) bool) (Manifest, error) {
 	walkRoot := "."
 	folderName := "AirBridge_Files"
 	prefixStrip := ""
@@ -187,6 +203,9 @@ func (s *Store) FolderManifest(relDir string) (Manifest, error) {
 		if err != nil || !info.Mode().IsRegular() {
 			return nil
 		}
+		if permit != nil && !permit(p) {
+			return nil
+		}
 		rel := strings.TrimPrefix(p, prefixStrip)
 		segs := strings.Split(p, "/")
 		for i, seg := range segs {
@@ -227,7 +246,13 @@ type StoreZipPlan struct {
 // PlanFolderZip enumerates relDir (or vault root if empty) and computes the exact ZIP size
 // matching Go's archive/zip writer for zip.Store without reading file contents.
 func (s *Store) PlanFolderZip(relDir string) (StoreZipPlan, error) {
-	manifest, err := s.FolderManifest(relDir)
+	return s.PlanFolderZipFiltered(relDir, nil)
+}
+
+// PlanFolderZipFiltered enumerates permitted files under relDir (or vault root
+// if empty) and computes the exact store-only ZIP size.
+func (s *Store) PlanFolderZipFiltered(relDir string, permit func(relPath string) bool) (StoreZipPlan, error) {
+	manifest, err := s.FolderManifestFiltered(relDir, permit)
 	if err != nil {
 		return StoreZipPlan{}, err
 	}
@@ -385,6 +410,12 @@ func (s *Store) StreamFolderZip(w io.Writer, relDir string) error {
 
 // ValidateBatchPaths validates a list of vault relative paths and returns normalized paths.
 func (s *Store) ValidateBatchPaths(rawPaths []string) ([]string, error) {
+	return s.ValidateBatchPathsFiltered(rawPaths, nil)
+}
+
+// ValidateBatchPathsFiltered validates a list of vault relative paths, filtering
+// expanded directory contents through permit when non-nil.
+func (s *Store) ValidateBatchPathsFiltered(rawPaths []string, permit func(relPath string) bool) ([]string, error) {
 	out := make([]string, 0, len(rawPaths))
 	seen := make(map[string]struct{}, len(rawPaths))
 	for _, raw := range rawPaths {
@@ -404,7 +435,7 @@ func (s *Store) ValidateBatchPaths(rawPaths []string) ([]string, error) {
 		}
 		slash := filepath.ToSlash(clean)
 		if info.IsDir() {
-			m, err := s.FolderManifest(slash)
+			m, err := s.FolderManifestFiltered(slash, permit)
 			if err != nil {
 				return nil, err
 			}

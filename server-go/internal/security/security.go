@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -299,7 +300,9 @@ func (m *Manager) RestoreOffice(cfg OfficeConfig, approved []string, targeted ma
 	}
 	m.targeted = make(map[string]TargetedMeta, len(targeted))
 	for k, v := range targeted {
-		m.targeted[k] = v
+		if norm := normalizeTargetedKey(k); norm != "" {
+			m.targeted[norm] = v
+		}
 	}
 }
 
@@ -582,16 +585,56 @@ func (m *Manager) AuditLog() []AuditEvent {
 	return out
 }
 
+func normalizeTargetedKey(relPath string) string {
+	s := strings.TrimSpace(relPath)
+	if s == "" {
+		return ""
+	}
+	s = strings.ReplaceAll(s, "\\", "/")
+	cleaned := path.Clean("/" + s)
+	cleaned = strings.TrimPrefix(cleaned, "/")
+	if cleaned == "" || cleaned == "." {
+		return ""
+	}
+	return cleaned
+}
+
+func isPermittedMeta(meta TargetedMeta, devID string, nowMs int64) bool {
+	if meta.ExpiresAt > 0 && meta.ExpiresAt <= nowMs {
+		return false
+	}
+	if meta.MaxDownloads != nil && meta.DownloadCount >= *meta.MaxDownloads {
+		return false
+	}
+	if len(meta.RecipientIDs) == 0 {
+		return false
+	}
+	for _, id := range meta.RecipientIDs {
+		if id == devID {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *Manager) SetTargetedFile(relPath string, meta TargetedMeta) {
+	key := normalizeTargetedKey(relPath)
+	if key == "" {
+		return
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.targeted[relPath] = meta
+	m.targeted[key] = meta
 }
 
 func (m *Manager) GetTargetedFile(relPath string) (TargetedMeta, bool) {
+	key := normalizeTargetedKey(relPath)
+	if key == "" {
+		return TargetedMeta{}, false
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	v, ok := m.targeted[relPath]
+	v, ok := m.targeted[key]
 	return v, ok
 }
 
@@ -632,27 +675,127 @@ func (m *Manager) IsPermittedForFile(relPath string, isHost bool, devID string) 
 	if isHost {
 		return true
 	}
+	key := normalizeTargetedKey(relPath)
+	if key == "" {
+		return false
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	meta, ok := m.targeted[relPath]
+	meta, ok := m.targeted[key]
 	if !ok {
 		return true
 	}
-	if meta.ExpiresAt > 0 && meta.ExpiresAt <= time.Now().UnixMilli() {
+	return isPermittedMeta(meta, devID, time.Now().UnixMilli())
+}
+
+// IsPermittedForPathOrPrefix returns true if the caller is permitted to access
+// both relPath itself and every targeted file nested under relPath/.
+func (m *Manager) IsPermittedForPathOrPrefix(relPath string, isHost bool, devID string) bool {
+	if isHost {
+		return true
+	}
+	key := normalizeTargetedKey(relPath)
+	if key == "" {
 		return false
 	}
-	if meta.MaxDownloads != nil && meta.DownloadCount >= *meta.MaxDownloads {
-		return false
-	}
-	if len(meta.RecipientIDs) == 0 {
-		return false
-	}
-	for _, id := range meta.RecipientIDs {
-		if id == devID {
-			return true
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	nowMs := time.Now().UnixMilli()
+	if meta, ok := m.targeted[key]; ok {
+		if !isPermittedMeta(meta, devID, nowMs) {
+			return false
 		}
 	}
-	return false
+	prefix := key + "/"
+	for k, meta := range m.targeted {
+		if strings.HasPrefix(k, prefix) && !isPermittedMeta(meta, devID, nowMs) {
+			return false
+		}
+	}
+	return true
+}
+
+// ConsumeTargetedDownload atomically checks permission and, for non-host
+// requests to a targeted file, increments DownloadCount.
+// Returns (permitted, consumed), where consumed is true when state changed.
+func (m *Manager) ConsumeTargetedDownload(relPath string, isHost bool, devID string) (permitted bool, consumed bool) {
+	if isHost {
+		return true, false
+	}
+	key := normalizeTargetedKey(relPath)
+	if key == "" {
+		return false, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	meta, ok := m.targeted[key]
+	if !ok {
+		return true, false
+	}
+	if !isPermittedMeta(meta, devID, time.Now().UnixMilli()) {
+		return false, false
+	}
+	meta.DownloadCount++
+	m.targeted[key] = meta
+	return true, true
+}
+
+// RenameTargeted moves targeted metadata from oldRel to newRel (including
+// nested keys under oldRel/ when isDir is true). Returns true if any key moved.
+func (m *Manager) RenameTargeted(oldRel, newRel string, isDir bool) bool {
+	oldKey := normalizeTargetedKey(oldRel)
+	newKey := normalizeTargetedKey(newRel)
+	if oldKey == "" || newKey == "" || oldKey == newKey {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	changed := false
+	if meta, ok := m.targeted[oldKey]; ok {
+		delete(m.targeted, oldKey)
+		m.targeted[newKey] = meta
+		changed = true
+	}
+	if isDir {
+		oldPrefix := oldKey + "/"
+		newPrefix := newKey + "/"
+		moves := make(map[string]TargetedMeta)
+		for k, meta := range m.targeted {
+			if strings.HasPrefix(k, oldPrefix) {
+				moves[newPrefix+strings.TrimPrefix(k, oldPrefix)] = meta
+				delete(m.targeted, k)
+				changed = true
+			}
+		}
+		for k, meta := range moves {
+			m.targeted[k] = meta
+		}
+	}
+	return changed
+}
+
+// DeleteTargeted removes targeted metadata for relPath and any nested keys
+// under relPath/. Returns true if any key was removed.
+func (m *Manager) DeleteTargeted(relPath string) bool {
+	key := normalizeTargetedKey(relPath)
+	if key == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	changed := false
+	if _, ok := m.targeted[key]; ok {
+		delete(m.targeted, key)
+		changed = true
+	}
+	prefix := key + "/"
+	for k := range m.targeted {
+		if strings.HasPrefix(k, prefix) {
+			delete(m.targeted, k)
+			changed = true
+		}
+	}
+	return changed
 }
 
 func GeneratePIN() string {

@@ -64,6 +64,13 @@ func (s *Store) Close() error {
 
 // List returns non-hidden files and directories sorted newest-first.
 func (s *Store) List() ([]Entry, error) {
+	return s.ListFiltered(nil)
+}
+
+// ListFiltered returns non-hidden files and directories sorted newest-first,
+// omitting files for which permit(relPath) returns false and directories that
+// contain only unpermitted files.
+func (s *Store) ListFiltered(permit func(relPath string) bool) ([]Entry, error) {
 	dirEntries, err := os.ReadDir(s.dir)
 	if err != nil {
 		return nil, err
@@ -81,7 +88,10 @@ func (s *Store) List() ([]Entry, error) {
 		}
 		modMs := info.ModTime().UnixMilli()
 		if info.IsDir() {
-			count, total := s.dirStats(name)
+			count, total, excluded := s.dirStatsFiltered(name, permit)
+			if excluded > 0 && count == 0 {
+				continue
+			}
 			items = append(items, Entry{
 				Name:        name,
 				IsDirectory: true,
@@ -93,6 +103,9 @@ func (s *Store) List() ([]Entry, error) {
 			continue
 		}
 		if info.Mode().IsRegular() {
+			if permit != nil && !permit(name) {
+				continue
+			}
 			items = append(items, Entry{
 				Name:        name,
 				IsDirectory: false,
@@ -110,8 +123,14 @@ func (s *Store) List() ([]Entry, error) {
 }
 
 func (s *Store) dirStats(dirName string) (int, int64) {
+	count, total, _ := s.dirStatsFiltered(dirName, nil)
+	return count, total
+}
+
+func (s *Store) dirStatsFiltered(dirName string, permit func(relPath string) bool) (int, int64, int) {
 	var count int
 	var total int64
+	var excluded int
 	_ = fs.WalkDir(s.root.FS(), dirName, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -135,11 +154,15 @@ func (s *Store) dirStats(dirName string) (int, int64) {
 		if err != nil || !info.Mode().IsRegular() {
 			return nil
 		}
+		if permit != nil && !permit(p) {
+			excluded++
+			return nil
+		}
 		count++
 		total += info.Size()
 		return nil
 	})
-	return count, total
+	return count, total, excluded
 }
 
 // OpenFile returns a regular file strictly inside the vault root.
@@ -409,6 +432,16 @@ func copyWithPool(dst io.Writer, src io.Reader) (int64, error) {
 	n, err := io.CopyBuffer(dst, src, *bufPtr)
 	copyBufPool.Put(bufPtr)
 	return n, err
+}
+
+// NormalizeRelPath validates and normalizes a vault-relative path using forward
+// slashes and no leading slash. Rejects traversal, backslashes, and hidden segments.
+func NormalizeRelPath(raw string) (string, error) {
+	clean, err := normalizeRelPath(raw)
+	if err != nil {
+		return "", err
+	}
+	return filepath.ToSlash(clean), nil
 }
 
 func normalizeRelPath(raw string) (string, error) {
