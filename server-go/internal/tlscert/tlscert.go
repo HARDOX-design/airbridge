@@ -39,7 +39,7 @@ func LoadOrCreate(dataDir, hostname string, ips []string) (*Bundle, error) {
 	if certPEM, err := os.ReadFile(certPath); err == nil {
 		if keyPEM, err := os.ReadFile(keyPath); err == nil {
 			if pair, err := tls.X509KeyPair(certPEM, keyPEM); err == nil {
-				if leaf, err := x509.ParseCertificate(pair.Certificate[0]); err == nil && time.Now().Add(7*24*time.Hour).Before(leaf.NotAfter) {
+				if leaf, err := x509.ParseCertificate(pair.Certificate[0]); err == nil && time.Now().Add(7*24*time.Hour).Before(leaf.NotAfter) && certCoversIPs(leaf, ips) {
 					return &Bundle{
 						Cert:        pair,
 						CertPEM:     certPEM,
@@ -123,6 +123,26 @@ func LoadOrCreate(dataDir, hostname string, ips []string) (*Bundle, error) {
 		CertPath:    certPath,
 		KeyPath:     keyPath,
 	}, nil
+}
+
+func certCoversIPs(leaf *x509.Certificate, ips []string) bool {
+	for _, raw := range ips {
+		ip := net.ParseIP(strings.TrimSpace(raw))
+		if ip == nil {
+			continue
+		}
+		found := false
+		for _, san := range leaf.IPAddresses {
+			if san.Equal(ip) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }
 
 func formatFingerprint(der []byte) string {

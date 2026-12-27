@@ -318,17 +318,29 @@ func (s *Server) handleShareCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Path           string `json:"path"`
-		PIN            string `json:"pin"`
-		MaxDownloads   int    `json:"maxDownloads"`
-		SingleUse      bool   `json:"singleUse"`
-		ExpiresMinutes int    `json:"expiresMinutes"`
+		Path           string   `json:"path"`
+		Paths          []string `json:"paths"`
+		PIN            string   `json:"pin"`
+		RequirePIN     *bool    `json:"requirePin"`
+		MaxDownloads   *int     `json:"maxDownloads"`
+		SingleUse      bool     `json:"singleUse"`
+		AutoAccept     *bool    `json:"autoAccept"`
+		ExpiresIn      string   `json:"expiresIn"`
+		ExpiresMinutes int      `json:"expiresMinutes"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&body); err != nil || strings.TrimSpace(body.Path) == "" {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+		return
+	}
+	targetPath := strings.TrimSpace(body.Path)
+	if targetPath == "" && len(body.Paths) > 0 {
+		targetPath = strings.TrimSpace(body.Paths[0])
+	}
+	if targetPath == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "path is required"})
 		return
 	}
-	st, err := s.store.StatEntry(strings.TrimSpace(body.Path))
+	st, err := s.store.StatEntry(targetPath)
 	if err != nil {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
 		return
@@ -337,28 +349,55 @@ func (s *Server) handleShareCreate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "File or folder not found"})
 		return
 	}
-	link := s.shares.Create(strings.TrimSpace(body.Path), "", st.IsDirectory, st.Size, strings.TrimSpace(body.PIN), body.MaxDownloads, body.SingleUse, body.ExpiresMinutes)
+	requirePIN := strings.TrimSpace(body.PIN) != ""
+	if body.RequirePIN != nil {
+		requirePIN = *body.RequirePIN
+	}
+	maxDL := 0
+	if body.MaxDownloads != nil {
+		maxDL = *body.MaxDownloads
+	}
+	autoAccept := true
+	if body.AutoAccept != nil {
+		autoAccept = *body.AutoAccept
+	}
+	link := s.shares.CreateWithOptions(targetPath, "", st.IsDirectory, st.Size, strings.TrimSpace(body.PIN), requirePIN, maxDL, body.SingleUse, autoAccept, body.ExpiresIn, body.ExpiresMinutes)
 	writeJSON(w, http.StatusCreated, shareLinkResponse(*link))
 }
 
 func shareLinkResponse(l share.Link) map[string]any {
+	var maxDL any
+	if l.MaxDownloads > 0 {
+		maxDL = l.MaxDownloads
+	}
 	return map[string]any{
-		"success":       true,
-		"link":          l,
-		"id":            l.ID,
-		"token":         l.Token,
-		"path":          l.Path,
-		"name":          l.Name,
-		"isDirectory":   l.IsDirectory,
-		"size":          l.Size,
-		"requiresPin":   l.RequiresPIN,
-		"requirePin":    l.RequiresPIN,
-		"maxDownloads":  l.MaxDownloads,
-		"downloadCount": l.DownloadCount,
-		"singleUse":     l.SingleUse,
-		"expiresAt":     l.ExpiresAt,
-		"revoked":       l.Revoked,
-		"createdAt":     l.CreatedAt,
+		"success":         true,
+		"link":            l,
+		"id":              l.ID,
+		"token":           l.Token,
+		"sharePath":       l.SharePath,
+		"mode":            l.Mode,
+		"path":            l.Path,
+		"items":           l.Items(),
+		"isBundle":        false,
+		"dropFolder":      nil,
+		"name":            l.Name,
+		"isDirectory":     l.IsDirectory,
+		"size":            l.Size,
+		"fileCount":       nil,
+		"createdAt":       l.CreatedAt,
+		"expiresAt":       l.ExpiresAt,
+		"expiresIn":       l.ExpiresIn,
+		"requiresPin":     l.RequiresPIN,
+		"requirePin":      l.RequiresPIN,
+		"pin":             l.HostPIN(),
+		"maxDownloads":    maxDL,
+		"singleUse":       l.SingleUse,
+		"autoAccept":      l.AutoAccept,
+		"downloadCount":   l.DownloadCount,
+		"uploadCount":     0,
+		"pendingRequests": []any{},
+		"revoked":         l.Revoked,
 	}
 }
 
@@ -367,7 +406,12 @@ func (s *Server) handleShareList(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Only the host machine can list share links"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"links": s.shares.List()})
+	raw := s.shares.List()
+	links := make([]map[string]any, 0, len(raw))
+	for _, l := range raw {
+		links = append(links, shareLinkResponse(l))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"links": links})
 }
 
 func (s *Server) handleShareGet(w http.ResponseWriter, r *http.Request) {
@@ -389,19 +433,29 @@ func (s *Server) handleSharePatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Revoked bool `json:"revoked"`
+		Revoked       *bool   `json:"revoked"`
+		ExpiresIn     *string `json:"expiresIn"`
+		RequirePIN    *bool   `json:"requirePin"`
+		RegeneratePIN bool    `json:"regeneratePin"`
+		MaxDownloads  *int    `json:"maxDownloads"`
+		SingleUse     *bool   `json:"singleUse"`
+		AutoAccept    *bool   `json:"autoAccept"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
-	if body.Revoked && !s.shares.Revoke(r.PathValue("id")) {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Share link not found"})
-		return
-	}
-	l, ok := s.shares.GetByID(r.PathValue("id"))
+	updated, ok := s.shares.Update(r.PathValue("id"), share.UpdateParams{
+		Revoked:       body.Revoked,
+		ExpiresIn:     body.ExpiresIn,
+		RequirePIN:    body.RequirePIN,
+		RegeneratePIN: body.RegeneratePIN,
+		MaxDownloads:  body.MaxDownloads,
+		SingleUse:     body.SingleUse,
+		AutoAccept:    body.AutoAccept,
+	})
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Share link not found"})
 		return
 	}
-	writeJSON(w, http.StatusOK, shareLinkResponse(l))
+	writeJSON(w, http.StatusOK, shareLinkResponse(updated))
 }
 
 func (s *Server) handleShareDelete(w http.ResponseWriter, r *http.Request) {
@@ -417,10 +471,14 @@ func (s *Server) handleShareDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleShareMeta(w http.ResponseWriter, r *http.Request) {
-	meta, err := s.shares.Meta(r.PathValue("token"))
+	tok := r.PathValue("token")
+	meta, err := s.shares.Meta(tok)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Share link not found"})
 		return
+	}
+	if link, ok := s.shares.GetLinkByToken(tok); ok && meta.RequiresPIN {
+		meta.Verified = s.checkShareAccess(r, link)
 	}
 	writeJSON(w, http.StatusOK, meta)
 }

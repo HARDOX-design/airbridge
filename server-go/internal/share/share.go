@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"path"
 	"strings"
@@ -26,20 +27,31 @@ const (
 var (
 	abenc2Magic = []byte("ABENC2")
 
-	ErrNotFound     = errors.New("share link not found")
-	ErrExpired      = errors.New("share link expired")
-	ErrExhausted    = errors.New("share link download limit reached")
-	ErrRevoked      = errors.New("share link revoked")
-	ErrBadPIN       = errors.New("incorrect share PIN")
-	ErrNotAbenc     = errors.New("only encrypted .abenc files have an encrypted header")
-	ErrNotAbenc2    = errors.New("file is not an ABENC2 encrypted payload")
-	ErrCorruptHdr   = errors.New("invalid or truncated ABENC2 header")
-	ErrIsDir        = errors.New("folders do not have an encrypted header")
+	ErrNotFound   = errors.New("share link not found")
+	ErrExpired    = errors.New("share link expired")
+	ErrExhausted  = errors.New("share link download limit reached")
+	ErrRevoked    = errors.New("share link revoked")
+	ErrBadPIN     = errors.New("incorrect share PIN")
+	ErrNotAbenc   = errors.New("only encrypted .abenc files have an encrypted header")
+	ErrNotAbenc2  = errors.New("file is not an ABENC2 encrypted payload")
+	ErrCorruptHdr = errors.New("invalid or truncated ABENC2 header")
+	ErrIsDir      = errors.New("folders do not have an encrypted header")
 )
+
+type LinkItem struct {
+	Index       int    `json:"index"`
+	RelPath     string `json:"relPath"`
+	Name        string `json:"name"`
+	IsDirectory bool   `json:"isDirectory"`
+	Size        int64  `json:"size"`
+	FileCount   *int   `json:"fileCount"`
+}
 
 type Link struct {
 	ID            string `json:"id"`
 	Token         string `json:"token"`
+	SharePath     string `json:"sharePath"`
+	Mode          string `json:"mode"`
 	Path          string `json:"path"`
 	Name          string `json:"name"`
 	IsDirectory   bool   `json:"isDirectory"`
@@ -47,29 +59,66 @@ type Link struct {
 	RequiresPIN   bool   `json:"requiresPin"`
 	RequirePIN    bool   `json:"requirePin"`
 	pin           string
-	MaxDownloads  int   `json:"maxDownloads"`
-	DownloadCount int   `json:"downloadCount"`
-	SingleUse     bool  `json:"singleUse"`
-	ExpiresAt     int64 `json:"expiresAt"`
-	Revoked       bool  `json:"revoked"`
-	CreatedAt     int64 `json:"createdAt"`
+	MaxDownloads  int    `json:"maxDownloads"`
+	DownloadCount int    `json:"downloadCount"`
+	SingleUse     bool   `json:"singleUse"`
+	AutoAccept    bool   `json:"autoAccept"`
+	ExpiresIn     string `json:"expiresIn"`
+	ExpiresAt     int64  `json:"expiresAt"`
+	Revoked       bool   `json:"revoked"`
+	CreatedAt     int64  `json:"createdAt"`
+}
+
+func (l Link) HostPIN() *string {
+	if !l.RequiresPIN || l.pin == "" {
+		return nil
+	}
+	v := l.pin
+	return &v
+}
+
+func (l Link) Items() []LinkItem {
+	return []LinkItem{{
+		Index:       0,
+		RelPath:     l.Path,
+		Name:        l.Name,
+		IsDirectory: l.IsDirectory,
+		Size:        l.Size,
+		FileCount:   nil,
+	}}
 }
 
 type PublicMeta struct {
-	Token              string `json:"token"`
-	Name               string `json:"name"`
-	IsDirectory        bool   `json:"isDirectory"`
-	Size               int64  `json:"size"`
-	RequiresPIN        bool   `json:"requiresPin"`
-	RequirePIN         bool   `json:"requirePin"`
-	SingleUse          bool   `json:"singleUse"`
-	MaxDownloads       int    `json:"maxDownloads"`
-	DownloadCount      int    `json:"downloadCount"`
-	RemainingDownloads int    `json:"remainingDownloads"`
-	ExpiresAt          int64  `json:"expiresAt"`
-	Expired            bool   `json:"expired"`
-	Exhausted          bool   `json:"exhausted"`
-	Revoked            bool   `json:"revoked"`
+	Token              string     `json:"token"`
+	Mode               string     `json:"mode"`
+	Name               string     `json:"name"`
+	IsDirectory        bool       `json:"isDirectory"`
+	Size               int64      `json:"size"`
+	Items              []LinkItem `json:"items"`
+	IsBundle           bool       `json:"isBundle"`
+	RequiresPIN        bool       `json:"requiresPin"`
+	RequirePIN         bool       `json:"requirePin"`
+	Verified           bool       `json:"verified"`
+	AutoAccept         bool       `json:"autoAccept"`
+	SingleUse          bool       `json:"singleUse"`
+	MaxDownloads       int        `json:"maxDownloads"`
+	DownloadCount      int        `json:"downloadCount"`
+	RemainingDownloads int        `json:"remainingDownloads"`
+	ExpiresIn          string     `json:"expiresIn"`
+	ExpiresAt          int64      `json:"expiresAt"`
+	Expired            bool       `json:"expired"`
+	Exhausted          bool       `json:"exhausted"`
+	Revoked            bool       `json:"revoked"`
+}
+
+type UpdateParams struct {
+	Revoked       *bool
+	ExpiresIn     *string
+	RequirePIN    *bool
+	RegeneratePIN bool
+	MaxDownloads  *int
+	SingleUse     *bool
+	AutoAccept    *bool
 }
 
 type Store struct {
@@ -85,7 +134,39 @@ func New() *Store {
 	}
 }
 
+func ParseExpiresIn(raw string, fallbackMinutes int) (label string, minutes int) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "15m":
+		return "15m", 15
+	case "1h":
+		return "1h", 60
+	case "6h":
+		return "6h", 360
+	case "24h", "1d":
+		return "24h", 1440
+	case "7d":
+		return "7d", 10080
+	case "never", "0":
+		return "never", 0
+	default:
+		if fallbackMinutes > 0 {
+			return fmt.Sprintf("%dm", fallbackMinutes), fallbackMinutes
+		}
+		return "never", 0
+	}
+}
+
+func generateFourDigitPIN() string {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	return fmt.Sprintf("%04d", binary.BigEndian.Uint32(b[:])%10000)
+}
+
 func (s *Store) Create(relPath, name string, isDir bool, size int64, pin string, maxDownloads int, singleUse bool, expiresMinutes int) *Link {
+	return s.CreateWithOptions(relPath, name, isDir, size, pin, pin != "", maxDownloads, singleUse, true, "", expiresMinutes)
+}
+
+func (s *Store) CreateWithOptions(relPath, name string, isDir bool, size int64, pin string, requirePIN bool, maxDownloads int, singleUse, autoAccept bool, expiresIn string, expiresMinutes int) *Link {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	id := randomHex("shr_", 6)
@@ -97,9 +178,16 @@ func (s *Store) Create(relPath, name string, isDir bool, size int64, pin string,
 	if maxDownloads < 0 {
 		maxDownloads = 0
 	}
+	if requirePIN && strings.TrimSpace(pin) == "" {
+		pin = generateFourDigitPIN()
+	}
+	if !requirePIN {
+		pin = ""
+	}
+	expLabel, mins := ParseExpiresIn(expiresIn, expiresMinutes)
 	var exp int64
-	if expiresMinutes > 0 {
-		exp = now + int64(expiresMinutes)*60*1000
+	if mins > 0 {
+		exp = now + int64(mins)*60*1000
 	}
 	if name == "" {
 		name = path.Base(relPath)
@@ -107,15 +195,19 @@ func (s *Store) Create(relPath, name string, isDir bool, size int64, pin string,
 	l := &Link{
 		ID:           id,
 		Token:        tok,
+		SharePath:    "/share/" + tok,
+		Mode:         "send",
 		Path:         relPath,
 		Name:         name,
 		IsDirectory:  isDir,
 		Size:         size,
-		RequiresPIN:  pin != "",
-		RequirePIN:   pin != "",
-		pin:          pin,
+		RequiresPIN:  requirePIN,
+		RequirePIN:   requirePIN,
+		pin:          strings.TrimSpace(pin),
 		MaxDownloads: maxDownloads,
 		SingleUse:    singleUse,
+		AutoAccept:   autoAccept,
+		ExpiresIn:    expLabel,
 		ExpiresAt:    exp,
 		CreatedAt:    now,
 	}
@@ -123,6 +215,56 @@ func (s *Store) Create(relPath, name string, isDir bool, size int64, pin string,
 	s.byToken[tok] = l
 	cp := *l
 	return &cp
+}
+
+func (s *Store) Update(id string, p UpdateParams) (Link, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l, ok := s.byID[id]
+	if !ok {
+		return Link{}, false
+	}
+	if p.Revoked != nil && *p.Revoked {
+		l.Revoked = true
+	}
+	if p.ExpiresIn != nil {
+		label, mins := ParseExpiresIn(*p.ExpiresIn, 0)
+		l.ExpiresIn = label
+		if mins > 0 {
+			l.ExpiresAt = time.Now().UnixMilli() + int64(mins)*60*1000
+		} else {
+			l.ExpiresAt = 0
+		}
+	}
+	if p.RequirePIN != nil {
+		l.RequiresPIN = *p.RequirePIN
+		l.RequirePIN = *p.RequirePIN
+		if *p.RequirePIN && l.pin == "" {
+			l.pin = generateFourDigitPIN()
+		} else if !*p.RequirePIN {
+			l.pin = ""
+		}
+	}
+	if p.RegeneratePIN && l.RequiresPIN {
+		l.pin = generateFourDigitPIN()
+	}
+	if p.MaxDownloads != nil {
+		if *p.MaxDownloads < 0 {
+			l.MaxDownloads = 0
+		} else {
+			l.MaxDownloads = *p.MaxDownloads
+		}
+	}
+	if p.SingleUse != nil {
+		l.SingleUse = *p.SingleUse
+		if *p.SingleUse {
+			l.MaxDownloads = 1
+		}
+	}
+	if p.AutoAccept != nil {
+		l.AutoAccept = *p.AutoAccept
+	}
+	return *l, true
 }
 
 func (s *Store) List() []Link {
@@ -183,20 +325,36 @@ func (s *Store) Meta(token string) (PublicMeta, error) {
 	}
 	return PublicMeta{
 		Token:              l.Token,
+		Mode:               l.Mode,
 		Name:               l.Name,
 		IsDirectory:        l.IsDirectory,
 		Size:               l.Size,
+		Items:              l.Items(),
+		IsBundle:           false,
 		RequiresPIN:        l.RequiresPIN,
 		RequirePIN:         l.RequiresPIN,
+		Verified:           !l.RequiresPIN,
+		AutoAccept:         l.AutoAccept,
 		SingleUse:          l.SingleUse,
 		MaxDownloads:       l.MaxDownloads,
 		DownloadCount:      l.DownloadCount,
 		RemainingDownloads: rem,
+		ExpiresIn:          l.ExpiresIn,
 		ExpiresAt:          l.ExpiresAt,
 		Expired:            expired,
 		Exhausted:          exhausted,
 		Revoked:            l.Revoked,
 	}, nil
+}
+
+func (s *Store) GetLinkByToken(token string) (Link, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l, ok := s.byToken[token]
+	if !ok {
+		return Link{}, false
+	}
+	return *l, true
 }
 
 func (s *Store) VerifyPIN(token, candidate string) (Link, error) {

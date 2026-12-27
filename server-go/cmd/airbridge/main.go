@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -161,6 +162,7 @@ func main() {
 		httpsSrv = &http.Server{
 			Handler:           api.Handler(),
 			ReadHeaderTimeout: 10 * time.Second,
+			ErrorLog:          log.New(tlsNoiseFilter{out: os.Stderr}, "", log.LstdFlags),
 		}
 	}
 
@@ -225,4 +227,21 @@ func main() {
 			log.Printf("graceful shutdown error: %v", err)
 		}
 	}
+}
+
+type tlsNoiseFilter struct {
+	out *os.File
+}
+
+func (f tlsNoiseFilter) Write(p []byte) (int, error) {
+	msg := string(p)
+	// Suppress expected self-signed cert probe rejections from unpinned browsers.
+	if strings.Contains(msg, "TLS handshake error") &&
+		(strings.Contains(msg, "tls: unknown certificate") ||
+			strings.Contains(msg, "tls: bad certificate") ||
+			strings.Contains(msg, "tls: client offered only unsupported versions") ||
+			strings.HasSuffix(strings.TrimSpace(msg), ": EOF")) {
+		return len(p), nil
+	}
+	return f.out.Write(p)
 }

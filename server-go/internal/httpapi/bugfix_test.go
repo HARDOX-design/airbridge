@@ -16,6 +16,7 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/persist"
 	"github.com/ursishant/airbridge/server-go/internal/share"
 	"github.com/ursishant/airbridge/server-go/internal/state"
+	"github.com/ursishant/airbridge/server-go/internal/tlscert"
 	"github.com/ursishant/airbridge/server-go/internal/uploads"
 )
 
@@ -279,4 +280,80 @@ func TestBugFixPrivateChatPersistDotfileOverflowAndShareQuota(t *testing.T) {
 	}
 	_ = uploads.ErrForbidden
 	_ = share.ErrNotFound
+}
+
+func TestBugFixShareLinkRecordPatchAndTLSCertSANRefresh(t *testing.T) {
+	srv, upDir, dataDir, _ := newPhase4TestServer(t)
+	_ = os.WriteFile(filepath.Join(upDir, "report.pdf"), []byte("%PDF-1.4"), 0o644)
+
+	// 1. Create with UI payload shape: requirePin=true (no pin string), expiresIn="1h".
+	cr, _ := http.Post(srv.URL+"/api/share-links", "application/json", strings.NewReader(`{"mode":"send","path":"report.pdf","expiresIn":"1h","requirePin":true,"singleUse":true,"autoAccept":true}`))
+	var created map[string]any
+	_ = json.NewDecoder(cr.Body).Decode(&created)
+	cr.Body.Close()
+	if cr.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 create, got %d: %v", cr.StatusCode, created)
+	}
+	id, _ := created["id"].(string)
+	tok, _ := created["token"].(string)
+	pin, _ := created["pin"].(string)
+	if created["sharePath"] != "/share/"+tok || created["mode"] != "send" || created["expiresIn"] != "1h" || len(pin) != 4 {
+		t.Fatalf("unexpected ShareLinkRecord: %v", created)
+	}
+	items, _ := created["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("expected 1 item, got %v", created["items"])
+	}
+
+	// 2. PATCH updates expiresIn, maxDownloads, singleUse, and regeneratePin.
+	pReq, _ := http.NewRequest(http.MethodPatch, srv.URL+"/api/share-links/"+id, strings.NewReader(`{"expiresIn":"24h","maxDownloads":3,"singleUse":false,"regeneratePin":true}`))
+	pReq.Header.Set("Content-Type", "application/json")
+	pRes, _ := http.DefaultClient.Do(pReq)
+	var patched map[string]any
+	_ = json.NewDecoder(pRes.Body).Decode(&patched)
+	pRes.Body.Close()
+	if pRes.StatusCode != http.StatusOK || patched["expiresIn"] != "24h" || patched["maxDownloads"] != float64(3) || patched["singleUse"] != false {
+		t.Fatalf("unexpected PATCH response: %d %v", pRes.StatusCode, patched)
+	}
+	newPin, _ := patched["pin"].(string)
+	if len(newPin) != 4 {
+		t.Fatalf("expected regenerated 4-digit pin, got %q", newPin)
+	}
+
+	// 3. Public /meta reports verified=false before PIN, verified=true with access header.
+	mRes, _ := http.Get(srv.URL + "/api/share/" + tok + "/meta")
+	var meta1 map[string]any
+	_ = json.NewDecoder(mRes.Body).Decode(&meta1)
+	mRes.Body.Close()
+	if meta1["requirePin"] != true || meta1["verified"] != false || meta1["mode"] != "send" {
+		t.Fatalf("unexpected unverified meta: %v", meta1)
+	}
+	vRes, _ := http.Post(srv.URL+"/api/share/"+tok+"/verify", "application/json", strings.NewReader(`{"pin":"`+newPin+`"}`))
+	var vBody map[string]any
+	_ = json.NewDecoder(vRes.Body).Decode(&vBody)
+	vRes.Body.Close()
+	acc, _ := vBody["accessToken"].(string)
+	mReq2, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/share/"+tok+"/meta", nil)
+	mReq2.Header.Set("x-airbridge-share-access", acc)
+	mRes2, _ := http.DefaultClient.Do(mReq2)
+	var meta2 map[string]any
+	_ = json.NewDecoder(mRes2.Body).Decode(&meta2)
+	mRes2.Body.Close()
+	if meta2["verified"] != true {
+		t.Fatalf("expected verified=true with access token, got %v", meta2)
+	}
+
+	// 4. tlscert regenerates cert when LAN IP changes (missing from cached SANs).
+	b1, err := tlscert.LoadOrCreate(dataDir, "Mac", []string{"192.168.1.10"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b2, err := tlscert.LoadOrCreate(dataDir, "Mac", []string{"192.168.1.10"})
+	if err != nil || b1.Fingerprint != b2.Fingerprint {
+		t.Fatalf("expected cached cert reused for same IP, err=%v", err)
+	}
+	b3, err := tlscert.LoadOrCreate(dataDir, "Mac", []string{"192.168.1.41"})
+	if err != nil || b3.Fingerprint == b1.Fingerprint {
+		t.Fatalf("expected cert regenerated for new LAN IP, err=%v", err)
+	}
 }
