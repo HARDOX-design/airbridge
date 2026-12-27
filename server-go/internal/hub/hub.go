@@ -74,22 +74,30 @@ func (h *Hub) ConnectedCount() int {
 	return len(seen)
 }
 
-func (h *Hub) Devices() []state.DeviceInfo {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	byID := make(map[string]state.DeviceInfo, len(h.clients))
+func (h *Hub) liveClientsByIDLocked() map[string]state.DeviceInfo {
+	liveByID := make(map[string]state.DeviceInfo, len(h.clients))
 	for c := range h.clients {
-		prev, exists := byID[c.info.ID]
+		prev, exists := liveByID[c.info.ID]
 		if !exists || c.info.LastSeen >= prev.LastSeen {
-			byID[c.info.ID] = c.info
+			liveByID[c.info.ID] = c.info
 		}
 	}
+	return liveByID
+}
+
+func sortedDevices(byID map[string]state.DeviceInfo) []state.DeviceInfo {
 	out := make([]state.DeviceInfo, 0, len(byID))
 	for _, d := range byID {
 		out = append(out, d)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
+}
+
+func (h *Hub) Devices() []state.DeviceInfo {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return sortedDevices(h.liveClientsByIDLocked())
 }
 
 func (h *Hub) recordRoomDirLocked(info state.DeviceInfo) {
@@ -152,11 +160,36 @@ func (h *Hub) evictRoomDirLocked() {
 	}
 }
 
+func officeSecurityEnabled(cfg any) bool {
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return false
+	}
+	var parsed struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return false
+	}
+	return parsed.Enabled
+}
+
 // BroadcastOfficeSecurity sends the Room PIN strictly to host connections while
 // broadcasting the sanitized config (without PIN) to all peer connections.
+// When Office Mode is enabled or rotated, non-host sockets receive reauthenticate: true
+// before being closed cleanly so reconnects must pass HTTP upgrade authentication.
 func (h *Hub) BroadcastOfficeSecurity(hostCfg, peerCfg any) {
-	hostRaw, err1 := json.Marshal(map[string]any{"type": "office_security_updated", "officeSecurity": hostCfg})
-	peerRaw, err2 := json.Marshal(map[string]any{"type": "office_security_updated", "officeSecurity": peerCfg})
+	shouldReauth := officeSecurityEnabled(peerCfg) || officeSecurityEnabled(hostCfg)
+	hostRaw, err1 := json.Marshal(map[string]any{
+		"type":           "office_security_updated",
+		"officeSecurity": hostCfg,
+		"reauthenticate": shouldReauth,
+	})
+	peerRaw, err2 := json.Marshal(map[string]any{
+		"type":           "office_security_updated",
+		"officeSecurity": peerCfg,
+		"reauthenticate": shouldReauth,
+	})
 	if err1 != nil || err2 != nil {
 		return
 	}
@@ -171,6 +204,10 @@ func (h *Hub) BroadcastOfficeSecurity(hostCfg, peerCfg any) {
 			_ = c.conn.WriteText(hostRaw)
 		} else {
 			_ = c.conn.WriteText(peerRaw)
+			if shouldReauth {
+				_ = c.conn.WriteClose(4001, "reauthenticate")
+				_ = c.conn.Close()
+			}
 		}
 	}
 }
@@ -192,6 +229,24 @@ func (h *Hub) KickDevice(devID string) {
 	for _, c := range targets {
 		_ = c.conn.WriteText(raw)
 		_ = c.conn.WriteClose(1000, "kicked")
+		_ = c.conn.Close()
+	}
+}
+
+// DisconnectNonHostPeers cleanly closes all active non-host peer WebSocket
+// connections (e.g. after Office Security is enabled, approval mode changes,
+// or the Room PIN is rotated), forcing peers to re-authenticate on reconnect.
+func (h *Hub) DisconnectNonHostPeers(reason string) {
+	h.mu.RLock()
+	var targets []*client
+	for c := range h.clients {
+		if !c.isHost {
+			targets = append(targets, c)
+		}
+	}
+	h.mu.RUnlock()
+	for _, c := range targets {
+		_ = c.conn.WriteClose(4001, reason)
 		_ = c.conn.Close()
 	}
 }
@@ -234,14 +289,10 @@ func (h *Hub) RoomDirectory() []RoomDirectoryEntry {
 }
 
 func (h *Hub) roomDirectoryLocked() []RoomDirectoryEntry {
-	liveByID := make(map[string]state.DeviceInfo, len(h.clients))
-	for c := range h.clients {
-		prev, exists := liveByID[c.info.ID]
-		if !exists || c.info.LastSeen >= prev.LastSeen {
-			liveByID[c.info.ID] = c.info
-		}
-	}
+	return h.roomDirectoryWithLiveLocked(h.liveClientsByIDLocked())
+}
 
+func (h *Hub) roomDirectoryWithLiveLocked(liveByID map[string]state.DeviceInfo) []RoomDirectoryEntry {
 	merged := make([]RoomDirectoryEntry, 0, len(h.roomDir)+len(liveByID))
 	seen := make(map[string]struct{}, len(h.roomDir)+len(liveByID))
 	for id, entry := range h.roomDir {
@@ -401,19 +452,9 @@ func (h *Hub) Broadcast(msg any) {
 
 func (h *Hub) BroadcastDevices() {
 	h.mu.Lock()
-	byID := make(map[string]state.DeviceInfo, len(h.clients))
-	for c := range h.clients {
-		prev, exists := byID[c.info.ID]
-		if !exists || c.info.LastSeen >= prev.LastSeen {
-			byID[c.info.ID] = c.info
-		}
-	}
-	devs := make([]state.DeviceInfo, 0, len(byID))
-	for _, d := range byID {
-		devs = append(devs, d)
-	}
-	sort.Slice(devs, func(i, j int) bool { return devs[i].ID < devs[j].ID })
-	dir := h.roomDirectoryLocked()
+	liveByID := h.liveClientsByIDLocked()
+	devs := sortedDevices(liveByID)
+	dir := h.roomDirectoryWithLiveLocked(liveByID)
 	raw, err := json.Marshal(map[string]any{
 		"type":          "devices_update",
 		"devices":       devs,
@@ -775,13 +816,7 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 		_ = json.Unmarshal(env.Payload, &p)
 		preserved, remaining := h.state.ClearClipboard(p.IncludePinned)
 		if h.clips != nil {
-			keep := make(map[string]struct{}, len(remaining))
-			for _, it := range remaining {
-				if it.ImageID != "" {
-					keep[it.ImageID] = struct{}{}
-				}
-			}
-			h.clips.PruneTo(keep)
+			h.clips.PruneTo(state.ClipboardImageIDs(remaining))
 		}
 		h.Broadcast(map[string]any{
 			"type":            "clipboard_cleared",

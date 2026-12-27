@@ -1,17 +1,25 @@
 package httpapi
 
 import (
+	"bufio"
 	"bytes"
+	"crypto/rand"
+	"crypto/sha1"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
 	"math"
 	"mime/multipart"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ursishant/airbridge/server-go/internal/persist"
 	"github.com/ursishant/airbridge/server-go/internal/share"
@@ -70,12 +78,13 @@ func TestBugFixWSAuthOriginAndPINLeak(t *testing.T) {
 
 func TestBugFixApprovalDenySessionSpoofAndKick(t *testing.T) {
 	srv, _, _, sec := newPhase4TestServer(t)
+	hostTok := sec.HostSecret()
 
 	// Enable PIN + approval required.
-	cfgRes, _ := http.Post(srv.URL+"/api/office/configure", "application/json", strings.NewReader(`{"enabled":true,"requireApproval":true,"pin":"4829"}`))
+	cfgRes := doHostJSON(t, http.MethodPost, srv.URL+"/api/office/configure", hostTok, `{"enabled":true,"requireApproval":true,"pin":"4829"}`)
 	cfgRes.Body.Close()
 
-	// Alice submits PIN via x-airbridge-device-id (frontend header).
+	// Alice submits PIN; unsigned x-airbridge-device-id is ignored and server assigns a fresh signed ID.
 	vpAlice, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/verify-pin", strings.NewReader(`{"pin":"4829","name":"Alice"}`))
 	vpAlice.Header.Set("Content-Type", "application/json")
 	vpAlice.Header.Set("X-Airbridge-Simulated-Peer", "1")
@@ -85,19 +94,20 @@ func TestBugFixApprovalDenySessionSpoofAndKick(t *testing.T) {
 	var aliceBody map[string]any
 	_ = json.NewDecoder(aliceRes.Body).Decode(&aliceBody)
 	aliceRes.Body.Close()
-	if aliceRes.StatusCode != http.StatusAccepted || aliceBody["pendingApproval"] != true {
-		t.Fatalf("expected 202 with pendingApproval=true, got %d %v", aliceRes.StatusCode, aliceBody)
+	aliceID, _ := aliceBody["deviceId"].(string)
+	if aliceRes.StatusCode != http.StatusAccepted || aliceBody["pendingApproval"] != true || aliceID == "" || aliceID == "dev_alice" {
+		t.Fatalf("expected 202 with pendingApproval=true and fresh deviceId, got %d %v", aliceRes.StatusCode, aliceBody)
 	}
 
 	// Missing boolean on approve-device must return 400 (never silently approve).
-	missRes, _ := http.Post(srv.URL+"/api/office/approve-device", "application/json", strings.NewReader(`{"deviceId":"dev_alice"}`))
+	missRes := doHostJSON(t, http.MethodPost, srv.URL+"/api/office/approve-device", hostTok, `{"deviceId":"`+aliceID+`"}`)
 	missRes.Body.Close()
 	if missRes.StatusCode != http.StatusBadRequest {
 		t.Fatalf("expected 400 on missing approved boolean, got %d", missRes.StatusCode)
 	}
 
 	// Deny using frontend field name "approved": false.
-	denyRes, _ := http.Post(srv.URL+"/api/office/approve-device", "application/json", strings.NewReader(`{"deviceId":"dev_alice","approved":false}`))
+	denyRes := doHostJSON(t, http.MethodPost, srv.URL+"/api/office/approve-device", hostTok, `{"deviceId":"`+aliceID+`","approved":false}`)
 	denyRes.Body.Close()
 	if denyRes.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 deny, got %d", denyRes.StatusCode)
@@ -113,10 +123,12 @@ func TestBugFixApprovalDenySessionSpoofAndKick(t *testing.T) {
 		t.Fatalf("denied peer must remain blocked, got %d", caRes.StatusCode)
 	}
 
-	// Approval-status reports denied=true and status="denied".
+	// Approval-status reports denied=true and status="denied" when authenticated with signed cookies.
 	stReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/office/approval-status", nil)
 	stReq.Header.Set("X-Airbridge-Simulated-Peer", "1")
-	stReq.Header.Set("x-airbridge-device-id", "dev_alice")
+	for _, c := range aliceCookies {
+		stReq.AddCookie(c)
+	}
 	stRes, _ := http.DefaultClient.Do(stReq)
 	var stBody map[string]any
 	_ = json.NewDecoder(stRes.Body).Decode(&stBody)
@@ -125,21 +137,23 @@ func TestBugFixApprovalDenySessionSpoofAndKick(t *testing.T) {
 		t.Fatalf("expected status=denied, got %v", stBody)
 	}
 
-	// Approve Alice, then verify a spoofer using dev_alice + PIN still gets blocked (per-session approval).
+	// Approve Alice, then verify a spoofer claiming Alice's ID + PIN still gets blocked.
 	vpAlice2, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/verify-pin", strings.NewReader(`{"pin":"4829","name":"Alice"}`))
 	vpAlice2.Header.Set("Content-Type", "application/json")
 	vpAlice2.Header.Set("X-Airbridge-Simulated-Peer", "1")
-	vpAlice2.Header.Set("x-airbridge-device-id", "dev_alice")
+	for _, c := range aliceCookies {
+		vpAlice2.AddCookie(c)
+	}
 	a2Res, _ := http.DefaultClient.Do(vpAlice2)
 	a2Cookies := a2Res.Cookies()
 	a2Res.Body.Close()
-	appRes, _ := http.Post(srv.URL+"/api/office/approve-device", "application/json", strings.NewReader(`{"deviceId":"dev_alice","approved":true}`))
+	appRes := doHostJSON(t, http.MethodPost, srv.URL+"/api/office/approve-device", hostTok, `{"deviceId":"`+aliceID+`","approved":true}`)
 	appRes.Body.Close()
 
 	spoof, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/verify-pin", strings.NewReader(`{"pin":"4829","name":"Eve"}`))
 	spoof.Header.Set("Content-Type", "application/json")
 	spoof.Header.Set("X-Airbridge-Simulated-Peer", "1")
-	spoof.Header.Set("x-airbridge-device-id", "dev_alice")
+	spoof.Header.Set("x-airbridge-device-id", aliceID)
 	spRes, _ := http.DefaultClient.Do(spoof)
 	spCookies := spRes.Cookies()
 	spRes.Body.Close()
@@ -154,18 +168,20 @@ func TestBugFixApprovalDenySessionSpoofAndKick(t *testing.T) {
 		t.Fatalf("spoofer reusing approved deviceId must NOT bypass host approval")
 	}
 
-	// Kick revokes Alice even when requireApproval is turned off.
+	// Kick revokes Bob even when requireApproval is turned off.
 	_ = a2Cookies
 	sec.ConfigureOffice(true, false, "4829")
 	vpBob, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/verify-pin", strings.NewReader(`{"pin":"4829","name":"Bob"}`))
 	vpBob.Header.Set("Content-Type", "application/json")
 	vpBob.Header.Set("X-Airbridge-Simulated-Peer", "1")
-	vpBob.Header.Set("x-airbridge-device-id", "dev_bob")
 	bobRes, _ := http.DefaultClient.Do(vpBob)
 	bobCookies := bobRes.Cookies()
+	var bobBody map[string]any
+	_ = json.NewDecoder(bobRes.Body).Decode(&bobBody)
 	bobRes.Body.Close()
+	bobID, _ := bobBody["deviceId"].(string)
 
-	kRes, _ := http.Post(srv.URL+"/api/office/kick-device", "application/json", strings.NewReader(`{"deviceId":"dev_bob"}`))
+	kRes := doHostJSON(t, http.MethodPost, srv.URL+"/api/office/kick-device", hostTok, `{"deviceId":"`+bobID+`"}`)
 	kRes.Body.Close()
 	bobCheck, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/files", nil)
 	bobCheck.Header.Set("X-Airbridge-Simulated-Peer", "1")
@@ -180,7 +196,8 @@ func TestBugFixApprovalDenySessionSpoofAndKick(t *testing.T) {
 }
 
 func TestBugFixPrivateChatPersistDotfileOverflowAndShareQuota(t *testing.T) {
-	srv, upDir, dataDir, _ := newPhase4TestServer(t)
+	srv, upDir, dataDir, sec := newPhase4TestServer(t)
+	hostTok := sec.HostSecret()
 
 	// 1. Private 1:1 chat preserved via AllChatHistory() in savePersistentState().
 	st := state.New()
@@ -220,7 +237,7 @@ func TestBugFixPrivateChatPersistDotfileOverflowAndShareQuota(t *testing.T) {
 	// 4. Missing file does NOT burn single-use share link quota; verify returns verified=true; x-airbridge-share-access works.
 	filePath := filepath.Join(upDir, "once.txt")
 	_ = os.WriteFile(filePath, []byte("ONCE"), 0o644)
-	cr, _ := http.Post(srv.URL+"/api/share-links", "application/json", strings.NewReader(`{"path":"once.txt","pin":"1234","singleUse":true}`))
+	cr := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"path":"once.txt","pin":"1234","singleUse":true}`)
 	var created map[string]any
 	_ = json.NewDecoder(cr.Body).Decode(&created)
 	cr.Body.Close()
@@ -256,7 +273,11 @@ func TestBugFixPrivateChatPersistDotfileOverflowAndShareQuota(t *testing.T) {
 		t.Fatalf("quota was burned by missing file; expected 200, got %d", or.StatusCode)
 	}
 
-	// 5. Parallel upload ownership check rejects empty ownerID when owned by another device.
+	// 5. Parallel upload ownership check rejects empty ownerID when owned by another verified device.
+	infoRes, _ := http.Get(srv.URL + "/api/info")
+	ownerCookies := infoRes.Cookies()
+	infoRes.Body.Close()
+
 	var cbuf bytes.Buffer
 	cw := multipart.NewWriter(&cbuf)
 	_ = cw.WriteField("fileId", "owned_xfer_1")
@@ -268,7 +289,9 @@ func TestBugFixPrivateChatPersistDotfileOverflowAndShareQuota(t *testing.T) {
 	_ = cw.Close()
 	cReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/upload-parallel", &cbuf)
 	cReq.Header.Set("Content-Type", cw.FormDataContentType())
-	cReq.Header.Set("x-airbridge-device-id", "owner_alice")
+	for _, c := range ownerCookies {
+		cReq.AddCookie(c)
+	}
 	cRes, _ := http.DefaultClient.Do(cReq)
 	cRes.Body.Close()
 
@@ -283,11 +306,12 @@ func TestBugFixPrivateChatPersistDotfileOverflowAndShareQuota(t *testing.T) {
 }
 
 func TestBugFixShareLinkRecordPatchAndTLSCertSANRefresh(t *testing.T) {
-	srv, upDir, dataDir, _ := newPhase4TestServer(t)
+	srv, upDir, dataDir, sec := newPhase4TestServer(t)
+	hostTok := sec.HostSecret()
 	_ = os.WriteFile(filepath.Join(upDir, "report.pdf"), []byte("%PDF-1.4"), 0o644)
 
 	// 1. Create with UI payload shape: requirePin=true (no pin string), expiresIn="1h".
-	cr, _ := http.Post(srv.URL+"/api/share-links", "application/json", strings.NewReader(`{"mode":"send","path":"report.pdf","expiresIn":"1h","requirePin":true,"singleUse":true,"autoAccept":true}`))
+	cr := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"report.pdf","expiresIn":"1h","requirePin":true,"singleUse":true,"autoAccept":true}`)
 	var created map[string]any
 	_ = json.NewDecoder(cr.Body).Decode(&created)
 	cr.Body.Close()
@@ -308,6 +332,7 @@ func TestBugFixShareLinkRecordPatchAndTLSCertSANRefresh(t *testing.T) {
 	// 2. PATCH updates expiresIn, maxDownloads, singleUse, and regeneratePin.
 	pReq, _ := http.NewRequest(http.MethodPatch, srv.URL+"/api/share-links/"+id, strings.NewReader(`{"expiresIn":"24h","maxDownloads":3,"singleUse":false,"regeneratePin":true}`))
 	pReq.Header.Set("Content-Type", "application/json")
+	pReq.Header.Set("X-AirBridge-Host-Token", hostTok)
 	pRes, _ := http.DefaultClient.Do(pReq)
 	var patched map[string]any
 	_ = json.NewDecoder(pRes.Body).Decode(&patched)
@@ -355,5 +380,297 @@ func TestBugFixShareLinkRecordPatchAndTLSCertSANRefresh(t *testing.T) {
 	b3, err := tlscert.LoadOrCreate(dataDir, "Mac", []string{"192.168.1.41"})
 	if err != nil || b3.Fingerprint == b1.Fingerprint {
 		t.Fatalf("expected cert regenerated for new LAN IP, err=%v", err)
+	}
+}
+
+func dialTestWSWithHeaders(t *testing.T, serverURL, query string, headers map[string]string) *testWSClient {
+	t.Helper()
+	u, err := url.Parse(serverURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.DialTimeout("tcp", u.Host, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyBytes := make([]byte, 16)
+	_, _ = rand.Read(keyBytes)
+	key := base64.StdEncoding.EncodeToString(keyBytes)
+
+	var req strings.Builder
+	fmt.Fprintf(&req, "GET /%s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n", query, u.Host, key)
+	for k, v := range headers {
+		fmt.Fprintf(&req, "%s: %s\r\n", k, v)
+	}
+	req.WriteString("\r\n")
+	if _, err := conn.Write([]byte(req.String())); err != nil {
+		t.Fatal(err)
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("expected 101, got %d", resp.StatusCode)
+	}
+	h := sha1.New()
+	_, _ = io.WriteString(h, key+"258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+	wantAccept := base64.StdEncoding.EncodeToString(h.Sum(nil))
+	if got := resp.Header.Get("Sec-WebSocket-Accept"); got != wantAccept {
+		t.Fatalf("bad accept header: got %q want %q", got, wantAccept)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return &testWSClient{conn: conn, br: br}
+}
+
+func readTestWSFrame(c *testWSClient, timeout time.Duration) (byte, []byte, error) {
+	_ = c.conn.SetReadDeadline(time.Now().Add(timeout))
+	var hdr [2]byte
+	if _, err := io.ReadFull(c.br, hdr[:]); err != nil {
+		return 0, nil, err
+	}
+	opcode := hdr[0] & 0x0F
+	l := uint64(hdr[1] & 0x7F)
+	switch l {
+	case 126:
+		var ext [2]byte
+		if _, err := io.ReadFull(c.br, ext[:]); err != nil {
+			return opcode, nil, err
+		}
+		l = uint64(binary.BigEndian.Uint16(ext[:]))
+	case 127:
+		var ext [8]byte
+		if _, err := io.ReadFull(c.br, ext[:]); err != nil {
+			return opcode, nil, err
+		}
+		l = binary.BigEndian.Uint64(ext[:])
+	}
+	payload := make([]byte, int(l))
+	if _, err := io.ReadFull(c.br, payload); err != nil {
+		return opcode, nil, err
+	}
+	return opcode, payload, nil
+}
+
+func tryWriteTestWSJSON(c *testWSClient, v any) error {
+	payload, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	var hdr [10]byte
+	hdr[0] = 0x81 // FIN + Text
+	n := 2
+	switch {
+	case len(payload) < 126:
+		hdr[1] = 0x80 | byte(len(payload))
+	case len(payload) <= 65535:
+		hdr[1] = 0x80 | 126
+		binary.BigEndian.PutUint16(hdr[2:4], uint16(len(payload)))
+		n = 4
+	default:
+		hdr[1] = 0x80 | 127
+		binary.BigEndian.PutUint64(hdr[2:10], uint64(len(payload)))
+		n = 10
+	}
+	var mask [4]byte
+	_, _ = rand.Read(mask[:])
+	masked := make([]byte, len(payload))
+	for i := range payload {
+		masked[i] = payload[i] ^ mask[i%4]
+	}
+	if _, err := c.conn.Write(hdr[:n]); err != nil {
+		return err
+	}
+	if _, err := c.conn.Write(mask[:]); err != nil {
+		return err
+	}
+	_, err = c.conn.Write(masked)
+	return err
+}
+
+func assertPeerEvictedWithoutCanary(t *testing.T, peerWS *testWSClient, canary string) {
+	t.Helper()
+	sawSecurityUpdate := false
+	closed := false
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		opcode, payload, err := readTestWSFrame(peerWS, 500*time.Millisecond)
+		if err != nil {
+			closed = true
+			break
+		}
+		if opcode == 0x8 {
+			closed = true
+			if len(payload) >= 2 {
+				code := binary.BigEndian.Uint16(payload[:2])
+				if code != 4001 {
+					t.Fatalf("expected close code 4001, got %d (%q)", code, string(payload[2:]))
+				}
+			}
+			break
+		}
+		if opcode == 0x1 {
+			if strings.Contains(string(payload), canary) {
+				t.Fatalf("evicted peer received post-lockdown canary %q: %s", canary, string(payload))
+			}
+			var msg map[string]any
+			if json.Unmarshal(payload, &msg) == nil && msg["type"] == "office_security_updated" {
+				sawSecurityUpdate = true
+				if off, ok := msg["officeSecurity"].(map[string]any); ok {
+					if pin, _ := off["pin"].(string); pin != "" {
+						t.Fatalf("peer office_security_updated leaked PIN %q", pin)
+					}
+				}
+			}
+		}
+	}
+	if !closed {
+		t.Fatalf("expected non-host peer WebSocket to close after office security change")
+	}
+	if !sawSecurityUpdate {
+		t.Fatalf("expected peer to receive office_security_updated before close")
+	}
+}
+
+func TestBugFixDisconnectNonHostWSOnOfficeSecurityChange(t *testing.T) {
+	srv, _, _, sec := newPhase4TestServer(t)
+	hostTok := sec.HostSecret()
+
+	// 1. Connect loopback host WS and non-host peer WS before lockdown.
+	hostWS := dialTestWSWithHeaders(t, srv.URL, "ws?id=host1", nil)
+	hostWS.waitForType(t, "init")
+
+	peerWS := dialTestWSWithHeaders(t, srv.URL, "ws?id=peer1", map[string]string{
+		"X-Airbridge-Simulated-Peer": "1",
+	})
+	peerWS.waitForType(t, "init")
+
+	// 2. Host enables Office Security (PIN + approval required).
+	cfgRes := doHostJSON(t, http.MethodPost, srv.URL+"/api/office/configure", hostTok, `{"enabled":true,"requireApproval":true,"pin":"4829"}`)
+	cfgRes.Body.Close()
+	if cfgRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 configure, got %d", cfgRes.StatusCode)
+	}
+
+	// 3. Host broadcasts a post-lockdown clipboard canary.
+	const clipCanary = "CANARY_POST_LOCKDOWN_CLIP_9042"
+	clipRes, err := http.Post(srv.URL+"/api/clipboard", "application/json", strings.NewReader(`{"text":"`+clipCanary+`","from":"Host"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clipRes.Body.Close()
+	if clipRes.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 clipboard, got %d", clipRes.StatusCode)
+	}
+
+	// 4. Peer WS must receive office_security_updated (sanitized) and close without seeing the canary.
+	assertPeerEvictedWithoutCanary(t, peerWS, clipCanary)
+
+	// 5. Evicted peer cannot inject send_message frames into chat history.
+	const chatCanary = "CANARY_UNAUTH_PEER_CHAT_9042"
+	_ = tryWriteTestWSJSON(peerWS, map[string]any{
+		"type":    "send_message",
+		"payload": map[string]any{"text": chatCanary, "from": "Peer"},
+	})
+	time.Sleep(50 * time.Millisecond)
+	chatRes, err := http.Get(srv.URL + "/api/chat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	chatRaw, _ := io.ReadAll(chatRes.Body)
+	chatRes.Body.Close()
+	if strings.Contains(string(chatRaw), chatCanary) {
+		t.Fatalf("evicted peer injected chat message %q into history: %s", chatCanary, string(chatRaw))
+	}
+
+	// 6. Loopback host WS stays connected and receives both office_security_updated and clipboard_sync.
+	hostSecMsg := hostWS.waitForType(t, "office_security_updated")
+	if off, ok := hostSecMsg["officeSecurity"].(map[string]any); !ok || off["pin"] != "4829" {
+		t.Fatalf("expected host office_security_updated with pin=4829, got %v", hostSecMsg)
+	}
+	hostClipMsg := hostWS.waitForType(t, "clipboard_sync")
+	if payload, ok := hostClipMsg["payload"].(map[string]any); !ok || payload["text"] != clipCanary {
+		t.Fatalf("expected host to receive post-lockdown clipboard_sync, got %v", hostClipMsg)
+	}
+
+	// 7. Authenticated non-host peer is also evicted when Room PIN is rotated.
+	cfgRes2 := doHostJSON(t, http.MethodPost, srv.URL+"/api/office/configure", hostTok, `{"enabled":true,"requireApproval":false,"pin":"4829"}`)
+	cfgRes2.Body.Close()
+
+	vpReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/verify-pin", strings.NewReader(`{"pin":"4829","name":"Peer2"}`))
+	vpReq.Header.Set("Content-Type", "application/json")
+	vpReq.Header.Set("X-Airbridge-Simulated-Peer", "1")
+	vpReq.Header.Set("x-airbridge-device-id", "dev_peer2")
+	vpRes, err := http.DefaultClient.Do(vpReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cookiePairs []string
+	for _, c := range vpRes.Cookies() {
+		cookiePairs = append(cookiePairs, c.Name+"="+c.Value)
+	}
+	vpRes.Body.Close()
+	if vpRes.StatusCode != http.StatusOK || len(cookiePairs) == 0 {
+		t.Fatalf("expected 200 verify-pin with cookies, got %d cookies=%d", vpRes.StatusCode, len(cookiePairs))
+	}
+
+	peerWS2 := dialTestWSWithHeaders(t, srv.URL, "ws?id=dev_peer2", map[string]string{
+		"X-Airbridge-Simulated-Peer": "1",
+		"Cookie":                     strings.Join(cookiePairs, "; "),
+	})
+	peerWS2.waitForType(t, "init")
+
+	rotRes := doHostJSON(t, http.MethodPost, srv.URL+"/api/office/configure", hostTok, `{"enabled":true,"requireApproval":false,"pin":"7315"}`)
+	rotRes.Body.Close()
+
+	const rotCanary = "CANARY_POST_ROTATION_CLIP_9042"
+	rotClipRes, err := http.Post(srv.URL+"/api/clipboard", "application/json", strings.NewReader(`{"text":"`+rotCanary+`","from":"Host"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rotClipRes.Body.Close()
+
+	assertPeerEvictedWithoutCanary(t, peerWS2, rotCanary)
+	hostRotClip := hostWS.waitForType(t, "clipboard_sync")
+	if payload, ok := hostRotClip["payload"].(map[string]any); !ok || payload["text"] != rotCanary {
+		t.Fatalf("expected host to receive post-rotation clipboard_sync, got %v", hostRotClip)
+	}
+
+	// 8. Disabling Office Security does NOT disconnect existing non-host peers.
+	vpReq3, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/verify-pin", strings.NewReader(`{"pin":"7315","name":"Peer3"}`))
+	vpReq3.Header.Set("Content-Type", "application/json")
+	vpReq3.Header.Set("X-Airbridge-Simulated-Peer", "1")
+	vpReq3.Header.Set("x-airbridge-device-id", "dev_peer3")
+	vpRes3, err := http.DefaultClient.Do(vpReq3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cookiePairs3 []string
+	for _, c := range vpRes3.Cookies() {
+		cookiePairs3 = append(cookiePairs3, c.Name+"="+c.Value)
+	}
+	vpRes3.Body.Close()
+
+	peerWS3 := dialTestWSWithHeaders(t, srv.URL, "ws?id=dev_peer3", map[string]string{
+		"X-Airbridge-Simulated-Peer": "1",
+		"Cookie":                     strings.Join(cookiePairs3, "; "),
+	})
+	peerWS3.waitForType(t, "init")
+
+	disRes := doHostJSON(t, http.MethodPost, srv.URL+"/api/office/configure", hostTok, `{"enabled":false,"requireApproval":false,"pin":"7315"}`)
+	disRes.Body.Close()
+
+	const afterDisableClip = "POST_DISABLE_CLIP_OK"
+	disClipRes, err := http.Post(srv.URL+"/api/clipboard", "application/json", strings.NewReader(`{"text":"`+afterDisableClip+`","from":"Host"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	disClipRes.Body.Close()
+
+	peerWS3.waitForType(t, "office_security_updated")
+	peerClip := peerWS3.waitForType(t, "clipboard_sync")
+	if payload, ok := peerClip["payload"].(map[string]any); !ok || payload["text"] != afterDisableClip {
+		t.Fatalf("expected peer to remain connected when Office Security is disabled, got %v", peerClip)
 	}
 }

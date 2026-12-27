@@ -1,5 +1,11 @@
 import type { ConnectionState, DisconnectInfo } from '../hooks/useWebSocket.ts';
 import { getAuthHeaders, getDeviceId, getDeviceName, getHostToken, getOfficePin, getSessionAuthToken } from './device.ts';
+import {
+  formatApiError,
+  isCapabilitySupported,
+  isFeatureUnavailableResponse,
+  type ServerCapabilities,
+} from './serverCapabilities.ts';
 import { serverUrl } from './serverUrl.ts';
 
 export type ProbeId = 'browser' | 'http_info' | 'host_diagnostics' | 'websocket';
@@ -69,6 +75,7 @@ export interface RunDiagnosticsOptions {
   lastCloseEvent: DisconnectInfo | null;
   signal: AbortSignal;
   timeoutMs?: number;
+  serverCapabilities?: ServerCapabilities | null;
   onUpdate?: (probes: DiagnosticProbeResult[], serverDiagnostics: ServerDiagnosticsPayload | null) => void;
   // Injectable for unit tests
   isBrowserOnline?: () => boolean;
@@ -472,6 +479,7 @@ export async function runNetworkDiagnostics(options: RunDiagnosticsOptions): Pro
     lastCloseEvent,
     signal,
     timeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
+    serverCapabilities,
     onUpdate,
     isBrowserOnline = () => (typeof navigator === 'undefined' ? true : navigator.onLine !== false),
     fetchImpl = fetch,
@@ -536,6 +544,7 @@ export async function runNetworkDiagnostics(options: RunDiagnosticsOptions): Pro
   setProbe('http_info', { status: 'running', summary: 'Probing /api/info...' });
   const httpStart = Date.now();
   let httpReachable = false;
+  let resolvedCapabilities: ServerCapabilities | null | undefined = serverCapabilities;
   try {
     const res = await fetchWithTimeout(resolveUrl('/api/info'), { headers: getHeaders() }, timeoutMs, signal, fetchImpl);
     const latencyMs = Date.now() - httpStart;
@@ -546,6 +555,9 @@ export async function runNetworkDiagnostics(options: RunDiagnosticsOptions): Pro
       const info = await res.json().catch(() => null);
       if (info && typeof info === 'object') {
         httpReachable = true;
+        if (info.capabilities && typeof info.capabilities === 'object') {
+          resolvedCapabilities = info.capabilities as ServerCapabilities;
+        }
         setProbe('http_info', {
           status: 'pass',
           summary: `Host reachable (${latencyMs}ms)`,
@@ -633,61 +645,82 @@ export async function runNetworkDiagnostics(options: RunDiagnosticsOptions): Pro
   }
 
   // 3. Host Diagnostics (/api/diagnostics)
-  setProbe('host_diagnostics', { status: 'running', summary: 'Reading host interfaces & ports...' });
-  const diagStart = Date.now();
-  try {
-    const res = await fetchWithTimeout(resolveUrl('/api/diagnostics'), { headers: getHeaders() }, timeoutMs, signal, fetchImpl);
-    const latencyMs = Date.now() - diagStart;
-    if (signal.aborted) {
-      return { probes, serverDiagnostics, aborted: true, durationMs: Date.now() - startedAt };
-    }
-    if (res.ok) {
-      const payload = (await res.json().catch(() => null)) as ServerDiagnosticsPayload | null;
-      if (payload && payload.ok) {
-        serverDiagnostics = payload;
-        const vpnCount = payload.interfaces.filter((i) => i.isVpn).length;
-        setProbe('host_diagnostics', {
-          status: vpnCount > 0 ? 'warn' : 'pass',
-          summary: vpnCount > 0
-            ? `Host ports active · ${vpnCount} VPN adapter${vpnCount > 1 ? 's' : ''} detected`
-            : `Host ports active (HTTP ${payload.ports.http}${payload.ports.https ? `, HTTPS ${payload.ports.https}` : ''})`,
-          detail: `${payload.websocket.activeClients} active WebSocket client${payload.websocket.activeClients === 1 ? '' : 's'}`,
-          latencyMs,
-          hint: vpnCount > 0 ? 'Active VPN adapters can block local LAN discovery. Pause VPN or pick a physical Wi-Fi IP below.' : undefined,
-        });
-      } else {
+  if (!isCapabilitySupported(resolvedCapabilities, 'hostDiagnostics')) {
+    setProbe('host_diagnostics', {
+      status: 'pass',
+      summary: 'Skipped (host diagnostics not available on this server)',
+      detail: 'Using /api/info network summary',
+    });
+  } else {
+    setProbe('host_diagnostics', { status: 'running', summary: 'Reading host interfaces & ports...' });
+    const diagStart = Date.now();
+    try {
+      const res = await fetchWithTimeout(resolveUrl('/api/diagnostics'), { headers: getHeaders() }, timeoutMs, signal, fetchImpl);
+      const latencyMs = Date.now() - diagStart;
+      if (signal.aborted) {
+        return { probes, serverDiagnostics, aborted: true, durationMs: Date.now() - startedAt };
+      }
+      if (res.ok) {
+        const payload = (await res.json().catch(() => null)) as ServerDiagnosticsPayload | null;
+        if (payload && payload.ok) {
+          serverDiagnostics = payload;
+          const vpnCount = payload.interfaces.filter((i) => i.isVpn).length;
+          setProbe('host_diagnostics', {
+            status: vpnCount > 0 ? 'warn' : 'pass',
+            summary: vpnCount > 0
+              ? `Host ports active · ${vpnCount} VPN adapter${vpnCount > 1 ? 's' : ''} detected`
+              : `Host ports active (HTTP ${payload.ports.http}${payload.ports.https ? `, HTTPS ${payload.ports.https}` : ''})`,
+            detail: `${payload.websocket.activeClients} active WebSocket client${payload.websocket.activeClients === 1 ? '' : 's'}`,
+            latencyMs,
+            hint: vpnCount > 0 ? 'Active VPN adapters can block local LAN discovery. Pause VPN or pick a physical Wi-Fi IP below.' : undefined,
+          });
+        } else {
+          setProbe('host_diagnostics', {
+            status: 'warn',
+            summary: 'Diagnostics response incomplete',
+            latencyMs,
+          });
+        }
+      } else if (res.status === 401 || res.status === 403) {
         setProbe('host_diagnostics', {
           status: 'warn',
-          summary: 'Diagnostics response incomplete',
+          summary: 'Room PIN required for host diagnostics',
+          detail: `HTTP ${res.status}`,
           latencyMs,
+          hint: 'Unlock the room with the 4-digit PIN (or ask the host to approve this device) to inspect host interfaces.',
         });
+      } else {
+        const errBody = await res.json().catch(() => null);
+        if (isFeatureUnavailableResponse(res.status, errBody)) {
+          setProbe('host_diagnostics', {
+            status: 'pass',
+            summary: formatApiError({
+              status: res.status,
+              data: errBody,
+              fallback: 'Host diagnostics not available on this server',
+            }),
+            latencyMs,
+          });
+        } else {
+          setProbe('host_diagnostics', {
+            status: 'warn',
+            summary: `Diagnostics endpoint returned HTTP ${res.status}`,
+            latencyMs,
+          });
+        }
       }
-    } else if (res.status === 401 || res.status === 403) {
+    } catch {
+      if (signal.aborted) {
+        return { probes, serverDiagnostics, aborted: true, durationMs: Date.now() - startedAt };
+      }
+      const latencyMs = Date.now() - diagStart;
       setProbe('host_diagnostics', {
         status: 'warn',
-        summary: 'Room PIN required for host diagnostics',
-        detail: `HTTP ${res.status}`,
+        summary: 'Could not read host diagnostics',
         latencyMs,
-        hint: 'Unlock the room with the 4-digit PIN (or ask the host to approve this device) to inspect host interfaces.',
-      });
-    } else {
-      setProbe('host_diagnostics', {
-        status: 'warn',
-        summary: `Diagnostics endpoint returned HTTP ${res.status}`,
-        latencyMs,
+        hint: 'Host is reachable over HTTP, but /api/diagnostics timed out.',
       });
     }
-  } catch {
-    if (signal.aborted) {
-      return { probes, serverDiagnostics, aborted: true, durationMs: Date.now() - startedAt };
-    }
-    const latencyMs = Date.now() - diagStart;
-    setProbe('host_diagnostics', {
-      status: 'warn',
-      summary: 'Could not read host diagnostics',
-      latencyMs,
-      hint: 'Host is reachable over HTTP, but /api/diagnostics timed out.',
-    });
   }
 
   // 4. WebSocket Handshake & Lockout Check

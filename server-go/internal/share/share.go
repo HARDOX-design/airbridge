@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -22,20 +23,41 @@ const (
 	ABENC2GCMTagBytes    = 16
 	ABENC2FixedPrefixLen = ABENC2HeaderBytes + 4
 	ABENC2MaxPrefixLen   = ABENC2FixedPrefixLen + ABENC2MaxMetaBytes + ABENC2GCMTagBytes
+
+	MaxBundleItems      = 500
+	MaxPendingPerLink   = 50
+	MaxShareUploadFiles = 200
+	PendingRequestTTL   = 2 * time.Minute
+	ApprovalGrantTTL    = 5 * time.Minute
+	MaxSSEPerToken      = 20
+	MaxSSEPerIP         = 15
+	MaxSSETotal         = 200
 )
 
 var (
 	abenc2Magic = []byte("ABENC2")
 
-	ErrNotFound   = errors.New("share link not found")
-	ErrExpired    = errors.New("share link expired")
-	ErrExhausted  = errors.New("share link download limit reached")
-	ErrRevoked    = errors.New("share link revoked")
-	ErrBadPIN     = errors.New("incorrect share PIN")
-	ErrNotAbenc   = errors.New("only encrypted .abenc files have an encrypted header")
-	ErrNotAbenc2  = errors.New("file is not an ABENC2 encrypted payload")
-	ErrCorruptHdr = errors.New("invalid or truncated ABENC2 header")
-	ErrIsDir      = errors.New("folders do not have an encrypted header")
+	ErrNotFound         = errors.New("share link not found")
+	ErrExpired          = errors.New("share link expired")
+	ErrExhausted        = errors.New("share link download limit reached")
+	ErrRevoked          = errors.New("share link revoked")
+	ErrBadPIN           = errors.New("incorrect share PIN")
+	ErrInvalidPIN       = errors.New("PIN must be exactly 4 digits")
+	ErrInvalidPath      = errors.New("target path is required")
+	ErrNotAbenc         = errors.New("only encrypted .abenc files have an encrypted header")
+	ErrNotAbenc2        = errors.New("file is not an ABENC2 encrypted payload")
+	ErrCorruptHdr       = errors.New("invalid or truncated ABENC2 header")
+	ErrIsDir            = errors.New("folders do not have an encrypted header")
+	ErrWrongMode        = errors.New("share link mode does not support this operation")
+	ErrRequestNotFound  = errors.New("access request not found")
+	ErrRequestExpired   = errors.New("access request has expired")
+	ErrInvalidDecision  = errors.New("decision must be accept or decline")
+	ErrTooManyRequests  = errors.New("too many pending approval requests for this share link")
+	ErrTooManySSE       = errors.New("too many active status connections")
+	ErrApprovalRequired = errors.New("host approval required")
+	ErrApprovalUsed     = errors.New("upload approval token has already been used")
+	ErrManifestInvalid  = errors.New("invalid upload approval manifest")
+	ErrManifestMismatch = errors.New("uploaded files do not match the approved manifest")
 )
 
 type LinkItem struct {
@@ -53,20 +75,55 @@ type Link struct {
 	SharePath     string `json:"sharePath"`
 	Mode          string `json:"mode"`
 	Path          string `json:"path"`
+	items         []LinkItem
+	IsBundle      bool   `json:"isBundle"`
+	DropFolder    string `json:"dropFolder,omitempty"`
 	Name          string `json:"name"`
 	IsDirectory   bool   `json:"isDirectory"`
 	Size          int64  `json:"size"`
+	FileCount     *int   `json:"fileCount"`
 	RequiresPIN   bool   `json:"requiresPin"`
 	RequirePIN    bool   `json:"requirePin"`
 	pin           string
+	PINVersion    int    `json:"pinVersion,omitempty"`
 	MaxDownloads  int    `json:"maxDownloads"`
 	DownloadCount int    `json:"downloadCount"`
+	UploadCount   int    `json:"uploadCount"`
 	SingleUse     bool   `json:"singleUse"`
 	AutoAccept    bool   `json:"autoAccept"`
 	ExpiresIn     string `json:"expiresIn"`
 	ExpiresAt     int64  `json:"expiresAt"`
 	Revoked       bool   `json:"revoked"`
 	CreatedAt     int64  `json:"createdAt"`
+}
+
+// PersistedLink is the JSON representation written to state.json (with 0600 permissions)
+// so PINs, items, drop folders, and counters survive server restarts.
+type PersistedLink struct {
+	ID            string     `json:"id"`
+	Token         string     `json:"token"`
+	SharePath     string     `json:"sharePath"`
+	Mode          string     `json:"mode"`
+	Path          string     `json:"path"`
+	Items         []LinkItem `json:"items,omitempty"`
+	IsBundle      bool       `json:"isBundle"`
+	DropFolder    string     `json:"dropFolder,omitempty"`
+	Name          string     `json:"name"`
+	IsDirectory   bool       `json:"isDirectory"`
+	Size          int64      `json:"size"`
+	FileCount     *int       `json:"fileCount,omitempty"`
+	RequiresPIN   bool       `json:"requiresPin"`
+	PIN           string     `json:"pin,omitempty"`
+	PINVersion    int        `json:"pinVersion,omitempty"`
+	MaxDownloads  int        `json:"maxDownloads"`
+	DownloadCount int        `json:"downloadCount"`
+	UploadCount   int        `json:"uploadCount"`
+	SingleUse     bool       `json:"singleUse"`
+	AutoAccept    bool       `json:"autoAccept"`
+	ExpiresIn     string     `json:"expiresIn"`
+	ExpiresAt     int64      `json:"expiresAt"`
+	Revoked       bool       `json:"revoked"`
+	CreatedAt     int64      `json:"createdAt"`
 }
 
 func (l Link) HostPIN() *string {
@@ -77,15 +134,57 @@ func (l Link) HostPIN() *string {
 	return &v
 }
 
+func (l Link) DropFolderPtr() *string {
+	if l.DropFolder == "" {
+		return nil
+	}
+	v := l.DropFolder
+	return &v
+}
+
 func (l Link) Items() []LinkItem {
+	if l.Mode == "receive" {
+		return []LinkItem{}
+	}
+	if len(l.items) > 0 {
+		out := make([]LinkItem, len(l.items))
+		copy(out, l.items)
+		return out
+	}
+	if l.Path == "" {
+		return []LinkItem{}
+	}
 	return []LinkItem{{
 		Index:       0,
 		RelPath:     l.Path,
 		Name:        l.Name,
 		IsDirectory: l.IsDirectory,
 		Size:        l.Size,
-		FileCount:   nil,
+		FileCount:   copyIntPtr(l.FileCount),
 	}}
+}
+
+func (l Link) IsExhausted() bool {
+	if l.MaxDownloads <= 0 {
+		return false
+	}
+	if l.Mode == "receive" {
+		return l.UploadCount >= l.MaxDownloads
+	}
+	return l.DownloadCount >= l.MaxDownloads
+}
+
+func (l Link) clone() Link {
+	cp := l
+	if len(l.items) > 0 {
+		cp.items = make([]LinkItem, len(l.items))
+		for i, it := range l.items {
+			it.FileCount = copyIntPtr(it.FileCount)
+			cp.items[i] = it
+		}
+	}
+	cp.FileCount = copyIntPtr(l.FileCount)
+	return cp
 }
 
 type PublicMeta struct {
@@ -94,6 +193,7 @@ type PublicMeta struct {
 	Name               string     `json:"name"`
 	IsDirectory        bool       `json:"isDirectory"`
 	Size               int64      `json:"size"`
+	FileCount          *int       `json:"fileCount"`
 	Items              []LinkItem `json:"items"`
 	IsBundle           bool       `json:"isBundle"`
 	RequiresPIN        bool       `json:"requiresPin"`
@@ -101,8 +201,9 @@ type PublicMeta struct {
 	Verified           bool       `json:"verified"`
 	AutoAccept         bool       `json:"autoAccept"`
 	SingleUse          bool       `json:"singleUse"`
-	MaxDownloads       int        `json:"maxDownloads"`
+	MaxDownloads       any        `json:"maxDownloads"`
 	DownloadCount      int        `json:"downloadCount"`
+	UploadCount        int        `json:"uploadCount"`
 	RemainingDownloads int        `json:"remainingDownloads"`
 	ExpiresIn          string     `json:"expiresIn"`
 	ExpiresAt          int64      `json:"expiresAt"`
@@ -111,27 +212,71 @@ type PublicMeta struct {
 	Revoked            bool       `json:"revoked"`
 }
 
+type CreateOptions struct {
+	Mode           string
+	Items          []LinkItem
+	Name           string
+	PIN            string
+	RequirePIN     bool
+	MaxDownloads   int
+	SingleUse      bool
+	AutoAccept     bool
+	ExpiresIn      string
+	ExpiresMinutes int
+}
+
 type UpdateParams struct {
 	Revoked       *bool
 	ExpiresIn     *string
 	RequirePIN    *bool
+	PIN           *string
 	RegeneratePIN bool
 	MaxDownloads  *int
 	SingleUse     *bool
 	AutoAccept    *bool
 }
 
+type UpdateResult struct {
+	Link                Link
+	PINChanged          bool
+	ExpiryChanged       bool
+	SingleUseChanged    bool
+	MaxDownloadsChanged bool
+	AutoAcceptChanged   bool
+	RevokedChanged      bool
+}
+
 type Store struct {
-	mu      sync.Mutex
-	byID    map[string]*Link
-	byToken map[string]*Link
+	approvalSecret []byte
+
+	mu             sync.Mutex
+	byID           map[string]*Link
+	byToken        map[string]*Link
+	requestsByLink map[string]map[string]*accessRequest
+
+	sseMu         sync.Mutex
+	sseByLink     map[string]map[*sseSub]struct{}
+	sseCountByIP  map[string]int
+	sseTotalCount int
 }
 
 func New() *Store {
+	secret := make([]byte, 32)
+	_, _ = rand.Read(secret)
 	return &Store{
-		byID:    make(map[string]*Link),
-		byToken: make(map[string]*Link),
+		approvalSecret: secret,
+		byID:           make(map[string]*Link),
+		byToken:        make(map[string]*Link),
+		requestsByLink: make(map[string]map[string]*accessRequest),
+		sseByLink:      make(map[string]map[*sseSub]struct{}),
+		sseCountByIP:   make(map[string]int),
 	}
+}
+
+func NormalizeCanonicalRelPath(relPath string) string {
+	normalized := strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/")
+	normalized = strings.Trim(normalized, "/")
+	return normalized
 }
 
 func ParseExpiresIn(raw string, fallbackMinutes int) (label string, minutes int) {
@@ -144,6 +289,8 @@ func ParseExpiresIn(raw string, fallbackMinutes int) (label string, minutes int)
 		return "6h", 360
 	case "24h", "1d":
 		return "24h", 1440
+	case "3d":
+		return "3d", 4320
 	case "7d":
 		return "7d", 10080
 	case "never", "0":
@@ -156,115 +303,337 @@ func ParseExpiresIn(raw string, fallbackMinutes int) (label string, minutes int)
 	}
 }
 
+func isValidFourDigitPIN(pin string) bool {
+	if len(pin) != 4 {
+		return false
+	}
+	for i := 0; i < 4; i++ {
+		if pin[i] < '0' || pin[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func generateFourDigitPIN() string {
 	var b [4]byte
 	_, _ = rand.Read(b[:])
 	return fmt.Sprintf("%04d", binary.BigEndian.Uint32(b[:])%10000)
 }
 
-func (s *Store) Create(relPath, name string, isDir bool, size int64, pin string, maxDownloads int, singleUse bool, expiresMinutes int) *Link {
-	return s.CreateWithOptions(relPath, name, isDir, size, pin, pin != "", maxDownloads, singleUse, true, "", expiresMinutes)
+func (s *Store) CreateWithOptions(relPath, name string, isDir bool, size int64, pin string, requirePIN bool, maxDownloads int, singleUse, autoAccept bool, expiresIn string, expiresMinutes int) *Link {
+	itemName := name
+	if itemName == "" {
+		itemName = path.Base(NormalizeCanonicalRelPath(relPath))
+	}
+	l, err := s.CreateFromOptions(CreateOptions{
+		Mode: "send",
+		Items: []LinkItem{{
+			RelPath:     relPath,
+			Name:        itemName,
+			IsDirectory: isDir,
+			Size:        size,
+		}},
+		Name:           name,
+		PIN:            pin,
+		RequirePIN:     requirePIN,
+		MaxDownloads:   maxDownloads,
+		SingleUse:      singleUse,
+		AutoAccept:     autoAccept,
+		ExpiresIn:      expiresIn,
+		ExpiresMinutes: expiresMinutes,
+	})
+	if err != nil {
+		// Preserve legacy CreateWithOptions non-error signature for tests with arbitrary PIN strings.
+		l, _ = s.CreateFromOptions(CreateOptions{
+			Mode: "send",
+			Items: []LinkItem{{
+				RelPath:     relPath,
+				Name:        itemName,
+				IsDirectory: isDir,
+				Size:        size,
+			}},
+			Name:           name,
+			PIN:            "",
+			RequirePIN:     requirePIN,
+			MaxDownloads:   maxDownloads,
+			SingleUse:      singleUse,
+			AutoAccept:     autoAccept,
+			ExpiresIn:      expiresIn,
+			ExpiresMinutes: expiresMinutes,
+		})
+	}
+	return l
 }
 
-func (s *Store) CreateWithOptions(relPath, name string, isDir bool, size int64, pin string, requirePIN bool, maxDownloads int, singleUse, autoAccept bool, expiresIn string, expiresMinutes int) *Link {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	id := randomHex("shr_", 6)
-	tok := randomHex("", 12)
-	now := time.Now().UnixMilli()
+func (s *Store) CreateFromOptions(opts CreateOptions) (*Link, error) {
+	mode := "send"
+	if strings.EqualFold(strings.TrimSpace(opts.Mode), "receive") {
+		mode = "receive"
+	}
+
+	requirePIN := opts.RequirePIN
+	pin := strings.TrimSpace(opts.PIN)
+	if requirePIN {
+		if pin != "" {
+			if !isValidFourDigitPIN(pin) {
+				return nil, ErrInvalidPIN
+			}
+		} else {
+			pin = generateFourDigitPIN()
+		}
+	} else {
+		pin = ""
+	}
+
+	maxDownloads := opts.MaxDownloads
+	singleUse := opts.SingleUse
 	if singleUse {
 		maxDownloads = 1
 	}
 	if maxDownloads < 0 {
 		maxDownloads = 0
 	}
-	if requirePIN && strings.TrimSpace(pin) == "" {
-		pin = generateFourDigitPIN()
+	if maxDownloads == 1 {
+		singleUse = true
 	}
-	if !requirePIN {
-		pin = ""
+
+	var normalizedItems []LinkItem
+	if mode == "send" {
+		seen := make(map[string]struct{}, len(opts.Items))
+		for _, raw := range opts.Items {
+			canon := NormalizeCanonicalRelPath(raw.RelPath)
+			if canon == "" {
+				continue
+			}
+			if _, dup := seen[canon]; dup {
+				continue
+			}
+			seen[canon] = struct{}{}
+			itemName := strings.TrimSpace(raw.Name)
+			if itemName == "" {
+				itemName = path.Base(canon)
+			}
+			var fc *int
+			if raw.IsDirectory {
+				v := 0
+				if raw.FileCount != nil {
+					v = *raw.FileCount
+				}
+				fc = &v
+			}
+			normalizedItems = append(normalizedItems, LinkItem{
+				Index:       len(normalizedItems),
+				RelPath:     canon,
+				Name:        itemName,
+				IsDirectory: raw.IsDirectory,
+				Size:        raw.Size,
+				FileCount:   fc,
+			})
+		}
+		if len(normalizedItems) == 0 {
+			return nil, ErrInvalidPath
+		}
+	} else {
+		normalizedItems = []LinkItem{}
 	}
-	expLabel, mins := ParseExpiresIn(expiresIn, expiresMinutes)
+
+	now := time.Now().UnixMilli()
+	expLabel, mins := ParseExpiresIn(opts.ExpiresIn, opts.ExpiresMinutes)
 	var exp int64
 	if mins > 0 {
 		exp = now + int64(mins)*60*1000
 	}
-	if name == "" {
-		name = path.Base(relPath)
+
+	id := randomHex("shr_", 6)
+	tok := randomHex("", 12)
+
+	isBundle := mode == "send" && len(normalizedItems) > 1
+	var primaryPath string
+	var isDir bool
+	var totalSize int64
+	var fileCount *int
+	dropFolder := ""
+	name := strings.TrimSpace(opts.Name)
+
+	if mode == "receive" {
+		dropFolder = "Guest_Drop_" + id
+		if name == "" {
+			name = "Guest Dropbox"
+		}
+		if len(name) > 80 {
+			name = name[:80]
+		}
+	} else {
+		primary := normalizedItems[0]
+		primaryPath = primary.RelPath
+		isDir = !isBundle && primary.IsDirectory
+		totalFiles := 0
+		for _, it := range normalizedItems {
+			totalSize += it.Size
+			if it.IsDirectory {
+				if it.FileCount != nil {
+					totalFiles += *it.FileCount
+				}
+			} else {
+				totalFiles++
+			}
+		}
+		if isBundle {
+			fileCount = &totalFiles
+		} else if primary.IsDirectory {
+			fileCount = copyIntPtr(primary.FileCount)
+		}
+		if name == "" {
+			if isBundle {
+				name = fmt.Sprintf("%d selected files", len(normalizedItems))
+			} else {
+				name = primary.Name
+			}
+		}
 	}
+
 	l := &Link{
 		ID:           id,
 		Token:        tok,
 		SharePath:    "/share/" + tok,
-		Mode:         "send",
-		Path:         relPath,
+		Mode:         mode,
+		Path:         primaryPath,
+		items:        normalizedItems,
+		IsBundle:     isBundle,
+		DropFolder:   dropFolder,
 		Name:         name,
 		IsDirectory:  isDir,
-		Size:         size,
+		Size:         totalSize,
+		FileCount:    fileCount,
 		RequiresPIN:  requirePIN,
 		RequirePIN:   requirePIN,
-		pin:          strings.TrimSpace(pin),
+		pin:          pin,
+		PINVersion:   1,
 		MaxDownloads: maxDownloads,
 		SingleUse:    singleUse,
-		AutoAccept:   autoAccept,
+		AutoAccept:   opts.AutoAccept,
 		ExpiresIn:    expLabel,
 		ExpiresAt:    exp,
 		CreatedAt:    now,
 	}
+
+	s.mu.Lock()
 	s.byID[id] = l
 	s.byToken[tok] = l
-	cp := *l
-	return &cp
+	cp := l.clone()
+	s.mu.Unlock()
+	return &cp, nil
 }
 
 func (s *Store) Update(id string, p UpdateParams) (Link, bool) {
+	res, ok := s.UpdateWithMeta(id, p)
+	if !ok {
+		return Link{}, false
+	}
+	return res.Link, true
+}
+
+func (s *Store) UpdateWithMeta(id string, p UpdateParams) (UpdateResult, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	l, ok := s.byID[id]
 	if !ok {
-		return Link{}, false
+		return UpdateResult{}, false
 	}
-	if p.Revoked != nil && *p.Revoked {
+	res := UpdateResult{}
+	now := time.Now().UnixMilli()
+
+	if p.Revoked != nil && *p.Revoked && !l.Revoked {
 		l.Revoked = true
+		res.RevokedChanged = true
 	}
 	if p.ExpiresIn != nil {
 		label, mins := ParseExpiresIn(*p.ExpiresIn, 0)
 		l.ExpiresIn = label
 		if mins > 0 {
-			l.ExpiresAt = time.Now().UnixMilli() + int64(mins)*60*1000
+			l.ExpiresAt = now + int64(mins)*60*1000
 		} else {
 			l.ExpiresAt = 0
 		}
+		res.ExpiryChanged = true
 	}
 	if p.RequirePIN != nil {
-		l.RequiresPIN = *p.RequirePIN
-		l.RequirePIN = *p.RequirePIN
-		if *p.RequirePIN && l.pin == "" {
-			l.pin = generateFourDigitPIN()
-		} else if !*p.RequirePIN {
+		nextReq := *p.RequirePIN
+		if nextReq {
+			customPIN := ""
+			if p.PIN != nil {
+				customPIN = strings.TrimSpace(*p.PIN)
+			}
+			if customPIN != "" && isValidFourDigitPIN(customPIN) {
+				if l.pin != customPIN || !l.RequiresPIN {
+					l.pin = customPIN
+					res.PINChanged = true
+				}
+			} else if p.RegeneratePIN || l.pin == "" {
+				l.pin = generateFourDigitPIN()
+				res.PINChanged = true
+			}
+			if !l.RequiresPIN {
+				res.PINChanged = true
+			}
+			l.RequiresPIN = true
+			l.RequirePIN = true
+		} else {
+			if l.RequiresPIN || l.pin != "" {
+				res.PINChanged = true
+			}
+			l.RequiresPIN = false
+			l.RequirePIN = false
 			l.pin = ""
 		}
-	}
-	if p.RegeneratePIN && l.RequiresPIN {
+	} else if p.RegeneratePIN && l.RequiresPIN {
 		l.pin = generateFourDigitPIN()
+		res.PINChanged = true
+	}
+	if res.PINChanged {
+		l.PINVersion++
 	}
 	if p.MaxDownloads != nil {
-		if *p.MaxDownloads < 0 {
-			l.MaxDownloads = 0
-		} else {
-			l.MaxDownloads = *p.MaxDownloads
+		nextMax := *p.MaxDownloads
+		if nextMax < 0 {
+			nextMax = 0
+		}
+		if l.MaxDownloads != nextMax {
+			l.MaxDownloads = nextMax
+			res.MaxDownloadsChanged = true
+		}
+		nextSingle := nextMax == 1
+		if l.SingleUse != nextSingle {
+			l.SingleUse = nextSingle
+			res.SingleUseChanged = true
 		}
 	}
 	if p.SingleUse != nil {
-		l.SingleUse = *p.SingleUse
-		if *p.SingleUse {
+		if l.SingleUse != *p.SingleUse {
+			l.SingleUse = *p.SingleUse
+			res.SingleUseChanged = true
+		}
+		if *p.SingleUse && l.MaxDownloads != 1 {
 			l.MaxDownloads = 1
+			res.MaxDownloadsChanged = true
+		} else if !*p.SingleUse && p.MaxDownloads == nil && l.MaxDownloads == 1 {
+			l.MaxDownloads = 0
+			res.MaxDownloadsChanged = true
 		}
 	}
 	if p.AutoAccept != nil {
-		l.AutoAccept = *p.AutoAccept
+		if l.AutoAccept != *p.AutoAccept {
+			l.AutoAccept = *p.AutoAccept
+			res.AutoAcceptChanged = true
+		}
+		if *p.AutoAccept {
+			s.approveAllPendingLocked(l, now)
+		}
 	}
-	return *l, true
+
+	res.Link = l.clone()
+	return res, true
 }
 
 func (s *Store) List() []Link {
@@ -272,8 +641,50 @@ func (s *Store) List() []Link {
 	defer s.mu.Unlock()
 	out := make([]Link, 0, len(s.byID))
 	for _, l := range s.byID {
-		out = append(out, *l)
+		out = append(out, l.clone())
 	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].CreatedAt > out[j].CreatedAt
+	})
+	return out
+}
+
+// ListFiltered returns active (non-revoked, non-expired, non-exhausted) links matching
+// optional mode ("send"|"receive") and canonical relPath filters, sorted newest-first.
+func (s *Store) ListFiltered(mode, relPath string) []Link {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UnixMilli()
+	filterMode := strings.ToLower(strings.TrimSpace(mode))
+	if filterMode != "send" && filterMode != "receive" {
+		filterMode = ""
+	}
+	filterPath := NormalizeCanonicalRelPath(relPath)
+
+	out := make([]Link, 0, len(s.byID))
+	for _, l := range s.byID {
+		if l.Revoked {
+			continue
+		}
+		if l.ExpiresAt > 0 && now > l.ExpiresAt {
+			continue
+		}
+		if l.IsExhausted() {
+			continue
+		}
+		if filterMode != "" && l.Mode != filterMode {
+			continue
+		}
+		if filterPath != "" {
+			if l.IsBundle || l.Mode == "receive" || NormalizeCanonicalRelPath(l.Path) != filterPath {
+				continue
+			}
+		}
+		out = append(out, l.clone())
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].CreatedAt > out[j].CreatedAt
+	})
 	return out
 }
 
@@ -284,30 +695,23 @@ func (s *Store) GetByID(id string) (Link, bool) {
 	if !ok {
 		return Link{}, false
 	}
-	return *l, true
+	return l.clone(), true
 }
 
-func (s *Store) Delete(id string) bool {
+func (s *Store) Delete(id string) (Link, bool) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	l, ok := s.byID[id]
 	if !ok {
-		return false
+		s.mu.Unlock()
+		return Link{}, false
 	}
+	cp := l.clone()
 	delete(s.byID, id)
 	delete(s.byToken, l.Token)
-	return true
-}
-
-func (s *Store) Revoke(id string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	l, ok := s.byID[id]
-	if !ok {
-		return false
-	}
-	l.Revoked = true
-	return true
+	delete(s.requestsByLink, id)
+	s.mu.Unlock()
+	s.NotifySSE(id, map[string]any{"status": "revoked", "mode": cp.Mode}, true)
+	return cp, true
 }
 
 func (s *Store) Meta(token string) (PublicMeta, error) {
@@ -318,10 +722,18 @@ func (s *Store) Meta(token string) (PublicMeta, error) {
 		return PublicMeta{}, ErrNotFound
 	}
 	expired := l.ExpiresAt > 0 && time.Now().UnixMilli() > l.ExpiresAt
-	exhausted := l.MaxDownloads > 0 && l.DownloadCount >= l.MaxDownloads
+	exhausted := l.IsExhausted()
 	rem := 0
-	if l.MaxDownloads > 0 && l.MaxDownloads > l.DownloadCount {
-		rem = l.MaxDownloads - l.DownloadCount
+	var maxDL any
+	if l.MaxDownloads > 0 {
+		maxDL = l.MaxDownloads
+		used := l.DownloadCount
+		if l.Mode == "receive" {
+			used = l.UploadCount
+		}
+		if l.MaxDownloads > used {
+			rem = l.MaxDownloads - used
+		}
 	}
 	return PublicMeta{
 		Token:              l.Token,
@@ -329,15 +741,17 @@ func (s *Store) Meta(token string) (PublicMeta, error) {
 		Name:               l.Name,
 		IsDirectory:        l.IsDirectory,
 		Size:               l.Size,
+		FileCount:          copyIntPtr(l.FileCount),
 		Items:              l.Items(),
-		IsBundle:           false,
+		IsBundle:           l.IsBundle,
 		RequiresPIN:        l.RequiresPIN,
 		RequirePIN:         l.RequiresPIN,
 		Verified:           !l.RequiresPIN,
 		AutoAccept:         l.AutoAccept,
 		SingleUse:          l.SingleUse,
-		MaxDownloads:       l.MaxDownloads,
+		MaxDownloads:       maxDL,
 		DownloadCount:      l.DownloadCount,
+		UploadCount:        l.UploadCount,
 		RemainingDownloads: rem,
 		ExpiresIn:          l.ExpiresIn,
 		ExpiresAt:          l.ExpiresAt,
@@ -354,7 +768,7 @@ func (s *Store) GetLinkByToken(token string) (Link, bool) {
 	if !ok {
 		return Link{}, false
 	}
-	return *l, true
+	return l.clone(), true
 }
 
 func (s *Store) VerifyPIN(token, candidate string) (Link, error) {
@@ -367,7 +781,7 @@ func (s *Store) VerifyPIN(token, candidate string) (Link, error) {
 	if l.RequiresPIN && subtle.ConstantTimeCompare([]byte(strings.TrimSpace(candidate)), []byte(l.pin)) != 1 {
 		return Link{}, ErrBadPIN
 	}
-	return *l, nil
+	return l.clone(), nil
 }
 
 // ValidateActive ensures the link exists and is usable without consuming quota.
@@ -378,7 +792,7 @@ func (s *Store) ValidateActive(token string) (Link, error) {
 	if err != nil {
 		return Link{}, err
 	}
-	return *l, nil
+	return l.clone(), nil
 }
 
 // ConsumeDownload atomically validates and increments downloadCount.
@@ -389,8 +803,26 @@ func (s *Store) ConsumeDownload(token string) (Link, error) {
 	if err != nil {
 		return Link{}, err
 	}
+	if l.Mode == "receive" {
+		return Link{}, ErrWrongMode
+	}
 	l.DownloadCount++
-	return *l, nil
+	return l.clone(), nil
+}
+
+// ConsumeUpload atomically validates and increments uploadCount for a receive link.
+func (s *Store) ConsumeUpload(token string) (Link, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l, err := s.validateActiveLocked(token)
+	if err != nil {
+		return Link{}, err
+	}
+	if l.Mode != "receive" {
+		return Link{}, ErrWrongMode
+	}
+	l.UploadCount++
+	return l.clone(), nil
 }
 
 func (s *Store) validateActiveLocked(token string) (*Link, error) {
@@ -404,22 +836,137 @@ func (s *Store) validateActiveLocked(token string) (*Link, error) {
 	if l.ExpiresAt > 0 && time.Now().UnixMilli() > l.ExpiresAt {
 		return nil, ErrExpired
 	}
-	if l.MaxDownloads > 0 && l.DownloadCount >= l.MaxDownloads {
+	if l.IsExhausted() {
 		return nil, ErrExhausted
 	}
 	return l, nil
 }
 
+// Snapshot returns all links in a serializable format including PINs for state.json persistence.
+func (s *Store) Snapshot() []PersistedLink {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]PersistedLink, 0, len(s.byID))
+	for _, l := range s.byID {
+		out = append(out, PersistedLink{
+			ID:            l.ID,
+			Token:         l.Token,
+			SharePath:     l.SharePath,
+			Mode:          l.Mode,
+			Path:          l.Path,
+			Items:         l.Items(),
+			IsBundle:      l.IsBundle,
+			DropFolder:    l.DropFolder,
+			Name:          l.Name,
+			IsDirectory:   l.IsDirectory,
+			Size:          l.Size,
+			FileCount:     copyIntPtr(l.FileCount),
+			RequiresPIN:   l.RequiresPIN,
+			PIN:           l.pin,
+			PINVersion:    l.PINVersion,
+			MaxDownloads:  l.MaxDownloads,
+			DownloadCount: l.DownloadCount,
+			UploadCount:   l.UploadCount,
+			SingleUse:     l.SingleUse,
+			AutoAccept:    l.AutoAccept,
+			ExpiresIn:     l.ExpiresIn,
+			ExpiresAt:     l.ExpiresAt,
+			Revoked:       l.Revoked,
+			CreatedAt:     l.CreatedAt,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].CreatedAt > out[j].CreatedAt
+	})
+	return out
+}
+
+// Restore loads persisted share links into the store on startup.
+func (s *Store) Restore(links []PersistedLink) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.byID = make(map[string]*Link, len(links))
+	s.byToken = make(map[string]*Link, len(links))
+	for _, pl := range links {
+		if pl.ID == "" || pl.Token == "" {
+			continue
+		}
+		mode := pl.Mode
+		if mode != "receive" {
+			mode = "send"
+		}
+		sharePath := pl.SharePath
+		if sharePath == "" {
+			sharePath = "/share/" + pl.Token
+		}
+		pinVer := pl.PINVersion
+		if pinVer <= 0 {
+			pinVer = 1
+		}
+		items := make([]LinkItem, len(pl.Items))
+		for i, it := range pl.Items {
+			it.Index = i
+			it.FileCount = copyIntPtr(it.FileCount)
+			items[i] = it
+		}
+		if mode == "send" && len(items) == 0 && pl.Path != "" {
+			items = []LinkItem{{
+				Index:       0,
+				RelPath:     pl.Path,
+				Name:        pl.Name,
+				IsDirectory: pl.IsDirectory,
+				Size:        pl.Size,
+				FileCount:   copyIntPtr(pl.FileCount),
+			}}
+		}
+		l := &Link{
+			ID:            pl.ID,
+			Token:         pl.Token,
+			SharePath:     sharePath,
+			Mode:          mode,
+			Path:          pl.Path,
+			items:         items,
+			IsBundle:      pl.IsBundle || (mode == "send" && len(items) > 1),
+			DropFolder:    pl.DropFolder,
+			Name:          pl.Name,
+			IsDirectory:   pl.IsDirectory,
+			Size:          pl.Size,
+			FileCount:     copyIntPtr(pl.FileCount),
+			RequiresPIN:   pl.RequiresPIN,
+			RequirePIN:    pl.RequiresPIN,
+			pin:           pl.PIN,
+			PINVersion:    pinVer,
+			MaxDownloads:  pl.MaxDownloads,
+			DownloadCount: pl.DownloadCount,
+			UploadCount:   pl.UploadCount,
+			SingleUse:     pl.SingleUse,
+			AutoAccept:    pl.AutoAccept,
+			ExpiresIn:     pl.ExpiresIn,
+			ExpiresAt:     pl.ExpiresAt,
+			Revoked:       pl.Revoked,
+			CreatedAt:     pl.CreatedAt,
+		}
+		s.byID[l.ID] = l
+		s.byToken[l.Token] = l
+	}
+}
+
 // ReadABENC2HeaderPrefix reads strictly the authenticated ABENC2 prefix (capped at 65594 bytes)
 // without touching data chunks or consuming share link download quota.
 func ReadABENC2HeaderPrefix(store *vault.Store, link Link) ([]byte, error) {
-	if link.IsDirectory {
+	return ReadABENC2HeaderPrefixForPath(store, link.Path, link.Name, link.IsDirectory)
+}
+
+// ReadABENC2HeaderPrefixForPath reads strictly the authenticated ABENC2 prefix for a specific
+// vault file path without consuming share link download quota.
+func ReadABENC2HeaderPrefixForPath(store *vault.Store, relPath, name string, isDir bool) ([]byte, error) {
+	if isDir {
 		return nil, ErrIsDir
 	}
-	if !strings.HasSuffix(strings.ToLower(strings.TrimSpace(link.Name)), ".abenc") {
+	if !strings.HasSuffix(strings.ToLower(strings.TrimSpace(name)), ".abenc") {
 		return nil, ErrNotAbenc
 	}
-	f, _, _, err := store.OpenFile(link.Path)
+	f, _, _, err := store.OpenFile(relPath)
 	if err != nil {
 		return nil, err
 	}
@@ -450,6 +997,14 @@ func ReadABENC2HeaderPrefix(store *vault.Store, link Link) ([]byte, error) {
 		return nil, ErrCorruptHdr
 	}
 	return out, nil
+}
+
+func copyIntPtr(p *int) *int {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }
 
 func randomHex(prefix string, numBytes int) string {

@@ -75,6 +75,8 @@ func Upgrade(w http.ResponseWriter, r *http.Request, maxPayload int) (*Conn, err
 		return nil, ErrProtocol
 	}
 
+	setCookies := append([]string(nil), w.Header().Values("Set-Cookie")...)
+
 	hj, ok := w.(http.Hijacker)
 	if !ok {
 		http.Error(w, "WebSocket hijacking unsupported", http.StatusInternalServerError)
@@ -97,7 +99,13 @@ func Upgrade(w http.ResponseWriter, r *http.Request, maxPayload int) (*Conn, err
 	sb.WriteString("Connection: Upgrade\r\n")
 	sb.WriteString("Sec-WebSocket-Accept: ")
 	sb.WriteString(accept)
-	sb.WriteString("\r\n\r\n")
+	sb.WriteString("\r\n")
+	for _, c := range setCookies {
+		sb.WriteString("Set-Cookie: ")
+		sb.WriteString(c)
+		sb.WriteString("\r\n")
+	}
+	sb.WriteString("\r\n")
 
 	if _, err := rw.WriteString(sb.String()); err != nil {
 		_ = conn.Close()
@@ -262,14 +270,6 @@ func (c *Conn) WriteJSON(v any) error {
 		return err
 	}
 	return c.WriteText(b)
-}
-
-// WritePing sends a ping control frame.
-func (c *Conn) WritePing(payload []byte) error {
-	if len(payload) > 125 {
-		payload = payload[:125]
-	}
-	return c.writeFrame(opcodePing, payload)
 }
 
 // WriteClose sends a close control frame with status code and optional reason.

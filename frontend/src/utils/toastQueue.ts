@@ -7,79 +7,118 @@ export interface QueuedToastEntry {
   isUndoable: boolean;
 }
 
+export interface ToastQueueState {
+  standard: QueuedToastEntry | null;
+  undo: QueuedToastEntry[];
+}
+
+export function createEmptyToastQueue(): ToastQueueState {
+  return { standard: null, undo: [] };
+}
+
 /**
- * Removes expired toast entries as of `now`.
+ * Removes expired toast entries from both lanes as of `now`.
  */
 export function pruneExpiredToasts(
-  stack: readonly QueuedToastEntry[],
+  state: ToastQueueState,
   now: number
-): QueuedToastEntry[] {
-  let changed = false;
-  const next: QueuedToastEntry[] = [];
-  for (const entry of stack) {
+): ToastQueueState {
+  const nextStandard =
+    state.standard && state.standard.expiresAt > now ? state.standard : null;
+
+  let undoChanged = false;
+  const nextUndo: QueuedToastEntry[] = [];
+  for (const entry of state.undo) {
     if (entry.expiresAt > now) {
-      next.push(entry);
+      nextUndo.push(entry);
     } else {
-      changed = true;
+      undoChanged = true;
     }
   }
-  return changed ? next : [...stack];
+
+  return {
+    standard: nextStandard,
+    undo: undoChanged ? nextUndo : [...state.undo],
+  };
 }
 
 /**
- * Pushes a new toast onto the stack while preserving active undoable toasts underneath.
- * - Undoable toasts (with `onAction`) accumulate in LIFO order so rapid consecutive
- *   removals never silently drop earlier undo actions.
- * - Non-undoable toasts replace only previous non-undoable toasts while keeping any
- *   still-valid undoable toasts underneath so they resurface once the info toast expires.
+ * Pushes a new toast into its dedicated lane so undoable and non-undoable
+ * toasts track active items independently:
+ * - Undoable toasts (with `onAction`) accumulate in LIFO order in the priority
+ *   `undo` lane so rapid consecutive removals never drop earlier undo actions.
+ * - Non-undoable toasts replace only the `standard` lane and never cover,
+ *   delay, or displace active undoable entries.
  */
 export function pushToastEntry(
-  stack: readonly QueuedToastEntry[],
+  state: ToastQueueState,
   entry: QueuedToastEntry,
   now: number
-): QueuedToastEntry[] {
-  const active = pruneExpiredToasts(stack, now);
+): ToastQueueState {
+  const active = pruneExpiredToasts(state, now);
   if (entry.isUndoable) {
-    return [...active, entry];
+    return {
+      standard: active.standard,
+      undo: [...active.undo, entry],
+    };
   }
-  const preservedUndoables = active.filter((item) => item.isUndoable);
-  return [...preservedUndoables, entry];
+  return {
+    standard: entry,
+    undo: active.undo,
+  };
 }
 
 /**
- * Removes a specific toast by ID (e.g. when its Undo action is clicked) and prunes expired items.
+ * Removes a specific toast by ID from whichever lane holds it (e.g. when its
+ * Undo action is clicked) and prunes expired items from both lanes.
  */
 export function dismissToastEntry(
-  stack: readonly QueuedToastEntry[],
+  state: ToastQueueState,
   toastId: number,
   now: number
-): QueuedToastEntry[] {
-  return pruneExpiredToasts(stack, now).filter((entry) => entry.id !== toastId);
+): ToastQueueState {
+  const active = pruneExpiredToasts(state, now);
+  return {
+    standard: active.standard?.id === toastId ? null : active.standard,
+    undo: active.undo.filter((entry) => entry.id !== toastId),
+  };
 }
 
 /**
- * Returns the currently visible top toast entry, or null if the stack is empty.
+ * Returns the currently active standard (non-undoable) toast entry, or null.
  */
-export function getActiveToastEntry(
-  stack: readonly QueuedToastEntry[]
+export function getActiveStandardToastEntry(
+  state: ToastQueueState
 ): QueuedToastEntry | null {
-  return stack.length > 0 ? stack[stack.length - 1] : null;
+  return state.standard;
 }
 
 /**
- * Returns the delay in milliseconds until the next toast expiration timer should fire,
- * prioritizing the top toast's expiration (or the earliest expiring entry if shorter).
+ * Returns the currently active (latest) undoable toast entry, or null if the
+ * priority undo lane is empty.
+ */
+export function getActiveUndoToastEntry(
+  state: ToastQueueState
+): QueuedToastEntry | null {
+  return state.undo.length > 0 ? state.undo[state.undo.length - 1] : null;
+}
+
+/**
+ * Returns the delay in milliseconds until the earliest toast expiration across
+ * both lanes should fire, or null if both lanes are empty.
  */
 export function getNextToastTimeoutMs(
-  stack: readonly QueuedToastEntry[],
+  state: ToastQueueState,
   now: number
 ): number | null {
-  if (stack.length === 0) return null;
   let earliest = Infinity;
-  for (const entry of stack) {
+  if (state.standard && state.standard.expiresAt < earliest) {
+    earliest = state.standard.expiresAt;
+  }
+  for (const entry of state.undo) {
     if (entry.expiresAt < earliest) {
       earliest = entry.expiresAt;
     }
   }
-  return Math.max(0, earliest - now);
+  return earliest === Infinity ? null : Math.max(0, earliest - now);
 }

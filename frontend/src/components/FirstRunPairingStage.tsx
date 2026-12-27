@@ -19,6 +19,7 @@ import { usePairingState } from '../hooks/usePairingState';
 import { useTabList } from '../hooks/useTabList';
 import { SlidingIndicator } from './SlidingIndicator';
 import { copyToClipboard } from '../utils/clipboard';
+import { isCapabilitySupported } from '../utils/serverCapabilities';
 import { serverUrl } from '../utils/serverUrl';
 import {
   PairingAddressModeToggle,
@@ -63,7 +64,8 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
 
   const isHost = Boolean(serverInfo?.isHost);
   const hasTlsCert = Boolean(serverInfo?.tlsFingerprint);
-  const shouldFetchTicket = officeSecurityEnabled && isHost;
+  const canUseQrJoinTickets = isCapabilitySupported(serverInfo?.capabilities, 'qrJoinTickets');
+  const shouldFetchTicket = officeSecurityEnabled && isHost && canUseQrJoinTickets;
   const {
     loadingTicket,
     ticketStatus,
@@ -222,7 +224,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                       {t('pairing.roomPin', { pin: officePin })}
                     </span>
                   )}
-                  {isHost && (
+                  {shouldFetchTicket && (
                     <PairingTicketRefreshButton
                       loading={loadingTicket}
                       status={ticketStatus}

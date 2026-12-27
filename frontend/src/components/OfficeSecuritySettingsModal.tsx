@@ -5,6 +5,7 @@ import { X, ShieldCheck } from 'lucide-react';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
 import { appendJoinTicket, mintJoinTicket } from '../utils/pairing';
+import { formatApiError, isCapabilitySupported } from '../utils/serverCapabilities';
 import type { RoomSettings } from '../hooks/useWebSocket';
 import { AccessibleModal } from './AccessibleModal';
 import { ConfirmModal } from './ConfirmModal';
@@ -177,7 +178,32 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   }, [t]);
 
   const isHost = Boolean(serverInfo?.isHost);
-  const effectiveHostTab: HostSettingsTabId = isHost ? activeHostTab : 'security';
+  const canUseQrJoinTickets = isCapabilitySupported(serverInfo?.capabilities, 'qrJoinTickets');
+  const canUpdateRoomSettings = isCapabilitySupported(serverInfo?.capabilities, 'roomSettings');
+  const canUpdateVaultDestination = isCapabilitySupported(
+    serverInfo?.capabilities,
+    'vaultDestination'
+  );
+  const canManageNetworkSettings = isCapabilitySupported(
+    serverInfo?.capabilities,
+    'networkSettings'
+  );
+  const canManageAutostart = isCapabilitySupported(serverInfo?.capabilities, 'autostart');
+  const canApplyUpdateRestart = isCapabilitySupported(
+    serverInfo?.capabilities,
+    'updateApplyRestart'
+  );
+
+  const visibleHostTabs = useMemo<readonly HostSettingsTabId[]>(
+    () => (canManageNetworkSettings ? HOST_SETTINGS_TABS : ['security', 'system']),
+    [canManageNetworkSettings]
+  );
+
+  const effectiveHostTab: HostSettingsTabId = !isHost
+    ? 'security'
+    : activeHostTab === 'network' && !canManageNetworkSettings
+      ? 'security'
+      : activeHostTab;
 
   const networkInputsDisabled = loadingNetwork || netLoadFailed;
 
@@ -269,7 +295,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     getTabProps: getHostTabProps,
     getTabPanelProps: getHostTabPanelProps,
   } = useTabList<HostSettingsTabId>({
-    tabs: HOST_SETTINGS_TABS,
+    tabs: visibleHostTabs,
     activeTab: effectiveHostTab,
     onChange: handleSelectHostTab,
     labelKey: 'hostSettings.tabsLabel',
@@ -347,8 +373,11 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     setPrevShouldLoadAudit(shouldLoadAudit);
     if (shouldLoadAudit) {
       dispatchAudit({ type: 'FETCH_START' });
-      setLoadingNetwork(true);
-      setAutostartLoading(true);
+      setLoadingNetwork(canManageNetworkSettings);
+      setAutostartLoading(canManageAutostart);
+      if (!canManageAutostart) {
+        setAutostartSupported(false);
+      }
       setConfirmingStop(false);
       setNetLoadFailed(false);
       setNetError('');
@@ -403,6 +432,15 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
 
   const executeNetworkSettingsFetch = useCallback(async (adaptersOnly: boolean) => {
     if (!isHost) return;
+    if (!canManageNetworkSettings && (!canManageAutostart || adaptersOnly)) {
+      setLoadingNetwork(false);
+      setRefreshingAdapters(false);
+      setAutostartLoading(false);
+      if (!canManageAutostart) {
+        setAutostartSupported(false);
+      }
+      return;
+    }
     networkAbortRef.current?.abort();
     const controller = new AbortController();
     networkAbortRef.current = controller;
@@ -410,24 +448,33 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
 
     try {
       if (!adaptersOnly) {
-        fetch(buildServerUrl('/api/network-settings/autostart'), {
-          headers: getAuthHeaders(),
-          signal: controller.signal,
-        })
-          .then(async (autoRes) => {
-            if (controller.signal.aborted || networkRequestIdRef.current !== requestId) return;
-            const autoData = await autoRes.json().catch(() => null);
-            if (autoRes.ok && autoData && typeof autoData === 'object') {
-              setAutostartEnabled(Boolean(autoData.enabled));
-              setAutostartSupported(autoData.supported !== false);
-            }
+        if (canManageAutostart) {
+          fetch(buildServerUrl('/api/network-settings/autostart'), {
+            headers: getAuthHeaders(),
+            signal: controller.signal,
           })
-          .catch(() => {})
-          .finally(() => {
-            if (networkRequestIdRef.current === requestId) {
-              setAutostartLoading(false);
-            }
-          });
+            .then(async (autoRes) => {
+              if (controller.signal.aborted || networkRequestIdRef.current !== requestId) return;
+              const autoData = await autoRes.json().catch(() => null);
+              if (autoRes.ok && autoData && typeof autoData === 'object') {
+                setAutostartEnabled(Boolean(autoData.enabled));
+                setAutostartSupported(autoData.supported !== false);
+              }
+            })
+            .catch(() => {})
+            .finally(() => {
+              if (networkRequestIdRef.current === requestId) {
+                setAutostartLoading(false);
+              }
+            });
+        } else {
+          setAutostartSupported(false);
+          setAutostartLoading(false);
+        }
+      }
+
+      if (!canManageNetworkSettings) {
+        return;
       }
 
       const res = await fetch(buildServerUrl('/api/network-settings'), {
@@ -441,8 +488,14 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
 
       if (!res.ok) {
         if (!adaptersOnly) setNetLoadFailed(true);
-        const serverError = data && typeof data === 'object' && typeof data.error === 'string' ? data.error : '';
-        setNetError(serverError || tRef.current('networkSettings.loadError'));
+        setNetError(
+          formatApiError({
+            status: res.status,
+            data,
+            fallback: tRef.current('networkSettings.loadError'),
+            unavailableMessage: tRef.current('errors.featureUnavailable'),
+          })
+        );
         return;
       }
 
@@ -536,7 +589,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         }
       }
     }
-  }, [isHost]);
+  }, [canManageAutostart, canManageNetworkSettings, isHost]);
 
   const fetchNetworkSettings = useCallback(async (options?: { adaptersOnly?: boolean }) => {
     if (!isHost) return;
@@ -719,7 +772,15 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   }, [isHost, isCheckingUpdates, isApplyingUpdateRestart]);
 
   const handleApplyUpdateRestart = useCallback(async () => {
-    if (!isHost || isApplyingUpdateRestart || isRestartingServer || isStoppingServer) return;
+    if (
+      !isHost ||
+      !canApplyUpdateRestart ||
+      isApplyingUpdateRestart ||
+      isRestartingServer ||
+      isStoppingServer
+    ) {
+      return;
+    }
     setIsApplyingUpdateRestart(true);
     setUpdateCheckError('');
     try {
@@ -733,11 +794,14 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       });
       const data = await res.json().catch(() => null);
       if (!res.ok) {
-        const serverError =
-          data && typeof data === 'object' && typeof data.error === 'string'
-            ? data.error
-            : '';
-        setUpdateCheckError(serverError || tRef.current('aboutUpdates.restartFailed'));
+        setUpdateCheckError(
+          formatApiError({
+            status: res.status,
+            data,
+            fallback: tRef.current('aboutUpdates.restartFailed'),
+            unavailableMessage: tRef.current('aboutUpdates.manualRestartGuidance'),
+          })
+        );
         setIsApplyingUpdateRestart(false);
         return;
       }
@@ -763,7 +827,14 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       setUpdateCheckError(tRef.current('aboutUpdates.restartFailed'));
       setIsApplyingUpdateRestart(false);
     }
-  }, [isHost, isApplyingUpdateRestart, isRestartingServer, isStoppingServer, showToast]);
+  }, [
+    canApplyUpdateRestart,
+    isHost,
+    isApplyingUpdateRestart,
+    isRestartingServer,
+    isStoppingServer,
+    showToast,
+  ]);
 
   const installedVersionTag = formatVersionTag(updateStatus?.currentVersion);
   const readyVersionTag = formatVersionTag(
@@ -1136,7 +1207,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   };
 
   const handleToggleAutostart = async (nextEnabled: boolean) => {
-    if (isTogglingAutostart || autostartLoading || !autostartSupported) return;
+    if (!canManageAutostart || isTogglingAutostart || autostartLoading || !autostartSupported) return;
     setAutostartEnabled(nextEnabled);
     setIsTogglingAutostart(true);
     setSystemError('');
@@ -1152,7 +1223,14 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       const data = await res.json().catch(() => null);
       if (!res.ok) {
         setAutostartEnabled(!nextEnabled);
-        setSystemError(data?.error || t('networkSettings.autostartUpdateFailed'));
+        setSystemError(
+          formatApiError({
+            status: res.status,
+            data,
+            fallback: t('networkSettings.autostartUpdateFailed'),
+            unavailableMessage: t('errors.featureUnavailable'),
+          })
+        );
         return;
       }
       const confirmed = typeof data?.enabled === 'boolean' ? data.enabled : nextEnabled;
@@ -1171,7 +1249,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   };
 
   const handleConfirmStopServer = async () => {
-    if (isStoppingServer || isRestartingServer) return;
+    if (!canManageNetworkSettings || isStoppingServer || isRestartingServer) return;
     setIsStoppingServer(true);
     setSystemError('');
     try {
@@ -1185,7 +1263,14 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       });
       const data = await res.json().catch(() => null);
       if (!res.ok) {
-        setSystemError(data?.error || t('networkSettings.stopFailed'));
+        setSystemError(
+          formatApiError({
+            status: res.status,
+            data,
+            fallback: t('networkSettings.stopFailed'),
+            unavailableMessage: t('errors.featureUnavailable'),
+          })
+        );
         setConfirmingStop(false);
         return;
       }
@@ -1359,8 +1444,8 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   const handleCopyLink = async () => {
     if (!baseJoinUrl) return;
     let ticket = '';
-    if (isHost && localEnabled) {
-      const result = await mintJoinTicket();
+    if (isHost && localEnabled && canUseQrJoinTickets) {
+      const result = await mintJoinTicket(undefined, Date.now(), serverInfo?.capabilities);
       if (!result.ok) {
         showToast(t('officeSecurity.singleUseLinkGenerateFailed'));
         return;
@@ -1427,15 +1512,17 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
             </div>
           </div>
 
-          {/* Host-only Three-Tab Segmented Switcher */}
+          {/* Host-only Segmented Tab Switcher */}
           {isHost && (
             <div
               {...getHostTabListProps()}
-              className="relative w-full bg-black/[0.05] dark:bg-zinc-900/90 border border-black/[0.06] dark:border-white/[0.06] p-1 rounded-full grid grid-cols-3 gap-1 mt-4"
+              className={`relative w-full bg-black/[0.05] dark:bg-zinc-900/90 border border-black/[0.06] dark:border-white/[0.06] p-1 rounded-full grid ${
+                canManageNetworkSettings ? 'grid-cols-3' : 'grid-cols-2'
+              } gap-1 mt-4`}
             >
               <SlidingIndicator
                 activeKey={effectiveHostTab}
-                measureKey={locale}
+                measureKey={`${locale}-${canManageNetworkSettings ? '3' : '2'}`}
                 className="rounded-full bg-[var(--accent)] shadow-sm"
                 stiffness={500}
                 damping={36}
@@ -1443,7 +1530,9 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               {(
                 [
                   { id: 'security' as const, label: t('hostSettings.tabSecurity') },
-                  { id: 'network' as const, label: t('hostSettings.tabNetwork') },
+                  ...(canManageNetworkSettings
+                    ? [{ id: 'network' as const, label: t('hostSettings.tabNetwork') }]
+                    : []),
                   { id: 'system' as const, label: t('hostSettings.tabSystem') },
                 ]
               ).map((tab) => {
@@ -1550,6 +1639,9 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               lastCheckedLabel={lastCheckedLabel}
               isUpdateReady={isUpdateReady}
               isStandaloneUpdate={isStandaloneUpdate}
+              canManageAutostart={canManageAutostart}
+              canManageNetworkSettings={canManageNetworkSettings}
+              canApplyUpdateRestart={canApplyUpdateRestart}
               updateCooldownSeconds={updateCooldownSeconds}
               isApplyingUpdateRestart={isApplyingUpdateRestart}
               updateCheckError={updateCheckError}
@@ -1585,8 +1677,8 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               auditViewState={auditViewState}
               expandedAuditIds={expandedAuditIds}
               installedVersionTag={installedVersionTag}
-              hasUpdateVaultDestination={Boolean(onUpdateVaultDestination)}
-              hasUpdateRoomSettings={Boolean(onUpdateRoomSettings)}
+              hasUpdateVaultDestination={Boolean(onUpdateVaultDestination) && canUpdateVaultDestination}
+              hasUpdateRoomSettings={Boolean(onUpdateRoomSettings) && canUpdateRoomSettings}
               hasApproveDevice={Boolean(onApproveDevice)}
               onToggleProtection={() => void handleToggle()}
               onDefaultFolderInputChange={(value) => {

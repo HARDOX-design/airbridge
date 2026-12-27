@@ -62,6 +62,7 @@ func main() {
 		st.Restore(snap.Clipboard, snap.Chat)
 		sec.RestoreOffice(snap.OfficeSecurity, snap.ApprovedDevices, snap.TargetedFiles)
 		sec.PruneExpiredTargeted(time.Now().UnixMilli())
+		sh.Restore(snap.ShareLinks)
 	}
 	hb := hub.New(st, clipStore)
 	info := netinfo.Detect()
@@ -79,6 +80,7 @@ func main() {
 				TargetedFiles:   sec.TargetedSnapshot(),
 				Clipboard:       st.ClipboardHistory(),
 				Chat:            st.AllChatHistory(),
+				ShareLinks:      sh.Snapshot(),
 			})
 		}()
 	}
@@ -122,13 +124,7 @@ func main() {
 				Timestamp: saved.Timestamp,
 			}
 			st.AddClipboard(item)
-			keep := make(map[string]struct{})
-			for _, it := range st.ClipboardHistory() {
-				if it.ImageID != "" {
-					keep[it.ImageID] = struct{}{}
-				}
-			}
-			clipStore.PruneTo(keep)
+			clipStore.PruneTo(state.ClipboardImageIDs(st.ClipboardHistory()))
 			saveSnapshot()
 			hb.Broadcast(map[string]any{
 				"type":    "clipboard_sync",
@@ -159,10 +155,7 @@ func main() {
 			if lnErr != nil {
 				log.Printf("warning: failed to listen on HTTPS %s: %v (HTTPS disabled)", httpsAddr, lnErr)
 			} else {
-				ln := tls.NewListener(&tunedListener{Listener: rawLn}, &tls.Config{
-					Certificates: []tls.Certificate{bundle.Cert},
-					MinVersion:   tls.VersionTLS12,
-				})
+				ln := tls.NewListener(&tunedListener{Listener: rawLn}, newHTTPSConfig(bundle.Cert))
 				tlsBundle = bundle
 				httpsListener = ln
 				if tcpAddr, ok := rawLn.Addr().(*net.TCPAddr); ok {
@@ -213,6 +206,7 @@ func main() {
 						TargetedFiles:   sec.TargetedSnapshot(),
 						Clipboard:       st.ClipboardHistory(),
 						Chat:            st.AllChatHistory(),
+						ShareLinks:      sh.Snapshot(),
 					})
 				}
 				sec.PruneExpired()
@@ -245,12 +239,14 @@ func main() {
 		Addr:              addr,
 		Handler:           api.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       300 * time.Second,
 	}
 	var httpsSrv *http.Server
 	if httpsListener != nil {
 		httpsSrv = &http.Server{
 			Handler:           api.Handler(),
 			ReadHeaderTimeout: 10 * time.Second,
+			IdleTimeout:       300 * time.Second,
 			ErrorLog:          log.New(tlsNoiseFilter{out: os.Stderr}, "", log.LstdFlags),
 		}
 	}
@@ -259,13 +255,17 @@ func main() {
 	if httpLnErr != nil {
 		log.Fatalf("failed to listen on %s: %v", addr, httpLnErr)
 	}
+	listenPort := cfg.Port
+	if tcpAddr, ok := httpLn.Addr().(*net.TCPAddr); ok {
+		listenPort = tcpAddr.Port
+	}
 	tunedHTTPLn := &tunedListener{Listener: httpLn}
 
 	fmt.Println("============================================================")
 	fmt.Printf("   AirBridge (Go engine v%s) - Phase 5 Side-by-Side\n", cfg.Version)
 	fmt.Println("============================================================")
-	fmt.Printf("  Default (LAN IP):  http://%s:%d\n", info.PrimaryIP, cfg.Port)
-	fmt.Printf("  Localhost:         http://localhost:%d\n", cfg.Port)
+	fmt.Printf("  Default (LAN IP):  http://%s:%d\n", info.PrimaryIP, listenPort)
+	fmt.Printf("  Localhost:         http://localhost:%d\n", listenPort)
 	if httpsPort > 0 && tlsBundle != nil {
 		fmt.Printf("  HTTPS (LAN IP):    https://%s:%d\n", info.PrimaryIP, httpsPort)
 		fmt.Printf("  TLS Fingerprint:   %s\n", tlsBundle.Fingerprint)
@@ -293,6 +293,15 @@ func main() {
 		}()
 	}
 
+	if cfg.AutoOpen {
+		openURL := fmt.Sprintf("http://localhost:%d", listenPort)
+		go func() {
+			if err := openBrowser(openURL); err != nil {
+				log.Printf("warning: failed to open browser for %s: %v", openURL, err)
+			}
+		}()
+	}
+
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 
@@ -304,12 +313,14 @@ func main() {
 	case sig := <-sigCh:
 		log.Printf("received %s, shutting down gracefully", sig)
 		stopCleanup()
+		sh.CloseAllSSE()
 		_ = persist.Save(cfg.DataDir, persist.Snapshot{
 			OfficeSecurity:  sec.OfficeStatus(),
 			ApprovedDevices: sec.ApprovedList(),
 			TargetedFiles:   sec.TargetedSnapshot(),
 			Clipboard:       st.ClipboardHistory(),
 			Chat:            st.AllChatHistory(),
+			ShareLinks:      sh.Snapshot(),
 		})
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -324,6 +335,20 @@ func main() {
 	}
 }
 
+const (
+	tcpKeepAlivePeriod = 60 * time.Second
+	tcpSocketBufBytes  = 2 << 20
+)
+
+func newHTTPSConfig(cert tls.Certificate) *tls.Config {
+	return &tls.Config{
+		Certificates:           []tls.Certificate{cert},
+		MinVersion:             tls.VersionTLS12,
+		MaxVersion:             tls.VersionTLS13,
+		SessionTicketsDisabled: false,
+	}
+}
+
 type tunedListener struct {
 	net.Listener
 }
@@ -335,8 +360,10 @@ func (l *tunedListener) Accept() (net.Conn, error) {
 	}
 	if tcp, ok := conn.(*net.TCPConn); ok {
 		_ = tcp.SetNoDelay(true)
-		_ = tcp.SetReadBuffer(1 << 20)
-		_ = tcp.SetWriteBuffer(1 << 20)
+		_ = tcp.SetKeepAlive(true)
+		_ = tcp.SetKeepAlivePeriod(tcpKeepAlivePeriod)
+		_ = tcp.SetReadBuffer(tcpSocketBufBytes)
+		_ = tcp.SetWriteBuffer(tcpSocketBufBytes)
 	}
 	return conn, nil
 }
