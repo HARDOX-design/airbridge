@@ -379,8 +379,8 @@ func TestOfficeSecurityUpdateReauthenticatesAndClosesPeerWS(t *testing.T) {
 		t.Fatalf("peer office_security_updated leaked plaintext PIN: %#v", peerSec)
 	}
 	closeOp, closePayload := readWSFrame(t, peerWS)
-	if closeOp != 8 || len(closePayload) < 2 || binary.BigEndian.Uint16(closePayload[:2]) != 1000 {
-		t.Fatalf("expected clean close frame 1000, got opcode=%d payload=%x", closeOp, closePayload)
+	if closeOp != 8 || len(closePayload) < 2 || binary.BigEndian.Uint16(closePayload[:2]) != 4001 {
+		t.Fatalf("expected close frame 4001, got opcode=%d payload=%x", closeOp, closePayload)
 	}
 
 	// Host receives office_security_updated WITH PIN and stays connected.
@@ -445,8 +445,8 @@ func TestOfficeSecurityUpdateReauthenticatesAndClosesPeerWS(t *testing.T) {
 		t.Fatalf("expected reauthenticate=true on PIN rotation, got %#v", rotMsg)
 	}
 	closeOp2, closePayload2 := readWSFrame(t, peerWS2)
-	if closeOp2 != 8 || len(closePayload2) < 2 || binary.BigEndian.Uint16(closePayload2[:2]) != 1000 {
-		t.Fatalf("expected clean close frame 1000 on PIN rotation, got opcode=%d payload=%x", closeOp2, closePayload2)
+	if closeOp2 != 8 || len(closePayload2) < 2 || binary.BigEndian.Uint16(closePayload2[:2]) != 4001 {
+		t.Fatalf("expected close frame 4001 on PIN rotation, got opcode=%d payload=%x", closeOp2, closePayload2)
 	}
 
 	// Reconnect with stale cookie must be rejected with 401.

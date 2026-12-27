@@ -348,4 +348,3 @@ func TestInfoCapabilitiesAndUnmatchedAPI(t *testing.T) {
 		}
 	}
 }
-

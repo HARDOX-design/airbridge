@@ -197,7 +197,7 @@ func (h *Hub) BroadcastOfficeSecurity(hostCfg, peerCfg any) {
 		} else {
 			_ = c.conn.WriteText(peerRaw)
 			if shouldReauth {
-				_ = c.conn.WriteClose(1000, "reauthenticate")
+				_ = c.conn.WriteClose(4001, "reauthenticate")
 				_ = c.conn.Close()
 			}
 		}

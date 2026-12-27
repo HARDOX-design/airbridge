@@ -27,6 +27,12 @@ import (
 
 func newDirectTestServer(t *testing.T) (*httptest.Server, string) {
 	t.Helper()
+	srv, upDir, _ := newDirectTestServerWithSec(t)
+	return srv, upDir
+}
+
+func newDirectTestServerWithSec(t *testing.T) (*httptest.Server, string, *security.Manager) {
+	t.Helper()
 	base := t.TempDir()
 	upDir := filepath.Join(base, "uploads")
 	dataDir := filepath.Join(base, "data")
@@ -43,18 +49,19 @@ func newDirectTestServer(t *testing.T) (*httptest.Server, string) {
 	st := state.New()
 	hb := hub.New(st, cs)
 	dp := directpipe.New()
+	sec := security.New()
 	cfg := config.Config{Host: "127.0.0.1", Port: 5050, UploadsDir: upDir, DataDir: dataDir, Version: "2.0.0-beta.2"}
 	info := netinfo.Info{PrimaryIP: "192.168.1.41", Hostname: "Mac"}
 	srv := httptest.NewServer(New(cfg, store, info, Options{
 		State:      st,
 		Clips:      cs,
 		Hub:        hb,
-		Security:   security.New(),
+		Security:   sec,
 		Shares:     share.New(),
 		DirectPipe: dp,
 	}).Handler())
 	t.Cleanup(srv.Close)
-	return srv, upDir
+	return srv, upDir, sec
 }
 
 func TestDirectSignalPrivateRelayAndOfflineError(t *testing.T) {
@@ -263,7 +270,7 @@ func jsonNum(n int) string {
 	return string(b)
 }
 
-func postDirectOffer(t *testing.T, srvURL, senderID, targetID, filename string, size int, simulatedPeer bool, extraBody string) (int, directpipe.Offer) {
+func postDirectOffer(t *testing.T, sec *security.Manager, srvURL, senderID, targetID, filename string, size int, simulatedPeer bool, extraBody string) (int, directpipe.Offer) {
 	t.Helper()
 	body := fmt.Sprintf(`{"targetId":%q,"filename":%q,"size":%d,"contentType":"application/octet-stream","senderName":"Sender"%s}`, targetID, filename, size, extraBody)
 	req, err := http.NewRequest(http.MethodPost, srvURL+"/api/direct-pipe/offer", strings.NewReader(body))
@@ -272,7 +279,7 @@ func postDirectOffer(t *testing.T, srvURL, senderID, targetID, filename string, 
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if senderID != "" {
-		req.Header.Set("x-airbridge-device-id", senderID)
+		req.AddCookie(&http.Cookie{Name: security.DeviceCookieName, Value: sec.SignDeviceToken(senderID)})
 	}
 	if simulatedPeer {
 		req.Header.Set("X-Airbridge-Simulated-Peer", "1")
@@ -289,13 +296,13 @@ func postDirectOffer(t *testing.T, srvURL, senderID, targetID, filename string, 
 	return res.StatusCode, parsed.Offer
 }
 
-func declineDirectPipe(t *testing.T, srvURL, pipeID, callerID string) int {
+func declineDirectPipe(t *testing.T, sec *security.Manager, srvURL, pipeID, callerID string) int {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodPost, srvURL+"/api/direct-pipe/"+pipeID+"/decline", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set("x-airbridge-device-id", callerID)
+	req.AddCookie(&http.Cookie{Name: security.DeviceCookieName, Value: sec.SignDeviceToken(callerID)})
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -304,7 +311,7 @@ func declineDirectPipe(t *testing.T, srvURL, pipeID, callerID string) int {
 	return res.StatusCode
 }
 
-func completeDirectPipeTransfer(t *testing.T, srvURL, pipeID, senderID, targetID string, payload []byte) {
+func completeDirectPipeTransfer(t *testing.T, sec *security.Manager, srvURL, pipeID, senderID, targetID string, payload []byte) {
 	t.Helper()
 	var wg sync.WaitGroup
 	var upStatus, dlStatus int
@@ -314,7 +321,7 @@ func completeDirectPipeTransfer(t *testing.T, srvURL, pipeID, senderID, targetID
 	go func() {
 		defer wg.Done()
 		uReq, _ := http.NewRequest(http.MethodPost, srvURL+"/api/direct-pipe/"+pipeID+"/upload", bytes.NewReader(payload))
-		uReq.Header.Set("x-airbridge-device-id", senderID)
+		uReq.AddCookie(&http.Cookie{Name: security.DeviceCookieName, Value: sec.SignDeviceToken(senderID)})
 		uRes, err := http.DefaultClient.Do(uReq)
 		if err == nil {
 			upStatus = uRes.StatusCode
@@ -325,7 +332,7 @@ func completeDirectPipeTransfer(t *testing.T, srvURL, pipeID, senderID, targetID
 		defer wg.Done()
 		time.Sleep(15 * time.Millisecond)
 		dReq, _ := http.NewRequest(http.MethodGet, srvURL+"/api/direct-pipe/"+pipeID+"/download", nil)
-		dReq.Header.Set("x-airbridge-device-id", targetID)
+		dReq.AddCookie(&http.Cookie{Name: security.DeviceCookieName, Value: sec.SignDeviceToken(targetID)})
 		dRes, err := http.DefaultClient.Do(dReq)
 		if err != nil {
 			dlErr = err
@@ -342,13 +349,14 @@ func completeDirectPipeTransfer(t *testing.T, srvURL, pipeID, senderID, targetID
 }
 
 func TestDirectPipeOfferPerSenderCapAndCapacityRelease(t *testing.T) {
-	srv, _ := newDirectTestServer(t)
+	srv, _, sec := newDirectTestServerWithSec(t)
 	bob := dialTestWS(t, srv.URL, "?id=bob&name=Bob")
-	_ = bob.readJSON(t) // init
+	initB := bob.readJSON(t) // init
+	bobID, _ := initB["clientId"].(string)
 
 	var pipeIDs []string
 	for i := 0; i < directpipe.MaxPipesPerSender; i++ {
-		status, offer := postDirectOffer(t, srv.URL, "alice", "bob", fmt.Sprintf("f%d.bin", i), 5, false, "")
+		status, offer := postDirectOffer(t, sec, srv.URL, "alice", bobID, fmt.Sprintf("f%d.bin", i), 5, false, "")
 		if status != http.StatusCreated || offer.PipeID == "" {
 			t.Fatalf("offer %d expected 201, got %d", i, status)
 		}
@@ -356,35 +364,36 @@ func TestDirectPipeOfferPerSenderCapAndCapacityRelease(t *testing.T) {
 	}
 
 	// Next offer from the same sender hits per-sender cap -> 429.
-	if status, _ := postDirectOffer(t, srv.URL, "alice", "bob", "overflow.bin", 5, false, ""); status != http.StatusTooManyRequests {
+	if status, _ := postDirectOffer(t, sec, srv.URL, "alice", bobID, "overflow.bin", 5, false, ""); status != http.StatusTooManyRequests {
 		t.Fatalf("expected 429 when per-sender cap exceeded, got %d", status)
 	}
 
 	// Declining one pipe frees capacity for a new offer.
-	if status := declineDirectPipe(t, srv.URL, pipeIDs[0], "bob"); status != http.StatusOK {
+	if status := declineDirectPipe(t, sec, srv.URL, pipeIDs[0], bobID); status != http.StatusOK {
 		t.Fatalf("expected 200 on decline, got %d", status)
 	}
-	status, newOffer := postDirectOffer(t, srv.URL, "alice", "bob", "after-decline.bin", 5, false, "")
+	status, newOffer := postDirectOffer(t, sec, srv.URL, "alice", bobID, "after-decline.bin", 5, false, "")
 	if status != http.StatusCreated || newOffer.PipeID == "" {
 		t.Fatalf("expected 201 after decline, got %d", status)
 	}
 
 	// Completing a transfer frees capacity for another offer.
-	completeDirectPipeTransfer(t, srv.URL, pipeIDs[1], "alice", "bob", []byte("hello"))
-	if status, _ := postDirectOffer(t, srv.URL, "alice", "bob", "after-complete.bin", 5, false, ""); status != http.StatusCreated {
+	completeDirectPipeTransfer(t, sec, srv.URL, pipeIDs[1], "alice", bobID, []byte("hello"))
+	if status, _ := postDirectOffer(t, sec, srv.URL, "alice", bobID, "after-complete.bin", 5, false, ""); status != http.StatusCreated {
 		t.Fatalf("expected 201 after completing a pipe, got %d", status)
 	}
 }
 
 func TestDirectPipeOfferGlobalCap(t *testing.T) {
-	srv, _ := newDirectTestServer(t)
+	srv, _, sec := newDirectTestServerWithSec(t)
 	bob := dialTestWS(t, srv.URL, "?id=bob&name=Bob")
-	_ = bob.readJSON(t) // init
+	initB := bob.readJSON(t) // init
+	bobID, _ := initB["clientId"].(string)
 
 	var lastPipeID string
 	for i := 0; i < directpipe.MaxActivePipes; i++ {
 		senderID := fmt.Sprintf("sender-%d", i/directpipe.MaxPipesPerSender)
-		status, offer := postDirectOffer(t, srv.URL, senderID, "bob", fmt.Sprintf("g%d.bin", i), 4, false, "")
+		status, offer := postDirectOffer(t, sec, srv.URL, senderID, bobID, fmt.Sprintf("g%d.bin", i), 4, false, "")
 		if status != http.StatusCreated || offer.PipeID == "" {
 			t.Fatalf("global offer %d expected 201, got %d", i, status)
 		}
@@ -392,57 +401,59 @@ func TestDirectPipeOfferGlobalCap(t *testing.T) {
 	}
 
 	// A brand-new sender hits the global cap -> 429.
-	if status, _ := postDirectOffer(t, srv.URL, "fresh-sender", "bob", "blocked.bin", 4, false, ""); status != http.StatusTooManyRequests {
+	if status, _ := postDirectOffer(t, sec, srv.URL, "fresh-sender", bobID, "blocked.bin", 4, false, ""); status != http.StatusTooManyRequests {
 		t.Fatalf("expected 429 when global cap exceeded, got %d", status)
 	}
 
 	// Declining one pipe frees global capacity.
-	if status := declineDirectPipe(t, srv.URL, lastPipeID, "bob"); status != http.StatusOK {
+	if status := declineDirectPipe(t, sec, srv.URL, lastPipeID, bobID); status != http.StatusOK {
 		t.Fatalf("expected 200 on decline, got %d", status)
 	}
-	if status, _ := postDirectOffer(t, srv.URL, "fresh-sender", "bob", "allowed.bin", 4, false, ""); status != http.StatusCreated {
+	if status, _ := postDirectOffer(t, sec, srv.URL, "fresh-sender", bobID, "allowed.bin", 4, false, ""); status != http.StatusCreated {
 		t.Fatalf("expected 201 after global slot freed, got %d", status)
 	}
 }
 
 func TestDirectPipeOfferRateLimitPerIP(t *testing.T) {
-	srv, _ := newDirectTestServer(t)
+	srv, _, sec := newDirectTestServerWithSec(t)
 	bob := dialTestWS(t, srv.URL, "?id=bob&name=Bob")
-	_ = bob.readJSON(t) // init
+	initB := bob.readJSON(t) // init
+	bobID, _ := initB["clientId"].(string)
 
 	// Decline each pipe immediately so active pipe caps are never reached;
 	// non-loopback rate limiting must still trigger on offer #31.
 	for i := 0; i < directPipeOfferRateLimit; i++ {
-		status, offer := postDirectOffer(t, srv.URL, "peer-a", "bob", fmt.Sprintf("r%d.bin", i), 4, true, "")
+		status, offer := postDirectOffer(t, sec, srv.URL, "peer-a", bobID, fmt.Sprintf("r%d.bin", i), 4, true, "")
 		if status != http.StatusCreated || offer.PipeID == "" {
 			t.Fatalf("rate-limited offer %d expected 201, got %d", i, status)
 		}
-		if dStatus := declineDirectPipe(t, srv.URL, offer.PipeID, "bob"); dStatus != http.StatusOK {
+		if dStatus := declineDirectPipe(t, sec, srv.URL, offer.PipeID, bobID); dStatus != http.StatusOK {
 			t.Fatalf("decline %d expected 200, got %d", i, dStatus)
 		}
 	}
 
-	if status, _ := postDirectOffer(t, srv.URL, "peer-a", "bob", "over-rate.bin", 4, true, ""); status != http.StatusTooManyRequests {
+	if status, _ := postDirectOffer(t, sec, srv.URL, "peer-a", bobID, "over-rate.bin", 4, true, ""); status != http.StatusTooManyRequests {
 		t.Fatalf("expected 429 when per-IP rate limit exceeded, got %d", status)
 	}
 }
 
 func TestDirectPipeBatchTransferWithinLimits(t *testing.T) {
-	srv, _ := newDirectTestServer(t)
+	srv, _, sec := newDirectTestServerWithSec(t)
 	bob := dialTestWS(t, srv.URL, "?id=bob&name=Bob")
-	_ = bob.readJSON(t) // init
+	initB := bob.readJSON(t) // init
+	bobID, _ := initB["clientId"].(string)
 
 	const batchTotal = 3
 	for i := 0; i < batchTotal; i++ {
 		payload := []byte(fmt.Sprintf("batch-item-%d-payload", i))
 		extra := fmt.Sprintf(`,"batchId":"batch-1","batchIndex":%d,"batchTotal":%d`, i, batchTotal)
-		status, offer := postDirectOffer(t, srv.URL, "alice", "bob", fmt.Sprintf("item-%d.txt", i), len(payload), true, extra)
+		status, offer := postDirectOffer(t, sec, srv.URL, "alice", bobID, fmt.Sprintf("item-%d.txt", i), len(payload), true, extra)
 		if status != http.StatusCreated || offer.PipeID == "" {
 			t.Fatalf("batch offer %d expected 201, got %d", i, status)
 		}
 		if offer.BatchID != "batch-1" || offer.BatchIndex != i || offer.BatchTotal != batchTotal {
 			t.Fatalf("unexpected batch metadata: %+v", offer)
 		}
-		completeDirectPipeTransfer(t, srv.URL, offer.PipeID, "alice", "bob", payload)
+		completeDirectPipeTransfer(t, sec, srv.URL, offer.PipeID, "alice", bobID, payload)
 	}
 }

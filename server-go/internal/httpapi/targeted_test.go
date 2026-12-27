@@ -63,7 +63,7 @@ func newTargetedTestServer(t *testing.T) (*httptest.Server, string, *security.Ma
 	return srv, upDir, sec, &persistCount
 }
 
-func doPeerRequest(t *testing.T, method, url, devID, body string) *http.Response {
+func doPeerRequest(t *testing.T, sec *security.Manager, method, url, devID, body string) *http.Response {
 	t.Helper()
 	var reader io.Reader
 	if body != "" {
@@ -78,7 +78,7 @@ func doPeerRequest(t *testing.T, method, url, devID, body string) *http.Response
 	}
 	if devID != "" {
 		req.Header.Set("X-Airbridge-Simulated-Peer", "1")
-		req.Header.Set("X-Device-Id", devID)
+		req.AddCookie(&http.Cookie{Name: security.DeviceCookieName, Value: sec.SignDeviceToken(devID)})
 	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -161,7 +161,7 @@ func TestTargetedFileAccessControlsAcrossVaultHandlers(t *testing.T) {
 			{"host_expired", "expired.txt", "", http.StatusOK},
 			{"host_exhausted", "exhausted.txt", "", http.StatusOK},
 		} {
-			res := doPeerRequest(t, http.MethodGet, srv.URL+prefix+tc.path, tc.devID, "")
+			res := doPeerRequest(t, sec, http.MethodGet, srv.URL+prefix+tc.path, tc.devID, "")
 			res.Body.Close()
 			if res.StatusCode != tc.status {
 				t.Fatalf("%s%s (%s): expected %d, got %d", prefix, tc.path, tc.name, tc.status, res.StatusCode)
@@ -170,7 +170,7 @@ func TestTargetedFileAccessControlsAcrossVaultHandlers(t *testing.T) {
 	}
 
 	// 2. GET /api/files omits unpermitted files, omits secret_only dir, and adjusts mixed dir stats.
-	listRes := doPeerRequest(t, http.MethodGet, srv.URL+"/api/files", "dev_unauthorized", "")
+	listRes := doPeerRequest(t, sec, http.MethodGet, srv.URL+"/api/files", "dev_unauthorized", "")
 	var listOut struct {
 		Files []vault.Entry `json:"files"`
 	}
@@ -196,7 +196,7 @@ func TestTargetedFileAccessControlsAcrossVaultHandlers(t *testing.T) {
 	}
 
 	// Host still sees everything in GET /api/files.
-	hostListRes := doPeerRequest(t, http.MethodGet, srv.URL+"/api/files", "", "")
+	hostListRes := doPeerRequest(t, sec, http.MethodGet, srv.URL+"/api/files", "", "")
 	var hostListOut struct {
 		Files []vault.Entry `json:"files"`
 	}
@@ -207,7 +207,7 @@ func TestTargetedFileAccessControlsAcrossVaultHandlers(t *testing.T) {
 	}
 
 	// 3. GET /api/folder-manifest and /api/folder-manifest/mixed omit unpermitted files.
-	rootManRes := doPeerRequest(t, http.MethodGet, srv.URL+"/api/folder-manifest", "dev_unauthorized", "")
+	rootManRes := doPeerRequest(t, sec, http.MethodGet, srv.URL+"/api/folder-manifest", "dev_unauthorized", "")
 	var rootMan vault.Manifest
 	_ = json.NewDecoder(rootManRes.Body).Decode(&rootMan)
 	rootManRes.Body.Close()
@@ -215,7 +215,7 @@ func TestTargetedFileAccessControlsAcrossVaultHandlers(t *testing.T) {
 		t.Fatalf("expected only public.txt and mixed/open.txt (10 bytes) in root manifest, got %#v", rootMan)
 	}
 
-	subManRes := doPeerRequest(t, http.MethodGet, srv.URL+"/api/folder-manifest/mixed", "dev_unauthorized", "")
+	subManRes := doPeerRequest(t, sec, http.MethodGet, srv.URL+"/api/folder-manifest/mixed", "dev_unauthorized", "")
 	var subMan vault.Manifest
 	_ = json.NewDecoder(subManRes.Body).Decode(&subMan)
 	subManRes.Body.Close()
@@ -224,7 +224,7 @@ func TestTargetedFileAccessControlsAcrossVaultHandlers(t *testing.T) {
 	}
 
 	// 4. GET /api/download-zip and /api/download-folder/mixed omit unpermitted files.
-	rootZipNames := readZipNames(t, doPeerRequest(t, http.MethodGet, srv.URL+"/api/download-zip", "dev_unauthorized", ""))
+	rootZipNames := readZipNames(t, doPeerRequest(t, sec, http.MethodGet, srv.URL+"/api/download-zip", "dev_unauthorized", ""))
 	if len(rootZipNames) != 2 {
 		t.Fatalf("expected 2 files in root zip for unauthorized peer, got %v", rootZipNames)
 	}
@@ -233,7 +233,7 @@ func TestTargetedFileAccessControlsAcrossVaultHandlers(t *testing.T) {
 			t.Fatalf("restricted file %q leaked in root zip", n)
 		}
 	}
-	subZipNames := readZipNames(t, doPeerRequest(t, http.MethodGet, srv.URL+"/api/download-folder/mixed", "dev_unauthorized", ""))
+	subZipNames := readZipNames(t, doPeerRequest(t, sec, http.MethodGet, srv.URL+"/api/download-folder/mixed", "dev_unauthorized", ""))
 	if len(subZipNames) != 1 || subZipNames[0] != "open.txt" {
 		t.Fatalf("expected only open.txt in mixed folder zip, got %v", subZipNames)
 	}
@@ -244,7 +244,7 @@ func TestTargetedFileAccessControlsAcrossVaultHandlers(t *testing.T) {
 		`{"paths":["public.txt","secret.txt"]}`,
 		`{"paths":["secret_only"]}`,
 	} {
-		res := doPeerRequest(t, http.MethodPost, srv.URL+"/api/download-batch-zip", "dev_unauthorized", body)
+		res := doPeerRequest(t, sec, http.MethodPost, srv.URL+"/api/download-batch-zip", "dev_unauthorized", body)
 		res.Body.Close()
 		if res.StatusCode != http.StatusForbidden {
 			t.Fatalf("batch-zip %s: expected 403, got %d", body, res.StatusCode)
@@ -256,13 +256,13 @@ func TestTargetedFileAccessControlsAcrossVaultHandlers(t *testing.T) {
 		`{"paths":["secret.txt"]}`,
 		`{"paths":["secret_only"]}`,
 	} {
-		res := doPeerRequest(t, http.MethodPost, srv.URL+"/api/files/stat", "dev_unauthorized", body)
+		res := doPeerRequest(t, sec, http.MethodPost, srv.URL+"/api/files/stat", "dev_unauthorized", body)
 		res.Body.Close()
 		if res.StatusCode != http.StatusForbidden {
 			t.Fatalf("stat %s: expected 403, got %d", body, res.StatusCode)
 		}
 	}
-	statMixedRes := doPeerRequest(t, http.MethodPost, srv.URL+"/api/files/stat", "dev_unauthorized", `{"paths":["mixed"]}`)
+	statMixedRes := doPeerRequest(t, sec, http.MethodPost, srv.URL+"/api/files/stat", "dev_unauthorized", `{"paths":["mixed"]}`)
 	var statOut struct {
 		Results []vault.StatResult `json:"results"`
 	}
@@ -287,7 +287,7 @@ func TestTargetedFileAccessControlsAcrossVaultHandlers(t *testing.T) {
 		{http.MethodDelete, "/api/files/bulk-delete", `{"paths":["public.txt","secret.txt"]}`},
 	}
 	for _, mc := range mutChecks {
-		res := doPeerRequest(t, mc.method, srv.URL+mc.path, "dev_unauthorized", mc.body)
+		res := doPeerRequest(t, sec, mc.method, srv.URL+mc.path, "dev_unauthorized", mc.body)
 		res.Body.Close()
 		if res.StatusCode != http.StatusForbidden {
 			t.Fatalf("%s %s %s: expected 403, got %d", mc.method, mc.path, mc.body, res.StatusCode)
@@ -317,7 +317,7 @@ func TestTargetedDownloadLimitAndMetadataSync(t *testing.T) {
 	})
 
 	// First GET by allowed peer succeeds and increments downloadCount + persists state.
-	r1 := doPeerRequest(t, http.MethodGet, srv.URL+"/api/files/once.txt", "dev_allowed", "")
+	r1 := doPeerRequest(t, sec, http.MethodGet, srv.URL+"/api/files/once.txt", "dev_allowed", "")
 	body1, _ := io.ReadAll(r1.Body)
 	r1.Body.Close()
 	if r1.StatusCode != http.StatusOK || string(body1) != "one-shot" {
@@ -328,14 +328,14 @@ func TestTargetedDownloadLimitAndMetadataSync(t *testing.T) {
 	}
 
 	// Second GET by the same allowed peer returns 403 (exhausted).
-	r2 := doPeerRequest(t, http.MethodGet, srv.URL+"/api/files/once.txt", "dev_allowed", "")
+	r2 := doPeerRequest(t, sec, http.MethodGet, srv.URL+"/api/files/once.txt", "dev_allowed", "")
 	r2.Body.Close()
 	if r2.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected second download 403, got %d", r2.StatusCode)
 	}
 
 	// Host can still download even after peer quota is exhausted.
-	rHost := doPeerRequest(t, http.MethodGet, srv.URL+"/api/files/once.txt", "", "")
+	rHost := doPeerRequest(t, sec, http.MethodGet, srv.URL+"/api/files/once.txt", "", "")
 	rHost.Body.Close()
 	if rHost.StatusCode != http.StatusOK {
 		t.Fatalf("expected host download 200, got %d", rHost.StatusCode)
@@ -343,7 +343,7 @@ func TestTargetedDownloadLimitAndMetadataSync(t *testing.T) {
 
 	// Permitted peer renames move.txt -> moved.txt; targeted metadata follows the new path.
 	beforePersist := persistCount.Load()
-	rnRes := doPeerRequest(t, http.MethodPost, srv.URL+"/api/files/rename", "dev_allowed", `{"path":"move.txt","newName":"moved.txt"}`)
+	rnRes := doPeerRequest(t, sec, http.MethodPost, srv.URL+"/api/files/rename", "dev_allowed", `{"path":"move.txt","newName":"moved.txt"}`)
 	rnRes.Body.Close()
 	if rnRes.StatusCode != http.StatusOK {
 		t.Fatalf("expected permitted rename 200, got %d", rnRes.StatusCode)
@@ -351,7 +351,7 @@ func TestTargetedDownloadLimitAndMetadataSync(t *testing.T) {
 	if persistCount.Load() <= beforePersist {
 		t.Fatalf("expected onStateChange called after targeted rename")
 	}
-	unauthMoved := doPeerRequest(t, http.MethodGet, srv.URL+"/api/files/moved.txt", "dev_unauthorized", "")
+	unauthMoved := doPeerRequest(t, sec, http.MethodGet, srv.URL+"/api/files/moved.txt", "dev_unauthorized", "")
 	unauthMoved.Body.Close()
 	if unauthMoved.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected moved.txt to remain 403 for unauthorized peer, got %d", unauthMoved.StatusCode)
@@ -359,7 +359,7 @@ func TestTargetedDownloadLimitAndMetadataSync(t *testing.T) {
 
 	// Permitted peer deletes moved.txt; targeted metadata is removed and persisted.
 	beforePersist = persistCount.Load()
-	delRes := doPeerRequest(t, http.MethodDelete, srv.URL+"/api/files/moved.txt", "dev_allowed", "")
+	delRes := doPeerRequest(t, sec, http.MethodDelete, srv.URL+"/api/files/moved.txt", "dev_allowed", "")
 	delRes.Body.Close()
 	if delRes.StatusCode != http.StatusOK {
 		t.Fatalf("expected permitted delete 200, got %d", delRes.StatusCode)
