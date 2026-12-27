@@ -1302,6 +1302,10 @@
   "filePreview.statusFullscreenEntered": "Entered fullscreen",
   "filePreview.statusFullscreenExited": "Exited fullscreen",
   "roomDirectory.directDropAria": "Send directly to {name}",
+  "errors.featureUnavailable": "This action is not available on this server.",
+  "aboutUpdates.manualRestartGuidance": "Automatic restart is unavailable in this build. Restart AirBridge manually to apply the update.",
+  "networkSettings.autostartUnavailable": "Launch at startup is not available on this server.",
+  "header.roomSettingsUnavailable": "Room settings cannot be edited on this server.",
   "directDrop.lanDevice": "LAN Device",
   "directDrop.etaSecondsLeft": "{seconds}s left",
   "directDrop.etaMinutesSecondsLeft": "{minutes}m {seconds}s left",
@@ -1319,7 +1323,6 @@
   "directDrop.receivingFrom": "Receiving from {peerName}",
   "directDrop.sendingTo": "Direct Drop to {peerName}",
   "directDrop.alwaysAcceptFrom": "Always accept from {peerName}",
-  "directDrop.switchToHttpFast": "Switch to HTTP fast mode",
   "directDrop.stopAutoAccepting": "Stop auto-accepting from {peerName}",
   "directDrop.wsDisconnected": "WebSocket disconnected; cannot send direct drop",
   "directDrop.relayOfferFailed": "Live relay offer failed ({status})",
@@ -1351,5 +1354,8 @@
   "roomDirectory.autoAcceptBadgeTitle": "Direct Drops from this device are auto-accepted",
   "roomDirectory.menuAutoAcceptDirectDrops": "Auto-accept Direct Drops",
   "roomDirectory.autoAcceptEnabledToast": "Auto-accept enabled for {peerName}",
-  "roomDirectory.autoAcceptDisabledToast": "Auto-accept disabled for {peerName}"
+  "roomDirectory.autoAcceptDisabledToast": "Auto-accept disabled for {peerName}",
+  "directDrop.progressLabel": "Transfer progress for {filename}",
+  "directDrop.defaultFile": "file",
+  "directDrop.progressComplete": "Complete, 100%"
 }

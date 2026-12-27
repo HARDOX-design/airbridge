@@ -7,6 +7,7 @@ import {
 } from './usePairingCredential';
 import { useTranslation } from '../i18n';
 import { getHostToken } from '../utils/device';
+import { isCapabilitySupported } from '../utils/serverCapabilities';
 import { serverUrl } from '../utils/serverUrl';
 import {
   PAIRING_CREDENTIAL_CONSUMED_EVENT,
@@ -141,15 +142,19 @@ export function usePairingState({
   const ticketNoticeTimerRef = useRef<ReturnType<typeof globalThis.setTimeout> | null>(null);
   const codeNoticeTimerRef = useRef<ReturnType<typeof globalThis.setTimeout> | null>(null);
 
+  const canUseQrJoinTickets = isCapabilitySupported(serverInfo?.capabilities, 'qrJoinTickets');
+  const canUsePairingEvents = isCapabilitySupported(serverInfo?.capabilities, 'pairingEvents');
+  const effectiveTicketEnabled = enabled && canUseQrJoinTickets;
+
   useEffect(() => {
-    if ((!enabled && !codeEnabled) || typeof window === 'undefined') {
+    if ((!effectiveTicketEnabled && !codeEnabled) || typeof window === 'undefined') {
       return;
     }
 
     const handleCredentialConsumed = (event: Event) => {
       const detail = (event as CustomEvent<PairingCredentialConsumedDetail>).detail;
       if (!detail) return;
-      if (detail.kind === 'ticket' && enabled) {
+      if (detail.kind === 'ticket' && effectiveTicketEnabled) {
         setTicketConsumedVersion((v) => v + 1);
         setTicketRotatedNotice(true);
         if (ticketNoticeTimerRef.current !== null) {
@@ -184,7 +189,7 @@ export function usePairingState({
         codeNoticeTimerRef.current = null;
       }
     };
-  }, [enabled, codeEnabled]);
+  }, [effectiveTicketEnabled, codeEnabled]);
 
   const {
     value: joinTicket,
@@ -196,7 +201,7 @@ export function usePairingState({
     autoRefreshCount,
     refresh: refreshJoinTicket,
   } = usePairingCredential({
-    enabled,
+    enabled: effectiveTicketEnabled,
     resetKey,
     consumedVersion: ticketConsumedVersion,
     mint: mintJoinTicketCredential,
@@ -220,7 +225,12 @@ export function usePairingState({
 
   const isHost = Boolean(serverInfo?.isHost);
   useEffect(() => {
-    if (!isHost || (!enabled && !codeEnabled) || typeof EventSource !== 'function') {
+    if (
+      !isHost ||
+      !canUsePairingEvents ||
+      (!effectiveTicketEnabled && !codeEnabled) ||
+      typeof EventSource !== 'function'
+    ) {
       return;
     }
     const hostToken = getHostToken();
@@ -240,7 +250,7 @@ export function usePairingState({
         };
         if (data.credentialType === 'code' && codeEnabled) {
           void refreshPairingCode();
-        } else if (data.credentialType === 'ticket' && enabled) {
+        } else if (data.credentialType === 'ticket' && effectiveTicketEnabled) {
           void refreshJoinTicket();
         }
       } catch {}
@@ -255,7 +265,14 @@ export function usePairingState({
       );
       eventSource.close();
     };
-  }, [codeEnabled, enabled, isHost, refreshJoinTicket, refreshPairingCode]);
+  }, [
+    canUsePairingEvents,
+    codeEnabled,
+    effectiveTicketEnabled,
+    isHost,
+    refreshJoinTicket,
+    refreshPairingCode,
+  ]);
 
   const setAddressMode = useCallback((mode: PairingAddressMode) => {
     setAddressModeOverride(mode);

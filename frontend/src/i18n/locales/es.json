@@ -1302,6 +1302,10 @@
   "filePreview.statusFullscreenEntered": "Pantalla completa activada",
   "filePreview.statusFullscreenExited": "Pantalla completa desactivada",
   "roomDirectory.directDropAria": "Send directly to {name}",
+  "errors.featureUnavailable": "Esta acción no está disponible en este servidor.",
+  "aboutUpdates.manualRestartGuidance": "El reinicio automático no está disponible en esta compilación. Reinicia AirBridge manualmente para aplicar la actualización.",
+  "networkSettings.autostartUnavailable": "El inicio automático no está disponible en este servidor.",
+  "header.roomSettingsUnavailable": "La configuración de la sala no se puede editar en este servidor.",
   "directDrop.lanDevice": "Dispositivo LAN",
   "directDrop.etaSecondsLeft": "Quedan {seconds} s",
   "directDrop.etaMinutesSecondsLeft": "Quedan {minutes} min {seconds} s",
@@ -1319,7 +1323,6 @@
   "directDrop.receivingFrom": "Recibiendo de {peerName}",
   "directDrop.sendingTo": "Envío directo a {peerName}",
   "directDrop.alwaysAcceptFrom": "Aceptar siempre de {peerName}",
-  "directDrop.switchToHttpFast": "Cambiar al modo rápido HTTP",
   "directDrop.stopAutoAccepting": "Dejar de aceptar automáticamente de {peerName}",
   "directDrop.wsDisconnected": "WebSocket desconectado; no se puede enviar el archivo directo",
   "directDrop.relayOfferFailed": "Error al crear la oferta de retransmisión ({status})",
@@ -1351,5 +1354,8 @@
   "roomDirectory.autoAcceptBadgeTitle": "Los envíos directos de este dispositivo se aceptan automáticamente",
   "roomDirectory.menuAutoAcceptDirectDrops": "Aceptar envíos directos automáticamente",
   "roomDirectory.autoAcceptEnabledToast": "Aceptación automática activada para {peerName}",
-  "roomDirectory.autoAcceptDisabledToast": "Aceptación automática desactivada para {peerName}"
+  "roomDirectory.autoAcceptDisabledToast": "Aceptación automática desactivada para {peerName}",
+  "directDrop.progressLabel": "Progreso de transferencia para {filename}",
+  "directDrop.defaultFile": "archivo",
+  "directDrop.progressComplete": "Completado, 100 %"
 }

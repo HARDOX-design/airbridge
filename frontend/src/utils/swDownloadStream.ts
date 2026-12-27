@@ -229,17 +229,25 @@ export async function streamToServiceWorker(
     if (reader) {
       await reader.cancel().catch(() => {});
     }
-    if (swCancelled || signal?.aborted || isAbortError(err)) {
+    if (swCancelled) {
       throw createAbortError();
     }
+    const isClientAbort = Boolean(signal?.aborted || isAbortError(err));
     if (swStarted) {
       try {
         port.postMessage({
           type: 'error',
-          message: err instanceof Error ? err.message : 'Download failed',
+          message: isClientAbort
+            ? 'Download cancelled'
+            : err instanceof Error
+              ? err.message
+              : 'Download failed',
         });
         await new Promise((resolve) => setTimeout(resolve, 0));
       } catch {}
+    }
+    if (isClientAbort) {
+      throw createAbortError();
     }
     throw err;
   } finally {

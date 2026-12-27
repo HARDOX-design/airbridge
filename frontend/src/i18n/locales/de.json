@@ -1302,6 +1302,10 @@
   "filePreview.statusFullscreenEntered": "Vollbildmodus aktiviert",
   "filePreview.statusFullscreenExited": "Vollbildmodus beendet",
   "roomDirectory.directDropAria": "Send directly to {name}",
+  "errors.featureUnavailable": "Diese Aktion ist auf diesem Server nicht verfügbar.",
+  "aboutUpdates.manualRestartGuidance": "Automatischer Neustart ist in diesem Build nicht verfügbar. Starte AirBridge manuell neu, um das Update anzuwenden.",
+  "networkSettings.autostartUnavailable": "Automatischer Start beim Anmelden ist auf diesem Server nicht verfügbar.",
+  "header.roomSettingsUnavailable": "Raumeinstellungen können auf diesem Server nicht bearbeitet werden.",
   "directDrop.lanDevice": "LAN-Gerät",
   "directDrop.etaSecondsLeft": "Noch {seconds} s",
   "directDrop.etaMinutesSecondsLeft": "Noch {minutes} Min. {seconds} s",
@@ -1319,7 +1323,6 @@
   "directDrop.receivingFrom": "Empfange von {peerName}",
   "directDrop.sendingTo": "Direktversand an {peerName}",
   "directDrop.alwaysAcceptFrom": "Von {peerName} immer annehmen",
-  "directDrop.switchToHttpFast": "Zum schnellen HTTP-Modus wechseln",
   "directDrop.stopAutoAccepting": "Auto-Annahme für {peerName} beenden",
   "directDrop.wsDisconnected": "WebSocket getrennt; Direktversand nicht möglich",
   "directDrop.relayOfferFailed": "Live-Relay-Angebot fehlgeschlagen ({status})",
@@ -1351,5 +1354,8 @@
   "roomDirectory.autoAcceptBadgeTitle": "Direktversand von diesem Gerät wird automatisch angenommen",
   "roomDirectory.menuAutoAcceptDirectDrops": "Auto-Annahme (Direkt)",
   "roomDirectory.autoAcceptEnabledToast": "Auto-Annahme für {peerName} aktiviert",
-  "roomDirectory.autoAcceptDisabledToast": "Auto-Annahme für {peerName} deaktiviert"
+  "roomDirectory.autoAcceptDisabledToast": "Auto-Annahme für {peerName} deaktiviert",
+  "directDrop.progressLabel": "Übertragungsfortschritt für {filename}",
+  "directDrop.defaultFile": "Datei",
+  "directDrop.progressComplete": "Abgeschlossen, 100 %"
 }

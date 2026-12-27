@@ -1,13 +1,14 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { ArrowDownToLine, ArrowUpFromLine, Check, ShieldCheck, X, Zap } from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
+import { LiveStatusRegion } from './LiveStatusRegion';
+import { ProgressBar } from './ProgressBar';
 import { getDeferredEnglishLang, useTranslation } from '../i18n';
 import type { ShowToastOptions } from '../hooks/useWebSocket';
 import { getAuthHeaders } from '../utils/device';
 import { serverUrl } from '../utils/serverUrl';
 import { withTransferGuard } from '../utils/transferGuard';
 import {
-  buildHttpFastModeUrl,
   isAutoAcceptPeer,
   setAutoAcceptPeer,
 } from '../utils/directPrefs';
@@ -155,7 +156,6 @@ function startNativePipeDownload(offer: DirectPipeOffer, downloadToken?: string)
 
 export interface DirectDropManagerProps {
   myDeviceName: string;
-  httpPort?: number | null;
   sendDirectSignal: (targetId: string, signal: Record<string, unknown>) => boolean;
   pendingSend: { peerId: string; peerName: string; files: File[]; nonce: number } | null;
   onClearPendingSend: () => void;
@@ -168,7 +168,6 @@ export interface DirectDropManagerProps {
 
 export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   myDeviceName,
-  httpPort,
   sendDirectSignal,
   pendingSend,
   onClearPendingSend,
@@ -1054,7 +1053,6 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   const speedText = formatSpeed(state.speedBps);
   const etaText = state.mode === 'done' || state.mode === 'error' ? '' : formatEta(state.etaSecs, t);
   const isIncoming = state.role === 'incoming';
-  const httpFastUrl = buildHttpFastModeUrl(httpPort);
   const batchLabel = state.batchTotal > 1 ? ` · ${state.batchIndex}/${state.batchTotal}` : '';
   const modeLabel = isIncoming
     ? `${state.mode === 'pipe' ? t('directDrop.modeLiveRelayNoDisk') : t('directDrop.modeDirectDropNoDisk')}${batchLabel}`
@@ -1099,9 +1097,14 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
                   ? t('directDrop.receivingFrom', { peerName: state.peerName })
                   : t('directDrop.sendingTo', { peerName: state.peerName })}
             </h3>
-            <p className="text-xs font-mono" style={{ color: 'var(--text-muted)' }}>
+            <LiveStatusRegion
+              politeness="polite"
+              className="text-xs font-mono"
+              style={{ color: 'var(--text-tertiary)' }}
+              data-testid="direct-drop-status"
+            >
               {modeLabel}
-            </p>
+            </LiveStatusRegion>
           </div>
         </div>
         <button
@@ -1109,7 +1112,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           onClick={isIncoming ? handleDeclineIncoming : resetAll}
           aria-label={t('common.close')}
           className="apple-press w-7 h-7 rounded-full inline-flex items-center justify-center"
-          style={{ background: 'var(--surface-muted)', color: 'var(--text-secondary)' }}
+          style={{ background: 'var(--surface-alt)', color: 'var(--text-secondary)' }}
         >
           <X className="w-3.5 h-3.5" aria-hidden="true" />
         </button>
@@ -1117,7 +1120,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
 
       <div
         className="rounded-xl p-3 mb-4"
-        style={{ background: 'var(--surface-muted)', border: '1px solid var(--border)' }}
+        style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
       >
         <p className="text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
           {state.filename}
@@ -1130,7 +1133,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
               : `${formatBytes(state.transferred)} / ${formatBytes(state.size)} · ${pct}%`}
         </p>
         {!isIncoming && (state.mode === 'p2p' || state.mode === 'pipe') && (
-          <p className="text-[11px] font-mono mt-0.5 tabular-nums" style={{ color: 'var(--text-muted)' }}>
+          <p className="text-[11px] font-mono mt-0.5 tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
             {[
               speedText,
               etaText,
@@ -1141,21 +1144,27 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           </p>
         )}
         {!isIncoming && state.mode !== 'error' && (
-          <div className="h-1.5 rounded-full mt-2.5 overflow-hidden" style={{ background: 'var(--border)' }}>
-            <div
-              className="h-full rounded-full transition-all duration-150"
-              style={{
-                width: `${state.mode === 'done' ? 100 : pct}%`,
-                background: state.mode === 'done' ? '#10B981' : 'var(--accent)',
-              }}
-            />
-          </div>
+          <ProgressBar
+            value={state.mode === 'done' ? 100 : pct}
+            label={t('directDrop.progressLabel', { filename: state.filename || t('directDrop.defaultFile') })}
+            valueText={state.mode === 'done' ? t('directDrop.progressComplete') : `${pct}%`}
+            trackClassName="w-full h-1.5 rounded-full mt-2.5 overflow-hidden"
+            trackStyle={{ background: 'var(--border)' }}
+            fillClassName="h-full rounded-full transition-all duration-150"
+            fillStyle={{ background: state.mode === 'done' ? 'var(--success)' : 'var(--accent)' }}
+            data-testid="direct-drop-progress"
+          />
         )}
-        {state.error && (
-          <p className="text-xs mt-2" lang={state.errorLang} style={{ color: '#EF4444' }}>
-            {state.error}
-          </p>
-        )}
+        <LiveStatusRegion
+          politeness="assertive"
+          active={Boolean(state.error)}
+          lang={state.errorLang}
+          className="text-xs mt-2"
+          style={{ color: 'var(--danger)' }}
+          data-testid="direct-drop-error"
+        >
+          {state.error}
+        </LiveStatusRegion>
       </div>
 
       {isIncoming && state.peerId && (
@@ -1174,27 +1183,12 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         </label>
       )}
 
-      {!isIncoming && httpFastUrl && (state.mode === 'p2p' || state.mode === 'pipe') && (
-        <a
-          href={httpFastUrl}
-          className="apple-press mb-3 w-full h-8 rounded-lg text-[11px] font-semibold border inline-flex items-center justify-center gap-1.5"
-          style={{
-            background: 'var(--accent-soft)',
-            borderColor: 'var(--accent)',
-            color: 'var(--accent)',
-          }}
-        >
-          <Zap className="w-3 h-3" aria-hidden="true" />
-          {t('directDrop.switchToHttpFast')}
-        </a>
-      )}
-
       {!isIncoming && state.autoAccepted && state.peerId && (
         <button
           type="button"
           onClick={handleDisableTrust}
-          className="mb-2 w-full text-center text-[11px] underline underline-offset-2"
-          style={{ color: 'var(--text-muted)' }}
+          className="ab-target-min mb-2 w-full text-center text-[11px] underline underline-offset-2"
+          style={{ color: 'var(--text-tertiary)' }}
         >
           {t('directDrop.stopAutoAccepting', { peerName: state.peerName })}
         </button>
@@ -1218,7 +1212,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
             type="button"
             onClick={handleAcceptIncoming}
             className="apple-press flex-1 h-9 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5"
-            style={{ background: 'var(--accent)', color: '#fff' }}
+            style={{ background: 'var(--accent)', color: 'var(--accent-on)' }}
           >
             <Check className="w-3.5 h-3.5" aria-hidden="true" />
             {t('common.accept')}

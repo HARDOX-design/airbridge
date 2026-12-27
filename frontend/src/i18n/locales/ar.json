@@ -1302,6 +1302,10 @@
   "filePreview.statusFullscreenEntered": "تم تفعيل ملء الشاشة",
   "filePreview.statusFullscreenExited": "تم إنهاء ملء الشاشة",
   "roomDirectory.directDropAria": "Send directly to {name}",
+  "errors.featureUnavailable": "هذا الإجراء غير متاح على هذا الخادم.",
+  "aboutUpdates.manualRestartGuidance": "إعادة التشغيل التلقائي غير متاحة في هذا الإصدار. أعد تشغيل AirBridge يدويًا لتطبيق التحديث.",
+  "networkSettings.autostartUnavailable": "التشغيل عند بدء النظام غير متاح على هذا الخادم.",
+  "header.roomSettingsUnavailable": "لا يمكن تعديل إعدادات الغرفة على هذا الخادم.",
   "directDrop.lanDevice": "جهاز الشبكة المحلية",
   "directDrop.etaSecondsLeft": "متبقي {seconds} ث",
   "directDrop.etaMinutesSecondsLeft": "متبقي {minutes} د {seconds} ث",
@@ -1319,7 +1323,6 @@
   "directDrop.receivingFrom": "جارٍ الاستلام من {peerName}",
   "directDrop.sendingTo": "إرسال مباشر إلى {peerName}",
   "directDrop.alwaysAcceptFrom": "قبول دائمًا من {peerName}",
-  "directDrop.switchToHttpFast": "التبديل إلى وضع HTTP السريع",
   "directDrop.stopAutoAccepting": "إيقاف القبول التلقائي من {peerName}",
   "directDrop.wsDisconnected": "انقطع اتصال WebSocket؛ تعذر الإرسال المباشر",
   "directDrop.relayOfferFailed": "فشل عرض البث المباشر ({status})",
@@ -1351,5 +1354,8 @@
   "roomDirectory.autoAcceptBadgeTitle": "يتم قبول الإرسال المباشر من هذا الجهاز تلقائيًا",
   "roomDirectory.menuAutoAcceptDirectDrops": "قبول الإرسال المباشر تلقائيًا",
   "roomDirectory.autoAcceptEnabledToast": "تم تفعيل القبول التلقائي لـ {peerName}",
-  "roomDirectory.autoAcceptDisabledToast": "تم تعطيل القبول التلقائي لـ {peerName}"
+  "roomDirectory.autoAcceptDisabledToast": "تم تعطيل القبول التلقائي لـ {peerName}",
+  "directDrop.progressLabel": "تقدم النقل للملف {filename}",
+  "directDrop.defaultFile": "الملف",
+  "directDrop.progressComplete": "مكتمل، 100%"
 }

@@ -57,8 +57,29 @@ printf '%s\n' "$STAGED_FILES" | while IFS= read -r file; do
         echo "[pre-commit] Notice: shellcheck not found locally; skipping lint for $file"
       fi
       ;;
+    server-go/*.go)
+      if command -v gofmt >/dev/null 2>&1; then
+        echo "[pre-commit] Checking Go format: $file"
+        unformatted=$(gofmt -l "$file")
+        if [ -n "$unformatted" ]; then
+          echo "[pre-commit] Unformatted Go file: $file (run: gofmt -w \"$file\")" >&2
+          exit 1
+        fi
+      else
+        echo "[pre-commit] Notice: gofmt not found locally; skipping format check for $file"
+      fi
+      ;;
   esac
 done
+
+if printf '%s\n' "$STAGED_FILES" | grep -Eq '^server-go/.*\.go$'; then
+  if command -v go >/dev/null 2>&1; then
+    echo "[pre-commit] Running go vet in server-go/..."
+    (cd server-go && go vet ./...)
+  else
+    echo "[pre-commit] Notice: go not found locally; skipping go vet in server-go/"
+  fi
+fi
 
 if printf '%s\n' "$STAGED_FILES" | grep -E '^frontend/' | grep -vq '^frontend/dist/'; then
   if [ ! -d frontend/node_modules ]; then

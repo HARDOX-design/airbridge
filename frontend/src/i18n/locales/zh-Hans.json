@@ -1302,6 +1302,10 @@
   "filePreview.statusFullscreenEntered": "已进入全屏",
   "filePreview.statusFullscreenExited": "已退出全屏",
   "roomDirectory.directDropAria": "Send directly to {name}",
+  "errors.featureUnavailable": "此服务器不支持该操作。",
+  "aboutUpdates.manualRestartGuidance": "当前版本不支持自动重启。请手动重启 AirBridge 以应用更新。",
+  "networkSettings.autostartUnavailable": "此服务器不支持开机自启动。",
+  "header.roomSettingsUnavailable": "此服务器不支持编辑房间设置。",
   "directDrop.lanDevice": "局域网设备",
   "directDrop.etaSecondsLeft": "剩余 {seconds} 秒",
   "directDrop.etaMinutesSecondsLeft": "剩余 {minutes} 分 {seconds} 秒",
@@ -1319,7 +1323,6 @@
   "directDrop.receivingFrom": "正在接收来自 {peerName} 的文件",
   "directDrop.sendingTo": "直传至 {peerName}",
   "directDrop.alwaysAcceptFrom": "始终接受来自 {peerName} 的文件",
-  "directDrop.switchToHttpFast": "切换到 HTTP 高速模式",
   "directDrop.stopAutoAccepting": "停止自动接受来自 {peerName} 的文件",
   "directDrop.wsDisconnected": "WebSocket 已断开，无法发起直传",
   "directDrop.relayOfferFailed": "实时中继请求失败（{status}）",
@@ -1351,5 +1354,8 @@
   "roomDirectory.autoAcceptBadgeTitle": "来自此设备的直传文件将自动接受",
   "roomDirectory.menuAutoAcceptDirectDrops": "自动接受直传文件",
   "roomDirectory.autoAcceptEnabledToast": "已为 {peerName} 开启自动接受",
-  "roomDirectory.autoAcceptDisabledToast": "已为 {peerName} 关闭自动接受"
+  "roomDirectory.autoAcceptDisabledToast": "已为 {peerName} 关闭自动接受",
+  "directDrop.progressLabel": "{filename} 的传输进度",
+  "directDrop.defaultFile": "文件",
+  "directDrop.progressComplete": "已完成，100%"
 }

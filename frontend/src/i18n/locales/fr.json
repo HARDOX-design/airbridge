@@ -1302,6 +1302,10 @@
   "filePreview.statusFullscreenEntered": "Mode plein écran activé",
   "filePreview.statusFullscreenExited": "Mode plein écran désactivé",
   "roomDirectory.directDropAria": "Send directly to {name}",
+  "errors.featureUnavailable": "Cette action n'est pas disponible sur ce serveur.",
+  "aboutUpdates.manualRestartGuidance": "Le redémarrage automatique n'est pas disponible dans cette version. Redémarrez AirBridge manuellement pour appliquer la mise à jour.",
+  "networkSettings.autostartUnavailable": "Le lancement au démarrage n'est pas disponible sur ce serveur.",
+  "header.roomSettingsUnavailable": "Les paramètres de la salle ne peuvent pas être modifiés sur ce serveur.",
   "directDrop.lanDevice": "Appareil LAN",
   "directDrop.etaSecondsLeft": "{seconds} s restantes",
   "directDrop.etaMinutesSecondsLeft": "{minutes} min {seconds} s restantes",
@@ -1319,7 +1323,6 @@
   "directDrop.receivingFrom": "Réception depuis {peerName}",
   "directDrop.sendingTo": "Envoi direct vers {peerName}",
   "directDrop.alwaysAcceptFrom": "Toujours accepter de {peerName}",
-  "directDrop.switchToHttpFast": "Passer en mode rapide HTTP",
   "directDrop.stopAutoAccepting": "Ne plus accepter automatiquement de {peerName}",
   "directDrop.wsDisconnected": "WebSocket déconnecté ; impossible d'envoyer en direct",
   "directDrop.relayOfferFailed": "Échec de l'offre de relais direct ({status})",
@@ -1351,5 +1354,8 @@
   "roomDirectory.autoAcceptBadgeTitle": "Les envois directs de cet appareil sont acceptés automatiquement",
   "roomDirectory.menuAutoAcceptDirectDrops": "Accepter auto les envois directs",
   "roomDirectory.autoAcceptEnabledToast": "Acceptation auto activée pour {peerName}",
-  "roomDirectory.autoAcceptDisabledToast": "Acceptation auto désactivée pour {peerName}"
+  "roomDirectory.autoAcceptDisabledToast": "Acceptation auto désactivée pour {peerName}",
+  "directDrop.progressLabel": "Progression du transfert pour {filename}",
+  "directDrop.defaultFile": "fichier",
+  "directDrop.progressComplete": "Terminé, 100 %"
 }
