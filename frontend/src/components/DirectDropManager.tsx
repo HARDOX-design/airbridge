@@ -10,23 +10,19 @@ import {
   isAutoAcceptPeer,
   setAutoAcceptPeer,
 } from '../utils/directPrefs';
+import { isMobileDevice } from '../utils/downloadCapabilities';
+import { formatByteCount, formatEtaRemaining } from '../utils/formatDuration';
+import {
+  INITIAL_STATE,
+  buildInviteState,
+  buildPipeOfferState,
+  buildSendingState,
+  type DirectPipeOffer,
+  type DirectRole,
+  type DirectState,
+} from '../utils/directDropState';
 
-export interface DirectPipeOffer {
-  pipeId: string;
-  senderId: string;
-  senderName: string;
-  targetId: string;
-  filename: string;
-  size: number;
-  contentType: string;
-  expiresAt: number;
-  batchId?: string;
-  batchIndex?: number;
-  batchTotal?: number;
-}
-
-type DirectRole = 'idle' | 'sending' | 'incoming' | 'receiving';
-type DirectMode = 'negotiating' | 'p2p' | 'pipe' | 'done' | 'error';
+export type { DirectPipeOffer } from '../utils/directDropState';
 
 interface SendQueueState {
   peerId: string;
@@ -35,45 +31,6 @@ interface SendQueueState {
   index: number;
   batchId: string;
 }
-
-interface DirectState {
-  role: DirectRole;
-  mode: DirectMode;
-  sessionId: string;
-  peerId: string;
-  peerName: string;
-  filename: string;
-  size: number;
-  mime: string;
-  transferred: number;
-  speedBps: number;
-  etaSecs: number;
-  batchId: string;
-  batchIndex: number;
-  batchTotal: number;
-  autoAccepted: boolean;
-  error?: string;
-  pipeOffer?: DirectPipeOffer;
-  downloadToken?: string;
-}
-
-const INITIAL_STATE: DirectState = {
-  role: 'idle',
-  mode: 'negotiating',
-  sessionId: '',
-  peerId: '',
-  peerName: '',
-  filename: '',
-  size: 0,
-  mime: 'application/octet-stream',
-  transferred: 0,
-  speedBps: 0,
-  etaSecs: 0,
-  batchId: '',
-  batchIndex: 0,
-  batchTotal: 0,
-  autoAccepted: false,
-};
 
 const READ_SLAB_BYTES = 1024 * 1024;
 const DEFAULT_CHUNK_BYTES = 64 * 1024;
@@ -85,30 +42,9 @@ const RTC_CONNECT_TIMEOUT_MS = 5000;
 const PIPE_DIRECT_MIN_BYTES = 32 * 1024 * 1024;
 const QUEUE_ADVANCE_DELAY_MS = 250;
 
-function isMobileBrowser(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
-}
-
-function formatBytes(n: number): string {
-  if (!Number.isFinite(n) || n <= 0) return '0 B';
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
-
 function formatSpeed(bps: number): string {
   if (!Number.isFinite(bps) || bps <= 0) return '';
   return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
-}
-
-function formatEta(secs: number): string {
-  if (!Number.isFinite(secs) || secs <= 0.3) return '';
-  if (secs < 60) return `${Math.ceil(secs)}s left`;
-  const mins = Math.floor(secs / 60);
-  const rem = Math.ceil(secs % 60);
-  return rem > 0 ? `${mins}m ${rem}s left` : `${mins}m left`;
 }
 
 function calcEta(total: number, transferred: number, speedBps: number): number {
@@ -272,23 +208,19 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         queueRef.current = null;
         return false;
       }
-      setState({
-        role: 'sending',
-        mode: 'negotiating',
-        sessionId,
-        peerId: q.peerId,
-        peerName: q.peerName,
-        filename: file.name,
-        size: file.size,
-        mime: file.type || 'application/octet-stream',
-        transferred: 0,
-        speedBps: 0,
-        etaSecs: 0,
-        batchId: q.files.length > 1 ? q.batchId : '',
-        batchIndex: q.files.length > 1 ? q.index + 1 : 0,
-        batchTotal: q.files.length > 1 ? q.files.length : 0,
-        autoAccepted: false,
-      });
+      setState(
+        buildSendingState({
+          sessionId,
+          peerId: q.peerId,
+          peerName: q.peerName,
+          filename: file.name,
+          size: file.size,
+          mime: file.type,
+          batchId: q.batchId,
+          batchIndex: q.index + 1,
+          batchTotal: q.files.length,
+        })
+      );
       return true;
     },
     [sendDirectSignal, showToast]
@@ -761,47 +693,25 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           } else {
             showToast(`Downloading ${offer.filename} straight to device`, 'info');
           }
-          setState({
-            role: 'receiving',
-            mode: 'pipe',
-            sessionId: offer.pipeId,
-            peerId: offer.senderId,
-            peerName: offer.senderName || 'LAN Device',
-            filename: offer.filename,
-            size: offer.size,
-            mime: offer.contentType || 'application/octet-stream',
-            transferred: 0,
-            speedBps: 0,
-            etaSecs: 0,
-            batchId: offer.batchId || '',
-            batchIndex: offer.batchIndex || 0,
-            batchTotal: offer.batchTotal || 0,
-            autoAccepted: trusted,
-            pipeOffer: offer,
-            downloadToken,
-          });
+          setState(
+            buildPipeOfferState({
+              offer,
+              downloadToken,
+              role: 'receiving',
+              autoAccepted: trusted,
+            })
+          );
           return;
         }
         setAlwaysAcceptChecked(false);
-        setState({
-          role: 'incoming',
-          mode: 'pipe',
-          sessionId: offer.pipeId,
-          peerId: offer.senderId,
-          peerName: offer.senderName || 'LAN Device',
-          filename: offer.filename,
-          size: offer.size,
-          mime: offer.contentType || 'application/octet-stream',
-          transferred: 0,
-          speedBps: 0,
-          etaSecs: 0,
-          batchId: offer.batchId || '',
-          batchIndex: offer.batchIndex || 0,
-          batchTotal: offer.batchTotal || 0,
-          autoAccepted: false,
-          pipeOffer: offer,
-          downloadToken,
-        });
+        setState(
+          buildPipeOfferState({
+            offer,
+            downloadToken,
+            role: 'incoming',
+            autoAccepted: false,
+          })
+        );
         return;
       }
 
@@ -834,27 +744,25 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         const batchMatches = Boolean(batchId && batchId === acceptedBatchIdRef.current);
 
         if (trusted || batchMatches) {
-          setState({
-            role: 'receiving',
-            mode: 'negotiating',
-            sessionId,
-            peerId: fromId,
-            peerName: fromName,
-            filename,
-            size,
-            mime,
-            transferred: 0,
-            speedBps: 0,
-            etaSecs: 0,
-            batchId,
-            batchIndex,
-            batchTotal,
-            autoAccepted: trusted,
-          });
+          setState(
+            buildInviteState({
+              sessionId,
+              peerId: fromId,
+              peerName: fromName,
+              filename,
+              size,
+              mime,
+              batchId,
+              batchIndex,
+              batchTotal,
+              role: 'receiving',
+              autoAccepted: trusted,
+            })
+          );
           sendDirectSignal(fromId, {
             kind: 'accept',
             sessionId,
-            mobile: isMobileBrowser(),
+            mobile: isMobileDevice(),
           });
           if (trusted) {
             showToast(`Auto-accepting ${filename} from ${fromName}`, 'info');
@@ -863,23 +771,21 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         }
 
         setAlwaysAcceptChecked(false);
-        setState({
-          role: 'incoming',
-          mode: 'negotiating',
-          sessionId,
-          peerId: fromId,
-          peerName: fromName,
-          filename,
-          size,
-          mime,
-          transferred: 0,
-          speedBps: 0,
-          etaSecs: 0,
-          batchId,
-          batchIndex,
-          batchTotal,
-          autoAccepted: false,
-        });
+        setState(
+          buildInviteState({
+            sessionId,
+            peerId: fromId,
+            peerName: fromName,
+            filename,
+            size,
+            mime,
+            batchId,
+            batchIndex,
+            batchTotal,
+            role: 'incoming',
+            autoAccepted: false,
+          })
+        );
         return;
       }
 
@@ -975,7 +881,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
     sendDirectSignal(state.peerId, {
       kind: 'accept',
       sessionId: state.sessionId,
-      mobile: isMobileBrowser(),
+      mobile: isMobileDevice(),
     });
   }, [alwaysAcceptChecked, sendDirectSignal, showToast, state]);
 
@@ -1003,7 +909,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   const pct = state.size > 0 ? Math.min(100, Math.round((state.transferred / state.size) * 100)) : 0;
   const remainingBytes = Math.max(0, state.size - state.transferred);
   const speedText = formatSpeed(state.speedBps);
-  const etaText = state.mode === 'done' || state.mode === 'error' ? '' : formatEta(state.etaSecs);
+  const etaText = state.mode === 'done' || state.mode === 'error' ? '' : formatEtaRemaining(state.etaSecs);
   const isIncoming = state.role === 'incoming';
   const httpFastUrl = buildHttpFastModeUrl(httpPort);
   const batchLabel = state.batchTotal > 1 ? ` · ${state.batchIndex}/${state.batchTotal}` : '';
@@ -1075,17 +981,17 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         </p>
         <p className="text-xs font-mono mt-0.5 tabular-nums" style={{ color: 'var(--text-secondary)' }}>
           {isIncoming || state.mode === 'negotiating'
-            ? formatBytes(state.size)
+            ? formatByteCount(state.size)
             : state.mode === 'done'
-              ? `${formatBytes(state.size)} · 100%${speedText ? ` · ${speedText}` : ''}`
-              : `${formatBytes(state.transferred)} / ${formatBytes(state.size)} · ${pct}%`}
+              ? `${formatByteCount(state.size)} · 100%${speedText ? ` · ${speedText}` : ''}`
+              : `${formatByteCount(state.transferred)} / ${formatByteCount(state.size)} · ${pct}%`}
         </p>
         {!isIncoming && (state.mode === 'p2p' || state.mode === 'pipe') && (
           <p className="text-[11px] font-mono mt-0.5 tabular-nums" style={{ color: 'var(--text-muted)' }}>
             {[
               speedText,
               etaText,
-              remainingBytes > 0 ? `${formatBytes(remainingBytes)} left` : '',
+              remainingBytes > 0 ? `${formatByteCount(remainingBytes)} left` : '',
             ]
               .filter(Boolean)
               .join(' · ') || 'Starting stream...'}

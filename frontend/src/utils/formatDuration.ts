@@ -23,6 +23,15 @@ export function formatSecondsCompact(secs: number): string {
 }
 
 /**
+ * Formats remaining transfer ETA seconds into a compact string with a " left" suffix,
+ * returning an empty string for non-finite or near-zero (<= 0.3s) values.
+ */
+export function formatEtaRemaining(secs: number): string {
+  if (!Number.isFinite(secs) || secs <= 0.3) return '';
+  return `${formatSecondsCompact(secs)} left`;
+}
+
+/**
  * Formats byte counts cleanly for transfer summaries.
  */
 export function formatByteCount(bytes: number): string {
