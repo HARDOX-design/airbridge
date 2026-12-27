@@ -865,4 +865,469 @@ describe('i18n core locale resolution & typed catalogs', () => {
     assert.ok(readSrc('../src/components/MediaPreviewSurface.tsx').includes('DeferredEnglishText'));
     assert.ok(readSrc('../src/components/ShareDownloadPage.tsx').includes('DeferredEnglishText'));
   });
+
+  it('localizes Direct Drop, radar Instant send, and Room Directory auto-accept copy across all 8 locales', async () => {
+    await Promise.all(SUPPORTED_LOCALES.map((loc) => loadLocaleCatalog(loc)));
+
+    const localizedKeys: TranslationKey[] = [
+      'directDrop.lanDevice',
+      'directDrop.etaSecondsLeft',
+      'directDrop.etaMinutesSecondsLeft',
+      'directDrop.etaMinutesLeft',
+      'directDrop.bytesLeft',
+      'directDrop.startingStream',
+      'directDrop.modeLiveRelayNoDisk',
+      'directDrop.modeDirectDropNoDisk',
+      'directDrop.modeDirectLanP2p',
+      'directDrop.modeLiveRelayNative',
+      'directDrop.modeComplete',
+      'directDrop.modeFailed',
+      'directDrop.modeConnecting',
+      'directDrop.wantsToSend',
+      'directDrop.receivingFrom',
+      'directDrop.sendingTo',
+      'directDrop.alwaysAcceptFrom',
+      'directDrop.switchToHttpFast',
+      'directDrop.stopAutoAccepting',
+      'directDrop.wsDisconnected',
+      'directDrop.relayOfferFailed',
+      'directDrop.missingRelayPipeId',
+      'directDrop.relayStreamFailed',
+      'directDrop.relayNetworkError',
+      'directDrop.sentFilesRelay',
+      'directDrop.sentFileRelay',
+      'directDrop.transferFailed',
+      'directDrop.p2pChannelClosed',
+      'directDrop.sentFilesP2p',
+      'directDrop.sentFileP2p',
+      'directDrop.receivedFileP2p',
+      'directDrop.peerOffline',
+      'directDrop.transferInterrupted',
+      'directDrop.autoAcceptingToast',
+      'directDrop.downloadingToDevice',
+      'directDrop.receiverDeclined',
+      'directDrop.peerDeclined',
+      'directDrop.alwaysAcceptingToast',
+      'directDrop.autoAcceptOffToast',
+      'radar.dropReadError',
+      'radar.instantSendTitle',
+      'radar.instantSendOn',
+      'radar.stageFirst',
+      'radar.uploadedSummary',
+      'radar.uploadedInDuration',
+      'roomDirectory.autoAcceptBadge',
+      'roomDirectory.autoAcceptBadgeTitle',
+      'roomDirectory.menuAutoAcceptDirectDrops',
+      'roomDirectory.autoAcceptEnabledToast',
+      'roomDirectory.autoAcceptDisabledToast',
+    ];
+
+    const sampleParams = {
+      peerName: 'MacBook Pro',
+      filename: 'report.pdf',
+      count: 3,
+      status: 503,
+      duration: '1.2s',
+      seconds: 12,
+      minutes: 2,
+      size: '4.5 MB',
+      label: 'report.pdf',
+    };
+
+    for (const locale of SUPPORTED_LOCALES) {
+      for (const key of localizedKeys) {
+        const rendered = translate(locale, key, sampleParams);
+        assert.ok(rendered.trim().length > 0, `${locale}.${key} must be non-empty`);
+        assert.notEqual(rendered, key, `${locale}.${key} must resolve from catalog`);
+        assert.ok(
+          !/\{[a-zA-Z0-9_]+\}/.test(rendered),
+          `${locale}.${key} has unresolved placeholder: ${rendered}`
+        );
+      }
+
+      if (locale !== 'en') {
+        assert.notEqual(
+          translate(locale, 'directDrop.wantsToSend', sampleParams),
+          translate('en', 'directDrop.wantsToSend', sampleParams),
+          `${locale}: directDrop.wantsToSend must be localized`
+        );
+        assert.notEqual(
+          translate(locale, 'radar.instantSendOn'),
+          translate('en', 'radar.instantSendOn'),
+          `${locale}: radar.instantSendOn must be localized`
+        );
+        assert.notEqual(
+          translate(locale, 'radar.stageFirst'),
+          translate('en', 'radar.stageFirst'),
+          `${locale}: radar.stageFirst must be localized`
+        );
+        assert.notEqual(
+          translate(locale, 'roomDirectory.menuAutoAcceptDirectDrops'),
+          translate('en', 'roomDirectory.menuAutoAcceptDirectDrops'),
+          `${locale}: roomDirectory.menuAutoAcceptDirectDrops must be localized`
+        );
+        assert.notEqual(
+          translate(locale, 'roomDirectory.autoAcceptEnabledToast', sampleParams),
+          translate('en', 'roomDirectory.autoAcceptEnabledToast', sampleParams),
+          `${locale}: roomDirectory.autoAcceptEnabledToast must be localized`
+        );
+      }
+    }
+
+    // Verify RTL direction for Arabic
+    assert.equal(getLocaleDirection('ar'), 'rtl');
+
+    // Verify target components wire up t(...), reused common keys, and H58 fallback lang tagging
+    const testDir = path.dirname(fileURLToPath(import.meta.url));
+    const readSrc = (rel: string) => fs.readFileSync(path.resolve(testDir, rel), 'utf8');
+
+    const directDropSrc = readSrc('../src/components/DirectDropManager.tsx');
+    assert.ok(directDropSrc.includes("t('common.close')"));
+    assert.ok(directDropSrc.includes("t('common.accept')"));
+    assert.ok(directDropSrc.includes("t('common.cancel')"));
+    assert.ok(directDropSrc.includes("t('common.done')"));
+    assert.ok(directDropSrc.includes("t('directDrop.wantsToSend'"));
+    assert.ok(directDropSrc.includes('getDeferredEnglishLang(locale)'));
+    assert.ok(directDropSrc.includes('lang={state.errorLang}'));
+
+    const radarSrc = readSrc('../src/components/AirDropRadar.tsx');
+    assert.ok(radarSrc.includes("t('radar.instantSendTitle')"));
+    assert.ok(radarSrc.includes("t('radar.instantSendOn')"));
+    assert.ok(radarSrc.includes("t('radar.stageFirst')"));
+    assert.ok(radarSrc.includes("t('radar.uploadedSummary'"));
+    assert.ok(radarSrc.includes("t('radar.uploadedInDuration'"));
+    assert.ok(radarSrc.includes("t('radar.dropReadError')"));
+    assert.ok(radarSrc.includes('lang: getDeferredEnglishLang(locale)'));
+
+    const roomDirSrc = readSrc('../src/components/RoomDirectoryCard.tsx');
+    assert.ok(roomDirSrc.includes("t('roomDirectory.autoAcceptBadge')"));
+    assert.ok(roomDirSrc.includes("t('roomDirectory.autoAcceptBadgeTitle')"));
+    assert.ok(roomDirSrc.includes("t('roomDirectory.menuAutoAcceptDirectDrops')"));
+    assert.ok(roomDirSrc.includes("t('roomDirectory.autoAcceptEnabledToast'"));
+    assert.ok(roomDirSrc.includes("t('roomDirectory.autoAcceptDisabledToast'"));
+  });
+
+  it('guards localized components and showToast calls against untagged hardcoded English regressions', () => {
+    const testDir = path.dirname(fileURLToPath(import.meta.url));
+    const componentsDir = path.resolve(testDir, '../src/components');
+
+    const TECHNICAL_TOKENS = new Set([
+      'HTTP', 'HTTPS', 'ZIP', 'PIN', 'QR', 'IP', 'LAN', 'Wi-Fi', 'AirBridge',
+      'MB/s', 'KB/s', 'GB/s', 'MB', 'KB', 'GB', 'OK', 'TLS', 'SHA-256',
+      'mDNS', 'URL', 'PWA', 'RTL', 'LTR', 'OLED', 'CPU', 'RAM', 'OS', 'ID',
+      'Esc', 'Tab', 'Enter', 'Ctrl', 'Cmd', 'Alt', 'Shift', 'Ctrl+K',
+      'abenc', 'local', 'http', 'https',
+    ]);
+
+    const hasEnglishWords = (text: string): boolean => {
+      const cleaned = text.replace(/\s+/g, ' ').trim();
+      if (!cleaned || TECHNICAL_TOKENS.has(cleaned)) return false;
+      const words = cleaned.match(/[A-Za-z]{2,}/g);
+      if (!words) return false;
+      return words.some((w) => !TECHNICAL_TOKENS.has(w));
+    };
+
+    const stripTemplateExprs = (tpl: string): string => {
+      let out = '';
+      for (let i = 0; i < tpl.length; i++) {
+        if (tpl[i] === '\\') {
+          i++;
+          continue;
+        }
+        if (tpl[i] === '$' && tpl[i + 1] === '{') {
+          let depth = 1;
+          i += 2;
+          while (i < tpl.length && depth > 0) {
+            if (tpl[i] === '{') depth++;
+            else if (tpl[i] === '}') depth--;
+            i++;
+          }
+          i--;
+        } else {
+          out += tpl[i];
+        }
+      }
+      return out;
+    };
+
+    const extractBalanced = (
+      src: string,
+      openIdx: number,
+      openCh: string,
+      closeCh: string
+    ): { content: string; endIdx: number } => {
+      let depth = 0;
+      let quote: string | null = null;
+      for (let i = openIdx; i < src.length; i++) {
+        const ch = src[i];
+        if (quote) {
+          if (ch === '\\') {
+            i++;
+            continue;
+          }
+          if (ch === quote) quote = null;
+          continue;
+        }
+        if (ch === '"' || ch === "'" || ch === '`') {
+          quote = ch;
+        } else if (ch === openCh) {
+          depth++;
+        } else if (ch === closeCh) {
+          depth--;
+          if (depth === 0) {
+            return { content: src.slice(openIdx + 1, i), endIdx: i };
+          }
+        }
+      }
+      return { content: '', endIdx: openIdx };
+    };
+
+    const splitTopLevelArgs = (argsStr: string): string[] => {
+      const args: string[] = [];
+      let start = 0;
+      let depth = 0;
+      let quote: string | null = null;
+      for (let i = 0; i < argsStr.length; i++) {
+        const ch = argsStr[i];
+        if (quote) {
+          if (ch === '\\') {
+            i++;
+            continue;
+          }
+          if (ch === quote) quote = null;
+          continue;
+        }
+        if (ch === '"' || ch === "'" || ch === '`') quote = ch;
+        else if (ch === '(' || ch === '{' || ch === '[') depth++;
+        else if (ch === ')' || ch === '}' || ch === ']') depth--;
+        else if (ch === ',' && depth === 0) {
+          args.push(argsStr.slice(start, i).trim());
+          start = i + 1;
+        }
+      }
+      const tail = argsStr.slice(start).trim();
+      if (tail) args.push(tail);
+      return args;
+    };
+
+    const exprHasUntaggedEnglishLiteral = (expr: string): boolean => {
+      for (let i = 0; i < expr.length; i++) {
+        const ch = expr[i];
+        if (ch === '`') {
+          let j = i + 1;
+          let depth = 0;
+          while (j < expr.length) {
+            if (expr[j] === '\\') {
+              j += 2;
+              continue;
+            }
+            if (expr[j] === '$' && expr[j + 1] === '{') {
+              depth++;
+              j += 2;
+              continue;
+            }
+            if (depth > 0) {
+              if (expr[j] === '{') depth++;
+              else if (expr[j] === '}') depth--;
+              j++;
+              continue;
+            }
+            if (expr[j] === '`') break;
+            j++;
+          }
+          const staticText = stripTemplateExprs(expr.slice(i + 1, j));
+          if (hasEnglishWords(staticText)) return true;
+          i = j;
+        } else if (ch === '"' || ch === "'") {
+          const before = expr.slice(Math.max(0, i - 24), i);
+          const isTranslationKey = /\bt(?:Ref\.current)?\(\s*$/.test(before);
+          const isComparison = /[!=]==?\s*$/.test(before);
+          const isNonUiMethodArg =
+            /\.(?:includes|startsWith|endsWith|indexOf|split|replace|match|getAttribute)\(\s*$/.test(
+              before
+            );
+          const isObjectProp = /:\s*$/.test(before) && /\{[^}]*$/.test(before);
+          let j = i + 1;
+          while (j < expr.length) {
+            if (expr[j] === '\\') {
+              j += 2;
+              continue;
+            }
+            if (expr[j] === ch) break;
+            j++;
+          }
+          const literal = expr.slice(i + 1, j);
+          if (
+            !isTranslationKey &&
+            !isComparison &&
+            !isNonUiMethodArg &&
+            !isObjectProp &&
+            hasEnglishWords(literal)
+          ) {
+            return true;
+          }
+          i = j;
+        }
+      }
+      return false;
+    };
+
+    const scanUntaggedEnglish = (
+      content: string,
+      options: { checkJsx: boolean; checkToast: boolean }
+    ): string[] => {
+      const issues: string[] = [];
+      const lineAt = (idx: number) => content.slice(0, idx).split('\n').length;
+
+      const noComments = content
+        .replace(/\/\*[\s\S]*?\*\//g, (s) => s.replace(/[^\n]/g, ' '))
+        .replace(/\/\/[^\n]*/g, (s) => ' '.repeat(s.length));
+
+      if (options.checkToast) {
+        const toastRe = /\bshowToast(?:Ref\.current)?\??\.\s*\(|\bshowToast(?:Ref\.current)?\s*\(/g;
+        let m: RegExpExecArray | null;
+        while ((m = toastRe.exec(noComments)) !== null) {
+          const openIdx = m.index + m[0].length - 1;
+          const { content: argsStr } = extractBalanced(noComments, openIdx, '(', ')');
+          const args = splitTopLevelArgs(argsStr);
+          if (args.length === 0) continue;
+          const firstArg = args[0];
+          const thirdArg = args[2] || '';
+          const hasLangTag = /\blang\s*:|getDeferredEnglishLang|getFallbackLang/.test(thirdArg);
+          if (!hasLangTag && exprHasUntaggedEnglishLiteral(firstArg)) {
+            issues.push(`L${lineAt(m.index)} showToast: ${firstArg.replace(/\s+/g, ' ').slice(0, 70)}`);
+          }
+        }
+      }
+
+      if (options.checkJsx) {
+        const stripped = noComments
+          .replace(/<DeferredEnglishText\b[\s\S]*?<\/DeferredEnglishText>/g, (s) =>
+            s.replace(/[^\n]/g, ' ')
+          )
+          .replace(
+            /<([A-Za-z][A-Za-z0-9]*)[^>]*\blang\s*=\s*(?:"en"|'en'|\{[^}]*getDeferredEnglishLang[^}]*\})[^>]*>[\s\S]*?<\/\1>/g,
+            (s) => s.replace(/[^\n]/g, ' ')
+          );
+
+        const titleAttrRe = /\btitle\s*=\s*(["'])([^"']+)\1/g;
+        let m: RegExpExecArray | null;
+        while ((m = titleAttrRe.exec(stripped)) !== null) {
+          if (hasEnglishWords(m[2])) {
+            issues.push(`L${lineAt(m.index)} title: ${JSON.stringify(m[2].slice(0, 60))}`);
+          }
+        }
+
+        const jsxLeafTextRe = />([^<>{};]+)<\/[A-Za-z][A-Za-z0-9.]*\s*>/g;
+        while ((m = jsxLeafTextRe.exec(stripped)) !== null) {
+          if (m.index > 0 && stripped[m.index - 1] === '=') continue;
+          if (hasEnglishWords(m[1])) {
+            issues.push(`L${lineAt(m.index)} JSXText: ${JSON.stringify(m[1].trim().slice(0, 60))}`);
+          }
+        }
+
+        const jsxExprRe = />\s*\{/g;
+        while ((m = jsxExprRe.exec(stripped)) !== null) {
+          if (m.index > 0 && stripped[m.index - 1] === '=') continue;
+          const openBraceIdx = m.index + m[0].length - 1;
+          const { content: expr, endIdx } = extractBalanced(stripped, openBraceIdx, '{', '}');
+          const after = stripped.slice(endIdx + 1, endIdx + 30);
+          if (
+            /^\s*<\/[A-Za-z]/.test(after) &&
+            !/<[A-Za-z]/.test(expr) &&
+            exprHasUntaggedEnglishLiteral(expr)
+          ) {
+            issues.push(`L${lineAt(m.index)} JSXExpr: ${expr.replace(/\s+/g, ' ').slice(0, 70)}`);
+          }
+        }
+      }
+
+      return issues;
+    };
+
+    // Self-tests proving the guard catches regressions and permits t(...) and H58 markers
+    assert.ok(
+      scanUntaggedEnglish('return <span>Instant send ON</span>;', { checkJsx: true, checkToast: true }).length > 0,
+      'Guard must flag untagged hardcoded JSX text'
+    );
+    assert.ok(
+      scanUntaggedEnglish("return <span>{ok ? 'Instant send ON' : 'Stage first'}</span>;", { checkJsx: true, checkToast: true }).length > 0,
+      'Guard must flag untagged hardcoded JSX expression text'
+    );
+    assert.ok(
+      scanUntaggedEnglish('return <button title="Auto accept" />;', { checkJsx: true, checkToast: true }).length > 0,
+      'Guard must flag untagged hardcoded title attribute'
+    );
+    assert.ok(
+      scanUntaggedEnglish("showToast('Direct transfer failed', 'error');", { checkJsx: true, checkToast: true }).length > 0,
+      'Guard must flag untagged hardcoded showToast literal'
+    );
+    assert.deepEqual(
+      scanUntaggedEnglish(
+        "return <span title={t('radar.instantSendTitle')}>{t('radar.instantSendOn')}</span>;",
+        { checkJsx: true, checkToast: true }
+      ),
+      [],
+      'Guard must allow localized t(...) calls'
+    );
+    assert.deepEqual(
+      scanUntaggedEnglish(
+        "return <DeferredEnglishText>Deferred English copy</DeferredEnglishText>;",
+        { checkJsx: true, checkToast: true }
+      ),
+      [],
+      'Guard must allow DeferredEnglishText H58 wrappers'
+    );
+    assert.deepEqual(
+      scanUntaggedEnglish(
+        "showToast(error.message, 'error', { lang: getDeferredEnglishLang(locale) });",
+        { checkJsx: true, checkToast: true }
+      ),
+      [],
+      'Guard must allow showToast calls tagged with getDeferredEnglishLang(locale)'
+    );
+
+    // 1. Strict zero-tolerance check on localized components
+    const strictlyLocalizedComponents = [
+      'DirectDropManager.tsx',
+      'AirDropRadar.tsx',
+      'RoomDirectoryCard.tsx',
+    ];
+    const strictViolations: string[] = [];
+    for (const file of strictlyLocalizedComponents) {
+      const content = fs.readFileSync(path.join(componentsDir, file), 'utf8');
+      for (const issue of scanUntaggedEnglish(content, { checkJsx: true, checkToast: true })) {
+        strictViolations.push(`${file}:${issue}`);
+      }
+    }
+    assert.deepEqual(
+      strictViolations,
+      [],
+      `Found untagged hardcoded English in localized components:\n${strictViolations.join('\n')}`
+    );
+
+    // 2. Component-wide showToast regression guard across frontend/src/components/
+    // Explicit allowlist for pre-existing legacy components (do not expand; localize instead).
+    const legacyToastAllowlist = new Set([
+      'CameraRapidSnap.tsx',
+      'DeviceRemoteTools.tsx',
+      'NetworkTroubleshooterModal.tsx',
+      'UniversalClipboard.tsx',
+    ]);
+    const toastViolations: string[] = [];
+    for (const entry of fs.readdirSync(componentsDir, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith('.tsx')) continue;
+      if (legacyToastAllowlist.has(entry.name)) continue;
+      const content = fs.readFileSync(path.join(componentsDir, entry.name), 'utf8');
+      if (content.includes('H58_DEFERRED_EN')) continue;
+      for (const issue of scanUntaggedEnglish(content, { checkJsx: false, checkToast: true })) {
+        toastViolations.push(`${entry.name}:${issue}`);
+      }
+    }
+    assert.deepEqual(
+      toastViolations,
+      [],
+      `Found untagged hardcoded English in showToast calls:\n${toastViolations.join('\n')}`
+    );
+  });
 });
