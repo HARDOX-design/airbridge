@@ -53,13 +53,24 @@ func (s *Server) handleFilesStat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	permit := s.filePermitFunc(r)
 	results := make([]vault.StatResult, 0, len(body.Paths))
 	for _, raw := range body.Paths {
-		if strings.TrimSpace(raw) == "" {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Each requested path must be a non-empty string"})
 			return
 		}
-		st, err := s.store.StatEntry(strings.TrimSpace(raw))
+		norm, err := vault.NormalizeRelPath(trimmed)
+		if err != nil {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+			return
+		}
+		if !s.isFilePermitted(r, norm) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+			return
+		}
+		st, err := s.store.StatEntryFiltered(trimmed, permit)
 		if err != nil {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
 			return
@@ -92,7 +103,18 @@ func (s *Server) handleFileRename(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	newRel, isDir, err := s.store.Rename(strings.TrimSpace(oldRel), body.NewName)
+	trimmedOld := strings.TrimSpace(oldRel)
+	normOld, err := vault.NormalizeRelPath(trimmedOld)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access denied: Invalid path"})
+		return
+	}
+	if !s.isPathOrPrefixPermitted(r, normOld) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+		return
+	}
+
+	newRel, isDir, err := s.store.Rename(normOld, body.NewName)
 	if err != nil {
 		switch {
 		case errors.Is(err, vault.ErrInvalidName):
@@ -106,14 +128,17 @@ func (s *Server) handleFileRename(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if s.sec.RenameTargeted(normOld, newRel, isDir) {
+		s.persistState()
+	}
 	s.hub.Broadcast(map[string]any{
 		"type":    "files_renamed",
-		"oldPath": strings.TrimSpace(oldRel),
+		"oldPath": trimmedOld,
 		"newPath": newRel,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":     true,
-		"oldPath":     strings.TrimSpace(oldRel),
+		"oldPath":     trimmedOld,
 		"newPath":     newRel,
 		"isDirectory": isDir,
 	})
@@ -136,7 +161,16 @@ func (s *Server) handlePostDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "File path is required"})
 		return
 	}
-	if err := s.store.Delete(target); err != nil {
+	normTarget, err := vault.NormalizeRelPath(target)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+		return
+	}
+	if !s.isPathOrPrefixPermitted(r, normTarget) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+		return
+	}
+	if err := s.store.Delete(normTarget); err != nil {
 		switch {
 		case errors.Is(err, vault.ErrNotFound):
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "File not found"})
@@ -144,6 +178,9 @@ func (s *Server) handlePostDelete(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
 		}
 		return
+	}
+	if s.sec.DeleteTargeted(normTarget) {
+		s.persistState()
 	}
 	s.hub.Broadcast(map[string]any{"type": "files_deleted", "filenames": []string{target}})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": target})
@@ -184,6 +221,18 @@ func (s *Server) handleBulkDelete(w http.ResponseWriter, r *http.Request) {
 	for _, raw := range sorted {
 		name := strings.TrimSpace(raw)
 		if name == "" {
+			continue
+		}
+		if norm, err := vault.NormalizeRelPath(name); err == nil && !s.isPathOrPrefixPermitted(r, norm) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+			return
+		}
+	}
+
+	targetedChanged := false
+	for _, raw := range sorted {
+		name := strings.TrimSpace(raw)
+		if name == "" {
 			errs = append(errs, map[string]string{"filename": raw, "error": "Invalid path"})
 			continue
 		}
@@ -195,7 +244,13 @@ func (s *Server) handleBulkDelete(w http.ResponseWriter, r *http.Request) {
 			errs = append(errs, map[string]string{"filename": name, "error": msg})
 			continue
 		}
+		if s.sec.DeleteTargeted(name) {
+			targetedChanged = true
+		}
 		deleted = append(deleted, name)
+	}
+	if targetedChanged {
+		s.persistState()
 	}
 	if len(deleted) > 0 {
 		s.hub.Broadcast(map[string]any{"type": "files_deleted", "filenames": deleted})
@@ -208,8 +263,8 @@ func (s *Server) handleBulkDelete(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleDownloadZipRoot(w http.ResponseWriter, _ *http.Request) {
-	s.serveFolderZip(w, "", "AirBridge_Files.zip")
+func (s *Server) handleDownloadZipRoot(w http.ResponseWriter, r *http.Request) {
+	s.serveFolderZip(w, r, "", "AirBridge_Files.zip")
 }
 
 func (s *Server) handleDownloadFolder(w http.ResponseWriter, r *http.Request) {
@@ -223,11 +278,11 @@ func (s *Server) handleDownloadFolder(w http.ResponseWriter, r *http.Request) {
 		base = "folder"
 	}
 	safeName := strings.ReplaceAll(base, `"`, "_") + ".zip"
-	s.serveFolderZip(w, rawRel, safeName)
+	s.serveFolderZip(w, r, rawRel, safeName)
 }
 
-func (s *Server) serveFolderZip(w http.ResponseWriter, relDir, zipName string) {
-	plan, err := s.store.PlanFolderZip(relDir)
+func (s *Server) serveFolderZip(w http.ResponseWriter, r *http.Request, relDir, zipName string) {
+	plan, err := s.store.PlanFolderZipFiltered(relDir, s.filePermitFunc(r))
 	if err != nil {
 		switch {
 		case errors.Is(err, vault.ErrNotFound):
@@ -256,7 +311,22 @@ func (s *Server) handleDownloadBatchZip(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("Batch archive request exceeds maximum of %d files", maxBatchZipPaths)})
 		return
 	}
-	validated, err := s.store.ValidateBatchPaths(body.Paths)
+	hadUnpermittedDescendant := false
+	for _, raw := range body.Paths {
+		norm, err := vault.NormalizeRelPath(strings.TrimSpace(raw))
+		if err != nil {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access denied: Invalid file path"})
+			return
+		}
+		if !s.isFilePermitted(r, norm) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+			return
+		}
+		if !s.isPathOrPrefixPermitted(r, norm) {
+			hadUnpermittedDescendant = true
+		}
+	}
+	validated, err := s.store.ValidateBatchPathsFiltered(body.Paths, s.filePermitFunc(r))
 	if err != nil {
 		switch {
 		case errors.Is(err, vault.ErrNotFound):
@@ -264,6 +334,10 @@ func (s *Server) handleDownloadBatchZip(w http.ResponseWriter, r *http.Request) 
 		default:
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access denied: Invalid file path"})
 		}
+		return
+	}
+	if len(validated) == 0 && hadUnpermittedDescendant {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
 		return
 	}
 	plan, err := s.store.PlanBatchZip(validated)
@@ -283,8 +357,8 @@ func (s *Server) handleDownloadBatchZip(w http.ResponseWriter, r *http.Request) 
 	_ = s.store.StreamPlannedZip(w, plan)
 }
 
-func (s *Server) handleFolderManifestRoot(w http.ResponseWriter, _ *http.Request) {
-	m, err := s.store.FolderManifest("")
+func (s *Server) handleFolderManifestRoot(w http.ResponseWriter, r *http.Request) {
+	m, err := s.store.FolderManifestFiltered("", s.filePermitFunc(r))
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to build folder manifest"})
 		return
@@ -298,7 +372,7 @@ func (s *Server) handleFolderManifestSub(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access denied: Invalid folder path"})
 		return
 	}
-	m, err := s.store.FolderManifest(rawRel)
+	m, err := s.store.FolderManifestFiltered(rawRel, s.filePermitFunc(r))
 	if err != nil {
 		switch {
 		case errors.Is(err, vault.ErrNotFound):
@@ -358,7 +432,13 @@ func (s *Server) handleUploadParallel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		st, completed, saveErr := s.uploads.WriteChunk(fileID, s.resolveClientDeviceID(r), filename, chunkIdx, totalChunks, part, s.store)
+		ownerID := s.resolveClientDeviceID(r)
+		if !isLoopbackRequest(r) && ownerID == "" {
+			_ = part.Close()
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Verified device identity required"})
+			return
+		}
+		st, completed, saveErr := s.uploads.WriteChunk(fileID, ownerID, filename, chunkIdx, totalChunks, part, s.store)
 		_ = part.Close()
 		if saveErr != nil {
 			writeUploadErr(w, saveErr)
@@ -406,7 +486,12 @@ func (s *Server) handleUploadParallelStatus(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Parallel upload manager not configured"})
 		return
 	}
-	st, err := s.uploads.GetStatus(r.PathValue("fileId"), s.resolveClientDeviceID(r))
+	ownerID := s.resolveClientDeviceID(r)
+	if !isLoopbackRequest(r) && ownerID == "" {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Verified device identity required"})
+		return
+	}
+	st, err := s.uploads.GetStatus(r.PathValue("fileId"), ownerID)
 	if err != nil {
 		if errors.Is(err, uploads.ErrNotFound) {
 			writeJSON(w, http.StatusOK, map[string]any{
@@ -432,7 +517,12 @@ func (s *Server) handleUploadParallelPause(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Parallel upload manager not configured"})
 		return
 	}
-	st, err := s.uploads.Pause(r.PathValue("fileId"), s.resolveClientDeviceID(r))
+	ownerID := s.resolveClientDeviceID(r)
+	if !isLoopbackRequest(r) && ownerID == "" {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Verified device identity required"})
+		return
+	}
+	st, err := s.uploads.Pause(r.PathValue("fileId"), ownerID)
 	if err != nil {
 		writeUploadErr(w, err)
 		return
@@ -457,7 +547,12 @@ func (s *Server) abortUploadID(w http.ResponseWriter, r *http.Request, fileID st
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Parallel upload manager not configured"})
 		return
 	}
-	if err := s.uploads.Abort(strings.TrimSpace(fileID), s.resolveClientDeviceID(r)); err != nil {
+	ownerID := s.resolveClientDeviceID(r)
+	if !isLoopbackRequest(r) && ownerID == "" {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Verified device identity required"})
+		return
+	}
+	if err := s.uploads.Abort(strings.TrimSpace(fileID), ownerID); err != nil {
 		writeUploadErr(w, err)
 		return
 	}

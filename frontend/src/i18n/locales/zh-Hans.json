@@ -1301,5 +1301,9 @@
   "filePreview.statusPipExited": "已关闭画中画",
   "filePreview.statusFullscreenEntered": "已进入全屏",
   "filePreview.statusFullscreenExited": "已退出全屏",
-  "roomDirectory.directDropAria": "Send directly to {name}"
+  "roomDirectory.directDropAria": "Send directly to {name}",
+  "errors.featureUnavailable": "此服务器不支持该操作。",
+  "aboutUpdates.manualRestartGuidance": "当前版本不支持自动重启。请手动重启 AirBridge 以应用更新。",
+  "networkSettings.autostartUnavailable": "此服务器不支持开机自启动。",
+  "header.roomSettingsUnavailable": "此服务器不支持编辑房间设置。"
 }

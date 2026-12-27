@@ -25,6 +25,7 @@ import { useTabList } from '../hooks/useTabList';
 import { ScrollableRegion } from './ScrollableRegion';
 import { SlidingIndicator } from './SlidingIndicator';
 import type { ConnectionState, DisconnectInfo, ServerInfo } from '../hooks/useWebSocket';
+import { formatApiError, isCapabilitySupported } from '../utils/serverCapabilities';
 import {
   buildDiagnosticReport,
   buildFallbackFirewallCommands,
@@ -109,10 +110,20 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
   const [isLoadingAuditLogs, setIsLoadingAuditLogs] = useState(false);
   const [auditLogsUnavailable, setAuditLogsUnavailable] = useState(false);
 
-  const latestStateRef = useRef({ isConnected, connectionState, lastCloseEvent });
+  const latestStateRef = useRef({
+    isConnected,
+    connectionState,
+    lastCloseEvent,
+    serverCapabilities: serverInfo?.capabilities,
+  });
   useEffect(() => {
-    latestStateRef.current = { isConnected, connectionState, lastCloseEvent };
-  }, [isConnected, connectionState, lastCloseEvent]);
+    latestStateRef.current = {
+      isConnected,
+      connectionState,
+      lastCloseEvent,
+      serverCapabilities: serverInfo?.capabilities,
+    };
+  }, [isConnected, connectionState, lastCloseEvent, serverInfo?.capabilities]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -126,12 +137,18 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
       setDurationMs(null);
       setProbes(createInitialProbes());
 
-      const { isConnected: curConnected, connectionState: curState, lastCloseEvent: curClose } = latestStateRef.current;
+      const {
+        isConnected: curConnected,
+        connectionState: curState,
+        lastCloseEvent: curClose,
+        serverCapabilities: curCapabilities,
+      } = latestStateRef.current;
       void runNetworkDiagnostics({
         isConnected: curConnected,
         connectionState: curState,
         lastCloseEvent: curClose,
         signal: controller.signal,
+        serverCapabilities: curCapabilities,
         onUpdate: (nextProbes, nextDiag) => {
           if (cancelled || controller.signal.aborted) return;
           setProbes(nextProbes);
@@ -160,7 +177,10 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
   const hostOs: FirewallOsKey | null =
     serverDiag?.firewall?.hostOs ??
     (serverInfo?.isWindows ? 'windows' : serverInfo?.isMac ? 'macos' : serverInfo?.isLinux ? 'linux' : null);
-  const canOpenFirewallSettings = isHostSession && (hostOs === 'macos' || hostOs === 'windows');
+  const canOpenFirewallSettings =
+    isHostSession &&
+    isCapabilitySupported(serverInfo?.capabilities, 'openFirewall') &&
+    (hostOs === 'macos' || hostOs === 'windows');
 
   useEffect(() => {
     if (!isOpen || !isHostSession) return;
@@ -317,7 +337,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
   };
 
   const handleOpenFirewallSettings = async () => {
-    if (isOpeningFirewall) return;
+    if (isOpeningFirewall || !canOpenFirewallSettings) return;
     setIsOpeningFirewall(true);
     try {
       const res = await fetch(serverUrl('/api/diagnostics/open-firewall'), {
@@ -327,11 +347,20 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
       const data = (await res.json().catch(() => null)) as {
         ok?: boolean;
         supported?: boolean;
+        code?: string;
         error?: string;
       } | null;
 
       if (!res.ok) {
-        showToast?.(data?.error || t('troubleshooter.firewallOpenFailed'), 'error');
+        showToast?.(
+          formatApiError({
+            status: res.status,
+            data,
+            fallback: t('troubleshooter.firewallOpenFailed'),
+            unavailableMessage: t('errors.featureUnavailable'),
+          }),
+          'error'
+        );
         return;
       }
       if (data?.supported === false) {

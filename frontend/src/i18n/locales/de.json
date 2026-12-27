@@ -1301,5 +1301,9 @@
   "filePreview.statusPipExited": "Bild-in-Bild deaktiviert",
   "filePreview.statusFullscreenEntered": "Vollbildmodus aktiviert",
   "filePreview.statusFullscreenExited": "Vollbildmodus beendet",
-  "roomDirectory.directDropAria": "Send directly to {name}"
+  "roomDirectory.directDropAria": "Send directly to {name}",
+  "errors.featureUnavailable": "Diese Aktion ist auf diesem Server nicht verfügbar.",
+  "aboutUpdates.manualRestartGuidance": "Automatischer Neustart ist in diesem Build nicht verfügbar. Starte AirBridge manuell neu, um das Update anzuwenden.",
+  "networkSettings.autostartUnavailable": "Automatischer Start beim Anmelden ist auf diesem Server nicht verfügbar.",
+  "header.roomSettingsUnavailable": "Raumeinstellungen können auf diesem Server nicht bearbeitet werden."
 }

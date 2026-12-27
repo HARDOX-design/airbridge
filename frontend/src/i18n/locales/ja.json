@@ -1301,5 +1301,9 @@
   "filePreview.statusPipExited": "ピクチャーインピクチャーをオフにしました",
   "filePreview.statusFullscreenEntered": "全画面表示にしました",
   "filePreview.statusFullscreenExited": "全画面表示を終了しました",
-  "roomDirectory.directDropAria": "Send directly to {name}"
+  "roomDirectory.directDropAria": "Send directly to {name}",
+  "errors.featureUnavailable": "この操作はこのサーバーでは利用できません。",
+  "aboutUpdates.manualRestartGuidance": "このビルドでは自動再起動が利用できません。アップデートを適用するには AirBridge を手動で再起動してください。",
+  "networkSettings.autostartUnavailable": "このサーバーでは自動起動を利用できません。",
+  "header.roomSettingsUnavailable": "このサーバーではルーム設定を編集できません。"
 }
