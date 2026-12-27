@@ -74,7 +74,10 @@ func TestQRJoinTicketMintRedeemExpiryAndRateLimit(t *testing.T) {
 	srv, _, _, sec := newPhase4TestServer(t)
 
 	// Enable Office Security (PIN only, no approval).
-	cfgRes, err := http.Post(srv.URL+"/api/office/configure", "application/json", strings.NewReader(`{"enabled":true,"requireApproval":false,"pin":"4829"}`))
+	cfgReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/configure", strings.NewReader(`{"enabled":true,"requireApproval":false,"pin":"4829"}`))
+	cfgReq.Header.Set("Content-Type", "application/json")
+	cfgReq.Header.Set("X-AirBridge-Host-Token", sec.HostSecret())
+	cfgRes, err := http.DefaultClient.Do(cfgReq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +194,10 @@ func TestPairingEventsSSECredentialConsumedApprovalAndCaps(t *testing.T) {
 	srv, _, _, sec := newPhase4TestServer(t)
 
 	// Enable Office Security with host approval required.
-	cfgRes, _ := http.Post(srv.URL+"/api/office/configure", "application/json", strings.NewReader(`{"enabled":true,"requireApproval":true,"pin":"4829"}`))
+	cfgReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/configure", strings.NewReader(`{"enabled":true,"requireApproval":true,"pin":"4829"}`))
+	cfgReq.Header.Set("Content-Type", "application/json")
+	cfgReq.Header.Set("X-AirBridge-Host-Token", sec.HostSecret())
+	cfgRes, _ := http.DefaultClient.Do(cfgReq)
 	cfgRes.Body.Close()
 
 	// Unauthenticated peer without device identity gets 401.
@@ -275,7 +281,10 @@ func TestPairingEventsSSECredentialConsumedApprovalAndCaps(t *testing.T) {
 	}
 
 	// Host approves the peer -> peer receives approval_resolved event.
-	appRes, err := http.Post(srv.URL+"/api/office/approve-device", "application/json", strings.NewReader(`{"deviceId":"`+redeemBody.DeviceID+`","approved":true}`))
+	appReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/approve-device", strings.NewReader(`{"deviceId":"`+redeemBody.DeviceID+`","approved":true}`))
+	appReq.Header.Set("Content-Type", "application/json")
+	appReq.Header.Set("X-AirBridge-Host-Token", sec.HostSecret())
+	appRes, err := http.DefaultClient.Do(appReq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +322,10 @@ func TestPairingEventsSSECredentialConsumedApprovalAndCaps(t *testing.T) {
 	immRes.Body.Close()
 
 	// Redeeming a 6-digit pairing code also emits credential_consumed("code") to host.
-	codeRes, _ := http.Post(srv.URL+"/api/office/pairing-code", "application/json", nil)
+	codeReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/pairing-code", nil)
+	codeReq.Header.Set("Content-Type", "application/json")
+	codeReq.Header.Set("X-AirBridge-Host-Token", sec.HostSecret())
+	codeRes, _ := http.DefaultClient.Do(codeReq)
 	var codeOut struct {
 		Code string `json:"code"`
 	}

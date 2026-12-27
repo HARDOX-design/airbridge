@@ -1084,15 +1084,20 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		full := filepath.Join(s.pubAbs, filepath.FromSlash(rel))
-		if st, err := os.Stat(full); err == nil && !st.IsDir() {
-			if strings.HasPrefix(rel, "assets/") {
-				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-			} else if isNoCacheFile(rel) {
-				w.Header().Set("Cache-Control", "no-cache")
+		if !strings.Contains(rel, "\\") && fs.ValidPath(rel) {
+			pubRoot, err := os.OpenRoot(s.pubAbs)
+			if err == nil {
+				defer pubRoot.Close()
+				if st, err := pubRoot.Stat(filepath.FromSlash(rel)); err == nil && !st.IsDir() {
+					if strings.HasPrefix(rel, "assets/") {
+						w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+					} else if isNoCacheFile(rel) {
+						w.Header().Set("Cache-Control", "no-cache")
+					}
+					http.ServeFileFS(w, r, pubRoot.FS(), rel)
+					return
+				}
 			}
-			http.ServeFile(w, r, full)
-			return
 		}
 	}
 
