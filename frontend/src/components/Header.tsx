@@ -120,6 +120,7 @@ interface HeaderProps {
   transferSpeedMBs?: number;
   transferElapsedSecs?: number;
   activeToast?: ToastInfo | string | null;
+  undoToasts?: ToastInfo[];
   onToggleTheme: () => void;
   onOpenQR: () => void;
   onOpenDiagnostics?: () => void;
@@ -164,6 +165,7 @@ export const Header: React.FC<HeaderProps> = ({
   transferSpeedMBs,
   transferElapsedSecs,
   activeToast = null,
+  undoToasts = [],
   onToggleTheme,
   onOpenQR,
   onOpenDiagnostics,
@@ -193,6 +195,7 @@ export const Header: React.FC<HeaderProps> = ({
   const rightToggleRef = useRef<HTMLButtonElement | null>(null);
   const lastToggleTriggerRef = useRef<HTMLButtonElement | null>(null);
   const editNameButtonRef = useRef<HTMLButtonElement | null>(null);
+  const undoPillRef = useRef<HTMLDivElement | null>(null);
   const { scheduleFocus } = useFocusTransition();
   const islandPanelId = `${idPrefix}-island-panel`;
   const islandQrPanelId = `${idPrefix}-island-qr-panel`;
@@ -366,7 +369,7 @@ export const Header: React.FC<HeaderProps> = ({
     }
   };
 
-  const toast: ToastInfo | null =
+  const normalizedActiveToast: ToastInfo | null =
     typeof activeToast === 'string'
       ? {
           message: activeToast,
@@ -398,6 +401,18 @@ export const Header: React.FC<HeaderProps> = ({
     { id: 'chat', label: t('nav.chat'), icon: <M3ChatIcon className="w-3.5 h-3.5" filled={activeTab === 'chat'} />, badge: chatCount },
     { id: 'tools', label: t('nav.tools'), icon: <M3ToolsIcon className="w-3.5 h-3.5" filled={activeTab === 'tools'} /> },
   ];
+
+  const toast: ToastInfo | null =
+    normalizedActiveToast && !normalizedActiveToast.onAction ? normalizedActiveToast : null;
+  const effectiveUndoToasts: ToastInfo[] =
+    undoToasts.length > 0
+      ? undoToasts
+      : normalizedActiveToast?.onAction
+      ? [normalizedActiveToast]
+      : [];
+  const activeUndoToast: ToastInfo | null =
+    effectiveUndoToasts.length > 0 ? effectiveUndoToasts[effectiveUndoToasts.length - 1] : null;
+  const pendingUndoCount = effectiveUndoToasts.length;
 
   const hasLiveActivity = isTransferring || (!!toast && !isExpanded);
   const brandTitle =
@@ -435,6 +450,13 @@ export const Header: React.FC<HeaderProps> = ({
   const islandInput = isDark
     ? 'bg-white/[0.07] border-[#7E7E8A] text-white placeholder-zinc-400 focus-visible:border-[var(--focus-ring)]'
     : 'bg-white border-[#6B7280] text-[#111827] placeholder-[#59606D] focus-visible:border-[var(--focus-ring)]';
+  const islandSurfaceStyle = {
+    background: isDark ? 'rgba(22, 22, 27, 0.97)' : 'rgba(255, 255, 255, 0.97)',
+    borderColor: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 23, 42, 0.1)',
+  };
+  const islandCompactShadow = isDark
+    ? '0 10px 28px -8px rgba(0, 0, 0, 0.4)'
+    : '0 10px 28px -8px rgba(15, 23, 42, 0.12)';
 
   return (
     <>
@@ -456,7 +478,7 @@ export const Header: React.FC<HeaderProps> = ({
       </AnimatePresence>
 
       {/* Floating Dynamic Island (Theme-Adaptive: Light in Light Mode, Obsidian in Dark Mode) */}
-      <header className="fixed top-3 inset-x-0 z-40 flex justify-center pointer-events-none px-3 sm:px-4">
+      <header className="fixed top-3 inset-x-0 z-40 flex flex-col items-center pointer-events-none px-3 sm:px-4">
         <m.div
           initial={false}
           onBlur={(e) => {
@@ -464,6 +486,7 @@ export const Header: React.FC<HeaderProps> = ({
             const relatedTarget = e.relatedTarget as Node | null;
             if (!relatedTarget) return;
             if (e.currentTarget.contains(relatedTarget)) return;
+            if (undoPillRef.current?.contains(relatedTarget)) return;
             if (hasOpenModal()) return;
             setIsExpanded(false);
             setIsEditingName(false);
@@ -474,9 +497,7 @@ export const Header: React.FC<HeaderProps> = ({
               ? isDark
                 ? '0 24px 60px -12px rgba(0, 0, 0, 0.55)'
                 : '0 24px 55px -12px rgba(15, 23, 42, 0.18)'
-              : isDark
-              ? '0 10px 28px -8px rgba(0, 0, 0, 0.4)'
-              : '0 10px 28px -8px rgba(15, 23, 42, 0.12)',
+              : islandCompactShadow,
           }}
           transition={{ type: 'spring', stiffness: 460, damping: 34, mass: 0.8 }}
           className={`relative pointer-events-auto overflow-hidden select-none border ${islandText} ${
@@ -484,11 +505,7 @@ export const Header: React.FC<HeaderProps> = ({
               ? 'w-full max-w-[680px]'
               : 'w-auto md:w-[680px] max-w-[calc(100vw-24px)]'
           }`}
-          style={{
-            background: isDark ? 'rgba(22, 22, 27, 0.97)' : 'rgba(255, 255, 255, 0.97)',
-            borderColor: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 23, 42, 0.1)',
-            willChange: 'transform, border-radius',
-          }}
+          style={{ ...islandSurfaceStyle, willChange: 'transform, border-radius' }}
         >
           {/* ─── Compact Dynamic Island Capsule Row ─── */}
           <div className="flex items-center justify-between gap-2 px-2 py-1.5 sm:px-2.5">
@@ -722,16 +739,6 @@ export const Header: React.FC<HeaderProps> = ({
                   <div className="px-4 py-2 flex items-center justify-center gap-2.5 text-xs">
                     {toastIcon[toast.type]}
                     <span className="font-medium truncate" lang={toast.lang}>{toast.message}</span>
-                    {toast.actionLabel && toast.onAction && (
-                      <CompactButton
-                        variant="pill"
-                        insetFocus
-                        onClick={toast.onAction}
-                        className={`apple-press shrink-0 text-[11px] font-semibold transition-opacity hover:opacity-90 ${islandPillActive}`}
-                      >
-                        {toast.actionLabel}
-                      </CompactButton>
-                    )}
                   </div>
                 ) : null}
               </m.div>
@@ -753,7 +760,11 @@ export const Header: React.FC<HeaderProps> = ({
                 }}
                 className={`overflow-hidden border-t ${islandBorder}`}
               >
-                <div className="p-4 space-y-4 max-h-[calc(100dvh-6.5rem)] overflow-y-auto">
+                <div
+                  className={`p-4 space-y-4 overflow-y-auto ${
+                    activeUndoToast ? 'max-h-[calc(100dvh-9.5rem)]' : 'max-h-[calc(100dvh-6.5rem)]'
+                  }`}
+                >
                   {/* Dynamic Island Sub-Tabs */}
                   <div className="flex items-center justify-between gap-2 flex-wrap sm:flex-nowrap">
                     <div
@@ -1562,6 +1573,47 @@ export const Header: React.FC<HeaderProps> = ({
             </div>
           )}
         </m.div>
+
+        {/* Dedicated Priority Undo Lane — Docked Undo Pill directly below Dynamic Island */}
+        <div
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          data-testid="docked-undo-pill-live-region"
+          className="pointer-events-none flex justify-center w-full"
+        >
+          {activeUndoToast && (
+            <div
+              ref={undoPillRef}
+              data-testid="docked-undo-pill"
+              className={`ab-undo-pill ${islandText}`}
+              style={{ ...islandSurfaceStyle, boxShadow: islandCompactShadow }}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="ab-undo-pill-icon" aria-hidden="true">
+                  <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
+                </span>
+                <span className="text-xs font-medium truncate" lang={activeUndoToast.lang}>
+                  {activeUndoToast.message}
+                </span>
+                {pendingUndoCount > 1 && (
+                  <span data-testid="docked-undo-pill-count" className={`ab-undo-pill-count ${islandSoftBg}`}>
+                    +{pendingUndoCount - 1}
+                  </span>
+                )}
+              </div>
+              {activeUndoToast.onAction && (
+                <CompactButton
+                  variant="pill"
+                  onClick={activeUndoToast.onAction}
+                  className={`apple-press ab-undo-pill-btn ${islandPillActive}`}
+                >
+                  {activeUndoToast.actionLabel || t('common.undo')}
+                </CompactButton>
+              )}
+            </div>
+          )}
+        </div>
       </header>
     </>
   );

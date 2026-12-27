@@ -44,12 +44,13 @@ import {
 } from '../utils/historyStore';
 import type { PendingOutboxMessage } from '../utils/chatChannels';
 import {
+  createEmptyToastQueue,
   dismissToastEntry,
-  getActiveToastEntry,
+  getActiveStandardToastEntry,
   getNextToastTimeoutMs,
   pruneExpiredToasts,
   pushToastEntry,
-  type QueuedToastEntry,
+  type ToastQueueState,
 } from '../utils/toastQueue';
 import {
   getBrowserLanguages,
@@ -564,7 +565,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   const deferredRemovalQueueRef = useRef<DeferredRemovalQueue | null>(null);
   const toastTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toastIdRef = useRef(0);
-  const toastStackRef = useRef<QueuedToastEntry[]>([]);
+  const toastQueueRef = useRef<ToastQueueState>(createEmptyToastQueue());
 
   const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null);
   const serverInfoRef = useRef<ServerInfo | null>(null);
@@ -600,6 +601,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   const [recentUploadedFiles, setRecentUploadedFiles] = useState<UploadedFileItem[]>([]);
   const [pendingTransferReviews, setPendingTransferReviews] = useState<IncomingTransferReview[]>([]);
   const [activeToast, setActiveToast] = useState<ToastInfo | string | null>(null);
+  const [undoToasts, setUndoToasts] = useState<ToastInfo[]>([]);
   const [serverRestartInfo, setServerRestartInfo] = useState<ServerRestartInfo | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
@@ -850,28 +852,29 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     };
   }, [flushOutboxForDevices]);
 
-  const syncToastStack = useCallback((nextStack: QueuedToastEntry[]) => {
-    const applyStack = (candidate: QueuedToastEntry[]) => {
+  const syncToastQueue = useCallback((nextQueue: ToastQueueState) => {
+    const applyQueue = (candidate: ToastQueueState) => {
       if (toastTimeoutRef.current) {
         clearTimeout(toastTimeoutRef.current);
         toastTimeoutRef.current = null;
       }
       const now = Date.now();
       const pruned = pruneExpiredToasts(candidate, now);
-      toastStackRef.current = pruned;
-      const top = getActiveToastEntry(pruned);
-      setActiveToast(top ? top.toast : null);
+      toastQueueRef.current = pruned;
+      const standardTop = getActiveStandardToastEntry(pruned);
+      setActiveToast(standardTop ? standardTop.toast : null);
+      setUndoToasts(pruned.undo.map((entry) => entry.toast));
 
       const nextDelay = getNextToastTimeoutMs(pruned, now);
       if (nextDelay !== null) {
         toastTimeoutRef.current = setTimeout(() => {
           toastTimeoutRef.current = null;
-          applyStack(toastStackRef.current);
+          applyQueue(toastQueueRef.current);
         }, nextDelay);
       }
     };
 
-    applyStack(nextStack);
+    applyQueue(nextQueue);
   }, []);
 
   const showToast = useCallback(
@@ -903,16 +906,16 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         ...(options?.onAction
           ? {
               onAction: () => {
-                const remaining = dismissToastEntry(toastStackRef.current, toastId, Date.now());
-                syncToastStack(remaining);
+                const remaining = dismissToastEntry(toastQueueRef.current, toastId, Date.now());
+                syncToastQueue(remaining);
                 options.onAction?.();
               },
             }
           : {}),
       };
       const now = Date.now();
-      const nextStack = pushToastEntry(
-        toastStackRef.current,
+      const nextQueue = pushToastEntry(
+        toastQueueRef.current,
         {
           id: toastId,
           toast: toastObj,
@@ -921,10 +924,10 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         },
         now
       );
-      syncToastStack(nextStack);
+      syncToastQueue(nextQueue);
       onToastRef.current?.(toastObj);
     },
-    [syncToastStack]
+    [syncToastQueue]
   );
 
   const applyRoomDirectory = useCallback((entries: RoomDirectoryEntry[]) => {
@@ -3476,6 +3479,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     previewTransferReview,
     respondToTransferReview,
     activeToast,
+    undoToasts,
     sendClipboard,
     sendClipboardImage,
     toggleClipboardPin,
