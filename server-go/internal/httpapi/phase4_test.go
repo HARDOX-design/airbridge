@@ -1,12 +1,18 @@
 package httpapi
 
 import (
+	"bufio"
 	"bytes"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -245,5 +251,229 @@ func TestShareEncryptedHeaderDoesNotConsumeQuotaAndDenyMarkerPersists(t *testing
 	}
 	if n := sec.PruneExpiredTargeted(time.Now().UnixMilli()); n != 0 {
 		t.Fatalf("expected idempotent prune=0, got %d", n)
+	}
+}
+
+func dialWSWithHeaders(t *testing.T, serverURL, path string, extraHeaders map[string]string) (*testWSClient, int) {
+	t.Helper()
+	u, err := url.Parse(serverURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.DialTimeout("tcp", u.Host, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyBytes := make([]byte, 16)
+	_, _ = rand.Read(keyBytes)
+	key := base64.StdEncoding.EncodeToString(keyBytes)
+
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "GET /%s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n", path, u.Host, key)
+	for k, v := range extraHeaders {
+		fmt.Fprintf(&sb, "%s: %s\r\n", k, v)
+	}
+	sb.WriteString("\r\n")
+	if _, err := conn.Write([]byte(sb.String())); err != nil {
+		t.Fatal(err)
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		_ = conn.Close()
+		return nil, resp.StatusCode
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return &testWSClient{conn: conn, br: br}, resp.StatusCode
+}
+
+func readWSFrame(t *testing.T, c *testWSClient) (opcode byte, payload []byte) {
+	t.Helper()
+	_ = c.conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var hdr [2]byte
+	if _, err := io.ReadFull(c.br, hdr[:]); err != nil {
+		t.Fatalf("read ws frame header: %v", err)
+	}
+	opcode = hdr[0] & 0x0F
+	l := uint64(hdr[1] & 0x7F)
+	switch l {
+	case 126:
+		var ext [2]byte
+		if _, err := io.ReadFull(c.br, ext[:]); err != nil {
+			t.Fatal(err)
+		}
+		l = uint64(binary.BigEndian.Uint16(ext[:]))
+	case 127:
+		var ext [8]byte
+		if _, err := io.ReadFull(c.br, ext[:]); err != nil {
+			t.Fatal(err)
+		}
+		l = binary.BigEndian.Uint64(ext[:])
+	}
+	payload = make([]byte, l)
+	if l > 0 {
+		if _, err := io.ReadFull(c.br, payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return opcode, payload
+}
+
+func waitForWSType(t *testing.T, c *testWSClient, wantType string) map[string]any {
+	t.Helper()
+	for i := 0; i < 12; i++ {
+		op, payload := readWSFrame(t, c)
+		if op != 1 {
+			continue
+		}
+		var msg map[string]any
+		if err := json.Unmarshal(payload, &msg); err != nil {
+			t.Fatalf("invalid json frame: %v", err)
+		}
+		if msg["type"] == wantType {
+			return msg
+		}
+	}
+	t.Fatalf("did not receive message type %q", wantType)
+	return nil
+}
+
+func TestOfficeSecurityUpdateReauthenticatesAndClosesPeerWS(t *testing.T) {
+	srv, _, _, sec := newPhase4TestServer(t)
+
+	// Connect host and peer WebSockets while Office Mode is disabled.
+	hostWS, status := dialWSWithHeaders(t, srv.URL, "ws?id=dev_host&name=HostMac", nil)
+	if status != http.StatusSwitchingProtocols {
+		t.Fatalf("expected host 101, got %d", status)
+	}
+	_ = waitForWSType(t, hostWS, "init")
+
+	peerWS, status := dialWSWithHeaders(t, srv.URL, "ws?id=dev_peer&name=Alice", map[string]string{
+		"X-Airbridge-Simulated-Peer": "1",
+	})
+	if status != http.StatusSwitchingProtocols {
+		t.Fatalf("expected peer 101, got %d", status)
+	}
+	_ = waitForWSType(t, peerWS, "init")
+
+	// Host enables Office Mode with PIN.
+	cfgRes, err := http.Post(srv.URL+"/api/office/configure", "application/json", strings.NewReader(`{"enabled":true,"requireApproval":false,"pin":"4829"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgRes.Body.Close()
+	if cfgRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 configure, got %d", cfgRes.StatusCode)
+	}
+
+	// Peer receives office_security_updated with reauthenticate: true and redacted PIN, then clean close frame (1000).
+	peerMsg := waitForWSType(t, peerWS, "office_security_updated")
+	if peerMsg["reauthenticate"] != true {
+		t.Fatalf("expected peer reauthenticate=true, got %#v", peerMsg)
+	}
+	peerSec, _ := peerMsg["officeSecurity"].(map[string]any)
+	if pin, hasPin := peerSec["pin"]; hasPin && pin != "" {
+		t.Fatalf("peer office_security_updated leaked plaintext PIN: %#v", peerSec)
+	}
+	closeOp, closePayload := readWSFrame(t, peerWS)
+	if closeOp != 8 || len(closePayload) < 2 || binary.BigEndian.Uint16(closePayload[:2]) != 1000 {
+		t.Fatalf("expected clean close frame 1000, got opcode=%d payload=%x", closeOp, closePayload)
+	}
+
+	// Host receives office_security_updated WITH PIN and stays connected.
+	hostMsg := waitForWSType(t, hostWS, "office_security_updated")
+	hostSec, _ := hostMsg["officeSecurity"].(map[string]any)
+	if hostSec["pin"] != "4829" {
+		t.Fatalf("expected host office_security_updated to include PIN 4829, got %#v", hostSec)
+	}
+
+	// Unauthenticated peer reconnect is rejected with 401.
+	_, reStatus := dialWSWithHeaders(t, srv.URL, "ws?id=dev_peer&name=Alice", map[string]string{
+		"X-Airbridge-Simulated-Peer": "1",
+	})
+	if reStatus != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on peer WS reconnect without PIN, got %d", reStatus)
+	}
+
+	// Peer verifies PIN sending both deviceName and name (frontend adapter contract).
+	vpReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/verify-pin",
+		strings.NewReader(`{"pin":"4829","deviceId":"dev_peer","deviceName":"Alice MacBook","name":"Alice MacBook"}`))
+	vpReq.Header.Set("Content-Type", "application/json")
+	vpReq.Header.Set("X-Airbridge-Simulated-Peer", "1")
+	vpReq.Header.Set("x-airbridge-device-id", "dev_peer")
+	vpRes, err := http.DefaultClient.Do(vpReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookies := vpRes.Cookies()
+	vpRes.Body.Close()
+	if vpRes.StatusCode != http.StatusOK || len(cookies) == 0 {
+		t.Fatalf("expected 200 verify-pin with cookies, got %d cookies=%d", vpRes.StatusCode, len(cookies))
+	}
+
+	var cookiePairs []string
+	for _, c := range cookies {
+		cookiePairs = append(cookiePairs, c.Name+"="+c.Value)
+	}
+	cookieHeader := strings.Join(cookiePairs, "; ")
+
+	// Authenticated peer reconnects successfully.
+	peerWS2, status2 := dialWSWithHeaders(t, srv.URL, "ws?id=dev_peer&name=Alice", map[string]string{
+		"X-Airbridge-Simulated-Peer": "1",
+		"Cookie":                     cookieHeader,
+	})
+	if status2 != http.StatusSwitchingProtocols {
+		t.Fatalf("expected authed peer 101, got %d", status2)
+	}
+	_ = waitForWSType(t, peerWS2, "init")
+
+	// Host rotates PIN and enables requireApproval -> peer is disconnected and old cookie rejected with 401.
+	rotRes, err := http.Post(srv.URL+"/api/office/configure", "application/json", strings.NewReader(`{"enabled":true,"requireApproval":true,"pin":"7391"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rotRes.Body.Close()
+	if rotRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 rotate PIN, got %d", rotRes.StatusCode)
+	}
+
+	rotMsg := waitForWSType(t, peerWS2, "office_security_updated")
+	if rotMsg["reauthenticate"] != true {
+		t.Fatalf("expected reauthenticate=true on PIN rotation, got %#v", rotMsg)
+	}
+	closeOp2, closePayload2 := readWSFrame(t, peerWS2)
+	if closeOp2 != 8 || len(closePayload2) < 2 || binary.BigEndian.Uint16(closePayload2[:2]) != 1000 {
+		t.Fatalf("expected clean close frame 1000 on PIN rotation, got opcode=%d payload=%x", closeOp2, closePayload2)
+	}
+
+	// Reconnect with stale cookie must be rejected with 401.
+	_, staleStatus := dialWSWithHeaders(t, srv.URL, "ws?id=dev_peer&name=Alice", map[string]string{
+		"X-Airbridge-Simulated-Peer": "1",
+		"Cookie":                     cookieHeader,
+	})
+	if staleStatus != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on stale session cookie after PIN rotation, got %d", staleStatus)
+	}
+
+	// Re-verifying with new PIN and both deviceName + name records real peer name in pending approval queue.
+	vpReq2, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/verify-pin",
+		strings.NewReader(`{"pin":"7391","deviceId":"dev_peer","deviceName":"Alice MacBook","name":"Alice MacBook"}`))
+	vpReq2.Header.Set("Content-Type", "application/json")
+	vpReq2.Header.Set("X-Airbridge-Simulated-Peer", "1")
+	vpReq2.Header.Set("x-airbridge-device-id", "dev_peer")
+	vpRes2, err := http.DefaultClient.Do(vpReq2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vpRes2.Body.Close()
+	if vpRes2.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected 202 pending approval, got %d", vpRes2.StatusCode)
+	}
+	pending := sec.PendingList()
+	if len(pending) != 1 || pending[0].Name != "Alice MacBook" {
+		t.Fatalf("expected pending approval queue to record real peer name 'Alice MacBook', got %#v", pending)
 	}
 }

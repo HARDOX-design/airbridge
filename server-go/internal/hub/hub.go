@@ -152,11 +152,36 @@ func (h *Hub) evictRoomDirLocked() {
 	}
 }
 
+func officeSecurityEnabled(cfg any) bool {
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return false
+	}
+	var parsed struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return false
+	}
+	return parsed.Enabled
+}
+
 // BroadcastOfficeSecurity sends the Room PIN strictly to host connections while
 // broadcasting the sanitized config (without PIN) to all peer connections.
+// When Office Mode is enabled or rotated, non-host sockets receive reauthenticate: true
+// before being closed cleanly so reconnects must pass HTTP upgrade authentication.
 func (h *Hub) BroadcastOfficeSecurity(hostCfg, peerCfg any) {
-	hostRaw, err1 := json.Marshal(map[string]any{"type": "office_security_updated", "officeSecurity": hostCfg})
-	peerRaw, err2 := json.Marshal(map[string]any{"type": "office_security_updated", "officeSecurity": peerCfg})
+	shouldReauth := officeSecurityEnabled(peerCfg) || officeSecurityEnabled(hostCfg)
+	hostRaw, err1 := json.Marshal(map[string]any{
+		"type":           "office_security_updated",
+		"officeSecurity": hostCfg,
+		"reauthenticate": shouldReauth,
+	})
+	peerRaw, err2 := json.Marshal(map[string]any{
+		"type":           "office_security_updated",
+		"officeSecurity": peerCfg,
+		"reauthenticate": shouldReauth,
+	})
 	if err1 != nil || err2 != nil {
 		return
 	}
@@ -171,6 +196,10 @@ func (h *Hub) BroadcastOfficeSecurity(hostCfg, peerCfg any) {
 			_ = c.conn.WriteText(hostRaw)
 		} else {
 			_ = c.conn.WriteText(peerRaw)
+			if shouldReauth {
+				_ = c.conn.WriteClose(1000, "reauthenticate")
+				_ = c.conn.Close()
+			}
 		}
 	}
 }
