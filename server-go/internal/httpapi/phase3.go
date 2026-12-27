@@ -358,7 +358,13 @@ func (s *Server) handleUploadParallel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		st, completed, saveErr := s.uploads.WriteChunk(fileID, s.resolveClientDeviceID(r), filename, chunkIdx, totalChunks, part, s.store)
+		ownerID := s.resolveClientDeviceID(r)
+		if !isLoopbackRequest(r) && ownerID == "" {
+			_ = part.Close()
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Verified device identity required"})
+			return
+		}
+		st, completed, saveErr := s.uploads.WriteChunk(fileID, ownerID, filename, chunkIdx, totalChunks, part, s.store)
 		_ = part.Close()
 		if saveErr != nil {
 			writeUploadErr(w, saveErr)
@@ -406,7 +412,12 @@ func (s *Server) handleUploadParallelStatus(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Parallel upload manager not configured"})
 		return
 	}
-	st, err := s.uploads.GetStatus(r.PathValue("fileId"), s.resolveClientDeviceID(r))
+	ownerID := s.resolveClientDeviceID(r)
+	if !isLoopbackRequest(r) && ownerID == "" {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Verified device identity required"})
+		return
+	}
+	st, err := s.uploads.GetStatus(r.PathValue("fileId"), ownerID)
 	if err != nil {
 		if errors.Is(err, uploads.ErrNotFound) {
 			writeJSON(w, http.StatusOK, map[string]any{
@@ -432,7 +443,12 @@ func (s *Server) handleUploadParallelPause(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Parallel upload manager not configured"})
 		return
 	}
-	st, err := s.uploads.Pause(r.PathValue("fileId"), s.resolveClientDeviceID(r))
+	ownerID := s.resolveClientDeviceID(r)
+	if !isLoopbackRequest(r) && ownerID == "" {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Verified device identity required"})
+		return
+	}
+	st, err := s.uploads.Pause(r.PathValue("fileId"), ownerID)
 	if err != nil {
 		writeUploadErr(w, err)
 		return
@@ -457,7 +473,12 @@ func (s *Server) abortUploadID(w http.ResponseWriter, r *http.Request, fileID st
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Parallel upload manager not configured"})
 		return
 	}
-	if err := s.uploads.Abort(strings.TrimSpace(fileID), s.resolveClientDeviceID(r)); err != nil {
+	ownerID := s.resolveClientDeviceID(r)
+	if !isLoopbackRequest(r) && ownerID == "" {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Verified device identity required"})
+		return
+	}
+	if err := s.uploads.Abort(strings.TrimSpace(fileID), ownerID); err != nil {
 		writeUploadErr(w, err)
 		return
 	}

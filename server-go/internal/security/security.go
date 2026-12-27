@@ -209,6 +209,28 @@ func (m *Manager) VerifyDeviceToken(raw string) (string, bool) {
 	return subj, true
 }
 
+// VerifiedSessionDeviceID extracts and validates the device ID from a current,
+// non-revoked signed session token (Authorization Bearer or airbridge_session cookie).
+func (m *Manager) VerifiedSessionDeviceID(r *http.Request) string {
+	raw := ExtractSessionToken(r)
+	if raw == "" {
+		return ""
+	}
+	tokDev, _, ver, iatNs, ok := m.VerifySessionToken(raw)
+	if !ok || tokDev == "" {
+		return ""
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if ver != m.office.SessionVersion {
+		return ""
+	}
+	if revNs, wasRevoked := m.revokedAt[tokDev]; wasRevoked && iatNs <= revNs {
+		return ""
+	}
+	return tokDev
+}
+
 func NewSessionID() string {
 	b := make([]byte, 12)
 	_, _ = rand.Read(b)

@@ -130,8 +130,9 @@ func (s *Server) handleOfficeVerifyPIN(w http.ResponseWriter, r *http.Request) {
 	if devID == "" {
 		devID = state.GenerateID("dev")
 	}
-	if s.verifiedCookieDeviceID(r) == "" {
-		s.sec.SetCookie(w, security.DeviceCookieName, s.sec.SignDeviceToken(devID), s.isSecureCookie(r))
+	devToken := s.sec.SignDeviceToken(devID)
+	if s.verifiedCookieDeviceID(r) != devID {
+		s.sec.SetCookie(w, security.DeviceCookieName, devToken, s.isSecureCookie(r))
 	}
 	off := s.sec.OfficeStatus()
 	sid := security.NewSessionID()
@@ -161,6 +162,7 @@ func (s *Server) handleOfficeVerifyPIN(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusAccepted, map[string]any{
 			"success":           true,
 			"deviceId":          devID,
+			"deviceToken":       devToken,
 			"token":             token,
 			"approved":          false,
 			"pendingApproval":   true,
@@ -174,6 +176,7 @@ func (s *Server) handleOfficeVerifyPIN(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":           true,
 		"deviceId":          devID,
+		"deviceToken":       devToken,
 		"token":             token,
 		"approved":          true,
 		"pendingApproval":   false,
@@ -292,10 +295,11 @@ func (s *Server) handleOfficeRedeemCode(w http.ResponseWriter, r *http.Request) 
 	}
 	devID := s.resolveClientDeviceID(r)
 	if devID == "" {
-		devID = state.GenerateID("dev_pair")
+		devID = state.GenerateID("dev")
 	}
-	if s.verifiedCookieDeviceID(r) == "" {
-		s.sec.SetCookie(w, security.DeviceCookieName, s.sec.SignDeviceToken(devID), s.isSecureCookie(r))
+	devToken := s.sec.SignDeviceToken(devID)
+	if s.verifiedCookieDeviceID(r) != devID {
+		s.sec.SetCookie(w, security.DeviceCookieName, devToken, s.isSecureCookie(r))
 	}
 	off := s.sec.OfficeStatus()
 	sid := security.NewSessionID()
@@ -309,6 +313,7 @@ func (s *Server) handleOfficeRedeemCode(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":           true,
 		"deviceId":          devID,
+		"deviceToken":       devToken,
 		"token":             tok,
 		"approved":          true,
 		"pendingApproval":   false,

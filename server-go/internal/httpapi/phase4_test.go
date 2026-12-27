@@ -95,22 +95,25 @@ func TestOfficePINApprovalPairingCodeAndPersistence(t *testing.T) {
 		t.Fatalf("expected 401 wrong PIN, got %d", badRes.StatusCode)
 	}
 
-	// Right PIN returns 202 pending approval + session cookie.
+	// Right PIN returns 202 pending approval + session cookie with server-assigned deviceId (ignoring unsigned X-Device-Id).
 	okPin, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/verify-pin", strings.NewReader(`{"pin":"4829","name":"iPad"}`))
 	okPin.Header.Set("Content-Type", "application/json")
 	okPin.Header.Set("X-Airbridge-Simulated-Peer", "1")
 	okPin.Header.Set("X-Device-Id", "dev_ipad")
 	okRes, _ := http.DefaultClient.Do(okPin)
 	cookies := okRes.Cookies()
+	var okBody struct {
+		DeviceID string `json:"deviceId"`
+	}
+	_ = json.NewDecoder(okRes.Body).Decode(&okBody)
 	okRes.Body.Close()
-	if okRes.StatusCode != http.StatusAccepted || len(cookies) == 0 {
-		t.Fatalf("expected 202 pending + cookie, got %d cookies=%d", okRes.StatusCode, len(cookies))
+	if okRes.StatusCode != http.StatusAccepted || len(cookies) == 0 || okBody.DeviceID == "" || okBody.DeviceID == "dev_ipad" {
+		t.Fatalf("expected 202 pending + cookie + fresh deviceId, got %d cookies=%d deviceId=%q", okRes.StatusCode, len(cookies), okBody.DeviceID)
 	}
 
 	// Still blocked (403) until host approves.
 	waitReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/files", nil)
 	waitReq.Header.Set("X-Airbridge-Simulated-Peer", "1")
-	waitReq.Header.Set("X-Device-Id", "dev_ipad")
 	for _, c := range cookies {
 		waitReq.AddCookie(c)
 	}
@@ -121,14 +124,13 @@ func TestOfficePINApprovalPairingCodeAndPersistence(t *testing.T) {
 	}
 
 	// Host approves device -> now 200.
-	appRes, _ := http.Post(srv.URL+"/api/office/approve-device", "application/json", strings.NewReader(`{"deviceId":"dev_ipad","approve":true}`))
+	appRes, _ := http.Post(srv.URL+"/api/office/approve-device", "application/json", strings.NewReader(`{"deviceId":"`+okBody.DeviceID+`","approve":true}`))
 	appRes.Body.Close()
 	if appRes.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 approve, got %d", appRes.StatusCode)
 	}
 	afterReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/files", nil)
 	afterReq.Header.Set("X-Airbridge-Simulated-Peer", "1")
-	afterReq.Header.Set("X-Device-Id", "dev_ipad")
 	for _, c := range cookies {
 		afterReq.AddCookie(c)
 	}
