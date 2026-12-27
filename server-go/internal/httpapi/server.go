@@ -28,6 +28,7 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/security"
 	"github.com/ursishant/airbridge/server-go/internal/share"
 	"github.com/ursishant/airbridge/server-go/internal/state"
+	"github.com/ursishant/airbridge/server-go/internal/thumbnails"
 	"github.com/ursishant/airbridge/server-go/internal/updater"
 	"github.com/ursishant/airbridge/server-go/internal/uploads"
 	"github.com/ursishant/airbridge/server-go/internal/vault"
@@ -52,6 +53,8 @@ type Server struct {
 	tlsCertPEM     []byte
 	tlsFingerprint string
 	httpsPort      int
+	thumbs         *thumbnails.Service
+	pairingSSE     *pairingSSEBroker
 	mux            *http.ServeMux
 	pubAbs         string
 }
@@ -144,6 +147,8 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		tlsCertPEM:     tlsCertPEM,
 		tlsFingerprint: tlsFingerprint,
 		httpsPort:      httpsPort,
+		thumbs:         thumbnails.New(thumbnails.Options{}),
+		pairingSSE:     newPairingSSEBroker(maxPairingSSEClientsTotal, maxPairingSSEClientsPerIP),
 		mux:            http.NewServeMux(),
 		pubAbs:         pubAbs,
 	}
@@ -184,6 +189,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/files/", s.handleServeFile("/api/files/"))
 	s.mux.HandleFunc("GET /api/files-ranged/", s.handleServeFile("/api/files-ranged/"))
 	s.mux.HandleFunc("GET /api/files-raw/", s.handleServeFile("/api/files-raw/"))
+	s.mux.HandleFunc("GET /api/thumbnails/", s.handleServeThumbnail)
 	s.mux.HandleFunc("DELETE /api/files/", s.handleDeleteFile)
 
 	s.mux.HandleFunc("GET /api/chat", s.handleChatList)
@@ -323,8 +329,8 @@ func (s *Server) serverInfoMap(isHost bool) map[string]any {
 
 func (s *Server) serverCapabilities() map[string]bool {
 	return map[string]bool{
-		"qrJoinTickets":      false,
-		"pairingEvents":      false,
+		"qrJoinTickets":      true,
+		"pairingEvents":      true,
 		"roomSettings":       false,
 		"vaultDestination":   false,
 		"updateApplyRestart": false,
@@ -549,6 +555,54 @@ func (s *Server) handleServeFile(prefix string) http.HandlerFunc {
 		}
 		http.ServeContent(w, r, baseName, info.ModTime(), f)
 	}
+}
+
+func (s *Server) handleServeThumbnail(w http.ResponseWriter, r *http.Request) {
+	rawRel, err := decodeRequestSubpath(r, "/api/thumbnails/")
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+		return
+	}
+	normRel, err := vault.NormalizeRelPath(rawRel)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+		return
+	}
+	if !s.isFilePermitted(r, normRel) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+		return
+	}
+	f, info, _, err := s.store.OpenFile(normRel)
+	if err != nil {
+		switch {
+		case errors.Is(err, vault.ErrNotFound):
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "File not found"})
+		case errors.Is(err, vault.ErrIsDir):
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Not a file"})
+		default:
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+		}
+		return
+	}
+	defer f.Close()
+
+	width := thumbnails.NormalizeWidth(r.URL.Query().Get("w"))
+	res, ok := s.thumbs.Get(normRel, f, info, width)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if !ok || len(res.Data) == 0 {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	contentType := res.ContentType
+	if contentType == "" {
+		contentType = "image/jpeg"
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Length", strconv.Itoa(len(res.Data)))
+	w.Header().Set("Cache-Control", "private, max-age=86400")
+	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:;")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(res.Data)
 }
 
 var tlsCopyBufPool = sync.Pool{
