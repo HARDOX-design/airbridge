@@ -97,7 +97,7 @@ node tools/tray-helper/build.mjs --target windows-x64 --out "$(mktemp -d)/airbri
 ```
 
 - Runs in the `cli` CI job to verify CLI, script, and `tools/tray-helper/` syntax, syntax checker unit tests, release version-parity tests, `scripts/standalone-node-runtime.json` manifest validation, standalone entrypoint unit tests (also runnable together via `npm run test:scripts`), and native Linux tray helper compilation (`-Wall -Wextra -Werror`). The `cli` CI job also runs the `Standalone Toolchain` checks below.
-- The `tray-helper-native` CI job compiles `macos-arm64` and `macos-x64` on `macos-latest` and `windows-x64` on `windows-latest` automatically on every `push` to `main` and on pull requests touching `tools/tray-helper/*` or `.github/workflows/ci.yml` (failing open if `BASE_SHA` is unavailable).
+- The `tray-helper-native` CI job compiles `macos-arm64` and `macos-x64` on `macos-latest` and `windows-x64` on `windows-latest` on `push` to `main` and `pull_request` events only when `tools/tray-helper/*` or `.github/workflows/ci.yml` changes (failing open if the base or before commit SHA is unavailable).
 
 ### Workflow Lint
 
