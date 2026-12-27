@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -234,4 +235,147 @@ func TestDownloadZipSetsExactContentLength(t *testing.T) {
 func jsonNum(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)
+}
+
+func TestDirectPipeUploadAbortCancelsImmediatelyAndNotifiesTarget(t *testing.T) {
+	srv, _ := newDirectTestServer(t)
+
+	alice := dialTestWS(t, srv.URL, "?id=alice&name=Alice")
+	bob := dialTestWS(t, srv.URL, "?id=bob&name=Bob")
+	_ = alice.readJSON(t) // init
+	_ = bob.readJSON(t)   // init
+
+	offerReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/direct-pipe/offer", strings.NewReader(
+		`{"targetId":"bob","filename":"movie.mkv","size":1048576,"contentType":"video/x-matroska","senderName":"Alice"}`,
+	))
+	offerReq.Header.Set("Content-Type", "application/json")
+	offerReq.Header.Set("x-airbridge-device-id", "alice")
+	offerRes, err := http.DefaultClient.Do(offerReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var offerBody struct {
+		Offer directpipe.Offer `json:"offer"`
+	}
+	_ = json.NewDecoder(offerRes.Body).Decode(&offerBody)
+	offerRes.Body.Close()
+	if offerRes.StatusCode != http.StatusCreated || offerBody.Offer.PipeID == "" {
+		t.Fatalf("expected 201 offer, got %d %+v", offerRes.StatusCode, offerBody)
+	}
+	pipeID := offerBody.Offer.PipeID
+
+	// Start upload with a cancelable request context while Bob has not accepted yet.
+	upCtx, cancelUpload := context.WithCancel(context.Background())
+	upDone := make(chan int, 1)
+	go func() {
+		uReq := httptest.NewRequest(http.MethodPost, "/api/direct-pipe/"+pipeID+"/upload", bytes.NewReader(make([]byte, 4096))).WithContext(upCtx)
+		uReq.Header.Set("x-airbridge-device-id", "alice")
+		rec := httptest.NewRecorder()
+		srv.Config.Handler.ServeHTTP(rec, uReq)
+		upDone <- rec.Code
+	}()
+
+	// Wait briefly so handleDirectPipeUpload is blocked in StreamUpload awaiting receiverReady.
+	time.Sleep(40 * time.Millisecond)
+	cancelStarted := time.Now()
+	cancelUpload()
+
+	select {
+	case code := <-upDone:
+		if time.Since(cancelStarted) > time.Second {
+			t.Fatalf("upload request took too long to abort: %v", time.Since(cancelStarted))
+		}
+		if code != http.StatusGone {
+			t.Fatalf("expected 410 Gone on aborted upload, got %d", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("upload request did not return after context cancellation")
+	}
+
+	// Receiver should receive direct_pipe_offer followed by direct_pipe_declined (cancellation).
+	var sawOffer, sawCanceled bool
+	for i := 0; i < 8; i++ {
+		msg := bob.readJSON(t)
+		switch msg["type"] {
+		case "direct_pipe_offer":
+			sawOffer = true
+		case "direct_pipe_declined":
+			if msg["pipeId"] == pipeID {
+				sawCanceled = true
+			}
+		}
+		if sawOffer && sawCanceled {
+			break
+		}
+	}
+	if !sawOffer || !sawCanceled {
+		t.Fatalf("expected bob to receive direct_pipe_offer and direct_pipe_declined, got offer=%v canceled=%v", sawOffer, sawCanceled)
+	}
+
+	// Pipe must be removed immediately so a subsequent download returns 404.
+	dReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/direct-pipe/"+pipeID+"/download", nil)
+	dReq.Header.Set("x-airbridge-device-id", "bob")
+	dRes, err := http.DefaultClient.Do(dReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dRes.Body.Close()
+	if dRes.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 after upload abort removed pipe, got %d", dRes.StatusCode)
+	}
+}
+
+func TestDirectPipeDeclineNotifiesBothSenderAndReceiver(t *testing.T) {
+	srv, _ := newDirectTestServer(t)
+
+	alice := dialTestWS(t, srv.URL, "?id=alice&name=Alice")
+	bob := dialTestWS(t, srv.URL, "?id=bob&name=Bob")
+	_ = alice.readJSON(t) // init
+	_ = bob.readJSON(t)   // init
+
+	offerReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/direct-pipe/offer", strings.NewReader(
+		`{"targetId":"bob","filename":"notes.txt","size":64,"contentType":"text/plain","senderName":"Alice"}`,
+	))
+	offerReq.Header.Set("Content-Type", "application/json")
+	offerReq.Header.Set("x-airbridge-device-id", "alice")
+	offerRes, err := http.DefaultClient.Do(offerReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var offerBody struct {
+		Offer directpipe.Offer `json:"offer"`
+	}
+	_ = json.NewDecoder(offerRes.Body).Decode(&offerBody)
+	offerRes.Body.Close()
+	pipeID := offerBody.Offer.PipeID
+
+	decReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/direct-pipe/"+pipeID+"/decline", nil)
+	decReq.Header.Set("x-airbridge-device-id", "bob")
+	decRes, err := http.DefaultClient.Do(decReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decRes.Body.Close()
+	if decRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on decline, got %d", decRes.StatusCode)
+	}
+
+	var aliceNotified, bobNotified bool
+	for i := 0; i < 6; i++ {
+		msg := alice.readJSON(t)
+		if msg["type"] == "direct_pipe_declined" && msg["pipeId"] == pipeID {
+			aliceNotified = true
+			break
+		}
+	}
+	for i := 0; i < 6; i++ {
+		msg := bob.readJSON(t)
+		if msg["type"] == "direct_pipe_declined" && msg["pipeId"] == pipeID {
+			bobNotified = true
+			break
+		}
+	}
+	if !aliceNotified || !bobNotified {
+		t.Fatalf("expected both sender and receiver to receive direct_pipe_declined, got alice=%v bob=%v", aliceNotified, bobNotified)
+	}
 }
