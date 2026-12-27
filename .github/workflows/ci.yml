@@ -86,6 +86,59 @@ jobs:
         working-directory: server
         run: npm audit --audit-level=high
 
+  server-go:
+    name: Go Server Format, Vet & Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server-go/go.mod
+          cache: false
+
+      - name: Check Go formatting
+        working-directory: server-go
+        run: |
+          set -euo pipefail
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "The following Go files are not formatted with gofmt:"
+            printf '%s\n' "$unformatted"
+            exit 1
+          fi
+
+      - name: Run go vet (host and cross-platform)
+        working-directory: server-go
+        run: |
+          set -euo pipefail
+          go vet ./...
+          GOOS=windows GOARCH=amd64 go vet ./...
+          GOOS=darwin GOARCH=arm64 go vet ./...
+
+      - name: Verify embed_ui build tag
+        working-directory: server-go
+        run: |
+          set -euo pipefail
+          STAGE_DIR="internal/embedui/web"
+          cleanup() {
+            rm -rf "$STAGE_DIR"
+          }
+          trap cleanup EXIT
+          rm -rf "$STAGE_DIR"
+          mkdir -p "$STAGE_DIR"
+          printf '<!doctype html>\n' > "$STAGE_DIR/index.html"
+          go vet -tags embed_ui ./...
+
+      - name: Run Go unit tests with race detector
+        working-directory: server-go
+        run: go test -race -v ./...
+
   frontend:
     name: Frontend Lint, Typecheck & Build
     runs-on: ubuntu-latest

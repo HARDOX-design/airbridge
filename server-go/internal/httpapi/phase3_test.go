@@ -146,7 +146,7 @@ func TestStatRenameAndBulkDelete(t *testing.T) {
 	// Bulk delete.
 	bdRes, _ := http.Post(srv.URL+"/api/files/bulk-delete", "application/json", strings.NewReader(`{"paths":["renamed.txt","two.txt","nope.txt"]}`))
 	var bdOut struct {
-		DeletedCount int `json:"deletedCount"`
+		DeletedCount int   `json:"deletedCount"`
 		Errors       []any `json:"errors"`
 	}
 	_ = json.NewDecoder(bdRes.Body).Decode(&bdOut)

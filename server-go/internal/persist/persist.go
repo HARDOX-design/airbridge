@@ -10,11 +10,11 @@ import (
 )
 
 type Snapshot struct {
-	OfficeSecurity  security.OfficeConfig           `json:"officeSecurity"`
-	ApprovedDevices []string                        `json:"approvedDevices"`
+	OfficeSecurity  security.OfficeConfig            `json:"officeSecurity"`
+	ApprovedDevices []string                         `json:"approvedDevices"`
 	TargetedFiles   map[string]security.TargetedMeta `json:"targetedFiles"`
-	Clipboard       []state.ClipboardItem           `json:"clipboardHistory"`
-	Chat            []state.ChatMessage             `json:"chatHistory"`
+	Clipboard       []state.ClipboardItem            `json:"clipboardHistory"`
+	Chat            []state.ChatMessage              `json:"chatHistory"`
 }
 
 func StatePath(dataDir string) string {
