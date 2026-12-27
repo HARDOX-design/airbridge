@@ -1574,6 +1574,15 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               break;
             }
 
+            case 'files_renamed': {
+              window.dispatchEvent(
+                new CustomEvent('airbridge_vault_changed', {
+                  detail: { fullRefresh: true },
+                })
+              );
+              break;
+            }
+
             case 'share_links_updated': {
               window.dispatchEvent(
                 new CustomEvent('airbridge_share_links_updated', {
@@ -2373,6 +2382,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           pin: cleanPin,
           deviceId: devId,
           deviceName: devName,
+          name: devName,
         }),
       });
 
