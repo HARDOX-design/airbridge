@@ -2043,7 +2043,7 @@ const RoomDashboardContent: React.FC = () => {
                 }
                 onClearTargetDevices={() => setSelectedTargetIds([])}
                 onMessagePeer={handleMessagePeer}
-                onDirectDrop={handleDirectDropPick}
+                onDirectDrop={serverInfo?.directDropSupported ? handleDirectDropPick : undefined}
                 offlineDmDeviceIds={offlineDmDeviceIds}
                 onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
                 onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}

@@ -43,7 +43,6 @@ type Resolved struct {
 	FilePath string
 	MimeType string
 	Ext      string
-	Size     int64
 }
 
 // Store keeps pasted clipboard images strictly inside an os.Root directory.
@@ -164,7 +163,6 @@ func (s *Store) Resolve(id string) (*Resolved, error) {
 			FilePath: filepath.Join(s.dir, fname),
 			MimeType: c.mime,
 			Ext:      c.ext,
-			Size:     info.Size(),
 		}, nil
 	}
 	return nil, ErrNotFound

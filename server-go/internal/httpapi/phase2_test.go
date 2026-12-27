@@ -290,7 +290,8 @@ func TestWebSocketPresencePrivateChatAndRing(t *testing.T) {
 		t.Fatalf("expected 403 for peer chat clear, got %d", peerClearRes.StatusCode)
 	}
 
-	hostClearRes, _ := http.Post(srv.URL+"/api/chat/clear", "application/json", nil)
+	hostTok := fetchHostToken(t, srv.URL)
+	hostClearRes := doHostJSON(t, http.MethodPost, srv.URL+"/api/chat/clear", hostTok, "")
 	hostClearRes.Body.Close()
 	if hostClearRes.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 for host chat clear, got %d", hostClearRes.StatusCode)
@@ -328,7 +329,8 @@ func TestClipboardTextPinLimitImageAndCleanup(t *testing.T) {
 	}
 
 	_, _ = http.Post(srv.URL+"/api/clipboard", "application/json", strings.NewReader(`{"text":"temp snippet"}`))
-	clearRes, _ := http.Post(srv.URL+"/api/clipboard/clear", "application/json", strings.NewReader(`{"includePinned":false}`))
+	hostTok := fetchHostToken(t, srv.URL)
+	clearRes := doHostJSON(t, http.MethodPost, srv.URL+"/api/clipboard/clear", hostTok, `{"includePinned":false}`)
 	var cleared struct {
 		PreservedPinned int `json:"preservedPinned"`
 	}

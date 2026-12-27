@@ -833,4 +833,199 @@ describe('OS Clipboard Poller', () => {
 
     poller.stop();
   });
+
+  it('spawns zero reads and schedules zero timers when enabled is false (headless Linux)', async () => {
+    const timers = createFakeTimers();
+    let readCalls = 0;
+    let sigCalls = 0;
+    let watcherStarts = 0;
+
+    const poller = createOsClipboardPoller({
+      enabled: false,
+      readOsClipboard: async () => {
+        readCalls++;
+        return 'should-never-read';
+      },
+      getOsClipboardImageSignature: async () => {
+        sigCalls++;
+        return 'LINUX:image/png:' + 'a'.repeat(64);
+      },
+      readOsClipboardImage: async () => null,
+      clipboardWatcher: {
+        start() {
+          watcherStarts++;
+          return true;
+        },
+        stop() {},
+      },
+      stateStore: {
+        getState: () => ({ roomSettings: { allowClipboard: true } }),
+        recordClipboardItem: async () => {},
+      },
+      connectedClients: new Set(['client-1']),
+      broadcast: () => {},
+      pollIntervalMs: 900,
+      setTimeoutFn: timers.setTimeoutFn,
+      clearTimeoutFn: timers.clearTimeoutFn,
+    });
+
+    await poller.start();
+    poller.refresh();
+    await poller.pollOnce();
+    await timers.advanceBy(10000);
+    poller.stop();
+
+    assert.equal(readCalls, 0);
+    assert.equal(sigCalls, 0);
+    assert.equal(watcherStarts, 0);
+    assert.equal(timers.getPendingCount(), 0);
+  });
+
+  it('gates X11 lazyPolling so timers run only when clients are connected and allowClipboard is enabled', async () => {
+    const timers = createFakeTimers();
+    const clients = new Set();
+    let allowClipboard = true;
+    let readCalls = 0;
+    const broadcasts = [];
+
+    const poller = createOsClipboardPoller({
+      lazyPolling: true,
+      readOsClipboard: async () => {
+        readCalls++;
+        return `x11-clip-${readCalls}`;
+      },
+      stateStore: {
+        getState: () => ({ roomSettings: { allowClipboard } }),
+        recordClipboardItem: async () => {},
+      },
+      connectedClients: clients,
+      broadcast: (msg) => broadcasts.push(msg),
+      pollIntervalMs: 900,
+      setTimeoutFn: timers.setTimeoutFn,
+      clearTimeoutFn: timers.clearTimeoutFn,
+      seedOnStart: false,
+    });
+
+    await poller.start();
+    assert.equal(timers.getPendingCount(), 0);
+    await timers.advanceBy(5000);
+    assert.equal(readCalls, 0);
+
+    // Connecting a client starts lazy polling
+    clients.add('phone-1');
+    poller.refresh();
+    assert.equal(timers.getPendingCount(), 1);
+    await timers.advanceBy(900);
+    assert.equal(readCalls, 1);
+    assert.equal(broadcasts.length, 1);
+
+    // Disabling allowClipboard clears poll timer immediately
+    allowClipboard = false;
+    poller.refresh();
+    assert.equal(timers.getPendingCount(), 0);
+    await timers.advanceBy(5000);
+    assert.equal(readCalls, 1);
+
+    // Re-enabling allowClipboard resumes polling, then disconnecting last client stops it
+    allowClipboard = true;
+    poller.refresh();
+    assert.equal(timers.getPendingCount(), 1);
+    clients.clear();
+    poller.refresh();
+    assert.equal(timers.getPendingCount(), 0);
+    await timers.advanceBy(5000);
+    assert.equal(readCalls, 1);
+
+    poller.stop();
+  });
+
+  it('broadcasts two consecutive distinct Linux PNG images using SHA-256 signatures and suppresses echoes', async () => {
+    const timers = createFakeTimers();
+    const broadcasts = [];
+    let lastImageHash = '';
+
+    const png1 = {
+      buffer: Buffer.from('png-one'),
+      mimeType: 'image/png',
+      ext: 'png',
+      size: 7,
+      sha256: '1'.repeat(64),
+      signature: `LINUX:image/png:${'1'.repeat(64)}`,
+    };
+    const png2 = {
+      buffer: Buffer.from('png-two'),
+      mimeType: 'image/png',
+      ext: 'png',
+      size: 7,
+      sha256: '2'.repeat(64),
+      signature: `LINUX:image/png:${'2'.repeat(64)}`,
+    };
+    const png3Echo = {
+      buffer: Buffer.from('png-echo'),
+      mimeType: 'image/png',
+      ext: 'png',
+      size: 8,
+      sha256: '3'.repeat(64),
+      signature: `LINUX:image/png:${'3'.repeat(64)}`,
+    };
+    let currentImage = png1;
+    let saveSeq = 0;
+
+    const poller = createOsClipboardPoller({
+      readOsClipboard: async () => '',
+      getOsClipboardImageSignature: async () => currentImage.signature,
+      readOsClipboardImage: async () => currentImage,
+      clipboardImageStore: {
+        saveImage: async (buf) => {
+          saveSeq++;
+          return {
+            id: `clipimg_${saveSeq}`,
+            imageId: `clipimg_${saveSeq}`,
+            imageUrl: `/api/clipboard/image/clipimg_${saveSeq}`,
+            mimeType: 'image/png',
+            size: buf.length,
+            filename: `shot_${saveSeq}.png`,
+            sha256: currentImage.sha256,
+            timestamp: 1000 + saveSeq,
+          };
+        },
+        pruneToItems: async () => {},
+      },
+      stateStore: {
+        getState: () => ({
+          roomSettings: { allowClipboard: true },
+          clipboardHistory: [],
+        }),
+        recordClipboardItem: async () => {},
+      },
+      connectedClients: new Set(['phone-1']),
+      broadcast: (msg) => broadcasts.push(msg),
+      getLastSyncedOsClipImageHash: () => lastImageHash,
+      setLastSyncedOsClipImageHash: (h) => {
+        lastImageHash = h;
+      },
+      setTimeoutFn: timers.setTimeoutFn,
+      clearTimeoutFn: timers.clearTimeoutFn,
+      seedOnStart: false,
+    });
+
+    // First PNG triggers broadcast
+    await poller.pollOnce();
+    assert.equal(broadcasts.length, 1);
+    assert.equal(broadcasts[0].payload.sha256, png1.sha256);
+
+    // Second distinct PNG also triggers broadcast (not dropped by static MIME signature)
+    currentImage = png2;
+    await poller.pollOnce();
+    assert.equal(broadcasts.length, 2);
+    assert.equal(broadcasts[1].payload.sha256, png2.sha256);
+
+    // Incoming peer image sets lastImageHash -> echo is suppressed
+    lastImageHash = png3Echo.sha256;
+    currentImage = png3Echo;
+    await poller.pollOnce();
+    assert.equal(broadcasts.length, 2);
+
+    poller.stop();
+  });
 });

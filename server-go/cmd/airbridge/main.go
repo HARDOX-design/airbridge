@@ -127,13 +127,7 @@ func main() {
 				Timestamp: saved.Timestamp,
 			}
 			st.AddClipboard(item)
-			keep := make(map[string]struct{})
-			for _, it := range st.ClipboardHistory() {
-				if it.ImageID != "" {
-					keep[it.ImageID] = struct{}{}
-				}
-			}
-			clipStore.PruneTo(keep)
+			clipStore.PruneTo(state.ClipboardImageIDs(st.ClipboardHistory()))
 			saveSnapshot()
 			hb.Broadcast(map[string]any{
 				"type":    "clipboard_sync",

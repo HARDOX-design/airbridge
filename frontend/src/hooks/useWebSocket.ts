@@ -238,6 +238,7 @@ export interface ServerInfo {
   isMac?: boolean;
   isLinux?: boolean;
   isHost?: boolean;
+  directDropSupported?: boolean;
   skipClientUploadHash?: boolean;
   roomSettings?: RoomSettings;
   hostClipboardSync?: HostClipboardSyncPolicy;

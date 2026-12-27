@@ -3725,14 +3725,8 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
         undefined,
         `Expected security.${symbol} to be undefined`,
       );
-      assert.equal(
-        Object.prototype.hasOwnProperty.call(shareLinksModule, symbol),
-        false,
-      );
-      assert.equal(
-        Object.prototype.hasOwnProperty.call(securityBarrel, symbol),
-        false,
-      );
+      assert.equal(Object.hasOwn(shareLinksModule, symbol), false);
+      assert.equal(Object.hasOwn(securityBarrel, symbol), false);
     }
 
     const expectedPublicSymbols = [

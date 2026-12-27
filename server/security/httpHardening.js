@@ -117,6 +117,7 @@ function applyNoStoreHeaders(_req, res, next) {
 }
 
 const SCOPED_SHARE_TRANSFER_RE = /^\/share\/[^/]+\/(?:download|upload)$/;
+const DIRECT_PIPE_TRANSFER_RE = /^\/direct-pipe\/[^/]+\/(?:download|upload)$/;
 
 function normalizeApiRateLimitPath(req) {
   let rawPath =
@@ -171,8 +172,11 @@ function isTransferRateLimitExempt(req) {
     return true;
   }
 
-  // Scoped share-link transfer routes
-  if (SCOPED_SHARE_TRANSFER_RE.test(normalizedPath)) {
+  // Scoped share-link and direct-pipe live relay transfer routes
+  if (
+    SCOPED_SHARE_TRANSFER_RE.test(normalizedPath) ||
+    DIRECT_PIPE_TRANSFER_RE.test(normalizedPath)
+  ) {
     return true;
   }
 

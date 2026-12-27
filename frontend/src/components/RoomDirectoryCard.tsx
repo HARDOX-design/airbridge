@@ -481,7 +481,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     const canEditLocalNickname = Boolean(isRemotePeer && onSetPeerNickname);
     const canRemoveLocalFavorite = Boolean(isRemotePeer && isFavorite && onToggleFavoritePeer);
     const isDirectTrusted = isRemotePeer && trustedDirectIds.has(entry.deviceId);
-    const canToggleDirectTrust = Boolean(isRemotePeer && (onDirectDrop || isDirectTrusted));
+    const canToggleDirectTrust = Boolean(isRemotePeer && onDirectDrop);
     const hasLocalMenuGroup = canEditLocalNickname || canRemoveLocalFavorite || canToggleDirectTrust;
 
     const canHostManage = Boolean(isHost && isServerBacked && onUpdateEntry);
@@ -581,10 +581,10 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
                   color: 'var(--status-success-text)',
                   border: '1px solid rgba(16, 185, 129, 0.28)',
                 }}
-                title="Direct Drops from this device are auto-accepted"
+                title={t('roomDirectory.autoAcceptBadgeTitle')}
               >
                 <ShieldCheck className="w-3 h-3" aria-hidden="true" />
-                <span>Auto</span>
+                <span>{t('roomDirectory.autoAcceptBadge')}</span>
               </span>
             )}
             {!isServerBacked ? (
@@ -784,8 +784,8 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
                           restoreTriggerFocus(entry.deviceId);
                           showToast?.(
                             next
-                              ? `Auto-accept enabled for ${resolvedName}`
-                              : `Auto-accept disabled for ${resolvedName}`,
+                              ? t('roomDirectory.autoAcceptEnabledToast', { peerName: resolvedName })
+                              : t('roomDirectory.autoAcceptDisabledToast', { peerName: resolvedName }),
                             'info'
                           );
                         }}
@@ -794,7 +794,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
                       >
                         <span className="inline-flex items-center gap-2.5 min-w-0">
                           <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                          <span className="truncate">Auto-accept Direct Drops</span>
+                          <span className="truncate">{t('roomDirectory.menuAutoAcceptDirectDrops')}</span>
                         </span>
                         {isDirectTrusted && <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
                       </button>

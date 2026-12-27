@@ -9,15 +9,30 @@
   let toastTimer = null;
   let undoAction = null;
 
+  function showToastPopover() {
+    if (!toastEl || typeof toastEl.showPopover !== 'function') return;
+    try {
+      if (toastEl.matches(':popover-open')) toastEl.hidePopover();
+      toastEl.showPopover();
+    } catch { /* ignore if unsupported */ }
+  }
+  function hideToastPopover() {
+    if (!toastEl || typeof toastEl.hidePopover !== 'function') return;
+    try {
+      if (toastEl.matches(':popover-open')) toastEl.hidePopover();
+    } catch { /* ignore if unsupported */ }
+  }
   function toast(msg, onUndo) {
     if (!toastEl || !toastText) return;
     toastText.textContent = msg;
     undoAction = typeof onUndo === 'function' ? onUndo : null;
     if (toastUndo) toastUndo.hidden = !undoAction;
+    showToastPopover();
     toastEl.classList.add('is-visible');
     if (toastTimer) window.clearTimeout(toastTimer);
     toastTimer = window.setTimeout(() => {
       toastEl.classList.remove('is-visible');
+      hideToastPopover();
       undoAction = null;
     }, undoAction ? 4500 : 1800);
   }
@@ -25,7 +40,45 @@
     if (undoAction) undoAction();
     undoAction = null;
     toastEl.classList.remove('is-visible');
+    hideToastPopover();
   });
+
+  // Shared native <dialog> modal lifecycle helpers
+  const dialogOpeners = new WeakMap();
+  const dialogFallbacks = new WeakMap();
+  function openModalDialog(dialog, { opener, fallbackSelector } = {}) {
+    if (!dialog || typeof dialog.showModal !== 'function') return;
+    const trigger = opener instanceof HTMLElement
+      ? opener
+      : (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    if (trigger) dialogOpeners.set(dialog, trigger);
+    if (fallbackSelector) dialogFallbacks.set(dialog, fallbackSelector);
+    if (!dialog.open) dialog.showModal();
+    const initialFocus = dialog.querySelector('.drawer-icon-btn, button, [href], input, [tabindex]:not([tabindex="-1"])');
+    if (initialFocus instanceof HTMLElement) initialFocus.focus();
+  }
+  function closeModalDialog(dialog) {
+    if (!dialog || !dialog.open) return;
+    dialog.close();
+  }
+  function bindModalDialog(dialog, closeBtn) {
+    if (!dialog) return;
+    closeBtn?.addEventListener('click', () => closeModalDialog(dialog));
+    dialog.addEventListener('click', (e) => {
+      if (e.target === dialog) closeModalDialog(dialog);
+    });
+    dialog.addEventListener('close', () => {
+      const opener = dialogOpeners.get(dialog);
+      dialogOpeners.delete(dialog);
+      if (opener && opener.isConnected && !opener.hidden) {
+        opener.focus();
+        return;
+      }
+      const fallbackSel = dialogFallbacks.get(dialog);
+      const fallback = fallbackSel ? document.querySelector(fallbackSel) : null;
+      if (fallback instanceof HTMLElement) fallback.focus();
+    });
+  }
 
   function slide(box, pill, target) {
     if (!box || !pill || !target) return;
@@ -167,15 +220,16 @@
   const shell = document.getElementById('island-shell');
   const expand = document.getElementById('island-expand');
   const drawer = document.getElementById('island-drawer');
-  function setDrawerOpen(open) {
+  function setDrawerOpen(open, { restoreFocus = false } = {}) {
     if (!shell || !expand || !drawer) return;
     shell.classList.toggle('is-expanded', open);
     expand.setAttribute('aria-expanded', String(open));
     drawer.setAttribute('aria-hidden', String(!open));
     drawer.inert = !open;
     if (open) window.requestAnimationFrame(() => syncAllPillGroups());
+    else if (restoreFocus) expand.focus();
   }
-  if (drawer) drawer.inert = !shell?.classList.contains('is-expanded');
+  setDrawerOpen(false);
   expand?.addEventListener('click', () => {
     setDrawerOpen(!shell.classList.contains('is-expanded'));
   });
@@ -388,7 +442,7 @@
       meta.append(nm, sub);
       const acts = document.createElement('div'); acts.className = 'demo-vactions';
       const pv = document.createElement('button'); pv.type = 'button'; pv.className = 'demo-vact apple-press'; pv.textContent = 'Preview';
-      pv.addEventListener('click', () => openPreview(item));
+      pv.addEventListener('click', () => openPreview(item, pv));
       acts.appendChild(pv);
       if (item.blobUrl) {
         const sv = document.createElement('a'); sv.href = item.blobUrl; sv.download = item.name; sv.className = 'demo-vact apple-press'; sv.style.display = 'inline-flex'; sv.style.alignItems = 'center'; sv.textContent = 'Save';
@@ -409,8 +463,8 @@
     });
   }
 
-  function openPreview(item) {
-    const m = document.getElementById('preview-modal');
+  const previewModal = document.getElementById('preview-modal');
+  function openPreview(item, opener) {
     const body = document.getElementById('pv-body');
     document.getElementById('pv-title').textContent = item.name;
     document.getElementById('pv-meta').textContent = `${item.ext} · ${item.size}${item.locked ? ' · Encrypted (AES-256-GCM)' : ''}`;
@@ -422,10 +476,12 @@
     } else {
       body.textContent = item.preview || `Local preview ready for ${item.name} (${item.size}).`;
     }
-    m.hidden = false;
+    openModalDialog(previewModal, {
+      opener,
+      fallbackSelector: '#demo-vault .demo-vact, #vault-view-toggle, #pick-files-btn',
+    });
   }
-  document.getElementById('close-pv-modal')?.addEventListener('click', () => { document.getElementById('preview-modal').hidden = true; });
-  document.getElementById('preview-modal')?.addEventListener('click', (e) => { if (e.target.id === 'preview-modal') e.target.hidden = true; });
+  bindModalDialog(previewModal, document.getElementById('close-pv-modal'));
 
   // Confetti burst inside transfer card on arrival
   function fireDemoConfetti() {
@@ -706,6 +762,28 @@
   const demoSlider = document.getElementById('demo-slider');
   const demoTabs = Array.from(document.querySelectorAll('.demo-tab'));
   const demoPanels = Array.from(document.querySelectorAll('.demo-panel'));
+  function updateDemoTabFades() {
+    if (!demoBox) return;
+    const maxScroll = demoBox.scrollWidth - demoBox.clientWidth;
+    if (maxScroll <= 2) {
+      demoBox.classList.remove('fade-left', 'fade-right');
+      return;
+    }
+    demoBox.classList.toggle('fade-left', demoBox.scrollLeft > 2);
+    demoBox.classList.toggle('fade-right', demoBox.scrollLeft < maxScroll - 2);
+  }
+  function syncDemoSlider(target) {
+    if (!demoBox || !demoSlider || !target) return;
+    if (!target.offsetWidth || !target.offsetHeight) return;
+    const left = target.offsetLeft;
+    const top = target.offsetTop;
+    demoSlider.style.width = `${target.offsetWidth}px`;
+    demoSlider.style.height = `${target.offsetHeight}px`;
+    demoSlider.style.transform = `translate3d(${left}px, ${top}px, 0)`;
+    demoSlider.style.opacity = '1';
+    demoBox.classList.add('has-slider');
+  }
+  demoBox?.addEventListener('scroll', updateDemoTabFades, { passive: true });
   function setDemoTab(key, persist = true) {
     const next = DEMO_TABS.includes(key) ? key : 'transfer';
     state.activeDemoTab = next;
@@ -714,7 +792,15 @@
     demoPanels.forEach((p) => { p.hidden = p.dataset.demoPanel !== next; });
     if (next === 'chat') { state.unread[state.activeChannel] = 0; renderChannels(); renderChat(); }
     if (persist) saveState();
-    if (active) window.requestAnimationFrame(() => slide(demoBox, demoSlider, active));
+    if (active) {
+      if (persist && typeof active.scrollIntoView === 'function') {
+        active.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+      }
+      window.requestAnimationFrame(() => {
+        syncDemoSlider(active);
+        updateDemoTabFades();
+      });
+    }
   }
   demoTabs.forEach((t) => t.addEventListener('click', () => setDemoTab(t.dataset.demo)));
 
@@ -730,9 +816,17 @@
     document.getElementById('demo-bar-url').textContent = url;
     renderQr(document.getElementById('modal-qr-svg'), url.length + (pairProto === 'https' ? 7 : 3));
   }
-  document.getElementById('open-pair-modal')?.addEventListener('click', () => { updatePairUrl(); pairModal.hidden = false; window.requestAnimationFrame(() => syncAllPillGroups()); });
-  document.getElementById('close-pair-modal')?.addEventListener('click', () => { pairModal.hidden = true; });
-  pairModal?.addEventListener('click', (e) => { if (e.target === pairModal) pairModal.hidden = true; });
+  const openPairBtn = document.getElementById('open-pair-modal');
+  const mobilePairBtn = document.getElementById('mobile-pair-btn');
+  function openPairModal(opener, fallbackSelector = '#open-pair-modal') {
+    if (!pairModal) return;
+    updatePairUrl();
+    openModalDialog(pairModal, { opener, fallbackSelector });
+    window.requestAnimationFrame(() => syncAllPillGroups());
+  }
+  openPairBtn?.addEventListener('click', () => openPairModal(openPairBtn, '#open-pair-modal'));
+  mobilePairBtn?.addEventListener('click', () => openPairModal(mobilePairBtn, '#mobile-pair-btn'));
+  bindModalDialog(pairModal, document.getElementById('close-pair-modal'));
   document.querySelectorAll('[data-pair-mode]').forEach((b) => b.addEventListener('click', () => {
     document.querySelectorAll('[data-pair-mode]').forEach((x) => x.classList.toggle('is-active', x === b));
     syncPillGroup(b.closest('.seg-group'));
@@ -752,10 +846,23 @@
     syncPillGroup(b.closest('.seg-group'));
     updatePairUrl();
   }));
-  document.getElementById('pair-copy-btn')?.addEventListener('click', async () => {
+  const pairCopyBtn = document.getElementById('pair-copy-btn');
+  const pairCopyStatus = document.getElementById('pair-copy-status');
+  let pairCopyTimer = null;
+  pairCopyBtn?.addEventListener('click', () => {
     const url = document.getElementById('pair-url-display').textContent;
-    try { await navigator.clipboard.writeText(url); } catch { /* ignore */ }
-    toast(`Copied ${url}`);
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(url).catch(() => { /* ignore */ });
+    }
+    const msg = `Copied ${url}`;
+    pairCopyBtn.textContent = 'Copied join link';
+    if (pairCopyStatus) pairCopyStatus.textContent = msg;
+    if (pairCopyTimer) window.clearTimeout(pairCopyTimer);
+    pairCopyTimer = window.setTimeout(() => {
+      pairCopyBtn.textContent = 'Copy join link';
+      if (pairCopyStatus) pairCopyStatus.textContent = '';
+    }, 1800);
+    toast(msg);
   });
 
   function syncControlsFromState() {
@@ -973,9 +1080,30 @@
   const navBox = document.getElementById('island-nav');
   const navPill = document.getElementById('nav-pill');
   const navLinks = Array.from(document.querySelectorAll('.nav-link'));
+  const dockLinks = Array.from(document.querySelectorAll('.dock-link'));
   let curNav = navLinks[0] || null;
+  let curHit = 'demo';
+  function setActiveSection(hit) {
+    curHit = hit;
+    const m = navLinks.find((a) => a.getAttribute('href') === `#${hit}`);
+    if (m && m !== curNav) {
+      curNav = m;
+      navLinks.forEach((a) => a.classList.toggle('is-active', a === m));
+      slide(navBox, navPill, m);
+    }
+    dockLinks.forEach((a) => {
+      const isAct = a.getAttribute('href') === `#${hit}`;
+      a.classList.toggle('is-active', isAct);
+      if (isAct) a.setAttribute('aria-current', 'location');
+      else a.removeAttribute('aria-current');
+    });
+  }
   navLinks.forEach((a) => a.addEventListener('mouseenter', () => slide(navBox, navPill, a)));
   navBox?.addEventListener('mouseleave', () => { if (curNav) slide(navBox, navPill, curNav); });
+  dockLinks.forEach((a) => a.addEventListener('click', () => {
+    const id = (a.getAttribute('href') || '').replace(/^#/, '');
+    if (id) setActiveSection(id);
+  }));
   const scrollLine = document.getElementById('scroll-line');
   const islandHdr = document.getElementById('island-header');
   const secIds = ['demo', 'features', 'downloads', 'quickstart', 'faq'].map((id) => document.getElementById(id)).filter(Boolean);
@@ -986,8 +1114,7 @@
     if (islandHdr) islandHdr.classList.toggle('is-scrolled', y > 40);
     let hit = 'demo';
     for (const sec of secIds) if (sec.offsetTop <= y + 260) hit = sec.id;
-    const m = navLinks.find((a) => a.getAttribute('href') === `#${hit}`);
-    if (m && m !== curNav) { curNav = m; navLinks.forEach((a) => a.classList.toggle('is-active', a === m)); slide(navBox, navPill, m); }
+    if (hit !== curHit) setActiveSection(hit);
   }, { passive: true });
 
   // Tactile click ripples and magnetic primary CTAs (clean neutral hover on cards)
@@ -1018,12 +1145,13 @@
     });
   }
 
-  // Escape closes modals / drawer
+  // Escape closes drawer (native <dialog> handles Escape for open modals)
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
-    if (!pairModal.hidden) pairModal.hidden = true;
-    else if (!document.getElementById('preview-modal').hidden) document.getElementById('preview-modal').hidden = true;
-    else if (shell.classList.contains('is-expanded')) { setDrawerOpen(false); }
+    if (pairModal?.open || previewModal?.open) return;
+    if (shell?.classList.contains('is-expanded')) {
+      setDrawerOpen(false, { restoreFocus: true });
+    }
   });
 
   // Live GitHub star count (gracefully hidden if offline or rate-limited)
@@ -1043,7 +1171,7 @@
     })
     .catch(() => { /* keep clean Star label without count */ });
 
-  // Accurate OS detection (auto-highlights visitor's own platform instead of hardcoding Mac)
+  // Accurate OS detection (mobile handoff first, then desktop platform auto-highlight)
   const DL = {
     'macos-arm64': ['Download for macOS', 'For your Mac', 'https://github.com/ursishant/airbridge/releases/download/v1.2.0/AirBridge-v1.2.0-macos-arm64.tar.xz'],
     'macos-x64': ['Download for macOS Intel', 'For your Mac', 'https://github.com/ursishant/airbridge/releases/download/v1.2.0/AirBridge-v1.2.0-macos-x64.tar.xz'],
@@ -1051,15 +1179,92 @@
     'linux-x64': ['Download for Linux', 'For Linux', 'https://github.com/ursishant/airbridge/releases/download/v1.2.0/AirBridge-v1.2.0-linux-x64.tar.xz'],
     'linux-arm64': ['Download for Linux ARM64', 'For Linux', 'https://github.com/ursishant/airbridge/releases/download/v1.2.0/AirBridge-v1.2.0-linux-arm64.tar.xz'],
   };
+  function getCanonicalShareUrl() {
+    const canonical = document.querySelector('link[rel="canonical"]')?.href;
+    if (canonical) return canonical;
+    try {
+      const u = new URL(window.location.href);
+      if (u.protocol === 'http:' || u.protocol === 'https:') {
+        u.hash = '';
+        return u.toString();
+      }
+    } catch { /* fall back to canonical GitHub Pages URL */ }
+    return 'https://ursishant.github.io/airbridge/';
+  }
+
+  const mobileHandoffCard = document.getElementById('mobile-handoff-card');
+  const mobileShareBtn = document.getElementById('mobile-share-btn');
+  const mobileCopyBtn = document.getElementById('mobile-copy-btn');
+  const mobileCopyLabel = document.getElementById('mobile-copy-label');
+  const mobileFallbackWrap = document.getElementById('mobile-handoff-fallback');
+  const mobileFallbackInput = document.getElementById('mobile-handoff-url');
+  const defaultMobileCopyLabel = mobileCopyLabel?.textContent || 'Copy Link';
+  let mobileCopyTimer = null;
+
+  function revealMobileFallbackUrl(url) {
+    if (!mobileFallbackWrap || !mobileFallbackInput) return;
+    mobileFallbackInput.value = url;
+    mobileFallbackWrap.hidden = false;
+    mobileFallbackInput.focus();
+    mobileFallbackInput.select();
+    try { mobileFallbackInput.setSelectionRange(0, url.length); } catch { /* ignore */ }
+  }
+
+  async function copyMobileShareUrl() {
+    const url = getCanonicalShareUrl();
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
+      await navigator.clipboard.writeText(url);
+      toast('Link copied — open it on your desktop');
+      return true;
+    } catch {
+      revealMobileFallbackUrl(url);
+      toast('Select and copy the link below for desktop');
+      return false;
+    }
+  }
+
+  mobileShareBtn?.addEventListener('click', async () => {
+    const url = getCanonicalShareUrl();
+    if (typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: 'AirBridge — Local Wi-Fi File Transfer',
+          text: 'Install AirBridge on your computer to transfer files with your phone over local Wi-Fi.',
+          url,
+        });
+        toast('Shared AirBridge desktop link');
+        return;
+      } catch {
+        // Web Share declined or failed: fall back to clipboard copy
+      }
+    }
+    await copyMobileShareUrl();
+  });
+
+  mobileCopyBtn?.addEventListener('click', async () => {
+    const ok = await copyMobileShareUrl();
+    if (ok && mobileCopyLabel) {
+      mobileCopyLabel.textContent = 'Copied';
+      if (mobileCopyTimer) window.clearTimeout(mobileCopyTimer);
+      mobileCopyTimer = window.setTimeout(() => {
+        mobileCopyLabel.textContent = defaultMobileCopyLabel;
+        mobileCopyTimer = null;
+      }, 1400);
+    }
+  });
+
+  mobileFallbackInput?.addEventListener('click', () => {
+    mobileFallbackInput.select();
+    try { mobileFallbackInput.setSelectionRange(0, mobileFallbackInput.value.length); } catch { /* ignore */ }
+  });
+
   async function detectVisitorOs() {
     const ua = navigator.userAgent || '';
-    if (
-      navigator.userAgentData?.mobile ||
-      /iPhone|iPad|iPod|Android/i.test(ua) ||
-      (/Macintosh/i.test(ua) && (navigator.maxTouchPoints || 0) > 1)
-    ) {
-      return 'mobile';
-    }
+    const isMobileUaData = navigator.userAgentData?.mobile === true;
+    const isMobileUa = /iPhone|iPad|iPod|Android/i.test(ua);
+    const isTouchIpadOs = /Macintosh/i.test(ua) && (navigator.maxTouchPoints || 0) > 1;
+    if (isMobileUaData || isMobileUa || isTouchIpadOs) return 'mobile';
     if (/Windows/i.test(ua)) return 'windows-x64';
     if (/Linux/i.test(ua) && !/Android/i.test(ua)) {
       if (/aarch64|arm64/i.test(ua)) return 'linux-arm64';
@@ -1077,18 +1282,22 @@
     return null;
   }
   detectVisitorOs().then((osKey) => {
-    const heroLbl = document.getElementById('hero-dl-label');
     const heroBtn = document.getElementById('hero-dl-btn');
-    const ctaLbl = document.getElementById('cta-dl-label');
+    const heroLbl = document.getElementById('hero-dl-label');
     const ctaBtn = document.getElementById('cta-dl-btn');
+    const ctaLbl = document.getElementById('cta-dl-label');
     if (osKey === 'mobile') {
-      const mobileLabel = 'Connect via Browser (No App)';
-      if (heroLbl) heroLbl.textContent = mobileLabel;
-      if (heroBtn) heroBtn.href = '#downloads';
-      if (ctaLbl) ctaLbl.textContent = mobileLabel;
-      if (ctaBtn) ctaBtn.href = '#downloads';
+      if (mobileHandoffCard) mobileHandoffCard.hidden = false;
+      if (mobileFallbackInput) mobileFallbackInput.value = getCanonicalShareUrl();
+      if (heroBtn) {
+        heroBtn.setAttribute('href', '#downloads');
+        heroBtn.hidden = true;
+      }
+      if (ctaBtn) ctaBtn.setAttribute('href', '#downloads');
+      if (ctaLbl) ctaLbl.textContent = 'View Desktop Releases';
       const mobileCallout = document.getElementById('dl-mobile-callout');
       if (mobileCallout) mobileCallout.hidden = false;
+      document.querySelectorAll('[data-rec]').forEach((el) => { el.hidden = true; });
       return;
     }
     if (!osKey || !DL[osKey]) return;
@@ -1128,9 +1337,10 @@
   function syncSliders() {
     const aD = demoTabs.find((t) => t.classList.contains('is-active'));
     const aT = termTabs.find((t) => t.classList.contains('is-active'));
-    if (aD) slide(demoBox, demoSlider, aD);
+    if (aD) syncDemoSlider(aD);
     if (aT) slide(termBox, termSlider, aT);
     if (curNav) slide(navBox, navPill, curNav);
+    updateDemoTabFades();
     syncAllPillGroups();
   }
   window.requestAnimationFrame(syncSliders);
