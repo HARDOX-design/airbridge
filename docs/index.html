@@ -87,7 +87,7 @@
           </div>
         </div>
 
-        <div class="island-drawer" id="island-drawer" aria-hidden="true">
+        <div class="island-drawer" id="island-drawer" aria-hidden="true" inert>
           <div class="island-drawer-inner">
             <div class="drawer-top">
               <span class="drawer-kicker">Customize Live App &amp; Site</span>
@@ -643,7 +643,7 @@
             </div>
             <button type="button" class="app-btn btn-glass btn-sm apple-press" id="chat-reset">Reset</button>
           </div>
-          <div class="chat-messages" id="chat-messages" aria-live="polite">
+          <div class="chat-messages" id="chat-messages" tabindex="0" role="region" aria-label="FAQ conversation" aria-live="polite">
             <div class="bubble out">Does it work without internet?</div>
             <div class="bubble in">Yes. Everything runs 100% locally over your Wi-Fi router, office switch, or phone hotspot with zero cloud relays.</div>
             <div class="bubble out">Do phones need to install an app?</div>
@@ -692,7 +692,7 @@
     </footer>
 
     <!-- Interactive QR Pair Modal -->
-    <div class="modal-backdrop" id="pair-modal" role="dialog" aria-modal="true" aria-labelledby="pair-title" hidden>
+    <dialog class="modal-backdrop" id="pair-modal" aria-labelledby="pair-title">
       <div class="modal-box">
         <div class="modal-top">
           <div>
@@ -725,11 +725,12 @@
           </div>
         </div>
         <button type="button" class="app-btn btn-solid apple-press pair-copy-btn" id="pair-copy-btn">Copy join link</button>
+        <span class="sr-only" id="pair-copy-status" role="status" aria-live="polite"></span>
       </div>
-    </div>
+    </dialog>
 
     <!-- Interactive File Preview Modal -->
-    <div class="modal-backdrop" id="preview-modal" role="dialog" aria-modal="true" aria-labelledby="pv-title" hidden>
+    <dialog class="modal-backdrop" id="preview-modal" aria-labelledby="pv-title">
       <div class="modal-box">
         <div class="modal-top">
           <div><h2 id="pv-title">File Preview</h2><p id="pv-meta">Local preview</p></div>
@@ -739,10 +740,10 @@
         </div>
         <div class="pv-body" id="pv-body"></div>
       </div>
-    </div>
+    </dialog>
 
     <!-- Toast with optional Undo action -->
-    <div class="toast" id="toast" aria-live="polite">
+    <div class="toast" id="toast" popover="manual" aria-live="polite">
       <i class="live-dot" aria-hidden="true"></i>
       <span id="toast-text"></span>
       <button type="button" class="toast-undo" id="toast-undo" hidden>Undo</button>
