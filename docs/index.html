@@ -709,7 +709,7 @@
     </footer>
 
     <!-- Interactive QR Pair Modal -->
-    <div class="modal-backdrop" id="pair-modal" role="dialog" aria-modal="true" aria-labelledby="pair-title" hidden>
+    <dialog class="modal-backdrop" id="pair-modal" aria-labelledby="pair-title">
       <div class="modal-box">
         <div class="modal-top">
           <div>
@@ -742,11 +742,12 @@
           </div>
         </div>
         <button type="button" class="app-btn btn-solid apple-press pair-copy-btn" id="pair-copy-btn">Copy join link</button>
+        <span class="sr-only" id="pair-copy-status" role="status" aria-live="polite"></span>
       </div>
-    </div>
+    </dialog>
 
     <!-- Interactive File Preview Modal -->
-    <div class="modal-backdrop" id="preview-modal" role="dialog" aria-modal="true" aria-labelledby="pv-title" hidden>
+    <dialog class="modal-backdrop" id="preview-modal" aria-labelledby="pv-title">
       <div class="modal-box">
         <div class="modal-top">
           <div><h2 id="pv-title">File Preview</h2><p id="pv-meta">Local preview</p></div>
@@ -756,10 +757,10 @@
         </div>
         <div class="pv-body" id="pv-body"></div>
       </div>
-    </div>
+    </dialog>
 
     <!-- Toast with optional Undo action -->
-    <div class="toast" id="toast" aria-live="polite">
+    <div class="toast" id="toast" popover="manual" aria-live="polite">
       <i class="live-dot" aria-hidden="true"></i>
       <span id="toast-text"></span>
       <button type="button" class="toast-undo" id="toast-undo" hidden>Undo</button>
