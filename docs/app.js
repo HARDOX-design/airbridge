@@ -694,6 +694,28 @@
   const demoSlider = document.getElementById('demo-slider');
   const demoTabs = Array.from(document.querySelectorAll('.demo-tab'));
   const demoPanels = Array.from(document.querySelectorAll('.demo-panel'));
+  function updateDemoTabFades() {
+    if (!demoBox) return;
+    const maxScroll = demoBox.scrollWidth - demoBox.clientWidth;
+    if (maxScroll <= 2) {
+      demoBox.classList.remove('fade-left', 'fade-right');
+      return;
+    }
+    demoBox.classList.toggle('fade-left', demoBox.scrollLeft > 2);
+    demoBox.classList.toggle('fade-right', demoBox.scrollLeft < maxScroll - 2);
+  }
+  function syncDemoSlider(target) {
+    if (!demoBox || !demoSlider || !target) return;
+    if (!target.offsetWidth || !target.offsetHeight) return;
+    const left = target.offsetLeft;
+    const top = target.offsetTop;
+    demoSlider.style.width = `${target.offsetWidth}px`;
+    demoSlider.style.height = `${target.offsetHeight}px`;
+    demoSlider.style.transform = `translate3d(${left}px, ${top}px, 0)`;
+    demoSlider.style.opacity = '1';
+    demoBox.classList.add('has-slider');
+  }
+  demoBox?.addEventListener('scroll', updateDemoTabFades, { passive: true });
   function setDemoTab(key, persist = true) {
     const next = DEMO_TABS.includes(key) ? key : 'transfer';
     state.activeDemoTab = next;
@@ -702,7 +724,15 @@
     demoPanels.forEach((p) => { p.hidden = p.dataset.demoPanel !== next; });
     if (next === 'chat') { state.unread[state.activeChannel] = 0; renderChannels(); renderChat(); }
     if (persist) saveState();
-    if (active) window.requestAnimationFrame(() => slide(demoBox, demoSlider, active));
+    if (active) {
+      if (persist && typeof active.scrollIntoView === 'function') {
+        active.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+      }
+      window.requestAnimationFrame(() => {
+        syncDemoSlider(active);
+        updateDemoTabFades();
+      });
+    }
   }
   demoTabs.forEach((t) => t.addEventListener('click', () => setDemoTab(t.dataset.demo)));
 
@@ -718,7 +748,14 @@
     document.getElementById('demo-bar-url').textContent = url;
     renderQr(document.getElementById('modal-qr-svg'), url.length + (pairProto === 'https' ? 7 : 3));
   }
-  document.getElementById('open-pair-modal')?.addEventListener('click', () => { updatePairUrl(); pairModal.hidden = false; window.requestAnimationFrame(() => syncAllPillGroups()); });
+  function openPairModal() {
+    if (!pairModal) return;
+    updatePairUrl();
+    pairModal.hidden = false;
+    window.requestAnimationFrame(() => syncAllPillGroups());
+  }
+  document.getElementById('open-pair-modal')?.addEventListener('click', openPairModal);
+  document.getElementById('mobile-pair-btn')?.addEventListener('click', openPairModal);
   document.getElementById('close-pair-modal')?.addEventListener('click', () => { pairModal.hidden = true; });
   pairModal?.addEventListener('click', (e) => { if (e.target === pairModal) pairModal.hidden = true; });
   document.querySelectorAll('[data-pair-mode]').forEach((b) => b.addEventListener('click', () => {
@@ -943,9 +980,30 @@
   const navBox = document.getElementById('island-nav');
   const navPill = document.getElementById('nav-pill');
   const navLinks = Array.from(document.querySelectorAll('.nav-link'));
+  const dockLinks = Array.from(document.querySelectorAll('.dock-link'));
   let curNav = navLinks[0] || null;
+  let curHit = 'demo';
+  function setActiveSection(hit) {
+    curHit = hit;
+    const m = navLinks.find((a) => a.getAttribute('href') === `#${hit}`);
+    if (m && m !== curNav) {
+      curNav = m;
+      navLinks.forEach((a) => a.classList.toggle('is-active', a === m));
+      slide(navBox, navPill, m);
+    }
+    dockLinks.forEach((a) => {
+      const isAct = a.getAttribute('href') === `#${hit}`;
+      a.classList.toggle('is-active', isAct);
+      if (isAct) a.setAttribute('aria-current', 'location');
+      else a.removeAttribute('aria-current');
+    });
+  }
   navLinks.forEach((a) => a.addEventListener('mouseenter', () => slide(navBox, navPill, a)));
   navBox?.addEventListener('mouseleave', () => { if (curNav) slide(navBox, navPill, curNav); });
+  dockLinks.forEach((a) => a.addEventListener('click', () => {
+    const id = (a.getAttribute('href') || '').replace(/^#/, '');
+    if (id) setActiveSection(id);
+  }));
   const scrollLine = document.getElementById('scroll-line');
   const islandHdr = document.getElementById('island-header');
   const secIds = ['demo', 'features', 'downloads', 'quickstart', 'faq'].map((id) => document.getElementById(id)).filter(Boolean);
@@ -956,8 +1014,7 @@
     if (islandHdr) islandHdr.classList.toggle('is-scrolled', y > 40);
     let hit = 'demo';
     for (const sec of secIds) if (sec.offsetTop <= y + 260) hit = sec.id;
-    const m = navLinks.find((a) => a.getAttribute('href') === `#${hit}`);
-    if (m && m !== curNav) { curNav = m; navLinks.forEach((a) => a.classList.toggle('is-active', a === m)); slide(navBox, navPill, m); }
+    if (hit !== curHit) setActiveSection(hit);
   }, { passive: true });
 
   // Tactile click ripples and magnetic primary CTAs (clean neutral hover on cards)
@@ -1079,9 +1136,10 @@
   function syncSliders() {
     const aD = demoTabs.find((t) => t.classList.contains('is-active'));
     const aT = termTabs.find((t) => t.classList.contains('is-active'));
-    if (aD) slide(demoBox, demoSlider, aD);
+    if (aD) syncDemoSlider(aD);
     if (aT) slide(termBox, termSlider, aT);
     if (curNav) slide(navBox, navPill, curNav);
+    updateDemoTabFades();
     syncAllPillGroups();
   }
   window.requestAnimationFrame(syncSliders);
