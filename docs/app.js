@@ -1053,6 +1053,13 @@
   };
   async function detectVisitorOs() {
     const ua = navigator.userAgent || '';
+    if (
+      navigator.userAgentData?.mobile ||
+      /iPhone|iPad|iPod|Android/i.test(ua) ||
+      (/Macintosh/i.test(ua) && (navigator.maxTouchPoints || 0) > 1)
+    ) {
+      return 'mobile';
+    }
     if (/Windows/i.test(ua)) return 'windows-x64';
     if (/Linux/i.test(ua) && !/Android/i.test(ua)) {
       if (/aarch64|arm64/i.test(ua)) return 'linux-arm64';
@@ -1070,11 +1077,23 @@
     return null;
   }
   detectVisitorOs().then((osKey) => {
-    if (!osKey || !DL[osKey]) return;
-    document.getElementById('hero-dl-label').textContent = DL[osKey][0];
-    document.getElementById('hero-dl-btn').href = DL[osKey][2];
+    const heroLbl = document.getElementById('hero-dl-label');
+    const heroBtn = document.getElementById('hero-dl-btn');
     const ctaLbl = document.getElementById('cta-dl-label');
     const ctaBtn = document.getElementById('cta-dl-btn');
+    if (osKey === 'mobile') {
+      const mobileLabel = 'Connect via Browser (No App)';
+      if (heroLbl) heroLbl.textContent = mobileLabel;
+      if (heroBtn) heroBtn.href = '#downloads';
+      if (ctaLbl) ctaLbl.textContent = mobileLabel;
+      if (ctaBtn) ctaBtn.href = '#downloads';
+      const mobileCallout = document.getElementById('dl-mobile-callout');
+      if (mobileCallout) mobileCallout.hidden = false;
+      return;
+    }
+    if (!osKey || !DL[osKey]) return;
+    if (heroLbl) heroLbl.textContent = DL[osKey][0];
+    if (heroBtn) heroBtn.href = DL[osKey][2];
     if (ctaLbl) ctaLbl.textContent = DL[osKey][0];
     if (ctaBtn) ctaBtn.href = DL[osKey][2];
     const rec = document.querySelector(`[data-rec="${osKey}"]`);
