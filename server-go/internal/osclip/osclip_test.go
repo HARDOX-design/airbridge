@@ -353,3 +353,376 @@ func TestLinuxWriteImageFile(t *testing.T) {
 		t.Fatalf("xclip stdin mismatch: got %x want %x", xcStdin, imgBytes)
 	}
 }
+
+func TestLinuxCapabilityProbeReadAndWatchTools(t *testing.T) {
+	mapEnv := func(m map[string]string) func(string) string {
+		return func(k string) string { return m[k] }
+	}
+	mapLook := func(m map[string]string) func(string) (string, error) {
+		return func(name string) (string, error) {
+			if p, ok := m[name]; ok {
+				return p, nil
+			}
+			return "", errors.New("not found: " + name)
+		}
+	}
+
+	cases := []struct {
+		name           string
+		env            map[string]string
+		bins           map[string]string
+		wantCopyTool   string
+		wantReadTool   string
+		wantSupported  bool
+		wantWatch      bool
+		wantPersistent bool
+	}{
+		{
+			name:           "wayland full",
+			env:            map[string]string{"WAYLAND_DISPLAY": "wayland-0"},
+			bins:           map[string]string{"wl-copy": "/usr/bin/wl-copy", "wl-paste": "/usr/bin/wl-paste"},
+			wantCopyTool:   "wl-copy",
+			wantReadTool:   "wl-paste",
+			wantSupported:  true,
+			wantWatch:      true,
+			wantPersistent: true,
+		},
+		{
+			name:           "x11 xclip",
+			env:            map[string]string{"DISPLAY": ":0"},
+			bins:           map[string]string{"xclip": "/usr/bin/xclip"},
+			wantCopyTool:   "xclip",
+			wantReadTool:   "xclip",
+			wantSupported:  true,
+			wantWatch:      true,
+			wantPersistent: false,
+		},
+		{
+			name:           "x11 xsel fallback",
+			env:            map[string]string{"DISPLAY": ":0"},
+			bins:           map[string]string{"xsel": "/usr/bin/xsel"},
+			wantCopyTool:   "xsel",
+			wantReadTool:   "xsel",
+			wantSupported:  true,
+			wantWatch:      true,
+			wantPersistent: false,
+		},
+		{
+			name:           "headless linux",
+			env:            map[string]string{},
+			bins:           map[string]string{"wl-copy": "/usr/bin/wl-copy", "wl-paste": "/usr/bin/wl-paste", "xclip": "/usr/bin/xclip"},
+			wantCopyTool:   "",
+			wantReadTool:   "",
+			wantSupported:  false,
+			wantWatch:      false,
+			wantPersistent: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := New(Config{
+				Platform: "linux",
+				getenv:   mapEnv(tc.env),
+				lookPath: mapLook(tc.bins),
+			})
+			if w.linuxCopyTool != tc.wantCopyTool {
+				t.Fatalf("linuxCopyTool=%q want %q", w.linuxCopyTool, tc.wantCopyTool)
+			}
+			if w.linuxReadTool != tc.wantReadTool {
+				t.Fatalf("linuxReadTool=%q want %q", w.linuxReadTool, tc.wantReadTool)
+			}
+			if w.Supported() != tc.wantSupported {
+				t.Fatalf("Supported()=%v want %v", w.Supported(), tc.wantSupported)
+			}
+			if w.watchSupported() != tc.wantWatch {
+				t.Fatalf("watchSupported()=%v want %v", w.watchSupported(), tc.wantWatch)
+			}
+			if w.hasPersistentWatcher() != tc.wantPersistent {
+				t.Fatalf("hasPersistentWatcher()=%v want %v", w.hasPersistentWatcher(), tc.wantPersistent)
+			}
+		})
+	}
+}
+
+func TestLinuxTextReadAndWriteBackends(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stub verification requires POSIX sh")
+	}
+	tmpDir := t.TempDir()
+
+	writeStub := func(name, body string) string {
+		p := filepath.Join(tmpDir, name)
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	// Test wl-paste / wl-copy
+	wlReadArgs := filepath.Join(tmpDir, "wl-paste.args")
+	wlWriteArgs := filepath.Join(tmpDir, "wl-copy.args")
+	wlWriteIn := filepath.Join(tmpDir, "wl-copy.in")
+	wlPasteStub := writeStub("wl-paste", `printf '%s\n' "$@" > "`+wlReadArgs+`"; printf 'hello-wayland'`)
+	wlCopyStub := writeStub("wl-copy", `printf '%s\n' "$@" > "`+wlWriteArgs+`"; cat > "`+wlWriteIn+`"`)
+
+	wl := New(Config{
+		Platform: "linux",
+		getenv: func(k string) string {
+			if k == "WAYLAND_DISPLAY" {
+				return "wayland-0"
+			}
+			return ""
+		},
+		lookPath: func(bin string) (string, error) {
+			switch bin {
+			case "wl-paste":
+				return wlPasteStub, nil
+			case "wl-copy":
+				return wlCopyStub, nil
+			default:
+				return "", errors.New("not found")
+			}
+		},
+	})
+	if got := wl.defaultReadText(); got != "hello-wayland" {
+		t.Fatalf("wl-paste read=%q want %q", got, "hello-wayland")
+	}
+	if args, _ := os.ReadFile(wlReadArgs); strings.TrimSpace(string(args)) != "--no-newline" {
+		t.Fatalf("wl-paste args=%q want --no-newline", string(args))
+	}
+	if err := wl.WriteText("copied-wayland"); err != nil {
+		t.Fatalf("wl-copy WriteText failed: %v", err)
+	}
+	if got, _ := os.ReadFile(wlWriteIn); string(got) != "copied-wayland" {
+		t.Fatalf("wl-copy stdin=%q want copied-wayland", string(got))
+	}
+
+	// Test xsel read and write
+	xselArgs := filepath.Join(tmpDir, "xsel.args")
+	xselIn := filepath.Join(tmpDir, "xsel.in")
+	xselStub := writeStub("xsel", `printf '%s\n' "$@" > "`+xselArgs+`"
+if [ "$2" = "--output" ]; then
+  printf 'hello-xsel'
+else
+  cat > "`+xselIn+`"
+fi
+`)
+	xs := New(Config{
+		Platform: "linux",
+		getenv: func(k string) string {
+			if k == "DISPLAY" {
+				return ":0"
+			}
+			return ""
+		},
+		lookPath: func(bin string) (string, error) {
+			if bin == "xsel" {
+				return xselStub, nil
+			}
+			return "", errors.New("not found")
+		},
+	})
+	if got := xs.defaultReadText(); got != "hello-xsel" {
+		t.Fatalf("xsel read=%q want hello-xsel", got)
+	}
+	if args, _ := os.ReadFile(xselArgs); strings.TrimSpace(string(args)) != "--clipboard\n--output" {
+		t.Fatalf("xsel read args=%q", string(args))
+	}
+	if err := xs.WriteText("copied-xsel"); err != nil {
+		t.Fatalf("xsel WriteText failed: %v", err)
+	}
+	if args, _ := os.ReadFile(xselArgs); strings.TrimSpace(string(args)) != "--clipboard\n--input" {
+		t.Fatalf("xsel write args=%q", string(args))
+	}
+	if got, _ := os.ReadFile(xselIn); string(got) != "copied-xsel" {
+		t.Fatalf("xsel stdin=%q want copied-xsel", string(got))
+	}
+}
+
+func TestLinuxImageReadTwoConsecutivePNGsAndEchoSuppression(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stub verification requires POSIX sh")
+	}
+	tmpDir := t.TempDir()
+	png1 := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x01, 0x11}
+	png2 := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x01, 0x22}
+	png3Echo := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x01, 0x33}
+	activeImgFile := filepath.Join(tmpDir, "active.png")
+	if err := os.WriteFile(activeImgFile, png1, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	xclipStub := filepath.Join(tmpDir, "xclip")
+	script := `#!/bin/sh
+if [ "$5" = "TARGETS" ]; then
+  printf 'TARGETS\nimage/png\n'
+elif [ "$5" = "image/png" ]; then
+  cat "` + activeImgFile + `"
+fi
+`
+	if err := os.WriteFile(xclipStub, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotImages [][]byte
+	w := New(Config{
+		Platform: "linux",
+		getenv: func(k string) string {
+			if k == "DISPLAY" {
+				return ":0"
+			}
+			return ""
+		},
+		lookPath: func(bin string) (string, error) {
+			if bin == "xclip" {
+				return xclipStub, nil
+			}
+			return "", errors.New("not found")
+		},
+		OnImage: func(data []byte, _ string) {
+			cp := make([]byte, len(data))
+			copy(cp, data)
+			gotImages = append(gotImages, cp)
+		},
+	})
+
+	// First PNG syncs
+	w.CheckOnce()
+	if len(gotImages) != 1 || !bytes.Equal(gotImages[0], png1) {
+		t.Fatalf("expected first PNG synced, got %d", len(gotImages))
+	}
+
+	// Same PNG again is suppressed
+	w.CheckOnce()
+	if len(gotImages) != 1 {
+		t.Fatalf("expected duplicate PNG suppressed, got %d", len(gotImages))
+	}
+
+	// Second distinct PNG ALSO syncs (not dropped by static MIME signature)
+	if err := os.WriteFile(activeImgFile, png2, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.CheckOnce()
+	if len(gotImages) != 2 || !bytes.Equal(gotImages[1], png2) {
+		t.Fatalf("expected second distinct PNG synced, got %d", len(gotImages))
+	}
+
+	// Incoming peer image sets lastImageHash -> echo is suppressed
+	w.SetLastImageHash(sha256Hex(png3Echo))
+	if err := os.WriteFile(activeImgFile, png3Echo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.CheckOnce()
+	if len(gotImages) != 2 {
+		t.Fatalf("expected echo PNG suppressed via SHA-256, got %d", len(gotImages))
+	}
+}
+
+func TestLinuxWaylandWatchEmitsMonotonicTokensAndStopsCleanly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stub verification requires POSIX sh")
+	}
+	tmpDir := t.TempDir()
+	wlPasteStub := filepath.Join(tmpDir, "wl-paste")
+	// Emit two identical lines when called with --watch, then sleep until terminated.
+	script := `#!/bin/sh
+if [ "$1" = "--watch" ]; then
+  printf 'changed\n'
+  printf 'changed\n'
+  sleep 30
+  exit 0
+fi
+exit 1
+`
+	if err := os.WriteFile(wlPasteStub, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	var checkCount atomic.Int32
+	var canSync atomic.Bool
+	canSync.Store(true)
+
+	w := New(Config{
+		Platform: "linux",
+		getenv: func(k string) string {
+			if k == "WAYLAND_DISPLAY" {
+				return "wayland-0"
+			}
+			return ""
+		},
+		lookPath: func(bin string) (string, error) {
+			if bin == "wl-paste" {
+				return wlPasteStub, nil
+			}
+			return "", errors.New("not found")
+		},
+		CanSync: func() bool { return canSync.Load() },
+		readImageSig: func() string {
+			return ""
+		},
+		readText: func() string {
+			n := checkCount.Add(1)
+			return "clip-" + string(rune('0'+n))
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w.Start(ctx)
+	defer w.Stop()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for checkCount.Load() < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for 2 Wayland watch events, got %d", checkCount.Load())
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// Disconnecting last client (CanSync -> false) stops watcher immediately
+	canSync.Store(false)
+	w.NotifyStateChanged()
+	w.mu.Lock()
+	running := w.watcherRunning
+	w.mu.Unlock()
+	if running {
+		t.Fatalf("expected watcher to stop when CanSync becomes false")
+	}
+}
+
+func TestHeadlessLinuxStartSpawnsZeroSubprocesses(t *testing.T) {
+	var readCalls atomic.Int32
+	w := New(Config{
+		Platform:    "linux",
+		SeedOnStart: true,
+		getenv:      func(string) string { return "" },
+		lookPath:    func(string) (string, error) { return "/usr/bin/wl-paste", nil },
+		CanSync:     func() bool { return true },
+		readText: func() string {
+			readCalls.Add(1)
+			return "should-not-run"
+		},
+		readImageSig: func() string {
+			readCalls.Add(1)
+			return ""
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w.Start(ctx)
+	w.NotifyStateChanged()
+	time.Sleep(50 * time.Millisecond)
+	w.Stop()
+
+	if readCalls.Load() != 0 {
+		t.Fatalf("expected 0 read calls on headless Linux, got %d", readCalls.Load())
+	}
+	w.mu.Lock()
+	running := w.watcherRunning
+	w.mu.Unlock()
+	if running {
+		t.Fatalf("expected watcherRunning=false on headless Linux")
+	}
+}

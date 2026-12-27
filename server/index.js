@@ -46,6 +46,7 @@ const {
 } = require('./lib/uploadPaths');
 const { createOsClipboardPoller } = require('./lib/osClipboardPoller');
 const {
+  probeOsClipboardCapabilities,
   readOsClipboard,
   writeOsClipboard,
   getOsClipboardImageSignature,
@@ -2500,25 +2501,34 @@ let lastSyncedOsClipImageHash = '';
 
 let osClipboardPoller = null;
 if (process.env.NODE_ENV !== 'test') {
-  osClipboardPoller = createOsClipboardPoller({
-    readOsClipboard,
-    readOsClipboardImage,
-    getOsClipboardImageSignature,
-    clipboardImageStore,
-    clipboardWatcher: createOsClipboardWatcher(),
-    stateStore,
-    connectedClients,
-    broadcast,
-    getLastSyncedOsClip: () => lastSyncedOsClip,
-    setLastSyncedOsClip: (text) => {
-      lastSyncedOsClip = text;
-    },
-    getLastSyncedOsClipImageHash: () => lastSyncedOsClipImageHash,
-    setLastSyncedOsClipImageHash: (hash) => {
-      lastSyncedOsClipImageHash = hash;
-    },
-  });
-  osClipboardPoller.start();
+  const clipboardCapabilities = probeOsClipboardCapabilities();
+  if (clipboardCapabilities.canRead) {
+    const clipboardWatcher = createOsClipboardWatcher();
+    osClipboardPoller = createOsClipboardPoller({
+      readOsClipboard,
+      readOsClipboardImage: clipboardCapabilities.canReadImage
+        ? readOsClipboardImage
+        : null,
+      getOsClipboardImageSignature: clipboardCapabilities.canReadImage
+        ? getOsClipboardImageSignature
+        : null,
+      clipboardImageStore,
+      clipboardWatcher,
+      lazyPolling: !clipboardWatcher,
+      stateStore,
+      connectedClients,
+      broadcast,
+      getLastSyncedOsClip: () => lastSyncedOsClip,
+      setLastSyncedOsClip: (text) => {
+        lastSyncedOsClip = text;
+      },
+      getLastSyncedOsClipImageHash: () => lastSyncedOsClipImageHash,
+      setLastSyncedOsClipImageHash: (hash) => {
+        lastSyncedOsClipImageHash = hash;
+      },
+    });
+    osClipboardPoller.start();
+  }
 }
 
 // Periodic heartbeat
