@@ -206,6 +206,129 @@ func (s *Store) Exists(rawRel string) bool {
 	return err == nil
 }
 
+// EnsureDir creates a safe non-hidden relative directory strictly inside the vault root.
+func (s *Store) EnsureDir(rawRel string) error {
+	clean, err := normalizeRelPath(rawRel)
+	if err != nil {
+		return err
+	}
+	return s.mkdirAllRoot(filepath.ToSlash(clean))
+}
+
+// SaveStreamInSubdir writes an uploaded file strictly inside subdirRel under the vault root.
+// It rejects path traversal (".."), absolute paths, drive prefixes, NUL bytes, and hidden
+// dot-prefixed path segments, and auto-suffixes colliding filenames.
+func (s *Store) SaveStreamInSubdir(subdirRel, rawRel string, r io.Reader) (string, int64, error) {
+	cleanSubdir, err := normalizeRelPath(subdirRel)
+	if err != nil {
+		return "", 0, ErrForbidden
+	}
+	subdirPosix := filepath.ToSlash(cleanSubdir)
+	if err := s.mkdirAllRoot(subdirPosix); err != nil {
+		return "", 0, err
+	}
+
+	relPosix, err := validateStrictUploadRelPath(rawRel)
+	if err != nil {
+		return "", 0, err
+	}
+
+	fullRelPosix := subdirPosix + "/" + relPosix
+	dirPosix := path.Dir(fullRelPosix)
+	base := path.Base(fullRelPosix)
+	if err := s.mkdirAllRoot(dirPosix); err != nil {
+		return "", 0, err
+	}
+
+	ext := path.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	var targetPosix string
+	var f *os.File
+	for attempt := 0; attempt < 1000; attempt++ {
+		name := base
+		if attempt > 0 {
+			name = fmt.Sprintf("%s (%d)%s", stem, attempt, ext)
+		}
+		targetPosix = dirPosix + "/" + name
+		f, err = s.root.OpenFile(filepath.FromSlash(targetPosix), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return "", 0, err
+		}
+	}
+	if f == nil {
+		return "", 0, errors.New("could not allocate unique filename")
+	}
+
+	written, copyErr := copyWithPool(f, r)
+	closeErr := f.Close()
+	if copyErr != nil || closeErr != nil {
+		_ = s.root.Remove(filepath.FromSlash(targetPosix))
+		if copyErr != nil {
+			return "", 0, copyErr
+		}
+		return "", 0, closeErr
+	}
+	return targetPosix, written, nil
+}
+
+// validateStrictUploadRelPath validates and sanitizes a relative upload path for drop-box uploads,
+// rejecting traversal, absolute paths, drive letters, NUL bytes, and hidden dot-prefixed segments.
+func validateStrictUploadRelPath(raw string) (string, error) {
+	if strings.ContainsRune(raw, '\x00') {
+		return "", ErrForbidden
+	}
+	trimmed := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+	if trimmed == "" || strings.HasPrefix(trimmed, "/") {
+		return "", ErrForbidden
+	}
+	if len(trimmed) >= 2 && trimmed[1] == ':' && ((trimmed[0] >= 'a' && trimmed[0] <= 'z') || (trimmed[0] >= 'A' && trimmed[0] <= 'Z')) {
+		return "", ErrForbidden
+	}
+	parts := strings.Split(trimmed, "/")
+	clean := make([]string, 0, len(parts))
+	for i, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" || part == "." {
+			continue
+		}
+		if part == ".." || strings.HasPrefix(part, ".") {
+			return "", ErrForbidden
+		}
+		// Strip ASCII control characters.
+		part = strings.Map(func(r rune) rune {
+			if r < 0x20 || r == 0x7f {
+				return -1
+			}
+			return r
+		}, part)
+		part = strings.TrimSpace(part)
+		if part == "" || part == "." || part == ".." || strings.HasPrefix(part, ".") {
+			return "", ErrForbidden
+		}
+		runes := []rune(part)
+		if len(runes) > 200 {
+			if i == len(parts)-1 {
+				ext := path.Ext(part)
+				extRunes := []rune(ext)
+				if len(extRunes) > 16 {
+					extRunes = nil
+				}
+				part = string(runes[:200-len(extRunes)]) + string(extRunes)
+			} else {
+				part = string(runes[:200])
+			}
+		}
+		clean = append(clean, part)
+	}
+	if len(clean) == 0 {
+		return "", ErrForbidden
+	}
+	return strings.Join(clean, "/"), nil
+}
+
 // SaveStreamRel writes an uploaded file preserving safe nested relative directories.
 // Supported policies: "auto_suffix" (default), "overwrite", and "skip".
 // Returns (savedRelPosix, writtenBytes, skipped, err).

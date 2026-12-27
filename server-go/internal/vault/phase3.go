@@ -41,6 +41,7 @@ type StatResult struct {
 	Exists      bool   `json:"exists"`
 	IsDirectory bool   `json:"isDirectory"`
 	Size        int64  `json:"size"`
+	FileCount   int    `json:"fileCount,omitempty"`
 	ModifiedAt  int64  `json:"modifiedAt,omitempty"`
 }
 
@@ -73,14 +74,16 @@ func (s *Store) StatEntry(rawRel string) (StatResult, error) {
 		return StatResult{}, ErrForbidden
 	}
 	size := info.Size()
+	fileCount := 0
 	if info.IsDir() {
-		_, size = s.dirStats(filepath.ToSlash(clean))
+		fileCount, size = s.dirStats(filepath.ToSlash(clean))
 	}
 	return StatResult{
-		Path:        rawRel,
+		Path:        filepath.ToSlash(clean),
 		Exists:      true,
 		IsDirectory: info.IsDir(),
 		Size:        size,
+		FileCount:   fileCount,
 		ModifiedAt:  info.ModTime().UnixMilli(),
 	}, nil
 }
