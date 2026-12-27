@@ -526,6 +526,157 @@ describe('Target resolution precedence and remote auto-start guard', () => {
     assert.match(help, /--remember/);
     assert.match(help, /AIRBRIDGE_PIN/);
   });
+
+  it('preserves empty-string --pin, HTTPS/IPv6 --host-alias --port overrides, profile PIN ordering, and loopback AIRBRIDGE_URL auto-start guard', () => {
+    const cfgPath = path.join(TMP_ROOT, 'precedence-edge-cases', 'hosts.json');
+    upsertHostProfile(
+      {
+        alias: 'secure',
+        baseUrl: 'https://192.168.1.40:5443',
+        hostname: 'secure.local',
+        pin: '4444',
+      },
+      { configPath: cfgPath },
+    );
+    upsertHostProfile(
+      {
+        alias: 'ipv6-secure',
+        baseUrl: 'https://[::1]:5443',
+        hostname: 'ipv6-secure.local',
+        pin: '6666',
+      },
+      { configPath: cfgPath },
+    );
+    upsertHostProfile(
+      {
+        alias: 'nopin',
+        baseUrl: 'http://192.168.1.45:5050',
+      },
+      { configPath: cfgPath },
+    );
+    upsertHostProfile(
+      {
+        alias: 'default-office',
+        baseUrl: 'http://192.168.1.50:5055',
+        hostname: 'office.local',
+        pin: '5555',
+        setDefault: true,
+      },
+      { configPath: cfgPath },
+    );
+
+    // Empty-string --pin does not fall back to AIRBRIDGE_PIN or saved profile PIN
+    const envWithPin = { AIRBRIDGE_PIN: '3333' };
+    const emptyPinAlias = resolveCliConnectionTarget(
+      parseArgs(['ls', '--host-alias', 'secure', '--pin', ''], envWithPin),
+      { configPath: cfgPath, env: envWithPin },
+    );
+    assert.equal(emptyPinAlias.pin, '');
+    assert.equal(emptyPinAlias.targetSource, 'host-alias');
+
+    const emptyPinEnvAlias = resolveCliConnectionTarget(
+      parseArgs(['ls', '--pin', ''], {
+        AIRBRIDGE_HOST_ALIAS: 'secure',
+        AIRBRIDGE_PIN: '3333',
+      }),
+      {
+        configPath: cfgPath,
+        env: { AIRBRIDGE_HOST_ALIAS: 'secure', AIRBRIDGE_PIN: '3333' },
+      },
+    );
+    assert.equal(emptyPinEnvAlias.pin, '');
+    assert.equal(emptyPinEnvAlias.targetSource, 'env-host-alias');
+
+    const emptyPinDefault = resolveCliConnectionTarget(
+      parseArgs(['ls', '--pin', ''], envWithPin),
+      { configPath: cfgPath, env: envWithPin },
+    );
+    assert.equal(emptyPinDefault.pin, '');
+    assert.equal(emptyPinDefault.targetSource, 'default-host');
+
+    const emptyPinUrl = resolveCliConnectionTarget(
+      parseArgs(
+        ['ls', '--url', 'http://127.0.0.1:5050', '--pin', ''],
+        envWithPin,
+      ),
+      { configPath: cfgPath, env: envWithPin },
+    );
+    assert.equal(emptyPinUrl.pin, '');
+    assert.equal(emptyPinUrl.targetSource, 'cli');
+
+    // --host-alias with --port over HTTPS preserves https: protocol and IPv6 brackets
+    const httpsPortOverride = resolveCliConnectionTarget(
+      parseArgs(['ls', '--host-alias', 'secure', '--port', '8443'], {}),
+      { configPath: cfgPath, env: {} },
+    );
+    assert.equal(httpsPortOverride.host, '192.168.1.40');
+    assert.equal(httpsPortOverride.port, 8443);
+    assert.equal(httpsPortOverride.baseUrl, 'https://192.168.1.40:8443');
+    assert.equal(httpsPortOverride.url, 'https://192.168.1.40:8443');
+    assert.equal(httpsPortOverride.portExplicit, true);
+    assert.equal(httpsPortOverride.hostAlias, 'secure');
+    assert.equal(httpsPortOverride.hostname, 'secure.local');
+    assert.equal(httpsPortOverride.disableAutoStart, true);
+
+    const ipv6PortOverride = resolveCliConnectionTarget(
+      parseArgs(['ls', '--host-alias', 'ipv6-secure', '--port', '9443'], {}),
+      { configPath: cfgPath, env: {} },
+    );
+    assert.equal(ipv6PortOverride.host, '[::1]');
+    assert.equal(ipv6PortOverride.port, 9443);
+    assert.equal(ipv6PortOverride.baseUrl, 'https://[::1]:9443');
+    assert.equal(ipv6PortOverride.url, 'https://[::1]:9443');
+    assert.equal(ipv6PortOverride.disableAutoStart, true);
+
+    // PIN fallback ordering across profile sources:
+    // --host-alias prefers profile.pin over AIRBRIDGE_PIN, falling back to AIRBRIDGE_PIN if profile has no PIN
+    const aliasPrefersProfilePin = resolveCliConnectionTarget(
+      parseArgs(['ls', '--host-alias', 'secure'], envWithPin),
+      { configPath: cfgPath, env: envWithPin },
+    );
+    assert.equal(aliasPrefersProfilePin.pin, '4444');
+
+    const aliasFallsBackToEnvPin = resolveCliConnectionTarget(
+      parseArgs(['ls', '--host-alias', 'nopin'], envWithPin),
+      { configPath: cfgPath, env: envWithPin },
+    );
+    assert.equal(aliasFallsBackToEnvPin.pin, '3333');
+    assert.equal(aliasFallsBackToEnvPin.hostname, null);
+
+    // AIRBRIDGE_HOST_ALIAS and defaultHost prefer AIRBRIDGE_PIN over profile.pin
+    const envAliasPrefersEnvPin = resolveCliConnectionTarget(
+      parseArgs(['ls'], {
+        AIRBRIDGE_HOST_ALIAS: 'secure',
+        AIRBRIDGE_PIN: '3333',
+      }),
+      {
+        configPath: cfgPath,
+        env: { AIRBRIDGE_HOST_ALIAS: 'secure', AIRBRIDGE_PIN: '3333' },
+      },
+    );
+    assert.equal(envAliasPrefersEnvPin.pin, '3333');
+    assert.equal(envAliasPrefersEnvPin.targetSource, 'env-host-alias');
+
+    const defaultHostPrefersEnvPin = resolveCliConnectionTarget(
+      parseArgs(['ls'], envWithPin),
+      { configPath: cfgPath, env: envWithPin },
+    );
+    assert.equal(defaultHostPrefersEnvPin.pin, '3333');
+    assert.equal(defaultHostPrefersEnvPin.targetSource, 'default-host');
+
+    // Loopback AIRBRIDGE_URL still disables auto-start unconditionally
+    const loopbackEnvUrl = { AIRBRIDGE_URL: 'http://127.0.0.1:5050' };
+    const loopbackEnvTarget = resolveCliConnectionTarget(
+      parseArgs(['ls'], loopbackEnvUrl),
+      { configPath: cfgPath, env: loopbackEnvUrl },
+    );
+    assert.equal(loopbackEnvTarget.host, '127.0.0.1');
+    assert.equal(loopbackEnvTarget.port, 5050);
+    assert.equal(loopbackEnvTarget.baseUrl, 'http://127.0.0.1:5050');
+    assert.equal(loopbackEnvTarget.url, 'http://127.0.0.1:5050');
+    assert.equal(loopbackEnvTarget.targetSource, 'env');
+    assert.equal(loopbackEnvTarget.disableAutoStart, true);
+  });
 });
 
 describe('CLI end-to-end discover, hosts, --host-alias, --remember, and env var auth', () => {
