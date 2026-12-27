@@ -59,16 +59,18 @@ func newDirectTestServer(t *testing.T) (*httptest.Server, string) {
 func TestDirectSignalPrivateRelayAndOfflineError(t *testing.T) {
 	srv, _ := newDirectTestServer(t)
 
-	alice := dialTestWS(t, srv.URL, "?id=alice&name=Alice")
-	bob := dialTestWS(t, srv.URL, "?id=bob&name=Bob")
-	_ = alice.readJSON(t) // init
-	_ = bob.readJSON(t)   // init
+	alice := dialTestWS(t, srv.URL, "?name=Alice")
+	bob := dialTestWS(t, srv.URL, "?name=Bob")
+	initA := alice.readJSON(t) // init
+	initB := bob.readJSON(t)   // init
+	aliceID, _ := initA["clientId"].(string)
+	bobID, _ := initB["clientId"].(string)
 
 	// Send signal strictly from Alice to Bob.
 	alice.writeJSON(t, map[string]any{
 		"type": "direct_signal",
 		"payload": map[string]any{
-			"targetId": "bob",
+			"targetId": bobID,
 			"signal":   map[string]any{"kind": "offer", "name": "clip.mp4", "size": 42},
 		},
 	})
@@ -81,8 +83,8 @@ func TestDirectSignalPrivateRelayAndOfflineError(t *testing.T) {
 			break
 		}
 	}
-	if got == nil || got["fromId"] != "alice" || got["fromName"] != "Alice" {
-		t.Fatalf("expected direct_signal from alice to bob, got %v", got)
+	if got == nil || got["fromId"] != aliceID || got["fromName"] != "Alice" {
+		t.Fatalf("expected direct_signal from %s to %s, got %v", aliceID, bobID, got)
 	}
 
 	// Sending to offline peer returns direct_signal_error to sender.
@@ -109,15 +111,33 @@ func TestDirectSignalPrivateRelayAndOfflineError(t *testing.T) {
 func TestDirectPipeStreamsZeroDiskAndEnforcesAuth(t *testing.T) {
 	srv, upDir := newDirectTestServer(t)
 
-	bob := dialTestWS(t, srv.URL, "?id=bob&name=Bob")
-	_ = bob.readJSON(t) // init
+	bob := dialTestWS(t, srv.URL, "?name=Bob")
+	initB := bob.readJSON(t) // init
+	bobID, _ := initB["clientId"].(string)
+
+	// Bootstrap verified device cookies for Alice and Eve via /api/info.
+	aliceInfo, err := http.Get(srv.URL + "/api/info")
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliceCookies := aliceInfo.Cookies()
+	aliceInfo.Body.Close()
+
+	eveInfo, err := http.Get(srv.URL + "/api/info")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eveCookies := eveInfo.Cookies()
+	eveInfo.Body.Close()
 
 	payload := bytes.Repeat([]byte("AIRDROP-DIRECT-"), 8192)
 	offerReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/direct-pipe/offer", strings.NewReader(
-		`{"targetId":"bob","filename":"photo.jpg","size":`+jsonNum(len(payload))+`,"contentType":"image/jpeg","senderName":"Alice"}`,
+		`{"targetId":"`+bobID+`","filename":"photo.jpg","size":`+jsonNum(len(payload))+`,"contentType":"image/jpeg","senderName":"Alice"}`,
 	))
 	offerReq.Header.Set("Content-Type", "application/json")
-	offerReq.Header.Set("x-airbridge-device-id", "alice")
+	for _, c := range aliceCookies {
+		offerReq.AddCookie(c)
+	}
 	offerRes, err := http.DefaultClient.Do(offerReq)
 	if err != nil {
 		t.Fatal(err)
@@ -134,7 +154,9 @@ func TestDirectPipeStreamsZeroDiskAndEnforcesAuth(t *testing.T) {
 
 	// Unauthorized third party cannot download.
 	eveReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/direct-pipe/"+pipeID+"/download", nil)
-	eveReq.Header.Set("x-airbridge-device-id", "eve")
+	for _, c := range eveCookies {
+		eveReq.AddCookie(c)
+	}
 	eveRes, _ := http.DefaultClient.Do(eveReq)
 	eveRes.Body.Close()
 	if eveRes.StatusCode != http.StatusForbidden {
@@ -150,7 +172,9 @@ func TestDirectPipeStreamsZeroDiskAndEnforcesAuth(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		uReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/direct-pipe/"+pipeID+"/upload", bytes.NewReader(payload))
-		uReq.Header.Set("x-airbridge-device-id", "alice")
+		for _, c := range aliceCookies {
+			uReq.AddCookie(c)
+		}
 		uRes, err := http.DefaultClient.Do(uReq)
 		if err == nil {
 			upStatus = uRes.StatusCode
@@ -161,7 +185,9 @@ func TestDirectPipeStreamsZeroDiskAndEnforcesAuth(t *testing.T) {
 		defer wg.Done()
 		time.Sleep(30 * time.Millisecond)
 		dReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/direct-pipe/"+pipeID+"/download", nil)
-		dReq.Header.Set("x-airbridge-device-id", "bob")
+		for _, c := range bob.cookies {
+			dReq.AddCookie(c)
+		}
 		dRes, err := http.DefaultClient.Do(dReq)
 		if err != nil {
 			dlErr = err

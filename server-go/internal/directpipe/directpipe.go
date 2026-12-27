@@ -146,7 +146,7 @@ func (m *Manager) Decline(pipeID, callerID string) (Offer, error) {
 		m.mu.Unlock()
 		return Offer{}, ErrNotFound
 	}
-	if p.TargetID != "" && callerID != p.TargetID && callerID != p.SenderID {
+	if callerID == "" || (callerID != p.TargetID && (p.SenderID == "" || callerID != p.SenderID)) {
 		m.mu.Unlock()
 		return Offer{}, ErrForbidden
 	}
@@ -173,7 +173,7 @@ func (m *Manager) BeginDownload(pipeID, callerID string) (Offer, io.ReadCloser, 
 		p.mu.Unlock()
 		return Offer{}, nil, ErrDeclined
 	}
-	if p.TargetID != "" && callerID != p.TargetID {
+	if p.TargetID == "" || callerID == "" || callerID != p.TargetID {
 		p.mu.Unlock()
 		return Offer{}, nil, ErrForbidden
 	}
@@ -198,7 +198,7 @@ func (m *Manager) StreamUpload(pipeID, callerID string, src io.Reader) (int64, e
 		p.mu.Unlock()
 		return 0, ErrDeclined
 	}
-	if p.SenderID != "" && callerID != p.SenderID {
+	if p.SenderID == "" || callerID == "" || callerID != p.SenderID {
 		p.mu.Unlock()
 		return 0, ErrForbidden
 	}

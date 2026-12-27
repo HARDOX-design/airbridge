@@ -50,6 +50,10 @@ func (s *Server) handleDirectPipeOffer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	senderID := s.resolveClientDeviceID(r)
+	if senderID == "" {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Verified device identity required"})
+		return
+	}
 	senderName := strings.TrimSpace(body.SenderName)
 	if senderName == "" {
 		senderName = "LAN Device"

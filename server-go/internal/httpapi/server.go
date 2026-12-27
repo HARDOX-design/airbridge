@@ -158,7 +158,7 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		if s.requiresAuthPath(r.URL.Path) {
-			authed, pending := s.sec.IsAuthorized(r, isLoopbackRequest(r), requestDeviceID(r))
+			authed, pending := s.sec.IsAuthorized(r, isLoopbackRequest(r), s.resolveClientDeviceID(r))
 			if !authed {
 				status := http.StatusUnauthorized
 				msg := "Room PIN required"
@@ -230,10 +230,12 @@ func (s *Server) handleWSUpgrade(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, status, map[string]any{"error": msg, "requiresAuth": true, "isPendingApproval": pending})
 		return
 	}
-	// If no verified device cookie is present and the claimed ID already belongs to an active
-	// connection, assign a fresh ID so unverified peers cannot hijack another device's DMs.
-	if s.verifiedCookieDeviceID(r) == "" && devID != "" && s.hub.HasActiveID(devID) {
+	if devID == "" {
 		devID = state.GenerateID("dev")
+	}
+	devToken := s.sec.SignDeviceToken(devID)
+	if s.verifiedCookieDeviceID(r) != devID {
+		s.sec.SetCookie(w, security.DeviceCookieName, devToken, s.isSecureCookie(r))
 	}
 	conn, err := ws.Upgrade(w, r, ws.DefaultMaxSize)
 	if err != nil {
@@ -250,7 +252,10 @@ func (s *Server) handleWSUpgrade(w http.ResponseWriter, r *http.Request) {
 		OS:   sniffOSFromUA(r.UserAgent()),
 		IP:   remoteIP,
 	}
-	s.hub.ServeConn(conn, initial, isHost, s.serverInfoMap(isHost))
+	serverInfo := s.serverInfoMap(isHost)
+	serverInfo["deviceId"] = devID
+	serverInfo["deviceToken"] = devToken
+	s.hub.ServeConn(conn, initial, isHost, serverInfo)
 }
 
 func (s *Server) serverInfoMap(isHost bool) map[string]any {
@@ -321,7 +326,18 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.serverInfoMap(isLoopbackRequest(r)))
+	devID := s.resolveClientDeviceID(r)
+	if devID == "" {
+		devID = state.GenerateID("dev")
+	}
+	devToken := s.sec.SignDeviceToken(devID)
+	if s.verifiedCookieDeviceID(r) != devID {
+		s.sec.SetCookie(w, security.DeviceCookieName, devToken, s.isSecureCookie(r))
+	}
+	info := s.serverInfoMap(isLoopbackRequest(r))
+	info["deviceId"] = devID
+	info["deviceToken"] = devToken
+	writeJSON(w, http.StatusOK, info)
 }
 
 func (s *Server) handleUpdateStatus(w http.ResponseWriter, _ *http.Request) {
@@ -979,23 +995,10 @@ func (s *Server) verifiedCookieDeviceID(r *http.Request) string {
 }
 
 func (s *Server) resolveClientDeviceID(r *http.Request) string {
-	if id := s.verifiedCookieDeviceID(r); id != "" {
+	if id := s.sec.VerifiedSessionDeviceID(r); id != "" {
 		return id
 	}
-	return requestDeviceID(r)
-}
-
-func requestDeviceID(r *http.Request) string {
-	if id := strings.TrimSpace(r.Header.Get("x-airbridge-device-id")); id != "" {
-		return id
-	}
-	if id := strings.TrimSpace(r.Header.Get("X-Device-Id")); id != "" {
-		return id
-	}
-	if id := strings.TrimSpace(r.URL.Query().Get("deviceId")); id != "" {
-		return id
-	}
-	return strings.TrimSpace(r.URL.Query().Get("id"))
+	return s.verifiedCookieDeviceID(r)
 }
 
 func sniffOSFromUA(ua string) string {
