@@ -80,8 +80,8 @@ func TestDirectSignalPrivateRelayAndOfflineError(t *testing.T) {
 
 	alice := dialTestWS(t, srv.URL, "?name=Alice")
 	bob := dialTestWS(t, srv.URL, "?name=Bob")
-	initA := alice.readJSON(t) // init
-	initB := bob.readJSON(t)   // init
+	initA := alice.waitForType(t, "init")
+	initB := bob.waitForType(t, "init")
 	aliceID, _ := initA["clientId"].(string)
 	bobID, _ := initB["clientId"].(string)
 
@@ -131,7 +131,7 @@ func TestDirectPipeStreamsZeroDiskAndEnforcesAuth(t *testing.T) {
 	srv, upDir := newDirectTestServer(t)
 
 	bob := dialTestWS(t, srv.URL, "?name=Bob")
-	initB := bob.readJSON(t) // init
+	initB := bob.waitForType(t, "init")
 	bobID, _ := initB["clientId"].(string)
 
 	// Bootstrap verified device cookies for Alice and Eve via /api/info.
@@ -362,7 +362,7 @@ func completeDirectPipeTransfer(t *testing.T, sec *security.Manager, srvURL, pip
 func TestDirectPipeOfferPerSenderCapAndCapacityRelease(t *testing.T) {
 	srv, _, sec := newDirectTestServerWithSec(t)
 	bob := dialTestWS(t, srv.URL, "?id=bob&name=Bob")
-	initB := bob.readJSON(t) // init
+	initB := bob.waitForType(t, "init")
 	bobID, _ := initB["clientId"].(string)
 
 	var pipeIDs []string
@@ -398,7 +398,7 @@ func TestDirectPipeOfferPerSenderCapAndCapacityRelease(t *testing.T) {
 func TestDirectPipeOfferGlobalCap(t *testing.T) {
 	srv, _, sec := newDirectTestServerWithSec(t)
 	bob := dialTestWS(t, srv.URL, "?id=bob&name=Bob")
-	initB := bob.readJSON(t) // init
+	initB := bob.waitForType(t, "init")
 	bobID, _ := initB["clientId"].(string)
 
 	var lastPipeID string
@@ -428,7 +428,7 @@ func TestDirectPipeOfferGlobalCap(t *testing.T) {
 func TestDirectPipeOfferRateLimitPerIP(t *testing.T) {
 	srv, _, sec := newDirectTestServerWithSec(t)
 	bob := dialTestWS(t, srv.URL, "?id=bob&name=Bob")
-	initB := bob.readJSON(t) // init
+	initB := bob.waitForType(t, "init")
 	bobID, _ := initB["clientId"].(string)
 
 	// Decline each pipe immediately so active pipe caps are never reached;
@@ -451,7 +451,7 @@ func TestDirectPipeOfferRateLimitPerIP(t *testing.T) {
 func TestDirectPipeBatchTransferWithinLimits(t *testing.T) {
 	srv, _, sec := newDirectTestServerWithSec(t)
 	bob := dialTestWS(t, srv.URL, "?id=bob&name=Bob")
-	initB := bob.readJSON(t) // init
+	initB := bob.waitForType(t, "init")
 	bobID, _ := initB["clientId"].(string)
 
 	const batchTotal = 3
