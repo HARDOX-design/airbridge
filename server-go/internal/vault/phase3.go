@@ -463,15 +463,6 @@ func (s *Store) ValidateBatchPathsFiltered(rawPaths []string, permit func(relPat
 	return out, nil
 }
 
-// StreamBatchZip writes a store-only ZIP for already-validated vault relative paths.
-func (s *Store) StreamBatchZip(w io.Writer, validated []string) error {
-	plan, err := s.PlanBatchZip(validated)
-	if err != nil {
-		return err
-	}
-	return s.StreamPlannedZip(w, plan)
-}
-
 func (s *Store) writePlannedZipEntry(zw *zip.Writer, entry StoreZipEntry) error {
 	f, info, _, err := s.OpenFile(entry.VaultRel)
 	if err != nil {

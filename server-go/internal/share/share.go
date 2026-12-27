@@ -321,10 +321,6 @@ func generateFourDigitPIN() string {
 	return fmt.Sprintf("%04d", binary.BigEndian.Uint32(b[:])%10000)
 }
 
-func (s *Store) Create(relPath, name string, isDir bool, size int64, pin string, maxDownloads int, singleUse bool, expiresMinutes int) *Link {
-	return s.CreateWithOptions(relPath, name, isDir, size, pin, pin != "", maxDownloads, singleUse, true, "", expiresMinutes)
-}
-
 func (s *Store) CreateWithOptions(relPath, name string, isDir bool, size int64, pin string, requirePIN bool, maxDownloads int, singleUse, autoAccept bool, expiresIn string, expiresMinutes int) *Link {
 	itemName := name
 	if itemName == "" {
@@ -713,20 +709,6 @@ func (s *Store) Delete(id string) (Link, bool) {
 	delete(s.byID, id)
 	delete(s.byToken, l.Token)
 	delete(s.requestsByLink, id)
-	s.mu.Unlock()
-	s.NotifySSE(id, map[string]any{"status": "revoked", "mode": cp.Mode}, true)
-	return cp, true
-}
-
-func (s *Store) Revoke(id string) (Link, bool) {
-	s.mu.Lock()
-	l, ok := s.byID[id]
-	if !ok {
-		s.mu.Unlock()
-		return Link{}, false
-	}
-	l.Revoked = true
-	cp := l.clone()
 	s.mu.Unlock()
 	s.NotifySSE(id, map[string]any{"status": "revoked", "mode": cp.Mode}, true)
 	return cp, true
