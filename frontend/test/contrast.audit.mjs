@@ -32,6 +32,7 @@ import { ShareLinkModal } from '/src/components/ShareLinkModal.tsx';
 import { OfficeSecuritySettingsModal } from '/src/components/OfficeSecuritySettingsModal.tsx';
 import { StagingQueueCard } from '/src/components/StagingQueueCard.tsx';
 import { RoomDirectoryCard } from '/src/components/RoomDirectoryCard.tsx';
+import { VaultInlineRenameForm } from '/src/components/VaultInlineRenameForm.tsx';
 
 const MOCK_INCOMING_SESSION = {
   sessionId: 'audit-session-1',
@@ -283,6 +284,48 @@ function ContrastHarness() {
         onRemoveEntry: async () => true,
         className: 'max-w-3xl mx-auto',
       })
+    );
+  }
+
+  if (mode === 'vault-inline-rename') {
+    return React.createElement(
+      'main',
+      { className: 'min-h-screen p-6 space-y-4', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+      React.createElement(
+        'div',
+        { className: 'ab-card max-w-xl mx-auto p-4 space-y-4' },
+        React.createElement(
+          'div',
+          { className: 'space-y-1.5' },
+          React.createElement('p', { className: 'text-xs font-medium', style: { color: 'var(--text-secondary)' } }, 'List variant'),
+          React.createElement(VaultInlineRenameForm, {
+            targetPath: 'quarterly-report.pdf',
+            initialName: 'quarterly-report.pdf',
+            variant: 'list',
+            testIdPrefix: 'vault-list-rename',
+            fallbackError: 'Rename failed',
+            onRenamed: () => {},
+            onError: () => {},
+            onCancel: () => {},
+          })
+        ),
+        React.createElement(
+          'div',
+          { className: 'space-y-1.5 max-w-xs' },
+          React.createElement('p', { className: 'text-xs font-medium', style: { color: 'var(--text-secondary)' } }, 'Grid variant'),
+          React.createElement(VaultInlineRenameForm, {
+            targetPath: 'design-assets',
+            initialName: 'design-assets',
+            isDirectory: true,
+            variant: 'grid',
+            testIdPrefix: 'vault-grid-rename',
+            fallbackError: 'Rename failed',
+            onRenamed: () => {},
+            onError: () => {},
+            onCancel: () => {},
+          })
+        )
+      )
     );
   }
 
@@ -639,6 +682,135 @@ async function runControlBorderContrastCheck(
     console.log(
       `  [PASS] ${label} [${checks.length} control(s), min border/inner ${minInner}:1, min border/outer ${minOuter}:1]`
     );
+  }
+}
+
+async function runIconButtonContrastCheck(
+  page,
+  label,
+  selector,
+  failures,
+  { minRatio = 3.0, minCount = 1 } = {}
+) {
+  await page.waitForTimeout(180);
+  const checks = await page.evaluate((sel) => {
+    function parseRgba(cssColor) {
+      if (!cssColor || cssColor === 'transparent' || cssColor === 'none') {
+        return null;
+      }
+      const match = cssColor.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+      if (!match) return null;
+      return {
+        r: Number(match[1]),
+        g: Number(match[2]),
+        b: Number(match[3]),
+        a: match[4] !== undefined ? Number(match[4]) : 1,
+      };
+    }
+
+    function compositeOver(fg, bg) {
+      const a = fg.a;
+      return {
+        r: fg.r * a + bg.r * (1 - a),
+        g: fg.g * a + bg.g * (1 - a),
+        b: fg.b * a + bg.b * (1 - a),
+        a: 1,
+      };
+    }
+
+    function resolveEffectiveBackground(element) {
+      const layers = [];
+      let current = element;
+      while (current && current.nodeType === 1) {
+        const parsed = parseRgba(getComputedStyle(current).backgroundColor);
+        if (parsed && parsed.a > 0) {
+          layers.push(parsed);
+          if (parsed.a >= 0.999) break;
+        }
+        current = current.parentElement;
+      }
+      let result = { r: 255, g: 255, b: 255, a: 1 };
+      for (let i = layers.length - 1; i >= 0; i -= 1) {
+        result = compositeOver(layers[i], result);
+      }
+      return result;
+    }
+
+    function toLinear(channel) {
+      const s = channel / 255;
+      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    }
+
+    function relativeLuminance(color) {
+      return 0.2126 * toLinear(color.r) + 0.7152 * toLinear(color.g) + 0.0722 * toLinear(color.b);
+    }
+
+    function contrastRatio(c1, c2) {
+      const l1 = relativeLuminance(c1);
+      const l2 = relativeLuminance(c2);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    }
+
+    function toHex(color) {
+      return (
+        '#' +
+        [color.r, color.g, color.b]
+          .map((v) => Math.round(v).toString(16).padStart(2, '0'))
+          .join('')
+          .toUpperCase()
+      );
+    }
+
+    const elements = Array.from(document.querySelectorAll(sel));
+    return elements.map((el, index) => {
+      const svg = el.querySelector('svg');
+      const buttonBg = resolveEffectiveBackground(el);
+      const svgStyle = svg ? getComputedStyle(svg) : null;
+      const rawFg =
+        (svgStyle && (parseRgba(svgStyle.stroke) || parseRgba(svgStyle.color))) ||
+        parseRgba(getComputedStyle(el).color);
+      const fgOverBg = rawFg ? compositeOver(rawFg, buttonBg) : null;
+      const ratio = fgOverBg ? contrastRatio(fgOverBg, buttonBg) : 0;
+      return {
+        index,
+        testId: el.getAttribute('data-testid') || `icon-btn-${index}`,
+        fgHex: fgOverBg ? toHex(fgOverBg) : 'none',
+        bgHex: toHex(buttonBg),
+        ratio: Number(ratio.toFixed(2)),
+        html: el.outerHTML.slice(0, 240),
+      };
+    });
+  }, selector);
+
+  if (checks.length < minCount) {
+    failures.push({
+      label,
+      target: selector,
+      summary: `Expected at least ${minCount} element(s) matching "${selector}" for SC 1.4.11 icon contrast verification, found ${checks.length}.`,
+      html: '',
+    });
+    console.error(`  [FAIL] ${label}: expected >= ${minCount} element(s), found ${checks.length}`);
+    return;
+  }
+
+  let failedCount = 0;
+  for (const check of checks) {
+    if (check.ratio < minRatio) {
+      failedCount += 1;
+      failures.push({
+        label,
+        target: `${selector}[data-testid="${check.testId}"] (icon fg vs button bg)`,
+        summary: `SC 1.4.11 / G207 non-text contrast failed: icon ${check.fgHex} vs button bg ${check.bgHex} is ${check.ratio}:1 (minimum ${minRatio.toFixed(1)}:1).`,
+        html: check.html,
+      });
+    }
+  }
+
+  if (failedCount > 0) {
+    console.error(`  [FAIL] ${label}: ${failedCount} SC 1.4.11 icon contrast check(s) failed`);
+  } else {
+    const summary = checks.map((c) => `${c.testId}: ${c.fgHex} on ${c.bgHex} (${c.ratio}:1)`).join('; ');
+    console.log(`  [PASS] ${label} [${summary}]`);
   }
 }
 
@@ -1150,6 +1322,22 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await runContrastCheck(page, `${theme}: RoomDirectoryCard (online + offline rows)`, failures);
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
       await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `room-directory-offline-${theme}.png`) });
+    }
+
+    // VaultInlineRenameForm (list + grid Save icon non-text contrast per WCAG 2.2 SC 1.4.11 / G207)
+    await page.goto(`${baseUrl}/contrast-harness.html?mode=vault-inline-rename`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('[data-testid="vault-list-rename-save"]', { timeout: 5000 });
+    await page.waitForSelector('[data-testid="vault-grid-rename-save"]', { timeout: 5000 });
+    await runContrastCheck(page, `${theme}: VaultInlineRenameForm (list + grid)`, failures);
+    await runIconButtonContrastCheck(
+      page,
+      `${theme}: VaultInlineRenameForm (SC 1.4.11 Save icon contrast)`,
+      '[data-testid$="-save"]',
+      failures,
+      { minRatio: 3.0, minCount: 2 }
+    );
+    if (process.env.CONTRAST_SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `vault-inline-rename-${theme}.png`) });
     }
   } finally {
     await harnessContext.close();

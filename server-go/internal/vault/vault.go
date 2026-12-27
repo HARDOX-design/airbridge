@@ -64,6 +64,13 @@ func (s *Store) Close() error {
 
 // List returns non-hidden files and directories sorted newest-first.
 func (s *Store) List() ([]Entry, error) {
+	return s.ListFiltered(nil)
+}
+
+// ListFiltered returns non-hidden files and directories sorted newest-first,
+// omitting files for which permit(relPath) returns false and directories that
+// contain only unpermitted files.
+func (s *Store) ListFiltered(permit func(relPath string) bool) ([]Entry, error) {
 	dirEntries, err := os.ReadDir(s.dir)
 	if err != nil {
 		return nil, err
@@ -81,7 +88,10 @@ func (s *Store) List() ([]Entry, error) {
 		}
 		modMs := info.ModTime().UnixMilli()
 		if info.IsDir() {
-			count, total := s.dirStats(name)
+			count, total, excluded := s.dirStatsFiltered(name, permit)
+			if excluded > 0 && count == 0 {
+				continue
+			}
 			items = append(items, Entry{
 				Name:        name,
 				IsDirectory: true,
@@ -93,6 +103,9 @@ func (s *Store) List() ([]Entry, error) {
 			continue
 		}
 		if info.Mode().IsRegular() {
+			if permit != nil && !permit(name) {
+				continue
+			}
 			items = append(items, Entry{
 				Name:        name,
 				IsDirectory: false,
@@ -110,8 +123,14 @@ func (s *Store) List() ([]Entry, error) {
 }
 
 func (s *Store) dirStats(dirName string) (int, int64) {
+	count, total, _ := s.dirStatsFiltered(dirName, nil)
+	return count, total
+}
+
+func (s *Store) dirStatsFiltered(dirName string, permit func(relPath string) bool) (int, int64, int) {
 	var count int
 	var total int64
+	var excluded int
 	_ = fs.WalkDir(s.root.FS(), dirName, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -135,11 +154,15 @@ func (s *Store) dirStats(dirName string) (int, int64) {
 		if err != nil || !info.Mode().IsRegular() {
 			return nil
 		}
+		if permit != nil && !permit(p) {
+			excluded++
+			return nil
+		}
 		count++
 		total += info.Size()
 		return nil
 	})
-	return count, total
+	return count, total, excluded
 }
 
 // OpenFile returns a regular file strictly inside the vault root.
@@ -204,6 +227,129 @@ func (s *Store) Exists(rawRel string) bool {
 	}
 	_, err = s.root.Lstat(clean)
 	return err == nil
+}
+
+// EnsureDir creates a safe non-hidden relative directory strictly inside the vault root.
+func (s *Store) EnsureDir(rawRel string) error {
+	clean, err := normalizeRelPath(rawRel)
+	if err != nil {
+		return err
+	}
+	return s.mkdirAllRoot(filepath.ToSlash(clean))
+}
+
+// SaveStreamInSubdir writes an uploaded file strictly inside subdirRel under the vault root.
+// It rejects path traversal (".."), absolute paths, drive prefixes, NUL bytes, and hidden
+// dot-prefixed path segments, and auto-suffixes colliding filenames.
+func (s *Store) SaveStreamInSubdir(subdirRel, rawRel string, r io.Reader) (string, int64, error) {
+	cleanSubdir, err := normalizeRelPath(subdirRel)
+	if err != nil {
+		return "", 0, ErrForbidden
+	}
+	subdirPosix := filepath.ToSlash(cleanSubdir)
+	if err := s.mkdirAllRoot(subdirPosix); err != nil {
+		return "", 0, err
+	}
+
+	relPosix, err := validateStrictUploadRelPath(rawRel)
+	if err != nil {
+		return "", 0, err
+	}
+
+	fullRelPosix := subdirPosix + "/" + relPosix
+	dirPosix := path.Dir(fullRelPosix)
+	base := path.Base(fullRelPosix)
+	if err := s.mkdirAllRoot(dirPosix); err != nil {
+		return "", 0, err
+	}
+
+	ext := path.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	var targetPosix string
+	var f *os.File
+	for attempt := 0; attempt < 1000; attempt++ {
+		name := base
+		if attempt > 0 {
+			name = fmt.Sprintf("%s (%d)%s", stem, attempt, ext)
+		}
+		targetPosix = dirPosix + "/" + name
+		f, err = s.root.OpenFile(filepath.FromSlash(targetPosix), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return "", 0, err
+		}
+	}
+	if f == nil {
+		return "", 0, errors.New("could not allocate unique filename")
+	}
+
+	written, copyErr := copyWithPool(f, r)
+	closeErr := f.Close()
+	if copyErr != nil || closeErr != nil {
+		_ = s.root.Remove(filepath.FromSlash(targetPosix))
+		if copyErr != nil {
+			return "", 0, copyErr
+		}
+		return "", 0, closeErr
+	}
+	return targetPosix, written, nil
+}
+
+// validateStrictUploadRelPath validates and sanitizes a relative upload path for drop-box uploads,
+// rejecting traversal, absolute paths, drive letters, NUL bytes, and hidden dot-prefixed segments.
+func validateStrictUploadRelPath(raw string) (string, error) {
+	if strings.ContainsRune(raw, '\x00') {
+		return "", ErrForbidden
+	}
+	trimmed := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+	if trimmed == "" || strings.HasPrefix(trimmed, "/") {
+		return "", ErrForbidden
+	}
+	if len(trimmed) >= 2 && trimmed[1] == ':' && ((trimmed[0] >= 'a' && trimmed[0] <= 'z') || (trimmed[0] >= 'A' && trimmed[0] <= 'Z')) {
+		return "", ErrForbidden
+	}
+	parts := strings.Split(trimmed, "/")
+	clean := make([]string, 0, len(parts))
+	for i, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" || part == "." {
+			continue
+		}
+		if part == ".." || strings.HasPrefix(part, ".") {
+			return "", ErrForbidden
+		}
+		// Strip ASCII control characters.
+		part = strings.Map(func(r rune) rune {
+			if r < 0x20 || r == 0x7f {
+				return -1
+			}
+			return r
+		}, part)
+		part = strings.TrimSpace(part)
+		if part == "" || part == "." || part == ".." || strings.HasPrefix(part, ".") {
+			return "", ErrForbidden
+		}
+		runes := []rune(part)
+		if len(runes) > 200 {
+			if i == len(parts)-1 {
+				ext := path.Ext(part)
+				extRunes := []rune(ext)
+				if len(extRunes) > 16 {
+					extRunes = nil
+				}
+				part = string(runes[:200-len(extRunes)]) + string(extRunes)
+			} else {
+				part = string(runes[:200])
+			}
+		}
+		clean = append(clean, part)
+	}
+	if len(clean) == 0 {
+		return "", ErrForbidden
+	}
+	return strings.Join(clean, "/"), nil
 }
 
 // SaveStreamRel writes an uploaded file preserving safe nested relative directories.
@@ -409,6 +555,16 @@ func copyWithPool(dst io.Writer, src io.Reader) (int64, error) {
 	n, err := io.CopyBuffer(dst, src, *bufPtr)
 	copyBufPool.Put(bufPtr)
 	return n, err
+}
+
+// NormalizeRelPath validates and normalizes a vault-relative path using forward
+// slashes and no leading slash. Rejects traversal, backslashes, and hidden segments.
+func NormalizeRelPath(raw string) (string, error) {
+	clean, err := normalizeRelPath(raw)
+	if err != nil {
+		return "", err
+	}
+	return filepath.ToSlash(clean), nil
 }
 
 func normalizeRelPath(raw string) (string, error) {

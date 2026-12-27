@@ -75,6 +75,61 @@ npm run test:cli
 - `npm run check`: Runs `node --check` across all JS source and test files in `server/`.
 - `npm run test:cli`: Runs the CLI receive test suite under `bin/test/` from the repository root (`cd bin && node --test`); requires installed `server/` dependencies (`cd server && npm ci --ignore-scripts`).
 
+### Go Backend (`server-go/`)
+
+```bash
+cd server-go
+test -z "$(gofmt -l .)"
+go vet ./...
+GOOS=windows GOARCH=amd64 go vet ./...
+GOOS=darwin GOARCH=arm64 go vet ./...
+(
+  STAGE_DIR="internal/embedui/web"
+  trap 'rm -rf "$STAGE_DIR"' EXIT
+  rm -rf "$STAGE_DIR"
+  mkdir -p "$STAGE_DIR"
+  printf '<!doctype html>\n' > "$STAGE_DIR/index.html"
+  go vet -tags embed_ui ./...
+)
+go test -race -v ./...
+```
+
+- Matches the `server-go` CI job (Go `1.25` from `server-go/go.mod`, zero third-party dependencies).
+- `gofmt -l .`: Fails if any Go file under `server-go/` is unformatted (run `gofmt -w .` to format).
+- `go vet ./...`, `GOOS=windows GOARCH=amd64 go vet ./...`, and `GOOS=darwin GOARCH=arm64 go vet ./...`: Verifies host and cross-platform build-tagged files (`diskinfo_windows.go`, `diskinfo_unix.go`).
+- `go vet -tags embed_ui ./...`: Verifies `internal/embedui/embed_all.go` with a temporary `internal/embedui/web/index.html` placeholder cleaned up via `trap`.
+- `go test -race -v ./...`: Runs all Go unit tests with the race detector enabled.
+
+### Go Releases (`server-go/`)
+
+### Go Beta Workflow (`server-go/`)
+
+```bash
+cd server-go
+go test -race ./...
+cd ..
+<<<<<<< HEAD
+npm --prefix frontend ci --ignore-scripts
+npm --prefix frontend run build
+PUBLIC_SRC="$PWD/server/public" ./server-go/scripts/build.sh
+```
+
+- `go test -race ./...`: Runs the full Go unit and integration test suite with the race detector enabled (matching the `verify` job in `.github/workflows/release-go.yml`).
+- `npm --prefix frontend run build`: Produces the React bundle at `server/public/` required by `-tags embed_ui`.
+- `PUBLIC_SRC="$PWD/server/public" ./server-go/scripts/build.sh`: Stages `server/public/` into `server-go/internal/embedui/web/` (cleaned up on exit), compiles all five `CGO_ENABLED=0` binaries with `-tags embed_ui -trimpath` and version `-ldflags`, packages each archive, and writes `SHA256SUMS.txt`. To build and smoke-test a single native binary locally (matching the `build` matrix in `.github/workflows/release-go.yml`), stage `server/public/` into `server-go/internal/embedui/web/`, build with `CGO_ENABLED=0 go build -tags embed_ui -trimpath -ldflags="-s -w -X github.com/ursishant/airbridge/server-go/internal/config.Version=<version>" -o /tmp/airbridge-go ./cmd/airbridge`, run with `PORT=5059 DISABLE_HTTPS=1 AUTO_OPEN=false AIRBRIDGE_DISABLE_AUTO_UPDATE=1`, and verify `GET /api/info`, `GET /`, `GET /join`, and `GET /api/update/status`.
+=======
+bash -n server-go/scripts/build.sh
+shellcheck server-go/scripts/build.sh
+npm --prefix frontend run build
+VERSION=2.0.0-beta.2 PUBLIC_SRC="$PWD/server/public" ./server-go/scripts/build.sh
+(cd server-go/dist && sha256sum -c SHA256SUMS.txt)
+```
+
+- `go test -race ./...`: Runs all Go server unit tests with the race detector enabled (matching `.github/workflows/build-go-beta.yml`).
+- `server-go/scripts/build.sh`: Embeds the production React bundle from `PUBLIC_SRC`, cross-compiles all five standalone targets (`macos-arm64`, `macos-x64`, `linux-arm64`, `linux-x64`, `windows-x64`), and writes sorted `SHA256SUMS.txt` entries using `sha256sum` (with `shasum -a 256` fallback on macOS).
+- Manual Go beta releases run via `.github/workflows/build-go-beta.yml` (`workflow_dispatch`), which also smoke-tests the `linux-x64` binary, attests SLSA build provenance, and uploads assets to an existing pre-release tag without modifying `.github/workflows/release.yml`.
+>>>>>>> origin/stitch/add-go-beta-provenance-workflow-jm1-5f31b2f2-2788-4c36-b166-ba295bedb5b1
+
 ### CLI & Script Checks
 
 ```bash
@@ -97,7 +152,7 @@ node tools/tray-helper/build.mjs --target windows-x64 --out "$(mktemp -d)/airbri
 ```
 
 - Runs in the `cli` CI job to verify CLI, script, and `tools/tray-helper/` syntax, syntax checker unit tests, release version-parity tests, `scripts/standalone-node-runtime.json` manifest validation, standalone entrypoint unit tests (also runnable together via `npm run test:scripts`), and native Linux tray helper compilation (`-Wall -Wextra -Werror`). The `cli` CI job also runs the `Standalone Toolchain` checks below.
-- The `tray-helper-native` CI job compiles `macos-arm64` and `macos-x64` on `macos-latest` and `windows-x64` on `windows-latest` automatically on every `push` to `main` and on pull requests touching `tools/tray-helper/*` or `.github/workflows/ci.yml` (failing open if `BASE_SHA` is unavailable).
+- The `tray-helper-native` CI job compiles `macos-arm64` and `macos-x64` on `macos-latest` and `windows-x64` on `windows-latest` on `push` to `main` and `pull_request` events only when `tools/tray-helper/*` or `.github/workflows/ci.yml` changes (failing open if the base or before commit SHA is unavailable).
 
 ### Workflow Lint
 
@@ -127,14 +182,31 @@ node ./tools/standalone/node_modules/postject/dist/cli.js --help >/dev/null
 ### Shell Scripts
 
 ```bash
-for script in AirBridge.app/Contents/MacOS/AirBridge install-service.sh start.sh uninstall-service.sh; do
-  bash -n "$script"
+set -euo pipefail
+sh_scripts=()
+while IFS= read -r -d '' script; do
+  sh_scripts+=("$script")
+done < <(git ls-files -z '*.sh')
+if [ "${#sh_scripts[@]}" -eq 0 ]; then
+  echo "error: no tracked *.sh scripts found" >&2
+  exit 1
+fi
+scripts=(.githooks/pre-commit "${sh_scripts[@]}")
+for script in "${scripts[@]}"; do
+  shebang=$(head -n 1 "$script")
+  case "$shebang" in
+    *bash*)
+      bash -n "$script"
+      ;;
+    *)
+      sh -n "$script"
+      ;;
+  esac
 done
-sh -n .githooks/pre-commit
-shellcheck .githooks/pre-commit AirBridge.app/Contents/MacOS/AirBridge install-service.sh start.sh uninstall-service.sh
+shellcheck "${scripts[@]}"
 ```
 
-- Runs in the `workflow-lint` CI job to verify syntax (`bash -n` for Bash scripts, `sh -n` for `.githooks/pre-commit`) and static analysis (`shellcheck`) across all tracked shell scripts.
+- Runs in the `workflow-lint` CI job to verify syntax (`bash -n` for Bash scripts, `sh -n` for POSIX scripts) and static analysis (`shellcheck`) across all tracked `*.sh` scripts and `.githooks/pre-commit`.
 
 ### Docker
 
@@ -175,7 +247,7 @@ Enable the repository-tracked pre-commit hook once per clone:
 npm run hooks:install
 ```
 
-This runs `git config core.hooksPath .githooks`. On `git commit`, `.githooks/pre-commit` runs `node --check`, `oxlint --deny-warnings`, and `prettier --check` (when root `node_modules` is installed via `npm ci --ignore-scripts`) on staged non-frontend `.js`/`.cjs`/`.mjs` files under `bin/`, `server/`, `scripts/`, and `tools/tray-helper/` (while still running `node --check` on other staged non-frontend JS files), validates staged shell scripts (`*.sh`, `*.command`, and `.githooks/pre-commit`) with `bash -n`/`sh -n` and `shellcheck` (when installed locally), and runs `npm --prefix frontend run typecheck` followed by `npm --prefix frontend run lint` when non-dist files under `frontend/` are staged (requiring `frontend/node_modules`; install with `npm --prefix frontend ci --ignore-scripts`). The hook uses portable POSIX `sh` (`#!/usr/bin/env sh`) and works on macOS, Linux, and Windows via Git Bash.
+This runs `git config core.hooksPath .githooks`. On `git commit`, `.githooks/pre-commit` runs `node --check`, `oxlint --deny-warnings`, and `prettier --check` (when root `node_modules` is installed via `npm ci --ignore-scripts`) on staged non-frontend `.js`/`.cjs`/`.mjs` files under `bin/`, `server/`, `scripts/`, and `tools/tray-helper/` (while still running `node --check` on other staged non-frontend JS files), validates staged shell scripts (`*.sh`, `*.command`, and `.githooks/pre-commit`) with `bash -n`/`sh -n` and `shellcheck` (when installed locally), checks staged `server-go/*.go` files with `gofmt -l` and runs `go vet ./...` in `server-go/` (when `gofmt` and `go` are installed locally, printing a notice and skipping otherwise), and runs `npm --prefix frontend run typecheck` followed by `npm --prefix frontend run lint` when non-dist files under `frontend/` are staged (requiring `frontend/node_modules`; install with `npm --prefix frontend ci --ignore-scripts`). The hook uses portable POSIX `sh` (`#!/usr/bin/env sh`) and works on macOS, Linux, and Windows via Git Bash.
 
 ## Conventions
 
