@@ -371,8 +371,36 @@ func (s *Server) handleUpdateStatus(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
-func (s *Server) handleListFiles(w http.ResponseWriter, _ *http.Request) {
-	files, err := s.store.List()
+func (s *Server) persistState() {
+	if s.onStateChange != nil {
+		s.onStateChange()
+	}
+}
+
+func (s *Server) isFilePermitted(r *http.Request, relPath string) bool {
+	isHost := isLoopbackRequest(r)
+	devID := s.resolveClientDeviceID(r)
+	return s.sec.IsPermittedForFile(relPath, isHost, devID)
+}
+
+func (s *Server) isPathOrPrefixPermitted(r *http.Request, relPath string) bool {
+	isHost := isLoopbackRequest(r)
+	devID := s.resolveClientDeviceID(r)
+	return s.sec.IsPermittedForPathOrPrefix(relPath, isHost, devID)
+}
+
+func (s *Server) filePermitFunc(r *http.Request) func(relPath string) bool {
+	if isLoopbackRequest(r) {
+		return nil
+	}
+	devID := s.resolveClientDeviceID(r)
+	return func(relPath string) bool {
+		return s.sec.IsPermittedForFile(relPath, false, devID)
+	}
+}
+
+func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
+	files, err := s.store.ListFiltered(s.filePermitFunc(r))
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to read directory"})
 		return
@@ -474,7 +502,16 @@ func (s *Server) handleServeFile(prefix string) http.HandlerFunc {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
 			return
 		}
-		f, info, baseName, err := s.store.OpenFile(rawRel)
+		normRel, err := vault.NormalizeRelPath(rawRel)
+		if err != nil {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+			return
+		}
+		if !s.isFilePermitted(r, normRel) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+			return
+		}
+		f, info, baseName, err := s.store.OpenFile(normRel)
 		if err != nil {
 			switch {
 			case errors.Is(err, vault.ErrNotFound):
@@ -487,6 +524,17 @@ func (s *Server) handleServeFile(prefix string) http.HandlerFunc {
 			return
 		}
 		defer f.Close()
+
+		if r.Method == http.MethodGet && !isLoopbackRequest(r) {
+			permitted, consumed := s.sec.ConsumeTargetedDownload(normRel, false, s.resolveClientDeviceID(r))
+			if !permitted {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+				return
+			}
+			if consumed {
+				s.persistState()
+			}
+		}
 
 		if r.URL.Query().Get("download") == "1" {
 			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, strings.ReplaceAll(baseName, `"`, "_")))
@@ -585,7 +633,16 @@ func (s *Server) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
 		return
 	}
-	if err := s.store.Delete(rawRel); err != nil {
+	normRel, err := vault.NormalizeRelPath(rawRel)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+		return
+	}
+	if !s.isPathOrPrefixPermitted(r, normRel) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+		return
+	}
+	if err := s.store.Delete(normRel); err != nil {
 		switch {
 		case errors.Is(err, vault.ErrNotFound):
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "File not found"})
@@ -594,9 +651,12 @@ func (s *Server) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if s.sec.DeleteTargeted(normRel) {
+		s.persistState()
+	}
 	s.hub.Broadcast(map[string]any{
 		"type": "file_deleted",
-		"path": rawRel,
+		"path": normRel,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
