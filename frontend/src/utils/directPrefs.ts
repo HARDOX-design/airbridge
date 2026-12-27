@@ -62,17 +62,3 @@ export function setAutoAcceptPeer(peerId: string, label: string, enabled: boolea
   }
   saveAutoAcceptPeers(Object.values(current));
 }
-
-/**
- * Returns the plain-HTTP LAN URL when opened on a non-loopback HTTPS origin,
- * letting users switch to lower-overhead HTTP fast mode on their local network.
- */
-export function buildHttpFastModeUrl(httpPort?: number | null): string | null {
-  if (typeof window === 'undefined') return null;
-  if (!httpPort || !Number.isFinite(httpPort) || httpPort <= 0) return null;
-  const { protocol, hostname, pathname, search, hash } = window.location;
-  if (protocol !== 'https:') return null;
-  if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]') return null;
-  const formattedHost = hostname.includes(':') && !hostname.startsWith('[') ? `[${hostname}]` : hostname;
-  return `http://${formattedHost}:${httpPort}${pathname}${search}${hash}`;
-}

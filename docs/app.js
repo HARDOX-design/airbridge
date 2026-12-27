@@ -233,6 +233,9 @@
   expand?.addEventListener('click', () => {
     setDrawerOpen(!shell.classList.contains('is-expanded'));
   });
+  document.querySelectorAll('.drawer-nav-link').forEach((link) => {
+    link.addEventListener('click', () => setDrawerOpen(false));
+  });
   document.getElementById('theme-toggle')?.addEventListener('click', (e) => {
     const btn = e.currentTarget;
     if (!reduced) { btn.classList.remove('is-spinning'); void btn.offsetWidth; btn.classList.add('is-spinning'); }
@@ -513,10 +516,10 @@
     document.getElementById('demo-xfer-name').textContent = name;
     document.getElementById('demo-xfer-sub').textContent = `${size} · 124 MB/s${locked ? ' · AES-256-GCM' : ' · Local Wi-Fi'}`;
     let p = 10;
-    xferFill.style.width = `${p}%`; xferPct.textContent = `${p}%`;
+    xferFill.style.width = `${p}%`; xferFill.setAttribute('aria-valuenow', String(p)); xferPct.textContent = `${p}%`;
     const t = window.setInterval(() => {
       p = Math.min(100, p + 15);
-      xferFill.style.width = `${p}%`; xferPct.textContent = p >= 100 ? 'Saved' : `${p}%`;
+      xferFill.style.width = `${p}%`; xferFill.setAttribute('aria-valuenow', String(p)); xferPct.textContent = p >= 100 ? 'Saved' : `${p}%`;
       if (p >= 100) {
         window.clearInterval(t);
         state.vault.unshift({ id: `v-${Date.now()}`, name, size, ext, kind, locked, ...(extra || {}) });
@@ -573,7 +576,11 @@
 
   document.querySelectorAll('[data-vfilter]').forEach((b) => b.addEventListener('click', () => {
     state.vaultFilter = b.dataset.vfilter;
-    document.querySelectorAll('[data-vfilter]').forEach((x) => x.classList.toggle('is-active', x === b));
+    document.querySelectorAll('[data-vfilter]').forEach((x) => {
+      const active = x === b;
+      x.classList.toggle('is-active', active);
+      x.setAttribute('aria-pressed', String(active));
+    });
     syncPillGroup(b.closest('.vault-filters'));
     saveState();
     renderVault();
@@ -841,7 +848,11 @@
     });
     const vt = document.getElementById('vault-view-toggle');
     if (vt) vt.textContent = state.vaultGrid ? 'List' : 'Grid';
-    document.querySelectorAll('[data-vfilter]').forEach((x) => x.classList.toggle('is-active', x.dataset.vfilter === state.vaultFilter));
+    document.querySelectorAll('[data-vfilter]').forEach((x) => {
+      const active = x.dataset.vfilter === state.vaultFilter;
+      x.classList.toggle('is-active', active);
+      x.setAttribute('aria-pressed', String(active));
+    });
     const ipInp = document.getElementById('qs-ip');
     const portInp = document.getElementById('qs-port');
     if (ipInp) ipInp.value = state.qsIp;
@@ -877,6 +888,7 @@
       if (document.hidden || bentoPaused) return;
       bentoPct = bentoPct >= 100 ? 10 : bentoPct + 4;
       bentoBar.style.width = `${bentoPct}%`;
+      bentoBar.setAttribute('aria-valuenow', String(bentoPct));
       bentoPctEl.textContent = bentoPct >= 100 ? 'Saved' : `${bentoPct}%`;
       bentoMeta.textContent = bentoPct >= 100 ? '128 MB · Delivered locally' : `128 MB · ${112 + (bentoPct % 14)} MB/s · Local LAN`;
     }, 180);
@@ -884,7 +896,16 @@
   document.getElementById('bento-pause-btn')?.addEventListener('click', (e) => {
     bentoPaused = !bentoPaused; e.target.textContent = bentoPaused ? 'Resume' : 'Pause';
   });
-  document.getElementById('bento-replay-btn')?.addEventListener('click', () => { bentoPct = 0; bentoPaused = false; document.getElementById('bento-pause-btn').textContent = 'Pause'; });
+  document.getElementById('bento-replay-btn')?.addEventListener('click', () => {
+    bentoPct = 0;
+    bentoPaused = false;
+    if (bentoBar) {
+      bentoBar.style.width = '0%';
+      bentoBar.setAttribute('aria-valuenow', '0');
+    }
+    if (bentoPctEl) bentoPctEl.textContent = '0%';
+    document.getElementById('bento-pause-btn').textContent = 'Pause';
+  });
 
   let qrSeed = 11;
   renderQr(document.getElementById('bento-qr-svg'), qrSeed);
@@ -924,7 +945,11 @@
   function applyDlFilter(f, persist = true) {
     const next = DL_FILTERS.includes(f) ? f : 'all';
     state.dlFilter = next;
-    document.querySelectorAll('[data-dlfilter]').forEach((x) => x.classList.toggle('is-active', x.dataset.dlfilter === next));
+    document.querySelectorAll('[data-dlfilter]').forEach((x) => {
+      const active = x.dataset.dlfilter === next;
+      x.classList.toggle('is-active', active);
+      x.setAttribute('aria-pressed', String(active));
+    });
     syncPillGroup(document.getElementById('dl-filters'));
     document.querySelectorAll('.dl-card .vault-row').forEach((r) => { r.hidden = next !== 'all' && r.dataset.osCat !== next; });
     if (persist) {
@@ -1102,6 +1127,13 @@
   };
   async function detectVisitorOs() {
     const ua = navigator.userAgent || '';
+    if (
+      navigator.userAgentData?.mobile ||
+      /iPhone|iPad|iPod|Android/i.test(ua) ||
+      (/Macintosh/i.test(ua) && (navigator.maxTouchPoints || 0) > 1)
+    ) {
+      return 'mobile';
+    }
     if (/Windows/i.test(ua)) return 'windows-x64';
     if (/Linux/i.test(ua) && !/Android/i.test(ua)) {
       if (/aarch64|arm64/i.test(ua)) return 'linux-arm64';
@@ -1119,11 +1151,23 @@
     return null;
   }
   detectVisitorOs().then((osKey) => {
-    if (!osKey || !DL[osKey]) return;
-    document.getElementById('hero-dl-label').textContent = DL[osKey][0];
-    document.getElementById('hero-dl-btn').href = DL[osKey][2];
+    const heroLbl = document.getElementById('hero-dl-label');
+    const heroBtn = document.getElementById('hero-dl-btn');
     const ctaLbl = document.getElementById('cta-dl-label');
     const ctaBtn = document.getElementById('cta-dl-btn');
+    if (osKey === 'mobile') {
+      const mobileLabel = 'Connect via Browser (No App)';
+      if (heroLbl) heroLbl.textContent = mobileLabel;
+      if (heroBtn) heroBtn.href = '#downloads';
+      if (ctaLbl) ctaLbl.textContent = mobileLabel;
+      if (ctaBtn) ctaBtn.href = '#downloads';
+      const mobileCallout = document.getElementById('dl-mobile-callout');
+      if (mobileCallout) mobileCallout.hidden = false;
+      return;
+    }
+    if (!osKey || !DL[osKey]) return;
+    if (heroLbl) heroLbl.textContent = DL[osKey][0];
+    if (heroBtn) heroBtn.href = DL[osKey][2];
     if (ctaLbl) ctaLbl.textContent = DL[osKey][0];
     if (ctaBtn) ctaBtn.href = DL[osKey][2];
     const rec = document.querySelector(`[data-rec="${osKey}"]`);

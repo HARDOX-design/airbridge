@@ -105,7 +105,7 @@ export const VaultInlineRenameForm: React.FC<VaultInlineRenameFormProps> = ({
         disabled={isRenaming}
         data-testid={`${testIdPrefix}-save`}
         className={`w-7 h-7 ${buttonRadius} flex items-center justify-center shrink-0 transition-opacity disabled:opacity-50`}
-        style={{ background: 'var(--accent)', color: '#ffffff' }}
+        style={{ background: 'var(--accent)', color: 'var(--accent-on)' }}
         title={t('vaultRename.save')}
         aria-label={t('vaultRename.save')}
       >

@@ -496,7 +496,7 @@ async function verifyMobileChatScrollable(page, theme, failures, screenshotDir) 
   if (
     metrics.tabindex !== '0' ||
     metrics.role !== 'region' ||
-    metrics.ariaLabel !== 'FAQ conversation' ||
+    metrics.ariaLabel !== 'FAQ chat messages' ||
     metrics.scrollHeight <= metrics.clientHeight
   ) {
     failures.push({
