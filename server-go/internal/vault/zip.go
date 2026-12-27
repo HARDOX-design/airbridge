@@ -3,13 +3,8 @@ package vault
 import (
 	"archive/zip"
 	"bufio"
-	"errors"
 	"io"
-	"io/fs"
-	"os"
-	"path"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -31,206 +26,11 @@ var (
 	}
 )
 
-var (
-	ErrConflict    = errors.New("destination already exists")
-	ErrInvalidName = errors.New("invalid filename")
-)
-
-type StatResult struct {
-	Path        string `json:"path"`
-	Exists      bool   `json:"exists"`
-	IsDirectory bool   `json:"isDirectory"`
-	Size        int64  `json:"size"`
-	FileCount   int    `json:"fileCount,omitempty"`
-	ModifiedAt  int64  `json:"modifiedAt,omitempty"`
-}
-
-type ManifestFile struct {
-	RelativePath string `json:"relativePath"`
-	Size         int64  `json:"size"`
-	URL          string `json:"url"`
-}
-
-type Manifest struct {
-	FolderName string         `json:"folderName"`
-	TotalBytes int64          `json:"totalBytes"`
-	Files      []ManifestFile `json:"files"`
-}
-
-// StatEntry inspects a relative vault path strictly inside os.Root.
-func (s *Store) StatEntry(rawRel string) (StatResult, error) {
-	return s.StatEntryFiltered(rawRel, nil)
-}
-
-// StatEntryFiltered inspects a relative vault path strictly inside os.Root,
-// filtering directory size calculations with permit when non-nil.
-func (s *Store) StatEntryFiltered(rawRel string, permit func(relPath string) bool) (StatResult, error) {
-	clean, err := normalizeRelPath(rawRel)
-	if err != nil {
-		return StatResult{}, err
-	}
-	info, err := s.root.Lstat(clean)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return StatResult{Path: rawRel, Exists: false}, nil
-		}
-		return StatResult{}, ErrForbidden
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return StatResult{}, ErrForbidden
-	}
-	size := info.Size()
-	fileCount := 0
-	if info.IsDir() {
-		count, total, excluded := s.dirStatsFiltered(filepath.ToSlash(clean), permit)
-		if excluded > 0 && count == 0 {
-			return StatResult{}, ErrForbidden
-		}
-		fileCount = count
-		size = total
-	}
-	return StatResult{
-		Path:        filepath.ToSlash(clean),
-		Exists:      true,
-		IsDirectory: info.IsDir(),
-		Size:        size,
-		FileCount:   fileCount,
-		ModifiedAt:  info.ModTime().UnixMilli(),
-	}, nil
-}
-
-// Rename renames a vault entry within its parent directory without escaping os.Root.
-func (s *Store) Rename(rawOldRel, rawNewLeaf string) (string, bool, error) {
-	oldClean, err := normalizeRelPath(rawOldRel)
-	if err != nil {
-		return "", false, err
-	}
-	newLeaf := strings.TrimSpace(rawNewLeaf)
-	if newLeaf == "" || newLeaf == "." || newLeaf == ".." ||
-		strings.ContainsRune(newLeaf, '\x00') ||
-		strings.ContainsAny(newLeaf, `/\`) ||
-		strings.HasPrefix(newLeaf, ".") ||
-		len(newLeaf) > 255 {
-		return "", false, ErrInvalidName
-	}
-
-	info, err := s.root.Lstat(oldClean)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return "", false, ErrNotFound
-		}
-		return "", false, ErrForbidden
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return "", false, ErrForbidden
-	}
-
-	parent := filepath.Dir(oldClean)
-	newClean := newLeaf
-	if parent != "." {
-		newClean = filepath.Join(parent, newLeaf)
-	}
-	if newClean == oldClean {
-		return filepath.ToSlash(newClean), info.IsDir(), nil
-	}
-	if newInfo, err := s.root.Lstat(newClean); err == nil {
-		if !os.SameFile(info, newInfo) {
-			return "", false, ErrConflict
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", false, ErrForbidden
-	}
-
-	if err := s.root.Rename(oldClean, newClean); err != nil {
-		return "", false, err
-	}
-	return filepath.ToSlash(newClean), info.IsDir(), nil
-}
-
-// FolderManifest enumerates all non-hidden regular files under relDir (or vault root if empty).
-func (s *Store) FolderManifest(relDir string) (Manifest, error) {
-	return s.FolderManifestFiltered(relDir, nil)
-}
-
-// FolderManifestFiltered enumerates non-hidden regular files under relDir (or
-// vault root if empty) for which permit(vaultRel) returns true.
-func (s *Store) FolderManifestFiltered(relDir string, permit func(relPath string) bool) (Manifest, error) {
-	walkRoot := "."
-	folderName := "AirBridge_Files"
-	prefixStrip := ""
-
-	if strings.TrimSpace(relDir) != "" {
-		clean, err := normalizeRelPath(relDir)
-		if err != nil {
-			return Manifest{}, err
-		}
-		info, err := s.root.Lstat(clean)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return Manifest{}, ErrNotFound
-			}
-			return Manifest{}, ErrForbidden
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return Manifest{}, ErrForbidden
-		}
-		if !info.IsDir() {
-			return Manifest{}, ErrForbidden
-		}
-		walkRoot = filepath.ToSlash(clean)
-		folderName = path.Base(walkRoot)
-		prefixStrip = walkRoot + "/"
-	}
-
-	files := make([]ManifestFile, 0)
-	var totalBytes int64
-	_ = fs.WalkDir(s.root.FS(), walkRoot, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if p != walkRoot && shouldSkipName(d.Name()) {
-			if d.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if d.Type()&fs.ModeSymlink != 0 {
-			if d.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if d.IsDir() {
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil || !info.Mode().IsRegular() {
-			return nil
-		}
-		if permit != nil && !permit(p) {
-			return nil
-		}
-		rel := strings.TrimPrefix(p, prefixStrip)
-		segs := strings.Split(p, "/")
-		for i, seg := range segs {
-			segs[i] = encodeVaultSegment(seg)
-		}
-		files = append(files, ManifestFile{
-			RelativePath: rel,
-			Size:         info.Size(),
-			URL:          "/api/files/" + strings.Join(segs, "/"),
-		})
-		totalBytes += info.Size()
-		return nil
-	})
-	sort.Slice(files, func(i, j int) bool {
-		return files[i].RelativePath < files[j].RelativePath
-	})
-	return Manifest{
-		FolderName: folderName,
-		TotalBytes: totalBytes,
-		Files:      files,
-	}, nil
+func copyWithPool(dst io.Writer, src io.Reader) (int64, error) {
+	bufPtr := copyBufPool.Get().(*[]byte)
+	n, err := io.CopyBuffer(dst, src, *bufPtr)
+	copyBufPool.Put(bufPtr)
+	return n, err
 }
 
 // StoreZipEntry describes one file included in a deterministic store-only ZIP plan.
@@ -271,12 +71,8 @@ func (s *Store) PlanFolderZipFiltered(relDir string, permit func(relPath string)
 	entries := make([]StoreZipEntry, 0, len(manifest.Files))
 	for _, mf := range manifest.Files {
 		vaultRel := basePrefix + mf.RelativePath
-		clean, err := normalizeRelPath(vaultRel)
-		if err != nil {
-			continue
-		}
-		info, err := s.root.Lstat(clean)
-		if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		_, info, err := s.resolveSafeEntry(vaultRel)
+		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
 		entries = append(entries, StoreZipEntry{
@@ -296,18 +92,11 @@ func (s *Store) PlanFolderZipFiltered(relDir string, permit func(relPath string)
 func (s *Store) PlanBatchZip(validated []string) (StoreZipPlan, error) {
 	entries := make([]StoreZipEntry, 0, len(validated))
 	for _, rel := range validated {
-		clean, err := normalizeRelPath(rel)
+		_, info, err := s.resolveSafeEntry(rel)
 		if err != nil {
-			return StoreZipPlan{}, ErrForbidden
+			return StoreZipPlan{}, err
 		}
-		info, err := s.root.Lstat(clean)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return StoreZipPlan{}, ErrNotFound
-			}
-			return StoreZipPlan{}, ErrForbidden
-		}
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		if !info.Mode().IsRegular() {
 			return StoreZipPlan{}, ErrForbidden
 		}
 		entries = append(entries, StoreZipEntry{
@@ -423,19 +212,9 @@ func (s *Store) ValidateBatchPathsFiltered(rawPaths []string, permit func(relPat
 	out := make([]string, 0, len(rawPaths))
 	seen := make(map[string]struct{}, len(rawPaths))
 	for _, raw := range rawPaths {
-		clean, err := normalizeRelPath(strings.TrimSpace(raw))
+		clean, info, err := s.resolveSafeEntry(strings.TrimSpace(raw))
 		if err != nil {
-			return nil, ErrForbidden
-		}
-		info, err := s.root.Lstat(clean)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return nil, ErrNotFound
-			}
-			return nil, ErrForbidden
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return nil, ErrForbidden
+			return nil, err
 		}
 		slash := filepath.ToSlash(clean)
 		if info.IsDir() {
@@ -481,8 +260,6 @@ func (s *Store) writePlannedZipEntry(zw *zip.Writer, entry StoreZipEntry) error 
 	if err != nil {
 		return err
 	}
-	bufPtr := copyBufPool.Get().(*[]byte)
-	_, err = io.CopyBuffer(ew, io.LimitReader(f, entry.Size), *bufPtr)
-	copyBufPool.Put(bufPtr)
+	_, err = copyWithPool(ew, io.LimitReader(f, entry.Size))
 	return err
 }
