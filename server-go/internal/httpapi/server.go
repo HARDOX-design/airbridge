@@ -16,8 +16,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/ursishant/airbridge/server-go/internal/autostart"
 	"github.com/ursishant/airbridge/server-go/internal/clipimg"
 	"github.com/ursishant/airbridge/server-go/internal/config"
 	"github.com/ursishant/airbridge/server-go/internal/directpipe"
@@ -25,55 +27,85 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/hub"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
 	"github.com/ursishant/airbridge/server-go/internal/osclip"
+	"github.com/ursishant/airbridge/server-go/internal/ratelimit"
 	"github.com/ursishant/airbridge/server-go/internal/security"
 	"github.com/ursishant/airbridge/server-go/internal/share"
 	"github.com/ursishant/airbridge/server-go/internal/state"
 	"github.com/ursishant/airbridge/server-go/internal/thumbnails"
+	"github.com/ursishant/airbridge/server-go/internal/tlscert"
 	"github.com/ursishant/airbridge/server-go/internal/updater"
 	"github.com/ursishant/airbridge/server-go/internal/uploads"
 	"github.com/ursishant/airbridge/server-go/internal/vault"
 	"github.com/ursishant/airbridge/server-go/internal/ws"
 )
 
+type vaultSlot struct {
+	store *vault.Store
+	refs  atomic.Int64
+}
+
 type Server struct {
-	cfg            config.Config
-	store          *vault.Store
-	net            netinfo.Info
-	state          *state.Store
-	clips          *clipimg.Store
-	hub            *hub.Hub
-	uploads        *uploads.Manager
-	sec            *security.Manager
-	shares         *share.Store
-	direct         *directpipe.Manager
-	osclip         *osclip.Watcher
-	onStateChange  func()
-	upd            *updater.Updater
-	embedFS        fs.FS
+	cfg             config.Config
+	storeMu         sync.RWMutex
+	storeSlot       *vaultSlot
+	net             netinfo.Info
+	state           *state.Store
+	clips           *clipimg.Store
+	hub             *hub.Hub
+	uploads         *uploads.Manager
+	sec             *security.Manager
+	shares          *share.Store
+	direct          *directpipe.Manager
+	osclip          *osclip.Watcher
+	onStateChange   func()
+	upd             *updater.Updater
+	embedFS         fs.FS
+	rateLimiter     *ratelimit.Limiter
+	lifecycle       LifecycleController
+	autostartOpts   *autostart.Options
+	detectNetFn     func(netinfo.NetworkSettings) netinfo.Info
+	openFileManager func(targetPath string, isDir bool) (string, error)
+	openFirewall    func() (bool, string, error)
+
+	runtimeMu      sync.RWMutex
+	httpPort       int
+	httpsPort      int
 	tlsCertPEM     []byte
 	tlsFingerprint string
-	httpsPort      int
-	thumbs         *thumbnails.Service
-	pairingSSE     *pairingSSEBroker
-	mux            *http.ServeMux
-	pubAbs         string
+	tlsValidTo     string
+	tlsStatus      string
+	tlsErrMsg      string
+
+	thumbs     *thumbnails.Service
+	pairingSSE *pairingSSEBroker
+	mux        *http.ServeMux
+	pubAbs     string
 }
 
 type Options struct {
-	State          *state.Store
-	Clips          *clipimg.Store
-	Hub            *hub.Hub
-	Uploads        *uploads.Manager
-	Security       *security.Manager
-	Shares         *share.Store
-	DirectPipe     *directpipe.Manager
-	OSClip         *osclip.Watcher
-	OnStateChange  func()
-	Updater        *updater.Updater
-	EmbedFS        fs.FS
-	TLSCertPEM     []byte
-	TLSFingerprint string
-	HTTPSPort      int
+	State           *state.Store
+	Clips           *clipimg.Store
+	Hub             *hub.Hub
+	Uploads         *uploads.Manager
+	Security        *security.Manager
+	Shares          *share.Store
+	DirectPipe      *directpipe.Manager
+	OSClip          *osclip.Watcher
+	OnStateChange   func()
+	Updater         *updater.Updater
+	EmbedFS         fs.FS
+	TLSCertPEM      []byte
+	TLSFingerprint  string
+	TLSValidTo      string
+	TLSStatus       string
+	TLSError        string
+	HTTPSPort       int
+	RateLimiter     *ratelimit.Limiter
+	Lifecycle       LifecycleController
+	AutostartOpts   *autostart.Options
+	DetectNet       func(netinfo.NetworkSettings) netinfo.Info
+	OpenFileManager func(targetPath string, isDir bool) (string, error)
+	OpenFirewall    func() (bool, string, error)
 }
 
 func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Options) *Server {
@@ -99,7 +131,16 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	var embedFS fs.FS
 	var tlsCertPEM []byte
 	var tlsFingerprint string
+	var tlsValidTo string
+	var tlsStatus string
+	var tlsErrMsg string
 	var httpsPort int
+	var rl *ratelimit.Limiter
+	var lc LifecycleController
+	var autoOpts *autostart.Options
+	var detectNet func(netinfo.NetworkSettings) netinfo.Info
+	var openFM func(string, bool) (string, error)
+	var openFW func() (bool, string, error)
 	if len(opts) > 0 {
 		st = opts[0].State
 		cs = opts[0].Clips
@@ -114,7 +155,16 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		embedFS = opts[0].EmbedFS
 		tlsCertPEM = opts[0].TLSCertPEM
 		tlsFingerprint = opts[0].TLSFingerprint
+		tlsValidTo = opts[0].TLSValidTo
+		tlsStatus = opts[0].TLSStatus
+		tlsErrMsg = opts[0].TLSError
 		httpsPort = opts[0].HTTPSPort
+		rl = opts[0].RateLimiter
+		lc = opts[0].Lifecycle
+		autoOpts = opts[0].AutostartOpts
+		detectNet = opts[0].DetectNet
+		openFM = opts[0].OpenFileManager
+		openFW = opts[0].OpenFirewall
 	}
 	if st == nil {
 		st = state.New()
@@ -128,32 +178,175 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	if sh == nil {
 		sh = share.New()
 	}
+	if rl == nil {
+		rl = ratelimit.New(st.NetworkSettings().TransferRateLimitBytesPerSec)
+	}
+
+	slot := &vaultSlot{store: store}
+	slot.refs.Store(1)
 
 	s := &Server{
-		cfg:            cfg,
-		store:          store,
-		net:            info,
-		state:          st,
-		clips:          cs,
-		hub:            hb,
-		uploads:        up,
-		sec:            sec,
-		shares:         sh,
-		direct:         dp,
-		osclip:         oc,
-		onStateChange:  onStateChange,
-		upd:            upd,
-		embedFS:        embedFS,
-		tlsCertPEM:     tlsCertPEM,
-		tlsFingerprint: tlsFingerprint,
-		httpsPort:      httpsPort,
-		thumbs:         thumbnails.New(thumbnails.Options{}),
-		pairingSSE:     newPairingSSEBroker(maxPairingSSEClientsTotal, maxPairingSSEClientsPerIP),
-		mux:            http.NewServeMux(),
-		pubAbs:         pubAbs,
+		cfg:             cfg,
+		storeSlot:       slot,
+		net:             info,
+		state:           st,
+		clips:           cs,
+		hub:             hb,
+		uploads:         up,
+		sec:             sec,
+		shares:          sh,
+		direct:          dp,
+		osclip:          oc,
+		onStateChange:   onStateChange,
+		upd:             upd,
+		embedFS:         embedFS,
+		rateLimiter:     rl,
+		lifecycle:       lc,
+		autostartOpts:   autoOpts,
+		detectNetFn:     detectNet,
+		openFileManager: openFM,
+		openFirewall:    openFW,
+		httpPort:        cfg.Port,
+		httpsPort:       httpsPort,
+		tlsCertPEM:      tlsCertPEM,
+		tlsFingerprint:  tlsFingerprint,
+		tlsValidTo:      tlsValidTo,
+		tlsStatus:       tlsStatus,
+		tlsErrMsg:       tlsErrMsg,
+		thumbs:          thumbnails.New(thumbnails.Options{}),
+		pairingSSE:      newPairingSSEBroker(maxPairingSSEClientsTotal, maxPairingSSEClientsPerIP),
+		mux:             http.NewServeMux(),
+		pubAbs:          pubAbs,
 	}
 	s.routes()
 	return s
+}
+
+func (s *Server) acquireStore() (*vault.Store, func()) {
+	s.storeMu.RLock()
+	slot := s.storeSlot
+	slot.refs.Add(1)
+	s.storeMu.RUnlock()
+	released := false
+	return slot.store, func() {
+		if released {
+			return
+		}
+		released = true
+		if slot.refs.Add(-1) == 0 && slot.store != nil {
+			_ = slot.store.Close()
+		}
+	}
+}
+
+func (s *Server) swapStore(next *vault.Store) (prevDir string, activeInPrev int) {
+	nextSlot := &vaultSlot{store: next}
+	nextSlot.refs.Store(1)
+
+	s.storeMu.Lock()
+	old := s.storeSlot
+	s.storeSlot = nextSlot
+	s.storeMu.Unlock()
+
+	if old == nil {
+		return "", 0
+	}
+	if old.store != nil {
+		prevDir = old.store.Dir()
+	}
+	rem := old.refs.Add(-1)
+	if rem == 0 && old.store != nil {
+		_ = old.store.Close()
+	}
+	if rem < 0 {
+		rem = 0
+	}
+	return prevDir, int(rem)
+}
+
+func (s *Server) activeStoreDir() string {
+	s.storeMu.RLock()
+	slot := s.storeSlot
+	s.storeMu.RUnlock()
+	if slot == nil || slot.store == nil {
+		return ""
+	}
+	return slot.store.Dir()
+}
+
+// UpdateRuntime updates active HTTP/HTTPS port and TLS metadata after a live rebind.
+func (s *Server) UpdateRuntime(httpPort, httpsPort int, bundle *tlscert.Bundle, tlsStatus, tlsErr string) {
+	s.runtimeMu.Lock()
+	if httpPort > 0 {
+		s.httpPort = httpPort
+	}
+	s.httpsPort = httpsPort
+	if bundle != nil && httpsPort > 0 {
+		s.tlsCertPEM = bundle.CertPEM
+		s.tlsFingerprint = bundle.Fingerprint
+		s.tlsValidTo = bundle.ValidTo
+	} else if httpsPort <= 0 {
+		s.tlsCertPEM = nil
+		s.tlsFingerprint = ""
+		s.tlsValidTo = ""
+	}
+	if tlsStatus != "" {
+		s.tlsStatus = tlsStatus
+	}
+	s.tlsErrMsg = tlsErr
+	s.runtimeMu.Unlock()
+}
+
+// SetLifecycle attaches a LifecycleController after server construction.
+func (s *Server) SetLifecycle(lc LifecycleController) {
+	s.runtimeMu.Lock()
+	s.lifecycle = lc
+	s.runtimeMu.Unlock()
+}
+
+func (s *Server) activePorts() (int, int) {
+	s.runtimeMu.RLock()
+	hp, hsp := s.httpPort, s.httpsPort
+	s.runtimeMu.RUnlock()
+	if hp <= 0 {
+		hp = s.cfg.Port
+	}
+	return hp, hsp
+}
+
+func (s *Server) currentNetInfo() netinfo.Info {
+	ns := s.state.NetworkSettings()
+	if s.detectNetFn != nil {
+		return s.detectNetFn(ns)
+	}
+	// Preserve caller-injected netinfo.Info (e.g. unit tests with mock IPs/hostname),
+	// while still honoring interface filters if configured.
+	out := s.net
+	if len(out.Interfaces) == 0 && len(out.AllIPs) > 0 {
+		raw := make([]netinfo.RawInterfaceAddr, 0, len(out.AllIPs))
+		for _, ip := range out.AllIPs {
+			raw = append(raw, netinfo.RawInterfaceAddr{Name: "en0", Address: ip})
+		}
+		primary, entries, allIgnored := netinfo.EvaluateInterfaces(raw, ns)
+		if ns.InterfaceFilterMode != "" && ns.InterfaceFilterMode != "none" && len(ns.InterfacePatterns) > 0 {
+			out.PrimaryIP = primary
+		}
+		for i := range entries {
+			entries[i].IsPrimary = entries[i].Address == out.PrimaryIP
+		}
+		out.Interfaces = entries
+		out.AllIgnored = allIgnored
+	} else if len(out.Interfaces) > 0 && ns.InterfaceFilterMode != "" && ns.InterfaceFilterMode != "none" && len(ns.InterfacePatterns) > 0 {
+		raw := make([]netinfo.RawInterfaceAddr, 0, len(out.Interfaces))
+		for _, e := range out.Interfaces {
+			raw = append(raw, netinfo.RawInterfaceAddr{Name: e.Interface, Address: e.Address})
+		}
+		primary, entries, allIgnored := netinfo.EvaluateInterfaces(raw, ns)
+		out.PrimaryIP = primary
+		out.Interfaces = entries
+		out.AllIgnored = allIgnored
+	}
+	return out
 }
 
 func (s *Server) Handler() http.Handler {
@@ -223,6 +416,7 @@ func (s *Server) routes() {
 	s.registerPhase4Routes()
 	s.registerPhase5Routes()
 	s.registerDirectRoutes()
+	s.registerDesktopSettingsRoutes()
 	s.mux.HandleFunc("/api/", s.handleAPIUnmatched)
 	s.mux.HandleFunc("/", s.handleStatic)
 }
@@ -289,9 +483,10 @@ func (s *Server) handleWSUpgrade(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) serverInfoMap(isHost bool, emitHostToken bool) map[string]any {
-	allIPs := s.net.AllIPs
-	if allIPs == nil {
-		allIPs = []string{}
+	info := s.currentNetInfo()
+	interfaces := info.Interfaces
+	if interfaces == nil {
+		interfaces = []netinfo.InterfaceEntry{}
 	}
 	off := s.sec.OfficeStatus()
 	officeOut := map[string]any{
@@ -303,23 +498,29 @@ func (s *Server) serverInfoMap(isHost bool, emitHostToken bool) map[string]any {
 	if isHost && off.Enabled {
 		officeOut["pin"] = off.PIN
 	}
-	baseURL := fmt.Sprintf("http://%s:%d", s.net.PrimaryIP, s.cfg.Port)
+	httpPort, httpsPort := s.activePorts()
+	s.runtimeMu.RLock()
+	tlsFingerprint := s.tlsFingerprint
+	s.runtimeMu.RUnlock()
+
+	storeDir := s.activeStoreDir()
+	baseURL := fmt.Sprintf("http://%s:%d", info.PrimaryIP, httpPort)
 	out := map[string]any{
-		"primaryIp":            s.net.PrimaryIP,
-		"allIps":               allIPs,
-		"port":                 s.cfg.Port,
+		"primaryIp":            info.PrimaryIP,
+		"allIps":               interfaces,
+		"port":                 httpPort,
 		"httpsPort":            nil,
 		"tls":                  map[string]any{"enabled": false},
 		"url":                  baseURL,
-		"localHostname":        s.net.LocalHostname,
-		"hostname":             s.net.Hostname,
+		"localHostname":        info.LocalHostname,
+		"hostname":             info.Hostname,
 		"platform":             runtimePlatform(),
-		"os":                   s.net.OSDisplay,
-		"isWindows":            s.net.IsWindows,
-		"isMac":                s.net.IsMac,
-		"isLinux":              s.net.IsLinux,
+		"os":                   info.OSDisplay,
+		"isWindows":            info.IsWindows,
+		"isMac":                info.IsMac,
+		"isLinux":              info.IsLinux,
 		"isHost":               isHost,
-		"downloadsDir":         s.store.Dir(),
+		"downloadsDir":         vault.SanitizeDisplayPath(storeDir),
 		"connectedCount":       s.hub.ConnectedCount(),
 		"directDropSupported":  s.direct != nil,
 		"roomSettings":         s.state.RoomSettings(),
@@ -327,12 +528,12 @@ func (s *Server) serverInfoMap(isHost bool, emitHostToken bool) map[string]any {
 		"skipClientUploadHash": true,
 		"capabilities":         s.serverCapabilities(),
 	}
-	if s.httpsPort > 0 {
-		out["httpsPort"] = s.httpsPort
-		out["httpsUrl"] = fmt.Sprintf("https://%s:%d", s.net.PrimaryIP, s.httpsPort)
+	if httpsPort > 0 {
+		out["httpsPort"] = httpsPort
+		out["httpsUrl"] = fmt.Sprintf("https://%s:%d", info.PrimaryIP, httpsPort)
 		out["tls"] = map[string]any{"enabled": true}
-		if s.tlsFingerprint != "" {
-			out["tlsFingerprint"] = s.tlsFingerprint
+		if tlsFingerprint != "" {
+			out["tlsFingerprint"] = tlsFingerprint
 		}
 	}
 	if isHost {
@@ -344,7 +545,7 @@ func (s *Server) serverInfoMap(isHost bool, emitHostToken bool) map[string]any {
 			out["pendingApprovalRequests"] = s.sec.PendingList()
 		}
 	}
-	if sp, ok := diskinfo.Stat(s.store.Dir()); ok {
+	if sp, ok := diskinfo.Stat(storeDir); ok {
 		out["freeDiskBytes"] = sp.FreeBytes
 		out["availableUploadBytes"] = sp.AvailableBytes
 	}
@@ -355,14 +556,14 @@ func (s *Server) serverCapabilities() map[string]bool {
 	return map[string]bool{
 		"qrJoinTickets":      true,
 		"pairingEvents":      true,
-		"roomSettings":       false,
-		"vaultDestination":   false,
+		"roomSettings":       true,
+		"vaultDestination":   true,
 		"updateApplyRestart": false,
-		"networkSettings":    false,
-		"autostart":          false,
-		"hostDiagnostics":    false,
-		"openFirewall":       false,
-		"openInFinder":       false,
+		"networkSettings":    true,
+		"autostart":          true,
+		"hostDiagnostics":    true,
+		"openFirewall":       true,
+		"openInFinder":       true,
 	}
 }
 
@@ -430,7 +631,9 @@ func (s *Server) filePermitFunc(r *http.Request) func(relPath string) bool {
 }
 
 func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
-	files, err := s.store.ListFiltered(s.filePermitFunc(r))
+	store, release := s.acquireStore()
+	defer release()
+	files, err := store.ListFiltered(s.filePermitFunc(r))
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to read directory"})
 		return
@@ -459,10 +662,16 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		Name         string `json:"name"`
 		RelativePath string `json:"relativePath"`
 	}
+	store, release := s.acquireStore()
+	defer release()
+
 	saved := make([]uploadedItem, 0)
 	skipped := make([]skippedItem, 0)
 	var pathsList []string
 	policy := strings.TrimSpace(r.URL.Query().Get("collisionPolicy"))
+	if policy == "" {
+		policy = s.state.RoomSettings().CollisionPolicy
+	}
 	fileIdx := 0
 
 	for {
@@ -493,7 +702,8 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 			relCandidate = pathsList[fileIdx]
 		}
 		fileIdx++
-		savedRel, written, wasSkipped, saveErr := s.store.SaveStreamRel(relCandidate, policy, part)
+		reader := s.rateLimiter.WrapReader(r.Context(), part)
+		savedRel, written, wasSkipped, saveErr := store.SaveStreamRel(relCandidate, policy, reader)
 		_ = part.Close()
 		if saveErr != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to save uploaded file"})
@@ -541,7 +751,9 @@ func (s *Server) handleServeFile(prefix string) http.HandlerFunc {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
 			return
 		}
-		f, info, baseName, err := s.store.OpenFile(normRel)
+		store, release := s.acquireStore()
+		defer release()
+		f, info, baseName, err := store.OpenFile(normRel)
 		if err != nil {
 			switch {
 			case errors.Is(err, vault.ErrNotFound):
@@ -568,6 +780,11 @@ func (s *Server) handleServeFile(prefix string) http.HandlerFunc {
 
 		if r.URL.Query().Get("download") == "1" {
 			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, strings.ReplaceAll(baseName, `"`, "_")))
+		}
+		if s.rateLimiter != nil && s.rateLimiter.Rate() > 0 && r.Method == http.MethodGet {
+			if serveFilePaced(w, r, f, baseName, info, s.rateLimiter) {
+				return
+			}
 		}
 		if r.TLS != nil && r.Method == http.MethodGet &&
 			r.Header.Get("If-Range") == "" &&
@@ -596,7 +813,9 @@ func (s *Server) handleServeThumbnail(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
 		return
 	}
-	f, info, _, err := s.store.OpenFile(normRel)
+	store, release := s.acquireStore()
+	defer release()
+	f, info, _, err := store.OpenFile(normRel)
 	if err != nil {
 		switch {
 		case errors.Is(err, vault.ErrNotFound):
@@ -636,7 +855,15 @@ var tlsCopyBufPool = sync.Pool{
 	},
 }
 
+func serveFilePaced(w http.ResponseWriter, r *http.Request, f *os.File, baseName string, info os.FileInfo, rl *ratelimit.Limiter) bool {
+	return serveFileStreamed(w, r, f, baseName, info, rl)
+}
+
 func serveFileFastTLS(w http.ResponseWriter, r *http.Request, f *os.File, baseName string, info os.FileInfo) bool {
+	return serveFileStreamed(w, r, f, baseName, info, nil)
+}
+
+func serveFileStreamed(w http.ResponseWriter, r *http.Request, f *os.File, baseName string, info os.FileInfo, rl *ratelimit.Limiter) bool {
 	size := info.Size()
 	start := int64(0)
 	end := size - 1
@@ -699,8 +926,12 @@ func serveFileFastTLS(w http.ResponseWriter, r *http.Request, f *os.File, baseNa
 	if contentLen <= 0 {
 		return true
 	}
+	var dst io.Writer = w
+	if rl != nil {
+		dst = rl.WrapWriter(r.Context(), w)
+	}
 	bufPtr := tlsCopyBufPool.Get().(*[]byte)
-	_, _ = io.CopyBuffer(w, io.LimitReader(f, contentLen), *bufPtr)
+	_, _ = io.CopyBuffer(dst, io.LimitReader(f, contentLen), *bufPtr)
 	tlsCopyBufPool.Put(bufPtr)
 	return true
 }
@@ -720,7 +951,9 @@ func (s *Server) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
 		return
 	}
-	if err := s.store.Delete(normRel); err != nil {
+	store, release := s.acquireStore()
+	defer release()
+	if err := store.Delete(normRel); err != nil {
 		switch {
 		case errors.Is(err, vault.ErrNotFound):
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "File not found"})

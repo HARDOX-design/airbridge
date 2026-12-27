@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
@@ -21,13 +21,27 @@ import { LiveStatusRegion } from './LiveStatusRegion';
 import { ProgressBar } from './ProgressBar';
 import { getDeferredEnglishLang, useTranslation } from '../i18n';
 import type { ShowToastOptions } from '../hooks/useWebSocket';
+import { isAbortError } from '../utils/abortError';
 import { getAuthHeaders } from '../utils/device';
-import { serverUrl } from '../utils/serverUrl';
-import { withTransferGuard } from '../utils/transferGuard';
+import {
+  directDropReducer,
+  INITIAL_DIRECT_DROP_STATE,
+  isActiveTransferPhase,
+} from '../utils/directDropMachine';
+import type { DirectPipeOffer } from '../utils/directDropMachine';
+import {
+  attachReceiverChannelHandlers,
+  calcEta,
+  DirectDropTransportRegistry,
+  PROGRESS_THROTTLE_MS,
+  streamFileOverDataChannel,
+} from '../utils/directDropTransport';
 import {
   isAutoAcceptPeer,
   setAutoAcceptPeer,
 } from '../utils/directPrefs';
+import { serverUrl } from '../utils/serverUrl';
+import { withTransferGuard } from '../utils/transferGuard';
 import {
   extractFilesFromList,
   scanDataTransferItems,
@@ -54,32 +68,7 @@ import {
   type DirectDeliveryMode,
 } from '../utils/directBatch';
 
-export interface DirectPipeOffer {
-  pipeId: string;
-  senderId: string;
-  senderName: string;
-  targetId: string;
-  filename: string;
-  relativePath?: string;
-  size: number;
-  contentType: string;
-  expiresAt: number;
-  batchId?: string;
-  fileId?: string;
-  batchIndex?: number;
-  batchTotal?: number;
-}
-
-type DirectRole = 'idle' | 'composing' | 'sending' | 'incoming' | 'receiving';
-type DirectMode = 'negotiating' | 'p2p' | 'pipe' | 'done' | 'error';
-
-interface SendQueueState {
-  peerId: string;
-  peerName: string;
-  files: File[];
-  index: number;
-  batchId: string;
-}
+export type { DirectPipeOffer };
 
 interface BatchSessionMeta {
   batchId: string;
@@ -92,6 +81,20 @@ interface BatchSessionMeta {
   legacyFallback: boolean;
 }
 
+interface BatchSessionView {
+  role: 'incoming' | 'sending' | 'receiving';
+  batchId: string;
+  sessionId: string;
+  peerId: string;
+  peerName: string;
+  folderName: string | null;
+  negotiated: boolean;
+  autoAccepted: boolean;
+  rows: DirectBatchRow[];
+  error?: string;
+  errorLang?: 'en';
+}
+
 interface PipeBatchContext {
   batchId: string;
   fileId: string;
@@ -100,60 +103,6 @@ interface PipeBatchContext {
   batchTotal: number;
 }
 
-interface DirectState {
-  role: DirectRole;
-  mode: DirectMode;
-  sessionId: string;
-  peerId: string;
-  peerName: string;
-  filename: string;
-  size: number;
-  mime: string;
-  transferred: number;
-  speedBps: number;
-  etaSecs: number;
-  batchId: string;
-  batchIndex: number;
-  batchTotal: number;
-  autoAccepted: boolean;
-  isBatchSession: boolean;
-  batchNegotiated: boolean;
-  folderName: string | null;
-  batchRows: DirectBatchRow[];
-  error?: string;
-  errorLang?: 'en';
-  pipeOffer?: DirectPipeOffer;
-  downloadToken?: string;
-}
-
-const INITIAL_STATE: DirectState = {
-  role: 'idle',
-  mode: 'negotiating',
-  sessionId: '',
-  peerId: '',
-  peerName: '',
-  filename: '',
-  size: 0,
-  mime: 'application/octet-stream',
-  transferred: 0,
-  speedBps: 0,
-  etaSecs: 0,
-  batchId: '',
-  batchIndex: 0,
-  batchTotal: 0,
-  autoAccepted: false,
-  isBatchSession: false,
-  batchNegotiated: false,
-  folderName: null,
-  batchRows: [],
-};
-
-const READ_SLAB_BYTES = 1024 * 1024;
-const DEFAULT_CHUNK_BYTES = 64 * 1024;
-const MAX_CHUNK_BYTES = 128 * 1024;
-const HIGH_WATER_BYTES = 4 * 1024 * 1024;
-const LOW_WATER_BYTES = 1024 * 1024;
-const PROGRESS_THROTTLE_MS = 100;
 const INVITE_ACCEPT_TIMEOUT_MS = 30000;
 const RTC_CONNECT_TIMEOUT_MS = 5000;
 const PIPE_DIRECT_MIN_BYTES = 32 * 1024 * 1024;
@@ -191,11 +140,6 @@ function formatEta(
   return rem > 0
     ? t('directDrop.etaMinutesSecondsLeft', { minutes: mins, seconds: rem })
     : t('directDrop.etaMinutesLeft', { minutes: mins });
-}
-
-function calcEta(total: number, transferred: number, speedBps: number): number {
-  if (speedBps <= 0 || total <= transferred) return 0;
-  return (total - transferred) / speedBps;
 }
 
 function makeOpaqueId(prefix: string): string {
@@ -242,7 +186,10 @@ function renderFileTypeIcon(name: string, mime: string, muted: boolean): React.R
   return <FileIcon className={cls} style={{ color }} aria-hidden="true" />;
 }
 
-function getStatusMeta(status: DirectBatchFileStatus, role: DirectRole): { label: string; color: string } {
+function getStatusMeta(
+  status: DirectBatchFileStatus,
+  role: BatchSessionView['role']
+): { label: string; color: string } {
   switch (status) {
     case 'ready':
       return { label: 'Ready', color: 'var(--status-success-text)' };
@@ -291,135 +238,142 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
 }) => {
   const { t, locale } = useTranslation();
   const titleId = useId();
-  const [state, setState] = useState<DirectState>(INITIAL_STATE);
+  const [state, dispatch] = useReducer(directDropReducer, INITIAL_DIRECT_DROP_STATE);
   const [alwaysAcceptChecked, setAlwaysAcceptChecked] = useState(false);
+  const [composerPeer, setComposerPeer] = useState<{ peerId: string; peerName: string } | null>(null);
   const [composerItems, setComposerItems] = useState<DirectBatchComposerItem[]>([]);
   const [deliveryMode, setDeliveryMode] = useState<DirectDeliveryMode>('direct');
   const [isComposerDragOver, setIsComposerDragOver] = useState(false);
+  const [batchSession, setBatchSession] = useState<BatchSessionView | null>(null);
 
   const composerFileInputRef = useRef<HTMLInputElement | null>(null);
   const composerFolderInputRef = useRef<HTMLInputElement | null>(null);
-  const pcRef = useRef<RTCPeerConnection | null>(null);
-  const dcRef = useRef<RTCDataChannel | null>(null);
+  const stateRef = useRef(state);
+  const batchSessionRef = useRef<BatchSessionView | null>(batchSession);
   const sendFileRef = useRef<File | null>(null);
-  const queueRef = useRef<SendQueueState | null>(null);
+  const activeBatchCtxRef = useRef<PipeBatchContext | null>(null);
   const batchRowsRef = useRef<DirectBatchRow[]>([]);
   const batchMetaRef = useRef<BatchSessionMeta | null>(null);
   const activeBatchFileIdRef = useRef<string>('');
-  const isBatchSessionRef = useRef<boolean>(false);
   const acceptedBatchIdRef = useRef<string>('');
   const acceptedFileIdsRef = useRef<Set<string>>(new Set());
-  const activeSessionRef = useRef<string>('');
-  const activePipeIdRef = useRef<string>('');
-  const activePeerRef = useRef<string>('');
-  const serverProgressSeenRef = useRef<boolean>(false);
-  const roleRef = useRef<DirectRole>('idle');
   const recvChunksRef = useRef<ArrayBuffer[]>([]);
-  const recvBytesRef = useRef<number>(0);
-  const recvStartRef = useRef<number>(0);
-  const lastUiTickRef = useRef<number>(0);
-  const recvMetaRef = useRef<{ name: string; size: number; mime: string; fileId?: string }>({
-    name: 'download.bin',
-    size: 0,
-    mime: 'application/octet-stream',
-  });
-  const inviteTimerRef = useRef<number | null>(null);
-  const fallbackTimerRef = useRef<number | null>(null);
   const queueTimerRef = useRef<number | null>(null);
   const batchAckTimerRef = useRef<number | null>(null);
-  const fallbackTriggeredRef = useRef<boolean>(false);
-  const pipeXhrRef = useRef<XMLHttpRequest | null>(null);
-  const pipeAbortRef = useRef<AbortController | null>(null);
   const lastHandledNonceRef = useRef<number>(0);
   const lastHandledComposerNonceRef = useRef<number>(0);
+  const transportRegistryRef = useRef<DirectDropTransportRegistry | null>(null);
+  const sendNextBatchRowRef = useRef<() => boolean>(() => false);
 
-  const syncBatchRows = useCallback((updater: (prev: DirectBatchRow[]) => DirectBatchRow[]) => {
-    const next = updater(batchRowsRef.current);
-    batchRowsRef.current = next;
-    setState((prev) => ({ ...prev, batchRows: next }));
-    return next;
+  const getTransportRegistry = useCallback(() => {
+    if (!transportRegistryRef.current) {
+      transportRegistryRef.current = new DirectDropTransportRegistry(recvChunksRef);
+    }
+    return transportRegistryRef.current;
   }, []);
 
-  const cleanupTransport = useCallback(() => {
-    if (inviteTimerRef.current !== null) {
-      window.clearTimeout(inviteTimerRef.current);
-      inviteTimerRef.current = null;
-    }
-    if (fallbackTimerRef.current !== null) {
-      window.clearTimeout(fallbackTimerRef.current);
-      fallbackTimerRef.current = null;
-    }
+  const clearQueueTimer = useCallback(() => {
     if (queueTimerRef.current !== null) {
       window.clearTimeout(queueTimerRef.current);
       queueTimerRef.current = null;
     }
+  }, []);
+
+  const clearBatchAckTimer = useCallback(() => {
     if (batchAckTimerRef.current !== null) {
       window.clearTimeout(batchAckTimerRef.current);
       batchAckTimerRef.current = null;
     }
-    try {
-      dcRef.current?.close();
-    } catch {
-      // ignore close errors
-    }
-    dcRef.current = null;
-    try {
-      pcRef.current?.close();
-    } catch {
-      // ignore close errors
-    }
-    pcRef.current = null;
-    if (pipeXhrRef.current) {
-      try {
-        pipeXhrRef.current.abort();
-      } catch {
-        // ignore abort errors
-      }
-      pipeXhrRef.current = null;
-    }
-    if (pipeAbortRef.current) {
-      pipeAbortRef.current.abort();
-      pipeAbortRef.current = null;
-    }
-    recvChunksRef.current = [];
-    recvBytesRef.current = 0;
-    serverProgressSeenRef.current = false;
   }, []);
 
+  const setBatchSessionSync = useCallback((next: BatchSessionView | null) => {
+    batchSessionRef.current = next;
+    batchRowsRef.current = next ? next.rows : [];
+    setBatchSession(next);
+  }, []);
+
+  const updateBatchSession = useCallback(
+    (updater: (prev: BatchSessionView) => BatchSessionView) => {
+      const cur = batchSessionRef.current;
+      if (!cur) return null;
+      const next = updater(cur);
+      batchSessionRef.current = next;
+      batchRowsRef.current = next.rows;
+      setBatchSession(next);
+      return next;
+    },
+    []
+  );
+
+  const syncBatchRows = useCallback(
+    (updater: (prev: DirectBatchRow[]) => DirectBatchRow[]) => {
+      const nextRows = updater(batchRowsRef.current);
+      batchRowsRef.current = nextRows;
+      if (batchSessionRef.current) {
+        const nextSession: BatchSessionView = {
+          ...batchSessionRef.current,
+          rows: nextRows,
+        };
+        batchSessionRef.current = nextSession;
+        setBatchSession(nextSession);
+      }
+      return nextRows;
+    },
+    []
+  );
+
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
+
+  const activeTransferId =
+    state.phase !== 'idle' && isActiveTransferPhase(state.phase) ? state.transferId : null;
+
+  useEffect(() => {
+    if (!activeTransferId) return;
+    const registry = getTransportRegistry();
+    registry.getOrCreate(activeTransferId);
+    return () => {
+      registry.teardown(activeTransferId);
+    };
+  }, [activeTransferId, getTransportRegistry]);
+
+  useEffect(() => {
+    return () => {
+      clearQueueTimer();
+      clearBatchAckTimer();
+      transportRegistryRef.current?.teardownAll();
+    };
+  }, [clearBatchAckTimer, clearQueueTimer]);
+
   const resetAll = useCallback(() => {
-    cleanupTransport();
+    clearQueueTimer();
+    clearBatchAckTimer();
+    transportRegistryRef.current?.teardownAll();
     sendFileRef.current = null;
-    queueRef.current = null;
-    batchRowsRef.current = [];
+    activeBatchCtxRef.current = null;
     batchMetaRef.current = null;
     activeBatchFileIdRef.current = '';
-    isBatchSessionRef.current = false;
     acceptedFileIdsRef.current = new Set();
-    activeSessionRef.current = '';
-    activePipeIdRef.current = '';
-    activePeerRef.current = '';
-    fallbackTriggeredRef.current = false;
+    setBatchSessionSync(null);
     setAlwaysAcceptChecked(false);
+    setComposerPeer(null);
     setComposerItems([]);
     setDeliveryMode('direct');
     setIsComposerDragOver(false);
-    setState(INITIAL_STATE);
-  }, [cleanupTransport]);
-
-  const sendNextBatchRowRef = useRef<() => boolean>(() => false);
+    dispatch({ type: 'RESET' });
+  }, [clearBatchAckTimer, clearQueueTimer, setBatchSessionSync]);
 
   const scheduleNextBatchRow = useCallback(() => {
-    if (queueTimerRef.current !== null) {
-      window.clearTimeout(queueTimerRef.current);
-    }
+    clearQueueTimer();
     queueTimerRef.current = window.setTimeout(() => {
       queueTimerRef.current = null;
       sendNextBatchRowRef.current();
     }, QUEUE_ADVANCE_DELAY_MS);
-  }, []);
+  }, [clearQueueTimer]);
 
   const completeBatchFileSend = useCallback(
-    (fileId: string, fileSize: number, speedBps: number, transport: 'p2p' | 'relay') => {
+    (fileId: string, transport: 'p2p' | 'relay') => {
       const nextRows = syncBatchRows((prev) =>
         prev.map((row) =>
           row.fileId === fileId
@@ -428,36 +382,25 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         )
       );
       activeBatchFileIdRef.current = '';
+      activeBatchCtxRef.current = null;
       const hasMore = Boolean(findNextQueuedRow(nextRows));
       if (hasMore) {
-        setState((prev) => ({
-          ...prev,
-          transferred: fileSize,
-          speedBps,
-          etaSecs: 0,
-        }));
         scheduleNextBatchRow();
         return true;
       }
 
       const prog = summarizeBatchProgress(nextRows);
       if (prog.failedCount > 0) {
-        setState((prev) => ({
+        updateBatchSession((prev) => ({
           ...prev,
-          mode: 'error',
-          transferred: fileSize,
-          speedBps,
-          etaSecs: 0,
           error: `${prog.failedCount} ${prog.failedCount === 1 ? 'file' : 'files'} failed. Retry failed items below.`,
+          errorLang: getDeferredEnglishLang(locale),
         }));
       } else {
-        setState((prev) => ({
+        updateBatchSession((prev) => ({
           ...prev,
-          mode: 'done',
-          transferred: fileSize,
-          speedBps,
-          etaSecs: 0,
           error: undefined,
+          errorLang: undefined,
         }));
         const filename = nextRows.find((r) => r.fileId === fileId)?.name || t('directDrop.defaultFile');
         showToast(
@@ -473,179 +416,83 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       }
       return false;
     },
-    [scheduleNextBatchRow, showToast, syncBatchRows, t]
+    [locale, scheduleNextBatchRow, showToast, syncBatchRows, t, updateBatchSession]
   );
 
   const failBatchFileSend = useCallback(
-    (fileId: string, errMsg: string) => {
-      cleanupTransport();
+    (fileId: string, errMsg: string, errorLang?: 'en') => {
       const nextRows = syncBatchRows((prev) =>
         prev.map((row) =>
           row.fileId === fileId ? { ...row, status: 'failed', error: errMsg } : row
         )
       );
       activeBatchFileIdRef.current = '';
+      activeBatchCtxRef.current = null;
       const hasMore = Boolean(findNextQueuedRow(nextRows));
       if (hasMore) {
-        setState((prev) => ({ ...prev, error: undefined }));
+        updateBatchSession((prev) => ({
+          ...prev,
+          error: undefined,
+          errorLang: undefined,
+        }));
         scheduleNextBatchRow();
         return;
       }
       const prog = summarizeBatchProgress(nextRows);
-      setState((prev) => ({
+      updateBatchSession((prev) => ({
         ...prev,
-        mode: 'error',
         error:
           prog.failedCount === 1
             ? errMsg
             : `${prog.failedCount} files failed. Use Retry to re-send them.`,
+        errorLang: prog.failedCount === 1 ? errorLang : getDeferredEnglishLang(locale),
       }));
     },
-    [cleanupTransport, scheduleNextBatchRow, syncBatchRows]
+    [locale, scheduleNextBatchRow, syncBatchRows, updateBatchSession]
   );
 
-  const sendInviteForQueueItem = useCallback(
-    (q: SendQueueState) => {
-      const file = q.files[q.index];
-      if (!file) {
-        queueRef.current = null;
-        return false;
-      }
-      const sessionId = makeOpaqueId('dd');
-      sendFileRef.current = file;
-      activeSessionRef.current = sessionId;
-      activePipeIdRef.current = '';
-      activePeerRef.current = q.peerId;
-      fallbackTriggeredRef.current = false;
-      serverProgressSeenRef.current = false;
+  const pipeSenderTransferId =
+    state.phase === 'transferring_pipe' && state.role === 'sending' ? state.transferId : null;
 
-      const sent = sendDirectSignal(q.peerId, {
-        kind: 'invite',
-        sessionId,
-        name: file.name,
-        size: file.size,
-        mime: file.type || 'application/octet-stream',
-        batchId: q.files.length > 1 ? q.batchId : undefined,
-        batchIndex: q.files.length > 1 ? q.index + 1 : undefined,
-        batchTotal: q.files.length > 1 ? q.files.length : undefined,
-      });
-      if (!sent) {
-        showToast(t('directDrop.wsDisconnected'), 'error');
-        queueRef.current = null;
-        return false;
-      }
-      if (inviteTimerRef.current !== null) {
-        window.clearTimeout(inviteTimerRef.current);
-        inviteTimerRef.current = null;
-      }
-      const timeoutMs =
-        Number.isFinite(inviteTimeoutMs) && inviteTimeoutMs > 0
-          ? inviteTimeoutMs
-          : INVITE_ACCEPT_TIMEOUT_MS;
-      inviteTimerRef.current = window.setTimeout(() => {
-        inviteTimerRef.current = null;
-        if (activeSessionRef.current !== sessionId) return;
-        cleanupTransport();
-        sendFileRef.current = null;
-        queueRef.current = null;
-        activeSessionRef.current = '';
-        setState((prev) =>
-          prev.role === 'sending' && prev.mode === 'negotiating' && prev.sessionId === sessionId
-            ? {
-                ...prev,
-                mode: 'error',
-                error: t('directDrop.inviteTimeout', { peerName: q.peerName }),
-                errorLang: undefined,
-              }
-            : prev
-        );
-      }, timeoutMs);
-      setState({
-        role: 'sending',
-        mode: 'negotiating',
-        sessionId,
-        peerId: q.peerId,
-        peerName: q.peerName,
-        filename: file.name,
-        size: file.size,
-        mime: file.type || 'application/octet-stream',
-        transferred: 0,
-        speedBps: 0,
-        etaSecs: 0,
-        batchId: q.files.length > 1 ? q.batchId : '',
-        batchIndex: q.files.length > 1 ? q.index + 1 : 0,
-        batchTotal: q.files.length > 1 ? q.files.length : 0,
-        autoAccepted: false,
-        isBatchSession: false,
-        batchNegotiated: false,
-        folderName: null,
-        batchRows: [],
-      });
-      return true;
-    },
-    [cleanupTransport, inviteTimeoutMs, sendDirectSignal, showToast, t]
-  );
-
-  const advanceSendQueue = useCallback(() => {
-    const q = queueRef.current;
-    if (!q) return false;
-    if (q.index + 1 >= q.files.length) {
-      queueRef.current = null;
-      return false;
+  useEffect(() => {
+    if (!pipeSenderTransferId) return;
+    const current = stateRef.current;
+    const file = sendFileRef.current;
+    if (
+      !file ||
+      current.phase !== 'transferring_pipe' ||
+      current.role !== 'sending' ||
+      current.transferId !== pipeSenderTransferId
+    ) {
+      return;
     }
-    const nextQueue: SendQueueState = { ...q, index: q.index + 1 };
-    queueRef.current = nextQueue;
-    queueTimerRef.current = window.setTimeout(() => {
-      queueTimerRef.current = null;
-      if (queueRef.current === nextQueue) {
-        sendInviteForQueueItem(nextQueue);
-      }
-    }, QUEUE_ADVANCE_DELAY_MS);
-    return true;
-  }, [sendInviteForQueueItem]);
 
-  const startPipeFallbackSender = useCallback(
-    async (peerId: string, peerName: string, file: File, batchCtx?: PipeBatchContext) => {
-      if (fallbackTriggeredRef.current) return;
-      fallbackTriggeredRef.current = true;
-      cleanupTransport();
-      const q = queueRef.current;
-      const hasLegacyBatch = Boolean(!batchCtx && q && q.files.length > 1);
-      const startedAt = performance.now();
-      lastUiTickRef.current = 0;
-      serverProgressSeenRef.current = false;
-      setState((prev) => ({
-        ...prev,
-        role: 'sending',
-        mode: 'pipe',
-        peerId,
-        peerName,
-        filename: file.name,
-        size: file.size,
-        transferred: 0,
-        speedBps: 0,
-        etaSecs: 0,
-      }));
-      const ac = new AbortController();
-      pipeAbortRef.current = ac;
+    const registry = getTransportRegistry();
+    registry.teardownP2P(pipeSenderTransferId);
+    const handle = registry.getOrCreate(pipeSenderTransferId);
+    const batchCtx = activeBatchCtxRef.current;
+    const startedAt = performance.now();
+    let lastUiTick = 0;
+
+    void (async () => {
       try {
         await withTransferGuard(async () => {
           const offerRes = await fetch(serverUrl('/api/direct-pipe/offer'), {
             method: 'POST',
             headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify({
-              targetId: peerId,
+              targetId: current.peerId,
               filename: file.name,
               relativePath: batchCtx?.relativePath || undefined,
               size: file.size,
               contentType: file.type || 'application/octet-stream',
               senderName: myDeviceName,
-              batchId: batchCtx ? batchCtx.batchId : hasLegacyBatch ? q!.batchId : undefined,
+              batchId: batchCtx?.batchId || (current.batchTotal > 1 ? current.batchId : undefined),
               fileId: batchCtx?.fileId || undefined,
-              batchIndex: batchCtx ? batchCtx.batchIndex : hasLegacyBatch ? q!.index + 1 : undefined,
-              batchTotal: batchCtx ? batchCtx.batchTotal : hasLegacyBatch ? q!.files.length : undefined,
+              batchIndex: batchCtx?.batchIndex || (current.batchTotal > 1 ? current.batchIndex : undefined),
+              batchTotal: batchCtx?.batchTotal || (current.batchTotal > 1 ? current.batchTotal : undefined),
             }),
-            signal: ac.signal,
+            signal: handle.signal,
           });
           if (!offerRes.ok) {
             throw new LocalizedDirectDropError(
@@ -657,11 +504,22 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           if (!pipeId) {
             throw new LocalizedDirectDropError(t('directDrop.missingRelayPipeId'));
           }
-          activePipeIdRef.current = pipeId;
+          if (handle.signal.aborted) {
+            void fetch(serverUrl(`/api/direct-pipe/${encodeURIComponent(pipeId)}/decline?reason=canceled`), {
+              method: 'POST',
+              headers: getAuthHeaders(),
+            });
+            return;
+          }
+          dispatch({ type: 'SET_PIPE_ID', transferId: pipeSenderTransferId, pipeId });
 
           await new Promise<void>((resolve, reject) => {
+            if (handle.signal.aborted) {
+              reject(new Error('aborted'));
+              return;
+            }
             const xhr = new XMLHttpRequest();
-            pipeXhrRef.current = xhr;
+            handle.xhr = xhr;
             xhr.open('POST', serverUrl(`/api/direct-pipe/${encodeURIComponent(pipeId)}/upload`), true);
             const headers = getAuthHeaders({
               'Content-Type': file.type || 'application/octet-stream',
@@ -670,31 +528,33 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
               xhr.setRequestHeader(k, v);
             }
             xhr.upload.onprogress = (ev) => {
-              if (serverProgressSeenRef.current) return;
+              if (handle.signal.aborted) return;
               const now = performance.now();
-              if (now - lastUiTickRef.current < PROGRESS_THROTTLE_MS && ev.loaded < file.size) {
+              if (now - lastUiTick < PROGRESS_THROTTLE_MS && ev.loaded < file.size) {
                 return;
               }
-              lastUiTickRef.current = now;
+              lastUiTick = now;
               const elapsedSec = Math.max(0.001, (now - startedAt) / 1000);
               const transferred = Math.min(file.size, ev.loaded);
               const speedBps = ev.loaded / elapsedSec;
-              if (batchCtx) {
+              if (batchCtx && batchSessionRef.current) {
                 syncBatchRows((prev) =>
                   prev.map((row) =>
                     row.fileId === batchCtx.fileId ? { ...row, transferred } : row
                   )
                 );
               }
-              setState((prev) => ({
-                ...prev,
+              dispatch({
+                type: 'PROGRESS',
+                transferId: pipeSenderTransferId,
                 transferred,
                 speedBps,
                 etaSecs: calcEta(file.size, transferred, speedBps),
-              }));
+                source: 'client_pipe',
+              });
             };
             xhr.onload = () => {
-              pipeXhrRef.current = null;
+              if (handle.xhr === xhr) handle.xhr = null;
               if (xhr.status >= 200 && xhr.status < 300) {
                 resolve();
               } else {
@@ -706,41 +566,40 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
               }
             };
             xhr.onerror = () => {
-              pipeXhrRef.current = null;
+              if (handle.xhr === xhr) handle.xhr = null;
               reject(new LocalizedDirectDropError(t('directDrop.relayNetworkError')));
             };
             xhr.onabort = () => {
-              pipeXhrRef.current = null;
+              if (handle.xhr === xhr) handle.xhr = null;
               reject(new Error('aborted'));
             };
             xhr.send(file);
           });
         });
 
+        if (handle.signal.aborted) return;
         const totalSec = Math.max(0.001, (performance.now() - startedAt) / 1000);
-        const finalSpeed = file.size / totalSec;
-        if (batchCtx && isBatchSessionRef.current) {
-          completeBatchFileSend(batchCtx.fileId, file.size, finalSpeed, 'relay');
+        const latest = stateRef.current;
+        const speedBps =
+          latest.phase === 'transferring_pipe' && latest.serverProgressSeen && latest.speedBps > 0
+            ? latest.speedBps
+            : file.size / totalSec;
+        dispatch({
+          type: 'COMPLETE',
+          transferId: pipeSenderTransferId,
+          transferred: file.size,
+          total: file.size,
+          speedBps,
+        });
+        if (batchCtx && batchSessionRef.current) {
+          completeBatchFileSend(batchCtx.fileId, 'relay');
           return;
         }
-        const queuedNext = advanceSendQueue();
-        setState((prev) => ({
-          ...prev,
-          mode: 'done',
-          transferred: file.size,
-          speedBps: prev.speedBps > 0 && serverProgressSeenRef.current ? prev.speedBps : finalSpeed,
-          etaSecs: 0,
-        }));
-        if (!queuedNext) {
-          showToast(
-            hasLegacyBatch
-              ? t('directDrop.sentFilesRelay', { count: q!.files.length })
-              : t('directDrop.sentFileRelay', { filename: file.name }),
-            'success'
-          );
-        }
+        showToast(t('directDrop.sentFileRelay', { filename: file.name }), 'success');
       } catch (err) {
-        if (ac.signal.aborted || (err instanceof Error && err.message === 'aborted')) return;
+        if (handle.signal.aborted || isAbortError(err) || (err instanceof Error && err.message === 'aborted')) {
+          return;
+        }
         const isLocalized = err instanceof LocalizedDirectDropError;
         const hasRawMessage = !isLocalized && err instanceof Error && err.message.trim().length > 0;
         const msg = isLocalized
@@ -749,146 +608,55 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
             ? err.message
             : t('directDrop.transferFailed');
         const errorLang = hasRawMessage ? getDeferredEnglishLang(locale) : undefined;
-        if (batchCtx && isBatchSessionRef.current) {
-          failBatchFileSend(batchCtx.fileId, msg);
-          return;
-        }
-        queueRef.current = null;
-        setState((prev) => ({ ...prev, mode: 'error', error: msg, errorLang }));
-      }
-    },
-    [
-      advanceSendQueue,
-      cleanupTransport,
-      completeBatchFileSend,
-      failBatchFileSend,
-      locale,
-      myDeviceName,
-      showToast,
-      syncBatchRows,
-      t,
-    ]
-  );
-
-  const streamFileOverDataChannel = useCallback(
-    async (pc: RTCPeerConnection, dc: RTCDataChannel, file: File, batchCtx?: PipeBatchContext) => {
-      const sctpMax = pc.sctp?.maxMessageSize ?? DEFAULT_CHUNK_BYTES;
-      const chunkBytes = sctpMax >= MAX_CHUNK_BYTES ? MAX_CHUNK_BYTES : DEFAULT_CHUNK_BYTES;
-      const startedAt = performance.now();
-      lastUiTickRef.current = 0;
-
-      dc.bufferedAmountLowThreshold = LOW_WATER_BYTES;
-      dc.send(
-        JSON.stringify({
-          kind: 'meta',
-          name: file.name,
-          relativePath: batchCtx?.relativePath || undefined,
-          fileId: batchCtx?.fileId || undefined,
-          size: file.size,
-          mime: file.type || 'application/octet-stream',
-        })
-      );
-
-      let offset = 0;
-      while (offset < file.size) {
-        const slabEnd = Math.min(file.size, offset + READ_SLAB_BYTES);
-        const slab = new Uint8Array(await file.slice(offset, slabEnd).arrayBuffer());
-        for (let pos = 0; pos < slab.byteLength; pos += chunkBytes) {
-          if (dc.readyState !== 'open') {
-            throw new LocalizedDirectDropError(t('directDrop.p2pChannelClosed'));
-          }
-          if (dc.bufferedAmount > HIGH_WATER_BYTES) {
-            await new Promise<void>((resolve) => {
-              const onLow = () => {
-                dc.removeEventListener('bufferedamountlow', onLow);
-                resolve();
-              };
-              dc.addEventListener('bufferedamountlow', onLow);
-            });
-          }
-          const sliceEnd = Math.min(slab.byteLength, pos + chunkBytes);
-          dc.send(slab.subarray(pos, sliceEnd));
-          offset += sliceEnd - pos;
-
-          const now = performance.now();
-          if (now - lastUiTickRef.current >= PROGRESS_THROTTLE_MS || offset >= file.size) {
-            lastUiTickRef.current = now;
-            const elapsedSec = Math.max(0.001, (now - startedAt) / 1000);
-            const curOffset = offset;
-            const speedBps = curOffset / elapsedSec;
-            if (batchCtx) {
-              syncBatchRows((prev) =>
-                prev.map((row) =>
-                  row.fileId === batchCtx.fileId ? { ...row, transferred: curOffset } : row
-                )
-              );
-            }
-            setState((prev) => ({
-              ...prev,
-              transferred: curOffset,
-              speedBps,
-              etaSecs: calcEta(file.size, curOffset, speedBps),
-            }));
-          }
+        dispatch({ type: 'TRANSPORT_ERROR', transferId: pipeSenderTransferId, error: msg, errorLang });
+        if (batchCtx && batchSessionRef.current) {
+          failBatchFileSend(batchCtx.fileId, msg, errorLang);
         }
       }
-
-      dc.send(JSON.stringify({ kind: 'eof', fileId: batchCtx?.fileId || undefined }));
-      const totalSec = Math.max(0.001, (performance.now() - startedAt) / 1000);
-      const speedBps = file.size / totalSec;
-      if (batchCtx && isBatchSessionRef.current) {
-        completeBatchFileSend(batchCtx.fileId, file.size, speedBps, 'p2p');
-        return;
-      }
-      const q = queueRef.current;
-      const queuedNext = advanceSendQueue();
-      setState((prev) => ({
-        ...prev,
-        mode: 'done',
-        transferred: file.size,
-        speedBps,
-        etaSecs: 0,
-      }));
-      if (!queuedNext) {
-        showToast(
-          q && q.files.length > 1
-            ? t('directDrop.sentFilesP2p', { count: q.files.length })
-            : t('directDrop.sentFileP2p', { filename: file.name }),
-          'success'
-        );
-      }
-    },
-    [advanceSendQueue, completeBatchFileSend, showToast, syncBatchRows, t]
-  );
+    })();
+  }, [
+    completeBatchFileSend,
+    failBatchFileSend,
+    getTransportRegistry,
+    locale,
+    myDeviceName,
+    pipeSenderTransferId,
+    showToast,
+    syncBatchRows,
+    t,
+  ]);
 
   const beginSenderWebRTC = useCallback(
     async (
+      transferId: string,
       sessionId: string,
       peerId: string,
-      peerName: string,
       file: File,
-      batchCtx?: PipeBatchContext
+      batchCtx?: PipeBatchContext | null
     ) => {
       if (typeof RTCPeerConnection === 'undefined') {
-        void startPipeFallbackSender(peerId, peerName, file, batchCtx);
+        dispatch({ type: 'FALLBACK_TO_PIPE', transferId });
         return;
       }
-      cleanupTransport();
-      fallbackTriggeredRef.current = false;
+      const registry = getTransportRegistry();
+      registry.teardownP2P(transferId);
+      const handle = registry.getOrCreate(transferId);
+      if (handle.signal.aborted) return;
+
       const pc = new RTCPeerConnection({ iceServers: [] });
-      pcRef.current = pc;
+      handle.pc = pc;
       const dc = pc.createDataChannel('airbridge-direct', { ordered: true });
       dc.binaryType = 'arraybuffer';
-      dcRef.current = dc;
+      handle.dc = dc;
 
-      fallbackTimerRef.current = window.setTimeout(() => {
-        if (dc.readyState !== 'open') {
-          void startPipeFallbackSender(peerId, peerName, file, batchCtx);
+      handle.fallbackTimer = window.setTimeout(() => {
+        if (dc.readyState !== 'open' && !handle.signal.aborted) {
+          dispatch({ type: 'FALLBACK_TO_PIPE', transferId });
         }
       }, RTC_CONNECT_TIMEOUT_MS);
 
       pc.onicecandidate = (ev) => {
-        if (ev.candidate) {
+        if (ev.candidate && !handle.signal.aborted) {
           sendDirectSignal(peerId, {
             kind: 'ice',
             sessionId,
@@ -896,47 +664,104 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           });
         }
       };
+
       pc.oniceconnectionstatechange = () => {
-        if (pc.iceConnectionState === 'failed') {
-          void startPipeFallbackSender(peerId, peerName, file, batchCtx);
+        if (pc.iceConnectionState === 'failed' && !handle.signal.aborted) {
+          dispatch({ type: 'FALLBACK_TO_PIPE', transferId });
         }
-      };
-      dc.onopen = () => {
-        if (fallbackTimerRef.current !== null) {
-          window.clearTimeout(fallbackTimerRef.current);
-          fallbackTimerRef.current = null;
-        }
-        setState((prev) => ({ ...prev, mode: 'p2p', transferred: 0, speedBps: 0, etaSecs: 0 }));
-        void withTransferGuard(() => streamFileOverDataChannel(pc, dc, file, batchCtx)).catch(() => {
-          void startPipeFallbackSender(peerId, peerName, file, batchCtx);
-        });
       };
 
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-      sendDirectSignal(peerId, {
-        kind: 'rtc_offer',
-        sessionId,
-        sdp: offer,
-      });
+      dc.onopen = () => {
+        registry.clearFallbackTimer(transferId);
+        if (handle.signal.aborted) return;
+        dispatch({ type: 'P2P_OPEN', transferId });
+        void withTransferGuard(() =>
+          streamFileOverDataChannel({
+            pc,
+            dc,
+            file,
+            signal: handle.signal,
+            fileId: batchCtx?.fileId,
+            relativePath: batchCtx?.relativePath,
+            channelClosedMessage: t('directDrop.p2pChannelClosed'),
+            onProgress: ({ transferred, speedBps, etaSecs }) => {
+              if (handle.signal.aborted) return;
+              if (batchCtx && batchSessionRef.current) {
+                syncBatchRows((prev) =>
+                  prev.map((row) =>
+                    row.fileId === batchCtx.fileId ? { ...row, transferred } : row
+                  )
+                );
+              }
+              dispatch({
+                type: 'PROGRESS',
+                transferId,
+                transferred,
+                speedBps,
+                etaSecs,
+                source: 'p2p',
+              });
+            },
+          })
+        )
+          .then(({ speedBps }) => {
+            if (handle.signal.aborted) return;
+            dispatch({
+              type: 'COMPLETE',
+              transferId,
+              transferred: file.size,
+              total: file.size,
+              speedBps,
+            });
+            if (batchCtx && batchSessionRef.current) {
+              completeBatchFileSend(batchCtx.fileId, 'p2p');
+              return;
+            }
+            showToast(t('directDrop.sentFileP2p', { filename: file.name }), 'success');
+          })
+          .catch((err) => {
+            if (handle.signal.aborted || isAbortError(err)) return;
+            dispatch({ type: 'FALLBACK_TO_PIPE', transferId });
+          });
+      };
+
+      try {
+        const offer = await pc.createOffer();
+        if (handle.signal.aborted) return;
+        await pc.setLocalDescription(offer);
+        if (handle.signal.aborted) return;
+        sendDirectSignal(peerId, {
+          kind: 'rtc_offer',
+          sessionId,
+          sdp: offer,
+        });
+      } catch {
+        if (!handle.signal.aborted) {
+          dispatch({ type: 'FALLBACK_TO_PIPE', transferId });
+        }
+      }
     },
-    [cleanupTransport, sendDirectSignal, startPipeFallbackSender, streamFileOverDataChannel]
+    [completeBatchFileSend, getTransportRegistry, sendDirectSignal, showToast, syncBatchRows, t]
   );
 
   const sendNextBatchRow = useCallback(() => {
     const meta = batchMetaRef.current;
-    if (!meta || !isBatchSessionRef.current) return false;
+    if (!meta || !batchSessionRef.current) return false;
     const nextRow = findNextQueuedRow(batchRowsRef.current);
     if (!nextRow || !nextRow.file) {
       const prog = summarizeBatchProgress(batchRowsRef.current);
       if (prog.failedCount > 0) {
-        setState((prev) => ({
+        updateBatchSession((prev) => ({
           ...prev,
-          mode: 'error',
           error: `${prog.failedCount} ${prog.failedCount === 1 ? 'file' : 'files'} failed. Retry failed items below.`,
+          errorLang: getDeferredEnglishLang(locale),
         }));
       } else {
-        setState((prev) => ({ ...prev, mode: 'done', error: undefined }));
+        updateBatchSession((prev) => ({
+          ...prev,
+          error: undefined,
+          errorLang: undefined,
+        }));
       }
       return false;
     }
@@ -944,6 +769,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
     const activeRows = batchRowsRef.current.filter((r) => r.status !== 'skipped');
     const batchIndex = Math.max(1, activeRows.findIndex((r) => r.fileId === nextRow.fileId) + 1);
     const batchTotal = Math.max(1, activeRows.length);
+    const transferId = makeOpaqueId('tx');
     const sessionId = makeOpaqueId('dd');
     const batchCtx: PipeBatchContext = {
       batchId: meta.batchId,
@@ -954,12 +780,8 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
     };
 
     activeBatchFileIdRef.current = nextRow.fileId;
+    activeBatchCtxRef.current = batchCtx;
     sendFileRef.current = nextRow.file;
-    activeSessionRef.current = sessionId;
-    activePipeIdRef.current = '';
-    activePeerRef.current = meta.peerId;
-    fallbackTriggeredRef.current = false;
-    serverProgressSeenRef.current = false;
 
     syncBatchRows((prev) =>
       prev.map((row) =>
@@ -968,25 +790,30 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           : row
       )
     );
-
-    setState((prev) => ({
+    updateBatchSession((prev) => ({
       ...prev,
       role: 'sending',
-      mode: meta.receiverIsMobile || nextRow.size >= PIPE_DIRECT_MIN_BYTES ? 'pipe' : 'negotiating',
       sessionId,
+      error: undefined,
+      errorLang: undefined,
+    }));
+
+    dispatch({
+      type: 'START_SEND',
+      transferId,
+      sessionId,
+      peerId: meta.peerId,
+      peerName: meta.peerName,
       filename: nextRow.name,
       size: nextRow.size,
       mime: nextRow.mime,
-      transferred: 0,
-      speedBps: 0,
-      etaSecs: 0,
+      batchId: meta.batchId,
       batchIndex,
       batchTotal,
-      error: undefined,
-    }));
+    });
 
     if (meta.negotiated && (meta.receiverIsMobile || nextRow.size >= PIPE_DIRECT_MIN_BYTES)) {
-      void startPipeFallbackSender(meta.peerId, meta.peerName, nextRow.file, batchCtx);
+      dispatch({ type: 'FALLBACK_TO_PIPE', transferId });
       return true;
     }
 
@@ -1003,11 +830,51 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       batchTotal,
     });
     if (!sent) {
-      failBatchFileSend(nextRow.fileId, 'WebSocket disconnected');
+      const wsErr = t('directDrop.wsDisconnected');
+      dispatch({
+        type: 'TRANSPORT_ERROR',
+        transferId,
+        error: wsErr,
+        errorLang: undefined,
+      });
+      failBatchFileSend(nextRow.fileId, wsErr);
       return false;
     }
+
+    const registry = getTransportRegistry();
+    const handle = registry.getOrCreate(transferId);
+    registry.clearInviteTimer(transferId);
+    const timeoutMs =
+      Number.isFinite(inviteTimeoutMs) && inviteTimeoutMs > 0
+        ? inviteTimeoutMs
+        : INVITE_ACCEPT_TIMEOUT_MS;
+    handle.inviteTimer = setTimeout(() => {
+      handle.inviteTimer = null;
+      if (handle.signal.aborted) return;
+      const cur = stateRef.current;
+      if (cur.phase !== 'negotiating' || cur.role !== 'sending' || cur.transferId !== transferId) {
+        return;
+      }
+      const timeoutMsg = t('directDrop.inviteTimeout', { peerName: meta.peerName });
+      dispatch({
+        type: 'TRANSPORT_ERROR',
+        transferId,
+        error: timeoutMsg,
+        errorLang: undefined,
+      });
+      failBatchFileSend(nextRow.fileId, timeoutMsg);
+    }, timeoutMs);
     return true;
-  }, [failBatchFileSend, sendDirectSignal, startPipeFallbackSender, syncBatchRows]);
+  }, [
+    failBatchFileSend,
+    getTransportRegistry,
+    inviteTimeoutMs,
+    locale,
+    sendDirectSignal,
+    syncBatchRows,
+    t,
+    updateBatchSession,
+  ]);
 
   useEffect(() => {
     sendNextBatchRowRef.current = sendNextBatchRow;
@@ -1018,13 +885,15 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       const validItems = items.filter((item) => Boolean(item?.file));
       if (validItems.length === 0) return;
 
-      cleanupTransport();
+      clearQueueTimer();
+      clearBatchAckTimer();
+      transportRegistryRef.current?.teardownAll();
+      dispatch({ type: 'RESET' });
+
       const batchId = makeOpaqueId('batch');
       const sessionId = makeOpaqueId('dd');
       const { rows, folderName, totalSize } = buildBatchRowsFromComposerItems(validItems);
 
-      isBatchSessionRef.current = true;
-      batchRowsRef.current = rows;
       batchMetaRef.current = {
         batchId,
         sessionId,
@@ -1036,10 +905,11 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         legacyFallback: false,
       };
       activeBatchFileIdRef.current = '';
-      activeSessionRef.current = sessionId;
-      activePeerRef.current = peerId;
-      activePipeIdRef.current = '';
-      fallbackTriggeredRef.current = false;
+      activeBatchCtxRef.current = null;
+      setComposerPeer(null);
+      setComposerItems([]);
+      setDeliveryMode('direct');
+      setIsComposerDragOver(false);
 
       const sent = sendDirectSignal(peerId, {
         kind: 'batch_offer',
@@ -1055,26 +925,16 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         return;
       }
 
-      setState({
+      setBatchSessionSync({
         role: 'sending',
-        mode: 'negotiating',
+        batchId,
         sessionId,
         peerId,
         peerName,
-        filename: rows[0]?.name || 'batch',
-        size: totalSize,
-        mime: rows[0]?.mime || 'application/octet-stream',
-        transferred: 0,
-        speedBps: 0,
-        etaSecs: 0,
-        batchId,
-        batchIndex: 0,
-        batchTotal: rows.length,
-        autoAccepted: false,
-        isBatchSession: true,
-        batchNegotiated: false,
         folderName,
-        batchRows: rows,
+        negotiated: false,
+        autoAccepted: false,
+        rows,
       });
 
       // Backward compatibility: if an older peer does not send batch_ack / batch_accept / batch_decline,
@@ -1087,148 +947,8 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         sendNextBatchRowRef.current();
       }, BATCH_OFFER_ACK_TIMEOUT_MS);
     },
-    [cleanupTransport, resetAll, sendDirectSignal, showToast, t]
+    [clearBatchAckTimer, clearQueueTimer, resetAll, sendDirectSignal, setBatchSessionSync, showToast, t]
   );
-
-  const attachReceiverChannel = useCallback(
-    (dc: RTCDataChannel) => {
-      dc.binaryType = 'arraybuffer';
-      dcRef.current = dc;
-      recvChunksRef.current = [];
-      recvBytesRef.current = 0;
-      lastUiTickRef.current = 0;
-      dc.onopen = () => {
-        recvStartRef.current = performance.now();
-        setState((prev) => ({
-          ...prev,
-          role: 'receiving',
-          mode: 'p2p',
-          transferred: 0,
-          speedBps: 0,
-          etaSecs: 0,
-        }));
-      };
-      dc.onmessage = (ev) => {
-        if (typeof ev.data === 'string') {
-          try {
-            const msg = JSON.parse(ev.data) as {
-              kind?: string;
-              name?: string;
-              size?: number;
-              mime?: string;
-              fileId?: string;
-            };
-            if (msg.kind === 'meta') {
-              recvStartRef.current = performance.now();
-              const targetFileId = msg.fileId || activeBatchFileIdRef.current || undefined;
-              recvMetaRef.current = {
-                name: msg.name || 'download.bin',
-                size: msg.size || 0,
-                mime: msg.mime || 'application/octet-stream',
-                fileId: targetFileId,
-              };
-              if (targetFileId && isBatchSessionRef.current) {
-                activeBatchFileIdRef.current = targetFileId;
-                syncBatchRows((prev) =>
-                  prev.map((row) =>
-                    row.fileId === targetFileId
-                      ? { ...row, status: 'receiving', transferred: 0 }
-                      : row
-                  )
-                );
-              }
-              setState((prev) => ({
-                ...prev,
-                filename: recvMetaRef.current.name,
-                size: recvMetaRef.current.size,
-                mime: recvMetaRef.current.mime,
-                transferred: 0,
-                speedBps: 0,
-                etaSecs: 0,
-              }));
-            } else if (msg.kind === 'eof') {
-              const totalSec = Math.max(0.001, (performance.now() - recvStartRef.current) / 1000);
-              const blob = new Blob(recvChunksRef.current, { type: recvMetaRef.current.mime });
-              triggerDownload(blob, recvMetaRef.current.name);
-              const finishedFileId = msg.fileId || recvMetaRef.current.fileId;
-              if (finishedFileId && isBatchSessionRef.current) {
-                const nextRows = syncBatchRows((prev) =>
-                  prev.map((row) =>
-                    row.fileId === finishedFileId
-                      ? { ...row, status: 'done', transferred: row.size }
-                      : row
-                  )
-                );
-                const prog = summarizeBatchProgress(nextRows);
-                const allComplete = prog.queuedCount === 0 && prog.activeCount === 0;
-                setState((prev) => ({
-                  ...prev,
-                  mode: allComplete ? (prog.failedCount > 0 ? 'error' : 'done') : 'p2p',
-                  transferred: recvMetaRef.current.size,
-                  speedBps: recvMetaRef.current.size / totalSec,
-                  etaSecs: 0,
-                }));
-                if (allComplete) {
-                  showToast(
-                    prog.doneCount > 1
-                      ? t('directDrop.receivedFilesP2p', { count: prog.doneCount })
-                      : t('directDrop.receivedFileP2p', { filename: recvMetaRef.current.name }),
-                    'success'
-                  );
-                }
-              } else {
-                setState((prev) => ({
-                  ...prev,
-                  mode: 'done',
-                  transferred: recvMetaRef.current.size,
-                  speedBps: recvMetaRef.current.size / totalSec,
-                  etaSecs: 0,
-                }));
-                showToast(
-                  t('directDrop.receivedFileP2p', { filename: recvMetaRef.current.name }),
-                  'success'
-                );
-              }
-              cleanupTransport();
-            }
-          } catch {
-            // ignore malformed control frames
-          }
-          return;
-        }
-        if (ev.data instanceof ArrayBuffer) {
-          recvChunksRef.current.push(ev.data);
-          recvBytesRef.current += ev.data.byteLength;
-          const now = performance.now();
-          if (now - lastUiTickRef.current >= PROGRESS_THROTTLE_MS) {
-            lastUiTickRef.current = now;
-            const total = recvBytesRef.current;
-            const elapsedSec = Math.max(0.001, (now - recvStartRef.current) / 1000);
-            const speedBps = total / elapsedSec;
-            if (recvMetaRef.current.fileId && isBatchSessionRef.current) {
-              const targetFileId = recvMetaRef.current.fileId;
-              syncBatchRows((prev) =>
-                prev.map((row) =>
-                  row.fileId === targetFileId ? { ...row, transferred: total } : row
-                )
-              );
-            }
-            setState((prev) => ({
-              ...prev,
-              transferred: total,
-              speedBps,
-              etaSecs: calcEta(recvMetaRef.current.size, total, speedBps),
-            }));
-          }
-        }
-      };
-    },
-    [cleanupTransport, showToast, syncBatchRows, t]
-  );
-
-  useEffect(() => {
-    roleRef.current = state.role;
-  }, [state.role]);
 
   useEffect(() => {
     if (!composerRequest || composerRequest.nonce === lastHandledComposerNonceRef.current) {
@@ -1237,22 +957,21 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
     lastHandledComposerNonceRef.current = composerRequest.nonce;
     const req = composerRequest;
     window.queueMicrotask(() => {
-      cleanupTransport();
-      isBatchSessionRef.current = false;
-      batchRowsRef.current = [];
+      clearQueueTimer();
+      clearBatchAckTimer();
+      transportRegistryRef.current?.teardownAll();
+      dispatch({ type: 'RESET' });
       batchMetaRef.current = null;
+      activeBatchFileIdRef.current = '';
+      activeBatchCtxRef.current = null;
+      setBatchSessionSync(null);
       setComposerItems(req.items);
       setDeliveryMode('direct');
       setIsComposerDragOver(false);
-      setState({
-        ...INITIAL_STATE,
-        role: 'composing',
-        peerId: req.peerId,
-        peerName: req.peerName,
-      });
+      setComposerPeer({ peerId: req.peerId, peerName: req.peerName });
       onClearComposerRequest?.();
     });
-  }, [cleanupTransport, composerRequest, onClearComposerRequest]);
+  }, [clearBatchAckTimer, clearQueueTimer, composerRequest, onClearComposerRequest, setBatchSessionSync]);
 
   useEffect(() => {
     if (!pendingSend || pendingSend.nonce === lastHandledNonceRef.current) {
@@ -1280,109 +999,118 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       const data = (e as CustomEvent<Record<string, unknown>>).detail;
       if (!data || typeof data !== 'object') return;
       const type = String(data.type || '');
+      const cur = stateRef.current;
+      const curBatch = batchSessionRef.current;
 
       if (type === 'direct_signal_error') {
-        if (isBatchSessionRef.current && activeBatchFileIdRef.current) {
-          failBatchFileSend(activeBatchFileIdRef.current, t('directDrop.peerOffline'));
-          return;
-        }
-        cleanupTransport();
+        clearQueueTimer();
         sendFileRef.current = null;
-        queueRef.current = null;
-        activeSessionRef.current = '';
-        setState((prev) =>
-          prev.role === 'idle'
-            ? prev
-            : { ...prev, mode: 'error', error: t('directDrop.peerOffline'), errorLang: undefined }
-        );
+        if (cur.phase !== 'idle' && isActiveTransferPhase(cur.phase)) {
+          dispatch({
+            type: 'TRANSPORT_ERROR',
+            transferId: cur.transferId,
+            error: t('directDrop.peerOffline'),
+            errorLang: undefined,
+          });
+        }
+        if (curBatch && activeBatchFileIdRef.current) {
+          failBatchFileSend(activeBatchFileIdRef.current, t('directDrop.peerOffline'));
+        } else if (curBatch) {
+          updateBatchSession((prev) => ({
+            ...prev,
+            error: t('directDrop.peerOffline'),
+            errorLang: undefined,
+          }));
+        }
         return;
       }
 
       if (type === 'direct_pipe_progress') {
         const pipeId = String(data.pipeId || '');
-        if (!pipeId || pipeId !== activePipeIdRef.current) return;
-        serverProgressSeenRef.current = true;
+        if (!pipeId || cur.phase !== 'transferring_pipe' || cur.pipeId !== pipeId) return;
         const transferred = Number(data.transferred) || 0;
         const total = Number(data.total) || 0;
         const speedBps = Number(data.speedBps) || 0;
         const etaSecs = Number(data.etaSecs) || calcEta(total, transferred, speedBps);
         const fileId = typeof data.fileId === 'string' ? data.fileId : activeBatchFileIdRef.current;
-        if (isBatchSessionRef.current && fileId) {
+        if (curBatch && fileId) {
           syncBatchRows((prev) =>
             prev.map((row) => (row.fileId === fileId ? { ...row, transferred } : row))
           );
         }
-        setState((prev) => ({
-          ...prev,
-          mode: prev.mode === 'done' ? 'done' : 'pipe',
-          size: total > 0 ? total : prev.size,
+        dispatch({
+          type: 'PROGRESS',
+          transferId: cur.transferId,
           transferred,
+          total: total > 0 ? total : undefined,
           speedBps,
           etaSecs,
-        }));
+          source: 'server_pipe',
+        });
         return;
       }
 
       if (type === 'direct_pipe_done') {
         const pipeId = String(data.pipeId || '');
-        if (!pipeId || pipeId !== activePipeIdRef.current) return;
+        if (!pipeId || cur.phase !== 'transferring_pipe' || cur.pipeId !== pipeId) return;
         const transferred = Number(data.transferred) || 0;
         const total = Number(data.total) || 0;
         const speedBps = Number(data.speedBps) || 0;
         const fileId = typeof data.fileId === 'string' ? data.fileId : activeBatchFileIdRef.current;
-        if (isBatchSessionRef.current && roleRef.current === 'receiving' && fileId) {
+        dispatch({
+          type: 'COMPLETE',
+          transferId: cur.transferId,
+          transferred,
+          total: total > 0 ? total : undefined,
+          speedBps: speedBps > 0 ? speedBps : undefined,
+        });
+        if (curBatch && curBatch.role === 'receiving' && fileId) {
           const nextRows = syncBatchRows((prev) =>
             prev.map((row) =>
               row.fileId === fileId ? { ...row, status: 'done', transferred: row.size } : row
             )
           );
           const prog = summarizeBatchProgress(nextRows);
-          const allDone = prog.queuedCount === 0 && prog.activeCount === 0;
-          setState((prev) => ({
-            ...prev,
-            mode: allDone ? (prog.failedCount > 0 ? 'error' : 'done') : 'pipe',
-            size: total > 0 ? total : prev.size,
-            transferred: total > 0 ? total : transferred,
-            speedBps: speedBps > 0 ? speedBps : prev.speedBps,
-            etaSecs: 0,
-          }));
-          return;
+          if (prog.queuedCount === 0 && prog.activeCount === 0 && prog.failedCount === 0) {
+            updateBatchSession((prev) => ({
+              ...prev,
+              error: undefined,
+              errorLang: undefined,
+            }));
+          }
         }
-        setState((prev) => ({
-          ...prev,
-          mode: 'done',
-          size: total > 0 ? total : prev.size,
-          transferred: total > 0 ? total : transferred,
-          speedBps: speedBps > 0 ? speedBps : prev.speedBps,
-          etaSecs: 0,
-        }));
         return;
       }
 
       if (type === 'direct_pipe_error') {
         const pipeId = String(data.pipeId || '');
-        if (!pipeId || pipeId !== activePipeIdRef.current) return;
-        const errMsg = String(data.error || 'Transfer interrupted');
+        if (!pipeId || cur.phase !== 'transferring_pipe' || cur.pipeId !== pipeId) return;
+        const rawError = typeof data.error === 'string' ? data.error.trim() : '';
+        const errMsg = rawError || t('directDrop.transferInterrupted');
+        const errorLang = rawError ? getDeferredEnglishLang(locale) : undefined;
         const fileId = typeof data.fileId === 'string' ? data.fileId : activeBatchFileIdRef.current;
-        if (isBatchSessionRef.current && fileId) {
-          if (roleRef.current === 'sending') {
-            failBatchFileSend(fileId, errMsg);
+        dispatch({
+          type: 'TRANSPORT_ERROR',
+          transferId: cur.transferId,
+          error: errMsg,
+          errorLang,
+        });
+        if (curBatch && fileId) {
+          if (curBatch.role === 'sending') {
+            failBatchFileSend(fileId, errMsg, errorLang);
           } else {
             syncBatchRows((prev) =>
               prev.map((row) => (row.fileId === fileId ? { ...row, status: 'failed', error: errMsg } : row))
             );
-            setState((prev) => ({ ...prev, mode: 'error', error: errMsg }));
+            updateBatchSession((prev) => ({
+              ...prev,
+              error: errMsg,
+              errorLang,
+            }));
           }
           return;
         }
-        queueRef.current = null;
-        const rawError = typeof data.error === 'string' ? data.error.trim() : '';
-        setState((prev) => ({
-          ...prev,
-          mode: 'error',
-          error: rawError || t('directDrop.transferInterrupted'),
-          errorLang: rawError ? getDeferredEnglishLang(locale) : undefined,
-        }));
+        clearQueueTimer();
         return;
       }
 
@@ -1390,12 +1118,12 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         const offer = data.offer as DirectPipeOffer | undefined;
         const downloadToken = typeof data.downloadToken === 'string' ? data.downloadToken : undefined;
         if (!offer?.pipeId) return;
-        activePipeIdRef.current = offer.pipeId;
         const batchMatches = Boolean(offer.batchId && offer.batchId === acceptedBatchIdRef.current);
         const trusted = isAutoAcceptPeer(offer.senderId);
         const senderName = offer.senderName || t('directDrop.lanDevice');
+        const localizedOffer: DirectPipeOffer = { ...offer, senderName };
 
-        if (batchMatches && isBatchSessionRef.current && offer.fileId) {
+        if (batchMatches && curBatch && offer.fileId) {
           activeBatchFileIdRef.current = offer.fileId;
           syncBatchRows((prev) =>
             prev.map((row) =>
@@ -1404,35 +1132,46 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
                 : row
             )
           );
-          startNativePipeDownload(offer, downloadToken);
-          setState((prev) => ({
-            ...prev,
-            role: 'receiving',
-            mode: 'pipe',
-            sessionId: offer.pipeId,
-            filename: offer.filename,
-            size: offer.size,
-            mime: offer.contentType || 'application/octet-stream',
-            transferred: 0,
-            speedBps: 0,
-            etaSecs: 0,
-            batchIndex: offer.batchIndex || prev.batchIndex,
-            batchTotal: offer.batchTotal || prev.batchTotal,
-            pipeOffer: offer,
+          const alreadyReceivingFromPeer =
+            (cur.phase === 'negotiating' || cur.phase === 'transferring_p2p') &&
+            cur.role === 'receiving' &&
+            cur.peerId === offer.senderId;
+          if (alreadyReceivingFromPeer) {
+            getTransportRegistry().teardownP2P(cur.transferId);
+          }
+          const transferId = alreadyReceivingFromPeer ? cur.transferId : makeOpaqueId('tx');
+          startNativePipeDownload(localizedOffer, downloadToken);
+          dispatch({
+            type: 'RECEIVE_PIPE_OFFER',
+            transferId,
+            offer: localizedOffer,
             downloadToken,
-          }));
+            autoAccept: true,
+            trusted: curBatch.autoAccepted || trusted,
+          });
           return;
         }
 
         // Legacy single-file direct_pipe_offer handling
-        // Auto-start native download if receiver already accepted this sender's invite, batch, or trusted this peer.
-        if (
-          (activePeerRef.current === offer.senderId && roleRef.current === 'receiving') ||
-          batchMatches ||
-          trusted
-        ) {
-          startNativePipeDownload(offer, downloadToken);
-          if (trusted && roleRef.current !== 'receiving') {
+        setBatchSessionSync(null);
+        batchMetaRef.current = null;
+        activeBatchFileIdRef.current = '';
+        activeBatchCtxRef.current = null;
+
+        const alreadyReceivingFromPeer =
+          (cur.phase === 'negotiating' || cur.phase === 'transferring_p2p') &&
+          cur.role === 'receiving' &&
+          cur.peerId === offer.senderId;
+        const autoAccept = alreadyReceivingFromPeer || batchMatches || trusted;
+
+        if (alreadyReceivingFromPeer) {
+          getTransportRegistry().teardownP2P(cur.transferId);
+        }
+
+        const transferId = alreadyReceivingFromPeer ? cur.transferId : makeOpaqueId('tx');
+        if (autoAccept) {
+          startNativePipeDownload(localizedOffer, downloadToken);
+          if (trusted && !alreadyReceivingFromPeer) {
             showToast(
               t('directDrop.autoAcceptingToast', { filename: offer.filename, peerName: senderName }),
               'info'
@@ -1440,76 +1179,47 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           } else {
             showToast(t('directDrop.downloadingToDevice', { filename: offer.filename }), 'info');
           }
-          isBatchSessionRef.current = false;
-          batchRowsRef.current = [];
-          setState({
-            role: 'receiving',
-            mode: 'pipe',
-            sessionId: offer.pipeId,
-            peerId: offer.senderId,
-            peerName: senderName,
-            filename: offer.filename,
-            size: offer.size,
-            mime: offer.contentType || 'application/octet-stream',
-            transferred: 0,
-            speedBps: 0,
-            etaSecs: 0,
-            batchId: offer.batchId || '',
-            batchIndex: offer.batchIndex || 0,
-            batchTotal: offer.batchTotal || 0,
-            autoAccepted: trusted,
-            isBatchSession: false,
-            batchNegotiated: false,
-            folderName: null,
-            batchRows: [],
-            pipeOffer: offer,
-            downloadToken,
-          });
-          return;
+        } else {
+          setAlwaysAcceptChecked(false);
         }
-        setAlwaysAcceptChecked(false);
-        isBatchSessionRef.current = false;
-        batchRowsRef.current = [];
-        setState({
-          role: 'incoming',
-          mode: 'pipe',
-          sessionId: offer.pipeId,
-          peerId: offer.senderId,
-          peerName: senderName,
-          filename: offer.filename,
-          size: offer.size,
-          mime: offer.contentType || 'application/octet-stream',
-          transferred: 0,
-          speedBps: 0,
-          etaSecs: 0,
-          batchId: offer.batchId || '',
-          batchIndex: offer.batchIndex || 0,
-          batchTotal: offer.batchTotal || 0,
-          autoAccepted: false,
-          isBatchSession: false,
-          batchNegotiated: false,
-          folderName: null,
-          batchRows: [],
-          pipeOffer: offer,
+        dispatch({
+          type: 'RECEIVE_PIPE_OFFER',
+          transferId,
+          offer: localizedOffer,
           downloadToken,
+          autoAccept,
+          trusted,
         });
         return;
       }
 
       if (type === 'direct_pipe_declined') {
+        const pipeId = String(data.pipeId || '');
         const fileId = typeof data.fileId === 'string' ? data.fileId : activeBatchFileIdRef.current;
-        if (isBatchSessionRef.current && fileId) {
-          failBatchFileSend(fileId, 'Receiver declined this file');
+        if (cur.phase !== 'idle' && (!pipeId || !cur.pipeId || cur.pipeId === pipeId)) {
+          getTransportRegistry().teardown(cur.transferId);
+          const reason =
+            data.reason === 'canceled' || data.reason === 'sender_canceled'
+              ? t('directDrop.transferInterrupted')
+              : t('directDrop.receiverDeclined');
+          dispatch({
+            type: 'PEER_CANCEL',
+            transferId: cur.transferId,
+            pipeId: pipeId || undefined,
+            reason,
+          });
+          if (curBatch && fileId && curBatch.role === 'sending') {
+            failBatchFileSend(fileId, reason);
+            return;
+          }
+          clearQueueTimer();
+          sendFileRef.current = null;
+          showToast(reason, 'info');
           return;
         }
-        cleanupTransport();
-        queueRef.current = null;
-        setState((prev) => ({
-          ...prev,
-          mode: 'error',
-          error: t('directDrop.receiverDeclined'),
-          errorLang: undefined,
-        }));
+        if (curBatch && fileId && curBatch.role === 'sending') {
+          failBatchFileSend(fileId, t('directDrop.receiverDeclined'));
+        }
         return;
       }
 
@@ -1536,38 +1246,30 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
             : built.folderName;
         const trusted = isAutoAcceptPeer(fromId);
 
-        isBatchSessionRef.current = true;
-        activeSessionRef.current = sessionId;
-        activePeerRef.current = fromId;
-        activePipeIdRef.current = '';
+        clearQueueTimer();
+        clearBatchAckTimer();
+        transportRegistryRef.current?.teardownAll();
+        dispatch({ type: 'RESET' });
+        batchMetaRef.current = null;
         activeBatchFileIdRef.current = '';
+        activeBatchCtxRef.current = null;
+        setComposerPeer(null);
 
         if (trusted) {
           const allIds = built.rows.map((r) => r.fileId);
           const acceptedRows = applyAcceptedFileIds(built.rows, allIds);
-          batchRowsRef.current = acceptedRows;
           acceptedBatchIdRef.current = batchId;
           acceptedFileIdsRef.current = new Set(allIds);
-          setState({
+          setBatchSessionSync({
             role: 'receiving',
-            mode: 'negotiating',
+            batchId,
             sessionId,
             peerId: fromId,
             peerName: fromName,
-            filename: acceptedRows[0]?.name || 'batch',
-            size: built.totalSize,
-            mime: acceptedRows[0]?.mime || 'application/octet-stream',
-            transferred: 0,
-            speedBps: 0,
-            etaSecs: 0,
-            batchId,
-            batchIndex: 0,
-            batchTotal: acceptedRows.length,
-            autoAccepted: true,
-            isBatchSession: true,
-            batchNegotiated: true,
             folderName,
-            batchRows: acceptedRows,
+            negotiated: true,
+            autoAccepted: true,
+            rows: acceptedRows,
           });
           sendDirectSignal(fromId, {
             kind: 'batch_accept',
@@ -1583,28 +1285,17 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           return;
         }
 
-        batchRowsRef.current = built.rows;
         setAlwaysAcceptChecked(false);
-        setState({
+        setBatchSessionSync({
           role: 'incoming',
-          mode: 'negotiating',
+          batchId,
           sessionId,
           peerId: fromId,
           peerName: fromName,
-          filename: built.rows[0]?.name || 'batch',
-          size: built.totalSize,
-          mime: built.rows[0]?.mime || 'application/octet-stream',
-          transferred: 0,
-          speedBps: 0,
-          etaSecs: 0,
-          batchId,
-          batchIndex: 0,
-          batchTotal: built.rows.length,
-          autoAccepted: false,
-          isBatchSession: true,
-          batchNegotiated: true,
           folderName,
-          batchRows: built.rows,
+          negotiated: true,
+          autoAccepted: false,
+          rows: built.rows,
         });
         return;
       }
@@ -1613,11 +1304,8 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         const batchId = String(sig.batchId || '');
         if (batchMetaRef.current && batchMetaRef.current.batchId === batchId) {
           batchMetaRef.current.negotiated = true;
-          if (batchAckTimerRef.current !== null) {
-            window.clearTimeout(batchAckTimerRef.current);
-            batchAckTimerRef.current = null;
-          }
-          setState((prev) => ({ ...prev, batchNegotiated: true }));
+          clearBatchAckTimer();
+          updateBatchSession((prev) => ({ ...prev, negotiated: true }));
         }
         return;
       }
@@ -1626,24 +1314,16 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         const batchId = String(sig.batchId || '');
         const meta = batchMetaRef.current;
         if (!meta || meta.batchId !== batchId) return;
-        if (batchAckTimerRef.current !== null) {
-          window.clearTimeout(batchAckTimerRef.current);
-          batchAckTimerRef.current = null;
-        }
+        clearBatchAckTimer();
         meta.negotiated = true;
         meta.receiverIsMobile = Boolean(sig.mobile);
-        setState((prev) => ({ ...prev, batchNegotiated: true }));
+        updateBatchSession((prev) => ({ ...prev, negotiated: true }));
         const acceptedIds = Array.isArray(sig.acceptedFileIds)
           ? sig.acceptedFileIds.map((id) => String(id))
           : [];
-        const updatedRows = syncBatchRows((prev) => applyAcceptedFileIds(prev, acceptedIds));
+        syncBatchRows((prev) => applyAcceptedFileIds(prev, acceptedIds));
         if (acceptedIds.length === 0) {
-          setState((prev) => ({
-            ...prev,
-            mode: 'done',
-            error: undefined,
-            batchRows: updatedRows,
-          }));
+          updateBatchSession((prev) => ({ ...prev, error: undefined, errorLang: undefined }));
           showToast(t('directDrop.peerSkippedAllFiles', { peerName: fromName }), 'info');
           return;
         }
@@ -1655,26 +1335,34 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         const batchId = String(sig.batchId || '');
         const meta = batchMetaRef.current;
         if (!meta || meta.batchId !== batchId) return;
-        cleanupTransport();
+        clearBatchAckTimer();
+        clearQueueTimer();
+        transportRegistryRef.current?.teardownAll();
+        if (cur.phase !== 'idle') {
+          dispatch({
+            type: 'PEER_CANCEL',
+            transferId: cur.transferId,
+            reason: t('directDrop.peerDeclined', { peerName: fromName }),
+          });
+        }
+        const declinedMsg = t('directDrop.peerDeclined', { peerName: fromName });
         syncBatchRows((prev) =>
           prev.map((row) =>
             row.status === 'done' || row.status === 'skipped'
               ? row
-              : { ...row, status: 'failed', error: `${fromName} declined` }
+              : { ...row, status: 'failed', error: declinedMsg }
           )
         );
-        setState((prev) => ({
+        updateBatchSession((prev) => ({
           ...prev,
-          mode: 'error',
-          error: `${fromName} declined the batch transfer`,
+          error: declinedMsg,
+          errorLang: undefined,
         }));
         return;
       }
 
       if (kind === 'invite') {
-        activeSessionRef.current = sessionId;
-        activePeerRef.current = fromId;
-        activePipeIdRef.current = '';
+        const transferId = makeOpaqueId('tx');
         const batchId = typeof sig.batchId === 'string' ? sig.batchId : '';
         const fileId = typeof sig.fileId === 'string' ? sig.fileId : '';
         const batchIndex = Number(sig.batchIndex) || 0;
@@ -1685,7 +1373,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         const trusted = isAutoAcceptPeer(fromId);
         const batchMatches = Boolean(batchId && batchId === acceptedBatchIdRef.current);
 
-        if (batchMatches && isBatchSessionRef.current && fileId) {
+        if (batchMatches && curBatch && fileId) {
           if (acceptedFileIdsRef.current.size > 0 && !acceptedFileIdsRef.current.has(fileId)) {
             sendDirectSignal(fromId, { kind: 'decline', sessionId, fileId });
             return;
@@ -1698,20 +1386,21 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
                 : row
             )
           );
-          setState((prev) => ({
-            ...prev,
-            role: 'receiving',
-            mode: 'negotiating',
+          dispatch({
+            type: 'RECEIVE_INVITE',
+            transferId,
             sessionId,
+            peerId: fromId,
+            peerName: fromName,
             filename,
             size,
             mime,
-            transferred: 0,
-            speedBps: 0,
-            etaSecs: 0,
+            batchId,
             batchIndex,
             batchTotal,
-          }));
+            autoAccept: true,
+            trusted: curBatch.autoAccepted || trusted,
+          });
           sendDirectSignal(fromId, {
             kind: 'accept',
             sessionId,
@@ -1721,30 +1410,32 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           return;
         }
 
-        if (trusted || batchMatches) {
-          isBatchSessionRef.current = false;
-          batchRowsRef.current = [];
-          setState({
-            role: 'receiving',
-            mode: 'negotiating',
-            sessionId,
-            peerId: fromId,
-            peerName: fromName,
-            filename,
-            size,
-            mime,
-            transferred: 0,
-            speedBps: 0,
-            etaSecs: 0,
-            batchId,
-            batchIndex,
-            batchTotal,
-            autoAccepted: trusted,
-            isBatchSession: false,
-            batchNegotiated: false,
-            folderName: null,
-            batchRows: [],
-          });
+        // Legacy single-file invite
+        setBatchSessionSync(null);
+        batchMetaRef.current = null;
+        activeBatchFileIdRef.current = '';
+        activeBatchCtxRef.current = null;
+
+        const autoAccept = trusted || batchMatches;
+        if (!autoAccept) {
+          setAlwaysAcceptChecked(false);
+        }
+        dispatch({
+          type: 'RECEIVE_INVITE',
+          transferId,
+          sessionId,
+          peerId: fromId,
+          peerName: fromName,
+          filename,
+          size,
+          mime,
+          batchId,
+          batchIndex,
+          batchTotal,
+          autoAccept,
+          trusted,
+        });
+        if (autoAccept) {
           sendDirectSignal(fromId, {
             kind: 'accept',
             sessionId,
@@ -1753,114 +1444,235 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           if (trusted) {
             showToast(t('directDrop.autoAcceptingToast', { filename, peerName: fromName }), 'info');
           }
-          return;
         }
+        return;
+      }
 
-        setAlwaysAcceptChecked(false);
-        isBatchSessionRef.current = false;
-        batchRowsRef.current = [];
-        setState({
-          role: 'incoming',
-          mode: 'negotiating',
+      if (cur.phase === 'idle' || cur.sessionId !== sessionId) return;
+
+      if (kind === 'cancel' || kind === 'decline') {
+        getTransportRegistry().teardown(cur.transferId);
+        const reason =
+          kind === 'decline'
+            ? t('directDrop.peerDeclined', { peerName: fromName })
+            : t('directDrop.transferInterrupted');
+        dispatch({
+          type: 'PEER_CANCEL',
+          transferId: cur.transferId,
           sessionId,
-          peerId: fromId,
-          peerName: fromName,
-          filename,
-          size,
-          mime,
-          transferred: 0,
-          speedBps: 0,
-          etaSecs: 0,
-          batchId,
-          batchIndex,
-          batchTotal,
-          autoAccepted: false,
-          isBatchSession: false,
-          batchNegotiated: false,
-          folderName: null,
-          batchRows: [],
+          reason,
         });
-        return;
-      }
-
-      if (kind === 'decline' && sessionId === activeSessionRef.current) {
-        if (isBatchSessionRef.current && activeBatchFileIdRef.current) {
-          failBatchFileSend(activeBatchFileIdRef.current, `${fromName} declined`);
+        if (kind === 'decline' && curBatch && activeBatchFileIdRef.current && curBatch.role === 'sending') {
+          failBatchFileSend(activeBatchFileIdRef.current, reason);
           return;
         }
-        cleanupTransport();
-        queueRef.current = null;
-        setState((prev) => ({
-          ...prev,
-          mode: 'error',
-          error: t('directDrop.peerDeclined', { peerName: fromName }),
-          errorLang: undefined,
-        }));
+        clearQueueTimer();
+        sendFileRef.current = null;
+        if (curBatch) {
+          setBatchSessionSync(null);
+        }
+        showToast(reason, 'info');
         return;
       }
 
-      if (kind === 'accept' && sessionId === activeSessionRef.current && sendFileRef.current) {
-        if (inviteTimerRef.current !== null) {
-          window.clearTimeout(inviteTimerRef.current);
-          inviteTimerRef.current = null;
-        }
+      if (kind === 'accept' && cur.phase === 'negotiating' && cur.role === 'sending' && sendFileRef.current) {
+        getTransportRegistry().clearInviteTimer(cur.transferId);
         const file = sendFileRef.current;
         const receiverIsMobile = Boolean(sig.mobile);
-        let batchCtx: PipeBatchContext | undefined;
-        if (isBatchSessionRef.current && batchMetaRef.current && activeBatchFileIdRef.current) {
-          const row = batchRowsRef.current.find((r) => r.fileId === activeBatchFileIdRef.current);
-          const activeRows = batchRowsRef.current.filter((r) => r.status !== 'skipped');
-          if (row) {
-            batchCtx = {
-              batchId: batchMetaRef.current.batchId,
-              fileId: row.fileId,
-              relativePath: row.relativePath,
-              batchIndex: Math.max(1, activeRows.findIndex((r) => r.fileId === row.fileId) + 1),
-              batchTotal: Math.max(1, activeRows.length),
-            };
-          }
-        }
+        const batchCtx = activeBatchCtxRef.current;
         if (receiverIsMobile || file.size >= PIPE_DIRECT_MIN_BYTES) {
-          void startPipeFallbackSender(fromId, fromName, file, batchCtx);
+          dispatch({ type: 'FALLBACK_TO_PIPE', transferId: cur.transferId });
         } else {
-          void beginSenderWebRTC(sessionId, fromId, fromName, file, batchCtx);
+          void beginSenderWebRTC(cur.transferId, sessionId, fromId, file, batchCtx);
         }
         return;
       }
 
-      if (kind === 'rtc_offer' && sessionId === activeSessionRef.current) {
+      if (kind === 'rtc_offer' && cur.phase === 'negotiating' && cur.role === 'receiving') {
         const sdp = sig.sdp as RTCSessionDescriptionInit | undefined;
         if (!sdp || typeof RTCPeerConnection === 'undefined') return;
+        const registry = getTransportRegistry();
+        registry.teardownP2P(cur.transferId);
+        const handle = registry.getOrCreate(cur.transferId);
+        const transferId = cur.transferId;
+
         const pc = new RTCPeerConnection({ iceServers: [] });
-        pcRef.current = pc;
+        handle.pc = pc;
         pc.onicecandidate = (ev) => {
-          if (ev.candidate) {
+          if (ev.candidate && !handle.signal.aborted) {
             sendDirectSignal(fromId, { kind: 'ice', sessionId, candidate: ev.candidate.toJSON() });
           }
         };
-        pc.ondatachannel = (ev) => attachReceiverChannel(ev.channel);
+        pc.oniceconnectionstatechange = () => {
+          if (
+            !handle.signal.aborted &&
+            (pc.iceConnectionState === 'failed' ||
+              pc.iceConnectionState === 'disconnected' ||
+              pc.iceConnectionState === 'closed')
+          ) {
+            recvChunksRef.current = [];
+            const interruptedMsg = t('directDrop.transferInterrupted');
+            dispatch({
+              type: 'TRANSPORT_ERROR',
+              transferId,
+              error: interruptedMsg,
+              errorLang: undefined,
+            });
+            if (batchSessionRef.current && activeBatchFileIdRef.current) {
+              const targetFileId = activeBatchFileIdRef.current;
+              syncBatchRows((prev) =>
+                prev.map((row) =>
+                  row.fileId === targetFileId ? { ...row, status: 'failed', error: interruptedMsg } : row
+                )
+              );
+              updateBatchSession((prev) => ({
+                ...prev,
+                error: interruptedMsg,
+                errorLang: undefined,
+              }));
+            }
+          }
+        };
+        pc.ondatachannel = (ev) => {
+          handle.dc = ev.channel;
+          attachReceiverChannelHandlers({
+            dc: ev.channel,
+            pc,
+            signal: handle.signal,
+            recvChunksRef,
+            onOpen: () => {
+              dispatch({ type: 'P2P_OPEN', transferId });
+            },
+            onMeta: (meta) => {
+              const targetFileId = meta.fileId || activeBatchFileIdRef.current || undefined;
+              if (targetFileId && batchSessionRef.current) {
+                activeBatchFileIdRef.current = targetFileId;
+                syncBatchRows((prev) =>
+                  prev.map((row) =>
+                    row.fileId === targetFileId
+                      ? { ...row, status: 'receiving', transferred: 0 }
+                      : row
+                  )
+                );
+              }
+              dispatch({
+                type: 'UPDATE_META',
+                transferId,
+                filename: meta.name,
+                size: meta.size,
+                mime: meta.mime,
+              });
+            },
+            onProgress: ({ transferred, speedBps, etaSecs }) => {
+              const targetFileId = activeBatchFileIdRef.current;
+              if (targetFileId && batchSessionRef.current) {
+                syncBatchRows((prev) =>
+                  prev.map((row) =>
+                    row.fileId === targetFileId ? { ...row, transferred } : row
+                  )
+                );
+              }
+              dispatch({
+                type: 'PROGRESS',
+                transferId,
+                transferred,
+                speedBps,
+                etaSecs,
+                source: 'p2p',
+              });
+            },
+            onComplete: ({ chunks, meta, speedBps }) => {
+              const blob = new Blob(chunks, { type: meta.mime });
+              triggerDownload(blob, meta.name);
+              dispatch({
+                type: 'COMPLETE',
+                transferId,
+                transferred: meta.size,
+                total: meta.size,
+                speedBps,
+              });
+              const finishedFileId = meta.fileId || activeBatchFileIdRef.current;
+              if (finishedFileId && batchSessionRef.current) {
+                const nextRows = syncBatchRows((prev) =>
+                  prev.map((row) =>
+                    row.fileId === finishedFileId
+                      ? { ...row, status: 'done', transferred: row.size }
+                      : row
+                  )
+                );
+                const prog = summarizeBatchProgress(nextRows);
+                const allComplete = prog.queuedCount === 0 && prog.activeCount === 0;
+                if (allComplete) {
+                  showToast(
+                    prog.doneCount > 1
+                      ? t('directDrop.receivedFilesP2p', { count: prog.doneCount })
+                      : t('directDrop.receivedFileP2p', { filename: meta.name }),
+                    'success'
+                  );
+                }
+              } else {
+                showToast(t('directDrop.receivedFileP2p', { filename: meta.name }), 'success');
+              }
+              registry.teardown(transferId);
+            },
+            onTransportError: (error) => {
+              const errorLang = getDeferredEnglishLang(locale);
+              dispatch({
+                type: 'TRANSPORT_ERROR',
+                transferId,
+                error,
+                errorLang,
+              });
+              if (batchSessionRef.current && activeBatchFileIdRef.current) {
+                const targetFileId = activeBatchFileIdRef.current;
+                syncBatchRows((prev) =>
+                  prev.map((row) =>
+                    row.fileId === targetFileId ? { ...row, status: 'failed', error } : row
+                  )
+                );
+                updateBatchSession((prev) => ({ ...prev, error, errorLang }));
+              }
+            },
+          });
+        };
+
         void pc
           .setRemoteDescription(sdp)
           .then(() => pc.createAnswer())
           .then(async (ans) => {
+            if (handle.signal.aborted) return;
             await pc.setLocalDescription(ans);
+            if (handle.signal.aborted) return;
             sendDirectSignal(fromId, { kind: 'rtc_answer', sessionId, sdp: ans });
+          })
+          .catch(() => {
+            if (!handle.signal.aborted) {
+              recvChunksRef.current = [];
+              dispatch({
+                type: 'TRANSPORT_ERROR',
+                transferId,
+                error: t('directDrop.transferFailed'),
+                errorLang: undefined,
+              });
+            }
           });
         return;
       }
 
-      if (kind === 'rtc_answer' && sessionId === activeSessionRef.current) {
+      if (kind === 'rtc_answer') {
         const sdp = sig.sdp as RTCSessionDescriptionInit | undefined;
-        if (sdp && pcRef.current) {
-          void pcRef.current.setRemoteDescription(sdp);
+        const handle = getTransportRegistry().get(cur.transferId);
+        if (sdp && handle?.pc) {
+          void (handle.pc as RTCPeerConnection).setRemoteDescription(sdp).catch(() => {});
         }
         return;
       }
 
-      if (kind === 'ice' && sessionId === activeSessionRef.current) {
+      if (kind === 'ice') {
         const cand = sig.candidate as RTCIceCandidateInit | undefined;
-        if (cand && pcRef.current) {
-          void pcRef.current.addIceCandidate(cand).catch(() => {});
+        const handle = getTransportRegistry().get(cur.transferId);
+        if (cand && handle?.pc) {
+          void (handle.pc as RTCPeerConnection).addIceCandidate(cand).catch(() => {});
         }
       }
     };
@@ -1868,88 +1680,91 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
     window.addEventListener('airbridge_direct_event', onDirectEvent);
     return () => window.removeEventListener('airbridge_direct_event', onDirectEvent);
   }, [
-    attachReceiverChannel,
     beginSenderWebRTC,
-    cleanupTransport,
+    clearBatchAckTimer,
+    clearQueueTimer,
     failBatchFileSend,
+    getTransportRegistry,
     locale,
     sendDirectSignal,
+    setBatchSessionSync,
     showToast,
-    startPipeFallbackSender,
     syncBatchRows,
     t,
+    updateBatchSession,
   ]);
 
-  useEffect(() => () => cleanupTransport(), [cleanupTransport]);
-
   const handleAcceptIncoming = useCallback(() => {
-    if (alwaysAcceptChecked && state.peerId) {
-      setAutoAcceptPeer(state.peerId, state.peerName, true);
-      showToast(t('directDrop.alwaysAcceptingToast', { peerName: state.peerName }), 'success');
-    }
-    if (state.isBatchSession && state.batchRows.length > 0) {
-      const selectedIds = state.batchRows.filter((r) => r.selected).map((r) => r.fileId);
+    const curBatch = batchSessionRef.current;
+    if (curBatch && curBatch.role === 'incoming' && curBatch.rows.length > 0) {
+      if (alwaysAcceptChecked && curBatch.peerId) {
+        setAutoAcceptPeer(curBatch.peerId, curBatch.peerName, true);
+        showToast(t('directDrop.alwaysAcceptingToast', { peerName: curBatch.peerName }), 'success');
+      }
+      const selectedIds = curBatch.rows.filter((r) => r.selected).map((r) => r.fileId);
       if (selectedIds.length === 0) return;
-      acceptedBatchIdRef.current = state.batchId;
+      acceptedBatchIdRef.current = curBatch.batchId;
       acceptedFileIdsRef.current = new Set(selectedIds);
-      const nextRows = syncBatchRows((prev) => applyAcceptedFileIds(prev, selectedIds));
-      setState((prev) => ({
-        ...prev,
+      const nextRows = applyAcceptedFileIds(curBatch.rows, selectedIds);
+      setBatchSessionSync({
+        ...curBatch,
         role: 'receiving',
-        mode: 'negotiating',
         autoAccepted: alwaysAcceptChecked,
-        batchRows: nextRows,
-      }));
-      sendDirectSignal(state.peerId, {
+        rows: nextRows,
+      });
+      sendDirectSignal(curBatch.peerId, {
         kind: 'batch_accept',
-        batchId: state.batchId,
-        sessionId: state.sessionId,
+        batchId: curBatch.batchId,
+        sessionId: curBatch.sessionId,
         acceptedFileIds: selectedIds,
         mobile: isMobileBrowser(),
       });
       return;
     }
 
+    if (state.phase !== 'incoming') return;
+    if (alwaysAcceptChecked && state.peerId) {
+      setAutoAcceptPeer(state.peerId, state.peerName, true);
+      showToast(t('directDrop.alwaysAcceptingToast', { peerName: state.peerName }), 'success');
+    }
     if (state.batchId) {
       acceptedBatchIdRef.current = state.batchId;
     }
     if (state.pipeOffer) {
-      activePipeIdRef.current = state.pipeOffer.pipeId;
       startNativePipeDownload(state.pipeOffer, state.downloadToken);
-      setState((prev) => ({
-        ...prev,
-        role: 'receiving',
-        mode: 'pipe',
-        transferred: 0,
-        speedBps: 0,
-        etaSecs: 0,
+      dispatch({
+        type: 'ACCEPT_INCOMING',
+        transferId: state.transferId,
         autoAccepted: alwaysAcceptChecked,
-      }));
+      });
       return;
     }
-    setState((prev) => ({
-      ...prev,
-      role: 'receiving',
-      mode: 'negotiating',
+    dispatch({
+      type: 'ACCEPT_INCOMING',
+      transferId: state.transferId,
       autoAccepted: alwaysAcceptChecked,
-    }));
+    });
     sendDirectSignal(state.peerId, {
       kind: 'accept',
       sessionId: state.sessionId,
       mobile: isMobileBrowser(),
     });
-  }, [alwaysAcceptChecked, sendDirectSignal, showToast, state, syncBatchRows, t]);
+  }, [alwaysAcceptChecked, sendDirectSignal, setBatchSessionSync, showToast, state, t]);
 
   const handleDeclineIncoming = useCallback(() => {
-    if (state.isBatchSession && state.peerId) {
-      sendDirectSignal(state.peerId, {
-        kind: 'batch_decline',
-        batchId: state.batchId,
-        sessionId: state.sessionId,
-      });
+    const curBatch = batchSessionRef.current;
+    if (curBatch && curBatch.role === 'incoming') {
+      if (curBatch.peerId) {
+        sendDirectSignal(curBatch.peerId, {
+          kind: 'batch_decline',
+          batchId: curBatch.batchId,
+          sessionId: curBatch.sessionId,
+        });
+      }
       resetAll();
       return;
     }
+    if (state.phase !== 'incoming') return;
     if (state.pipeOffer) {
       void fetch(serverUrl(`/api/direct-pipe/${encodeURIComponent(state.pipeOffer.pipeId)}/decline`), {
         method: 'POST',
@@ -1958,32 +1773,103 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
     } else if (state.peerId) {
       sendDirectSignal(state.peerId, { kind: 'decline', sessionId: state.sessionId });
     }
-    resetAll();
-  }, [resetAll, sendDirectSignal, state.batchId, state.isBatchSession, state.peerId, state.pipeOffer, state.sessionId]);
+    getTransportRegistry().teardown(state.transferId);
+    setAlwaysAcceptChecked(false);
+    dispatch({ type: 'USER_CANCEL', transferId: state.transferId, reason: 'declined' });
+  }, [getTransportRegistry, resetAll, sendDirectSignal, state]);
+
+  const handleCancelOrClose = useCallback(() => {
+    clearQueueTimer();
+    clearBatchAckTimer();
+    const curBatch = batchSessionRef.current;
+
+    if (curBatch) {
+      if (curBatch.role === 'incoming') {
+        handleDeclineIncoming();
+        return;
+      }
+      if (state.phase !== 'idle' && isActiveTransferPhase(state.phase)) {
+        if (state.phase === 'transferring_pipe' || state.pipeId) {
+          const pipeId = state.pipeId || state.pipeOffer?.pipeId;
+          if (pipeId) {
+            void fetch(serverUrl(`/api/direct-pipe/${encodeURIComponent(pipeId)}/decline?reason=canceled`), {
+              method: 'POST',
+              headers: getAuthHeaders(),
+            });
+          }
+        } else if (state.peerId && state.sessionId) {
+          sendDirectSignal(state.peerId, { kind: 'cancel', sessionId: state.sessionId });
+        }
+      }
+      resetAll();
+      return;
+    }
+
+    if (state.phase === 'idle' || state.phase === 'canceled') {
+      return;
+    }
+    if (state.phase === 'completed' || state.phase === 'failed') {
+      sendFileRef.current = null;
+      setAlwaysAcceptChecked(false);
+      dispatch({ type: 'RESET' });
+      return;
+    }
+    if (state.phase === 'incoming') {
+      handleDeclineIncoming();
+      return;
+    }
+
+    sendFileRef.current = null;
+
+    if (state.phase === 'transferring_pipe' || state.pipeId) {
+      const pipeId = state.pipeId || state.pipeOffer?.pipeId;
+      if (pipeId) {
+        void fetch(serverUrl(`/api/direct-pipe/${encodeURIComponent(pipeId)}/decline?reason=canceled`), {
+          method: 'POST',
+          headers: getAuthHeaders(),
+        });
+      }
+    } else if (state.peerId && state.sessionId) {
+      sendDirectSignal(state.peerId, { kind: 'cancel', sessionId: state.sessionId });
+    }
+
+    getTransportRegistry().teardown(state.transferId);
+    setAlwaysAcceptChecked(false);
+    dispatch({ type: 'USER_CANCEL', transferId: state.transferId, reason: 'user_canceled' });
+  }, [clearBatchAckTimer, clearQueueTimer, getTransportRegistry, handleDeclineIncoming, resetAll, sendDirectSignal, state]);
 
   const handleDisableTrust = useCallback(() => {
-    if (!state.peerId) return;
+    const curBatch = batchSessionRef.current;
+    if (curBatch && curBatch.peerId) {
+      setAutoAcceptPeer(curBatch.peerId, curBatch.peerName, false);
+      updateBatchSession((prev) => ({ ...prev, autoAccepted: false }));
+      dispatch({ type: 'DISABLE_TRUST' });
+      showToast(t('directDrop.autoAcceptOffToast', { peerName: curBatch.peerName }), 'info');
+      return;
+    }
+    if (state.phase === 'idle' || !state.peerId) return;
     setAutoAcceptPeer(state.peerId, state.peerName, false);
-    setState((prev) => ({ ...prev, autoAccepted: false }));
+    dispatch({ type: 'DISABLE_TRUST' });
     showToast(t('directDrop.autoAcceptOffToast', { peerName: state.peerName }), 'info');
-  }, [showToast, state.peerId, state.peerName, t]);
+  }, [showToast, state, t, updateBatchSession]);
 
   const handleRetryBatch = useCallback(
     (targetFileId?: string) => {
-      if (!isBatchSessionRef.current || roleRef.current !== 'sending') return;
+      const curBatch = batchSessionRef.current;
+      if (!curBatch || curBatch.role !== 'sending') return;
       const nextRows = syncBatchRows((prev) => markRowsForRetry(prev, targetFileId));
       const hasQueued = Boolean(findNextQueuedRow(nextRows));
       if (!hasQueued) return;
-      setState((prev) => ({
+      updateBatchSession((prev) => ({
         ...prev,
-        mode: 'negotiating',
         error: undefined,
+        errorLang: undefined,
       }));
       if (!activeBatchFileIdRef.current) {
         sendNextBatchRow();
       }
     },
-    [sendNextBatchRow, syncBatchRows]
+    [sendNextBatchRow, syncBatchRows, updateBatchSession]
   );
 
   const handleComposerAddFiles = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
@@ -2033,16 +1919,16 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   );
 
   const handleSubmitComposer = useCallback(() => {
-    if (composerItems.length === 0 || !state.peerId) return;
+    if (composerItems.length === 0 || !composerPeer) return;
     if (deliveryMode === 'vault' && onFallbackToVault) {
       const itemsToUpload = [...composerItems];
-      const targetId = state.peerId;
+      const targetId = composerPeer.peerId;
       resetAll();
       onFallbackToVault(itemsToUpload, targetId);
       return;
     }
-    startBatchSend(state.peerId, state.peerName, composerItems);
-  }, [composerItems, deliveryMode, onFallbackToVault, resetAll, startBatchSend, state.peerId, state.peerName]);
+    startBatchSend(composerPeer.peerId, composerPeer.peerName, composerItems);
+  }, [composerItems, composerPeer, deliveryMode, onFallbackToVault, resetAll, startBatchSend]);
 
   const composerSummary = useMemo(() => {
     let totalBytes = 0;
@@ -2053,10 +1939,8 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
     return { count: composerItems.length, totalBytes, folderName };
   }, [composerItems]);
 
-  if (state.role === 'idle') return null;
-
   // ── 1. Peer-targeted Direct Drop Batch Composer ──
-  if (state.role === 'composing') {
+  if (composerPeer) {
     return (
       <AccessibleModal
         isOpen
@@ -2101,7 +1985,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
             </span>
             <div className="min-w-0">
               <h3 id={titleId} className="text-base font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-                Send to {state.peerName}
+                Send to {composerPeer.peerName}
               </h3>
               <p
                 className="text-xs font-mono tabular-nums mt-0.5"
@@ -2349,47 +2233,49 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   }
 
   // ── 2. Interactive Multi-Row Batch Session Modal (matches Stitch Design) ──
-  if (state.isBatchSession && state.batchRows.length > 0) {
-    const isIncoming = state.role === 'incoming';
-    const isSender = state.role === 'sending';
-    const sel = summarizeBatchSelection(state.batchRows);
-    const prog = summarizeBatchProgress(state.batchRows);
+  if (batchSession && batchSession.rows.length > 0) {
+    const isIncoming = batchSession.role === 'incoming';
+    const isSender = batchSession.role === 'sending';
+    const sel = summarizeBatchSelection(batchSession.rows);
+    const prog = summarizeBatchProgress(batchSession.rows);
     const overallPct =
       prog.expectedBytes > 0
         ? Math.min(100, Math.round((prog.transferredBytes / prog.expectedBytes) * 100))
         : prog.doneCount > 0 && prog.doneCount === prog.activeTotalCount
           ? 100
           : 0;
+    const isAllFinished = !isIncoming && prog.activeCount === 0 && prog.queuedCount === 0;
+    const hasBatchError = Boolean(batchSession.error) || (isAllFinished && prog.failedCount > 0);
     const isTransferActive =
       prog.activeCount > 0 ||
-      (prog.queuedCount > 0 && state.mode !== 'error' && state.mode !== 'done') ||
-      (state.mode === 'negotiating' && !isIncoming);
+      (prog.queuedCount > 0 && !hasBatchError) ||
+      (!isIncoming && !isAllFinished && !hasBatchError);
     const headingText = isIncoming
-      ? state.folderName
-        ? `${state.peerName} wants to send a folder`
-        : `${state.peerName} wants to send ${state.batchRows.length} ${state.batchRows.length === 1 ? 'file' : 'files'}`
+      ? batchSession.folderName
+        ? `${batchSession.peerName} wants to send a folder`
+        : `${batchSession.peerName} wants to send ${batchSession.rows.length} ${batchSession.rows.length === 1 ? 'file' : 'files'}`
       : isSender
-        ? `Direct Drop to ${state.peerName}`
-        : `Receiving from ${state.peerName}`;
+        ? `Direct Drop to ${batchSession.peerName}`
+        : `Receiving from ${batchSession.peerName}`;
 
     const subtitleText = isIncoming
       ? `Direct Drop Session · ${sel.selectedCount} of ${sel.totalCount} selected · ${formatBytes(sel.selectedBytes)}`
-      : state.mode === 'done'
-        ? `Complete · ${prog.doneCount} of ${prog.activeTotalCount} transferred · ${formatBytes(prog.expectedBytes)}`
-        : state.mode === 'error'
-          ? `Failed · ${prog.failedCount} failed · ${prog.doneCount} done`
-          : state.mode === 'p2p'
+      : hasBatchError
+        ? `Failed · ${prog.failedCount} failed · ${prog.doneCount} done`
+        : isAllFinished
+          ? `Complete · ${prog.doneCount} of ${prog.activeTotalCount} transferred · ${formatBytes(prog.expectedBytes)}`
+          : state.phase === 'transferring_p2p'
             ? `Direct LAN P2P · ${prog.doneCount}/${prog.activeTotalCount} · ${overallPct}%`
-            : state.mode === 'pipe'
+            : state.phase === 'transferring_pipe'
               ? `Live Relay · ${prog.doneCount}/${prog.activeTotalCount} · ${overallPct}%`
-              : isSender && !state.batchNegotiated
-                ? `Waiting for ${state.peerName} to accept · ${state.batchRows.length} files`
+              : isSender && !batchSession.negotiated
+                ? `Waiting for ${batchSession.peerName} to accept · ${batchSession.rows.length} files`
                 : `Connecting... · ${prog.doneCount}/${prog.activeTotalCount}`;
 
     return (
       <AccessibleModal
         isOpen
-        onClose={isIncoming ? handleDeclineIncoming : resetAll}
+        onClose={isIncoming ? handleDeclineIncoming : handleCancelOrClose}
         role="dialog"
         ariaLabelledBy={titleId}
         wrapperClassName="fixed inset-0 z-50 flex items-center justify-center p-4"
@@ -2424,7 +2310,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           </div>
           <button
             type="button"
-            onClick={isIncoming ? handleDeclineIncoming : resetAll}
+            onClick={isIncoming ? handleDeclineIncoming : handleCancelOrClose}
             aria-label={t('common.close')}
             className="apple-press w-8 h-8 rounded-full inline-flex items-center justify-center shrink-0"
             style={{ background: 'var(--surface-alt)', color: 'var(--text-secondary)' }}
@@ -2440,9 +2326,9 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
             <div className="flex items-center gap-1.5 min-w-0" style={{ color: 'var(--text-primary)' }}>
               <Folder className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
               <span className="text-xs font-mono font-medium truncate">
-                {state.folderName
-                  ? `${state.folderName}/`
-                  : t('directDrop.batchItemsCount', { count: state.batchRows.length })}
+                {batchSession.folderName
+                  ? `${batchSession.folderName}/`
+                  : t('directDrop.batchItemsCount', { count: batchSession.rows.length })}
               </span>
             </div>
             {isIncoming ? (
@@ -2472,10 +2358,10 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
             }}
             data-testid="direct-batch-list"
           >
-            {state.batchRows.map((row) => {
+            {batchSession.rows.map((row) => {
               const isMuted = isIncoming ? !row.selected : row.status === 'skipped';
-              const subpath = getDisplayFolderSubpath(row.relativePath, state.folderName);
-              const statusMeta = getStatusMeta(row.status, state.role);
+              const subpath = getDisplayFolderSubpath(row.relativePath, batchSession.folderName);
+              const statusMeta = getStatusMeta(row.status, batchSession.role);
               const rowPct =
                 row.size > 0 ? Math.min(100, Math.round((row.transferred / row.size) * 100)) : 0;
 
@@ -2609,16 +2495,17 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           {/* Assertive error region (persistently mounted for screen readers) */}
           <LiveStatusRegion
             politeness="assertive"
-            active={Boolean(state.error)}
+            active={Boolean(batchSession.error)}
+            lang={batchSession.errorLang}
             className="text-xs mt-2.5"
             style={{ color: 'var(--danger)' }}
             data-testid="direct-drop-error"
           >
-            {state.error}
+            {batchSession.error}
           </LiveStatusRegion>
 
           {/* Always accept checkbox */}
-          {isIncoming && state.peerId && (
+          {isIncoming && batchSession.peerId && (
             <label
               className="flex items-center gap-2.5 text-sm mt-3.5 px-0.5 cursor-pointer select-none"
               style={{ color: 'var(--text-primary)' }}
@@ -2630,18 +2517,18 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
                 className="w-4 h-4 rounded border accent-blue-600"
               />
               <ShieldCheck className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
-              <span className="truncate">Always accept from {state.peerName}</span>
+              <span className="truncate">{t('directDrop.alwaysAcceptFrom', { peerName: batchSession.peerName })}</span>
             </label>
           )}
 
-          {!isIncoming && state.autoAccepted && state.peerId && (
+          {!isIncoming && batchSession.autoAccepted && batchSession.peerId && (
             <button
               type="button"
               onClick={handleDisableTrust}
               className="ab-target-min mt-2 w-full text-center text-[11px] underline underline-offset-2"
               style={{ color: 'var(--text-tertiary)' }}
             >
-              Stop auto-accepting from {state.peerName}
+              {t('directDrop.stopAutoAccepting', { peerName: batchSession.peerName })}
             </button>
           )}
         </div>
@@ -2683,7 +2570,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
             <>
               <button
                 type="button"
-                onClick={resetAll}
+                onClick={handleCancelOrClose}
                 className="apple-press min-h-[38px] px-4 rounded-xl text-sm font-medium border"
                 style={{
                   background: 'var(--surface)',
@@ -2713,28 +2600,34 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   }
 
   // ── 3. Legacy Single-File Direct Drop Card (100% backward compatible) ──
+  if (state.phase === 'idle' || state.phase === 'canceled') return null;
+
   const pct = state.size > 0 ? Math.min(100, Math.round((state.transferred / state.size) * 100)) : 0;
   const remainingBytes = Math.max(0, state.size - state.transferred);
   const speedText = formatSpeed(state.speedBps);
-  const etaText = state.mode === 'done' || state.mode === 'error' ? '' : formatEta(state.etaSecs, t);
-  const isIncoming = state.role === 'incoming';
+  const isDone = state.phase === 'completed';
+  const isError = state.phase === 'failed';
+  const isIncoming = state.phase === 'incoming';
+  const isTransferring = state.phase === 'transferring_p2p' || state.phase === 'transferring_pipe';
+  const etaText = isDone || isError ? '' : formatEta(state.etaSecs, t);
+  const errorMessage = state.phase === 'failed' ? state.error : '';
   const batchLabel = state.batchTotal > 1 ? ` · ${state.batchIndex}/${state.batchTotal}` : '';
   const modeLabel = isIncoming
-    ? `${state.mode === 'pipe' ? t('directDrop.modeLiveRelayNoDisk') : t('directDrop.modeDirectDropNoDisk')}${batchLabel}`
-    : state.mode === 'p2p'
+    ? `${state.incomingTransport === 'pipe' ? t('directDrop.modeLiveRelayNoDisk') : t('directDrop.modeDirectDropNoDisk')}${batchLabel}`
+    : state.phase === 'transferring_p2p'
       ? `${t('directDrop.modeDirectLanP2p')}${batchLabel}`
-      : state.mode === 'pipe'
+      : state.phase === 'transferring_pipe'
         ? `${t('directDrop.modeLiveRelayNative')}${batchLabel}`
-        : state.mode === 'done'
+        : isDone
           ? `${t('directDrop.modeComplete')}${batchLabel}`
-          : state.mode === 'error'
+          : isError
             ? t('directDrop.modeFailed')
             : `${t('directDrop.modeConnecting')}${batchLabel}`;
 
   return (
     <AccessibleModal
       isOpen
-      onClose={isIncoming ? handleDeclineIncoming : resetAll}
+      onClose={isIncoming ? handleDeclineIncoming : handleCancelOrClose}
       role="dialog"
       ariaLabelledBy={titleId}
       wrapperClassName="fixed inset-0 z-50 flex items-center justify-center p-4"
@@ -2774,7 +2667,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         </div>
         <button
           type="button"
-          onClick={isIncoming ? handleDeclineIncoming : resetAll}
+          onClick={isIncoming ? handleDeclineIncoming : handleCancelOrClose}
           aria-label={t('common.close')}
           className="apple-press w-7 h-7 rounded-full inline-flex items-center justify-center"
           style={{ background: 'var(--surface-alt)', color: 'var(--text-secondary)' }}
@@ -2791,13 +2684,13 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           {state.filename}
         </p>
         <p className="text-xs font-mono mt-0.5 tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-          {isIncoming || state.mode === 'negotiating'
+          {isIncoming || state.phase === 'negotiating'
             ? formatBytes(state.size)
-            : state.mode === 'done'
+            : isDone
               ? `${formatBytes(state.size)} · 100%${speedText ? ` · ${speedText}` : ''}`
               : `${formatBytes(state.transferred)} / ${formatBytes(state.size)} · ${pct}%`}
         </p>
-        {!isIncoming && (state.mode === 'p2p' || state.mode === 'pipe') && (
+        {!isIncoming && isTransferring && (
           <p className="text-[11px] font-mono mt-0.5 tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
             {[
               speedText,
@@ -2808,27 +2701,27 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
               .join(' · ') || t('directDrop.startingStream')}
           </p>
         )}
-        {!isIncoming && state.mode !== 'error' && (
+        {!isIncoming && !isError && (
           <ProgressBar
-            value={state.mode === 'done' ? 100 : pct}
+            value={isDone ? 100 : pct}
             label={t('directDrop.progressLabel', { filename: state.filename || t('directDrop.defaultFile') })}
-            valueText={state.mode === 'done' ? t('directDrop.progressComplete') : `${pct}%`}
+            valueText={isDone ? t('directDrop.progressComplete') : `${pct}%`}
             trackClassName="w-full h-1.5 rounded-full mt-2.5 overflow-hidden"
             trackStyle={{ background: 'var(--border)' }}
             fillClassName="h-full rounded-full transition-all duration-150"
-            fillStyle={{ background: state.mode === 'done' ? 'var(--success)' : 'var(--accent)' }}
+            fillStyle={{ background: isDone ? 'var(--success)' : 'var(--accent)' }}
             data-testid="direct-drop-progress"
           />
         )}
         <LiveStatusRegion
           politeness="assertive"
-          active={Boolean(state.error)}
+          active={Boolean(errorMessage)}
           lang={state.errorLang}
           className="text-xs mt-2"
           style={{ color: 'var(--danger)' }}
           data-testid="direct-drop-error"
         >
-          {state.error}
+          {errorMessage}
         </LiveStatusRegion>
       </div>
 
@@ -2886,7 +2779,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       ) : (
         <button
           type="button"
-          onClick={resetAll}
+          onClick={handleCancelOrClose}
           className="apple-press w-full h-9 rounded-xl text-xs font-semibold border"
           style={{
             background: 'var(--surface)',
@@ -2894,7 +2787,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
             color: 'var(--text-primary)',
           }}
         >
-          {state.mode === 'done' || state.mode === 'error' ? t('common.done') : t('common.cancel')}
+          {isDone || isError ? t('common.done') : t('common.cancel')}
         </button>
       )}
     </AccessibleModal>

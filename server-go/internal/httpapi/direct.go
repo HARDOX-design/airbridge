@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -164,14 +165,48 @@ func (s *Server) handleDirectPipeOffer(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) notifyDirectPipeParticipants(offer directpipe.Offer, msg map[string]any) {
+	if offer.BatchID != "" {
+		msg["batchId"] = offer.BatchID
+	}
+	if offer.FileID != "" {
+		msg["fileId"] = offer.FileID
+	}
+	if offer.SenderID != "" {
+		s.hub.SendToDevice(offer.SenderID, msg)
+	}
+	if offer.TargetID != "" && offer.TargetID != offer.SenderID {
+		s.hub.SendToDevice(offer.TargetID, msg)
+	}
+}
+
 func (s *Server) handleDirectPipeUpload(w http.ResponseWriter, r *http.Request) {
 	if s.direct == nil {
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Direct pipe not configured"})
 		return
 	}
 	pipeID := strings.TrimSpace(r.PathValue("pipeId"))
-	n, err := s.direct.StreamUpload(pipeID, s.resolveClientDeviceID(r), r.Body)
+	callerID := s.resolveClientDeviceID(r)
+	var offer directpipe.Offer
+	var pipe *directpipe.Pipe
+	if p, ok := s.direct.Get(pipeID); ok {
+		pipe = p
+		offer = p.Offer
+	}
+	n, err := s.direct.StreamUpload(r.Context(), pipeID, callerID, r.Body)
 	if err != nil {
+		if pipe != nil && !pipe.DownloadStarted() && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, directpipe.ErrCanceled) || errors.Is(err, directpipe.ErrTimeout)) {
+			reason := "canceled"
+			if errors.Is(err, directpipe.ErrTimeout) {
+				reason = "timeout"
+			}
+			s.notifyDirectPipeParticipants(offer, map[string]any{
+				"type":       "direct_pipe_declined",
+				"pipeId":     offer.PipeID,
+				"reason":     reason,
+				"canceledBy": callerID,
+			})
+		}
 		writeDirectPipeErr(w, err)
 		return
 	}
@@ -199,6 +234,10 @@ func (s *Server) handleDirectPipeDownload(w http.ResponseWriter, r *http.Request
 		return
 	}
 	defer rc.Close()
+	stopDownload := context.AfterFunc(r.Context(), func() {
+		_ = rc.Close()
+	})
+	defer stopDownload()
 
 	safeName := strings.ReplaceAll(offer.Filename, `"`, "_")
 	w.Header().Set("Content-Type", offer.ContentType)
@@ -312,24 +351,22 @@ func (s *Server) handleDirectPipeDecline(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	pipeID := strings.TrimSpace(r.PathValue("pipeId"))
-	offer, err := s.direct.Decline(pipeID, s.resolveClientDeviceID(r))
+	callerID := s.resolveClientDeviceID(r)
+	reason := strings.TrimSpace(r.URL.Query().Get("reason"))
+	if reason == "" {
+		reason = "declined"
+	}
+	offer, err := s.direct.Cancel(pipeID, callerID, reason)
 	if err != nil {
 		writeDirectPipeErr(w, err)
 		return
 	}
-	if offer.SenderID != "" {
-		declinedMsg := map[string]any{
-			"type":   "direct_pipe_declined",
-			"pipeId": offer.PipeID,
-		}
-		if offer.BatchID != "" {
-			declinedMsg["batchId"] = offer.BatchID
-		}
-		if offer.FileID != "" {
-			declinedMsg["fileId"] = offer.FileID
-		}
-		s.hub.SendToDevice(offer.SenderID, declinedMsg)
-	}
+	s.notifyDirectPipeParticipants(offer, map[string]any{
+		"type":       "direct_pipe_declined",
+		"pipeId":     offer.PipeID,
+		"reason":     reason,
+		"canceledBy": callerID,
+	})
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "pipeId": offer.PipeID})
 }
 
@@ -339,7 +376,7 @@ func writeDirectPipeErr(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 	case errors.Is(err, directpipe.ErrForbidden):
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": err.Error()})
-	case errors.Is(err, directpipe.ErrDeclined), errors.Is(err, directpipe.ErrTimeout):
+	case errors.Is(err, directpipe.ErrDeclined), errors.Is(err, directpipe.ErrCanceled), errors.Is(err, directpipe.ErrTimeout), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		writeJSON(w, http.StatusGone, map[string]string{"error": err.Error()})
 	case errors.Is(err, directpipe.ErrBusy):
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
