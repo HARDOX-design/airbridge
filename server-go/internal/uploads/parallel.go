@@ -142,6 +142,10 @@ func (m *Manager) Close() error {
 }
 
 func (m *Manager) WriteChunk(fileID, ownerID, filename string, chunkIndex, totalChunks int, r io.Reader, store *vault.Store) (Status, bool, error) {
+	return m.WriteChunkWithPolicy(fileID, ownerID, filename, "auto_suffix", chunkIndex, totalChunks, r, store)
+}
+
+func (m *Manager) WriteChunkWithPolicy(fileID, ownerID, filename, collisionPolicy string, chunkIndex, totalChunks int, r io.Reader, store *vault.Store) (Status, bool, error) {
 	if !reFileID.MatchString(fileID) {
 		return Status{}, false, ErrInvalidFileID
 	}
@@ -238,7 +242,7 @@ func (m *Manager) WriteChunk(fileID, ownerID, filename string, chunkIndex, total
 		fileID: fileID,
 		total:  total,
 	}
-	savedName, savedSize, _, saveErr := store.SaveStreamRel(finalName, "auto_suffix", seq)
+	savedName, savedSize, _, saveErr := store.SaveStreamRel(finalName, collisionPolicy, seq)
 	_ = seq.Close()
 	if saveErr != nil {
 		m.mu.Lock()
