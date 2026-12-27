@@ -267,7 +267,7 @@ func TestAllHostOnlyEndpointsRequireValidHostToken(t *testing.T) {
 		{http.MethodPost, "/api/chat/clear", ""},
 		{http.MethodPost, "/api/clipboard/clear", `{"includePinned":false}`},
 		{http.MethodPost, "/api/clipboard/image/nonexistent/copy-host", ""},
-		// phase4.go (10)
+		// phase4.go (11)
 		{http.MethodPost, "/api/office/configure", `{"enabled":false}`},
 		{http.MethodPost, "/api/office/approve-device", `{"deviceId":"dev1","approved":true}`},
 		{http.MethodPost, "/api/office/kick-device", `{"deviceId":"dev1"}`},
@@ -278,6 +278,7 @@ func TestAllHostOnlyEndpointsRequireValidHostToken(t *testing.T) {
 		{http.MethodGet, "/api/share-links/" + created.ID, ""},
 		{http.MethodPatch, "/api/share-links/" + created.ID, `{"singleUse":true}`},
 		{http.MethodDelete, "/api/share-links/" + created.ID, ""},
+		{http.MethodPost, "/api/share-links/" + created.ID + "/requests/req1/decision", `{"decision":"accept"}`},
 		// phase5.go (3)
 		{http.MethodPatch, "/api/office/room-directory/dev1", `{"isPinned":true}`},
 		{http.MethodDelete, "/api/office/room-directory/dev1", ""},

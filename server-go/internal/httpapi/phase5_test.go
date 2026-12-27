@@ -229,10 +229,24 @@ func TestRoomDirectoryParityAndWSQueryID(t *testing.T) {
 	ts := httptest.NewServer(api.Handler())
 	defer ts.Close()
 
-	ws := dialTestWS(t, ts.URL, "?id=dev_persistent_1&name=MacBook")
+	infoRes, err := http.Get(ts.URL + "/api/info")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var infoBody struct {
+		DeviceID string `json:"deviceId"`
+	}
+	_ = json.NewDecoder(infoRes.Body).Decode(&infoBody)
+	infoCookies := infoRes.Cookies()
+	infoRes.Body.Close()
+	if infoBody.DeviceID == "" || len(infoCookies) == 0 {
+		t.Fatalf("expected /api/info to issue deviceId and signed cookie, got %q cookies=%d", infoBody.DeviceID, len(infoCookies))
+	}
+
+	ws := dialTestWSWithCookies(t, ts.URL, "?id=dev_spoofed&name=MacBook", infoCookies)
 	initMsg := ws.readJSON(t)
-	if initMsg["clientId"] != "dev_persistent_1" {
-		t.Fatalf("expected clientId dev_persistent_1 from ?id=, got %v", initMsg["clientId"])
+	if initMsg["clientId"] != infoBody.DeviceID {
+		t.Fatalf("expected clientId %q from signed cookie (ignoring ?id=), got %v", infoBody.DeviceID, initMsg["clientId"])
 	}
 	offSec, _ := initMsg["officeSecurity"].(map[string]any)
 	if offSec == nil || offSec["enabled"] != true {
@@ -243,12 +257,12 @@ func TestRoomDirectoryParityAndWSQueryID(t *testing.T) {
 		t.Fatalf("expected 1 roomDirectory entry, got %v", dirRaw)
 	}
 	entry, _ := dirRaw[0].(map[string]any)
-	if entry["deviceId"] != "dev_persistent_1" || entry["isOnline"] != true {
-		t.Fatalf("expected deviceId=dev_persistent_1 and isOnline=true, got %v", entry)
+	if entry["deviceId"] != infoBody.DeviceID || entry["isOnline"] != true {
+		t.Fatalf("expected deviceId=%s and isOnline=true, got %v", infoBody.DeviceID, entry)
 	}
 
 	hostTok := api.sec.HostSecret()
-	patchReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/office/room-directory/dev_persistent_1", strings.NewReader(`{"roomAlias":"Studio Mac","isPinned":true}`))
+	patchReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/office/room-directory/"+infoBody.DeviceID, strings.NewReader(`{"roomAlias":"Studio Mac","isPinned":true}`))
 	patchReq.Header.Set("Content-Type", "application/json")
 	patchReq.Header.Set("X-AirBridge-Host-Token", hostTok)
 	resp, err := http.DefaultClient.Do(patchReq)
@@ -273,7 +287,7 @@ func TestRoomDirectoryParityAndWSQueryID(t *testing.T) {
 		t.Fatalf("unexpected PATCH entry: %+v", patchBody.Entry)
 	}
 
-	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/office/room-directory/dev_persistent_1", nil)
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/office/room-directory/"+infoBody.DeviceID, nil)
 	delReq.Header.Set("X-AirBridge-Host-Token", hostTok)
 	delResp, err := http.DefaultClient.Do(delReq)
 	if err != nil {
@@ -295,12 +309,19 @@ func TestUploadPreflightNestedPathsSnapAndUnmatchedAPI404(t *testing.T) {
 
 	api := New(config.Config{Version: "1.2.0", Port: 5050, DataDir: t.TempDir()}, store, netinfo.Info{PrimaryIP: "127.0.0.1"})
 
-	// 1. Unmatched POST /api/... returns 404 (not 405 from GET / fallback).
+	// 1. Unmatched POST /api/... returns 501 FEATURE_UNAVAILABLE (not 405 from GET / fallback).
 	missReq := httptest.NewRequest(http.MethodPost, "/api/does-not-exist", nil)
 	missRec := httptest.NewRecorder()
 	api.Handler().ServeHTTP(missRec, missReq)
-	if missRec.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 for unmatched POST /api/, got %d", missRec.Code)
+	if missRec.Code != http.StatusNotImplemented {
+		t.Fatalf("expected 501 for unmatched POST /api/, got %d", missRec.Code)
+	}
+	var missResp map[string]string
+	if err := json.NewDecoder(missRec.Body).Decode(&missResp); err != nil {
+		t.Fatalf("decode unmatched /api/ response: %v", err)
+	}
+	if missResp["code"] != "FEATURE_UNAVAILABLE" {
+		t.Fatalf("expected FEATURE_UNAVAILABLE code, got %#v", missResp)
 	}
 
 	// 2. Upload preflight returns approved + collisionCount.

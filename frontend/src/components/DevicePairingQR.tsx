@@ -1,4 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
+import { isCapabilitySupported } from '../utils/serverCapabilities';
 import React, { useState, useId } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
@@ -61,7 +62,8 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
   const [copied, setCopied] = useState(false);
 
   const isHost = Boolean(serverInfo?.isHost);
-  const shouldFetchTicket = isOpen && officeSecurityEnabled && isHost;
+  const canUseQrJoinTickets = isCapabilitySupported(serverInfo?.capabilities, 'qrJoinTickets');
+  const shouldFetchTicket = isOpen && officeSecurityEnabled && isHost && canUseQrJoinTickets;
   const {
     loadingTicket,
     ticketStatus,
@@ -160,7 +162,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                       <span>{t('pairing.roomPin', { pin: officePin })}</span>
                     </div>
                   )}
-                  {isHost && (
+                  {shouldFetchTicket && (
                     <PairingTicketRefreshButton
                       loading={loadingTicket}
                       status={ticketStatus}

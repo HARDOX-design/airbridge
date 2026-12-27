@@ -1301,5 +1301,9 @@
   "filePreview.statusPipExited": "पिक्चर-इन-पिक्चर बंद किया गया",
   "filePreview.statusFullscreenEntered": "फ़ुलस्क्रीन चालू किया गया",
   "filePreview.statusFullscreenExited": "फ़ुलस्क्रीन बंद किया गया",
-  "roomDirectory.directDropAria": "Send directly to {name}"
+  "roomDirectory.directDropAria": "Send directly to {name}",
+  "errors.featureUnavailable": "यह क्रिया इस सर्वर पर उपलब्ध नहीं है।",
+  "aboutUpdates.manualRestartGuidance": "इस बिल्ड में स्वचालित रीस्टार्ट उपलब्ध नहीं है। अपडेट लागू करने के लिए AirBridge को मैन्युअल रूप से रीस्टार्ट करें।",
+  "networkSettings.autostartUnavailable": "इस सर्वर पर स्टार्टअप पर लॉन्च उपलब्ध नहीं है।",
+  "header.roomSettingsUnavailable": "इस सर्वर पर रूम सेटिंग्स संपादित नहीं की जा सकतीं।"
 }

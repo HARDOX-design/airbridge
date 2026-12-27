@@ -1,0 +1,341 @@
+name: Release Go Engine
+
+on:
+  push:
+    tags:
+      - 'go-beta-*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version injected into the Go binary and archive filenames (leading v is stripped; defaults to release_tag or git tag)'
+        required: false
+        type: string
+        default: ''
+      release_tag:
+        description: 'Optional existing GitHub Release tag to upload Go binaries to (leave blank to build and smoke-test without publishing)'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && (inputs.release_tag || github.run_id) || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Test Go & Build UI
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.resolve-version.outputs.version }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve release version
+        id: resolve-version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ -n "$INPUT_VERSION" ]; then
+              RAW_VERSION="$INPUT_VERSION"
+            elif [ -n "$INPUT_RELEASE_TAG" ]; then
+              RAW_VERSION="$INPUT_RELEASE_TAG"
+            else
+              RAW_VERSION="0.0.0-dev"
+            fi
+          else
+            RAW_VERSION="$GITHUB_REF_NAME"
+          fi
+          VERSION="${RAW_VERSION#v}"
+          if ! [[ "$VERSION" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "Invalid version string: ${VERSION}" >&2
+            exit 1
+          fi
+          echo "Resolved Go release version: ${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server-go/go.mod
+          cache: false
+
+      - name: Run Go test suite
+        working-directory: server-go
+        run: go test -race ./...
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 20
+          package-manager-cache: false
+
+      - name: Install frontend dependencies
+        run: npm --prefix frontend ci --ignore-scripts
+
+      - name: Build production frontend bundle
+        run: npm --prefix frontend run build
+
+      - name: Upload built frontend bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: go-frontend-dist
+          path: server/public
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    name: Build & Smoke Test (${{ matrix.target }})
+    needs: [verify]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: macos-arm64
+            runner: macos-latest
+            goos: darwin
+            goarch: arm64
+            archive_ext: tar.xz
+            bin_name: AirBridge-macos-arm64
+          - target: macos-x64
+            runner: macos-15-intel
+            goos: darwin
+            goarch: amd64
+            archive_ext: tar.xz
+            bin_name: AirBridge-macos-x64
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+            goos: linux
+            goarch: arm64
+            archive_ext: tar.xz
+            bin_name: AirBridge-linux-arm64
+          - target: linux-x64
+            runner: ubuntu-latest
+            goos: linux
+            goarch: amd64
+            archive_ext: tar.xz
+            bin_name: AirBridge-linux-x64
+          - target: windows-x64
+            runner: windows-latest
+            goos: windows
+            goarch: amd64
+            archive_ext: zip
+            bin_name: AirBridge-windows-x64.exe
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server-go/go.mod
+          cache: false
+
+      - name: Download built frontend bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: go-frontend-dist
+          path: server/public
+
+      - name: Compile Go binary with embedded UI
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          TARGET_GOOS: ${{ matrix.goos }}
+          TARGET_GOARCH: ${{ matrix.goarch }}
+          BIN_NAME: ${{ matrix.bin_name }}
+          BUILD_VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          STAGE_DIR="${PWD}/server-go/internal/embedui/web"
+          WORK_DIR="${PWD}/dist/go/work-${TARGET}"
+          cleanup() {
+            rm -rf "$STAGE_DIR"
+          }
+          trap cleanup EXIT
+
+          if [ ! -f "${PWD}/server/public/index.html" ]; then
+            echo "Missing built frontend at server/public/index.html" >&2
+            exit 1
+          fi
+
+          rm -rf "$STAGE_DIR" "$WORK_DIR"
+          mkdir -p "$STAGE_DIR" "$WORK_DIR"
+          cp -R "${PWD}/server/public/." "$STAGE_DIR/"
+
+          LDFLAGS="-s -w -X github.com/ursishant/airbridge/server-go/internal/config.Version=${BUILD_VERSION}"
+          (
+            cd server-go
+            CGO_ENABLED=0 GOOS="$TARGET_GOOS" GOARCH="$TARGET_GOARCH" \
+              go build -tags embed_ui -trimpath -ldflags="$LDFLAGS" \
+              -o "${WORK_DIR}/${BIN_NAME}" ./cmd/airbridge
+          )
+
+      - name: Smoke test Go binary
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          BIN_NAME: ${{ matrix.bin_name }}
+          BUILD_VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          BIN_PATH="${PWD}/dist/go/work-${TARGET}/${BIN_NAME}"
+          TEST_DIR="${RUNNER_TEMP}/airbridge-go-smoke"
+          rm -rf "$TEST_DIR"
+          mkdir -p "${TEST_DIR}/uploads" "${TEST_DIR}/data"
+
+          PORT=5059 DISABLE_HTTPS=1 AUTO_OPEN=false AIRBRIDGE_DISABLE_AUTO_UPDATE=1 \
+            AIRBRIDGE_UPLOADS_DIR="${TEST_DIR}/uploads" \
+            AIRBRIDGE_DATA_DIR="${TEST_DIR}/data" \
+            "$BIN_PATH" > "${TEST_DIR}/server.log" 2>&1 &
+          PID=$!
+          cleanup() {
+            kill "$PID" >/dev/null 2>&1 || true
+            wait "$PID" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          READY=0
+          for _ in $(seq 1 60); do
+            if ! kill -0 "$PID" >/dev/null 2>&1; then
+              echo "Go binary exited early!" >&2
+              break
+            fi
+            if curl -sf "http://127.0.0.1:5059/api/info" >/dev/null 2>&1; then
+              READY=1
+              break
+            fi
+            sleep 0.25
+          done
+          if [ "$READY" -ne 1 ]; then
+            echo "=== SERVER LOG ==="
+            cat "${TEST_DIR}/server.log" || true
+            exit 1
+          fi
+
+          curl -sf "http://127.0.0.1:5059/api/info" | grep -q '"port":5059' || { cat "${TEST_DIR}/server.log"; exit 1; }
+          curl -sf "http://127.0.0.1:5059/" | grep -qi 'AirBridge' || { cat "${TEST_DIR}/server.log"; exit 1; }
+          curl -sf "http://127.0.0.1:5059/join" >/dev/null || { cat "${TEST_DIR}/server.log"; exit 1; }
+          curl -sf "http://127.0.0.1:5059/api/update/status" | grep -q "\"currentVersion\":\"${BUILD_VERSION}\"" || { cat "${TEST_DIR}/server.log"; exit 1; }
+          echo "Smoke test passed for ${TARGET} (version ${BUILD_VERSION})"
+
+      - name: Package archive and checksum
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCHIVE_EXT: ${{ matrix.archive_ext }}
+          BIN_NAME: ${{ matrix.bin_name }}
+          BUILD_VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          WORK_DIR="${PWD}/dist/go/work-${TARGET}"
+          OUT_DIR="${PWD}/dist/go/out"
+          ARCHIVE_NAME="AirBridge-v${BUILD_VERSION}-${TARGET}.${ARCHIVE_EXT}"
+          mkdir -p "$OUT_DIR"
+
+          if [ "$ARCHIVE_EXT" = "tar.xz" ]; then
+            XZ_OPT=-9 tar -C "$WORK_DIR" -cJf "${OUT_DIR}/${ARCHIVE_NAME}" "$BIN_NAME"
+          else
+            if command -v zip >/dev/null 2>&1; then
+              (cd "$WORK_DIR" && zip -9 -q "${OUT_DIR}/${ARCHIVE_NAME}" "$BIN_NAME")
+            else
+              (cd "$WORK_DIR" && 7z a -tzip -mx=9 "${OUT_DIR}/${ARCHIVE_NAME}" "$BIN_NAME" >/dev/null)
+            fi
+          fi
+
+          (
+            cd "$OUT_DIR"
+            if command -v sha256sum >/dev/null 2>&1; then
+              HASH="$(sha256sum "$ARCHIVE_NAME" | awk '{print $1}')"
+            else
+              HASH="$(shasum -a 256 "$ARCHIVE_NAME" | awk '{print $1}')"
+            fi
+            printf '%s  %s\n' "$HASH" "$ARCHIVE_NAME" > "SHA256SUMS-${TARGET}.txt"
+          )
+
+          ls -lh "${OUT_DIR}/${ARCHIVE_NAME}" "${OUT_DIR}/SHA256SUMS-${TARGET}.txt"
+
+      - name: Upload Go standalone artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: go-standalone-${{ matrix.target }}
+          path: |
+            dist/go/out/AirBridge-v*
+            dist/go/out/SHA256SUMS-*.txt
+          if-no-files-found: error
+          retention-days: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag == '' && 7 || 1 }}
+
+  publish:
+    name: Attest & Publish Go Pre-Release
+    needs: [verify, build]
+    if: ${{ github.event_name == 'push' || inputs.release_tag != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download Go standalone artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: go-standalone-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Merge and verify checksums
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          SUM_FILES=(SHA256SUMS-*.txt)
+          if [ "${#SUM_FILES[@]}" -ne 5 ]; then
+            echo "Expected 5 per-target checksum files, found ${#SUM_FILES[@]}" >&2
+            exit 1
+          fi
+          cat SHA256SUMS-*.txt | sort -k2 > merged.sha256
+          rm -f SHA256SUMS-*.txt
+          mv merged.sha256 SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          ls -lh
+
+      - name: Attest SLSA build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release-assets/AirBridge-v*
+
+      - name: Publish GitHub Pre-Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            gh release create "$GITHUB_REF_NAME" \
+              release-assets/* \
+              --repo "$REPO" \
+              --title "AirBridge Go Engine ${GITHUB_REF_NAME}" \
+              --prerelease \
+              --generate-notes \
+              --verify-tag
+          else
+            gh release view "$RELEASE_TAG" --repo "$REPO" >/dev/null
+            gh release upload "$RELEASE_TAG" release-assets/* --repo "$REPO" --clobber
+          fi

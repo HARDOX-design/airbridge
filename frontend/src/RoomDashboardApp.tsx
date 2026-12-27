@@ -393,6 +393,7 @@ const RoomDashboardContent: React.FC = () => {
     previewTransferReview,
     respondToTransferReview,
     activeToast,
+    undoToasts,
     sendClipboard,
     sendClipboardImage,
     toggleClipboardPin,
@@ -1661,6 +1662,7 @@ const RoomDashboardContent: React.FC = () => {
         transferSpeedMBs={activeTransferJob?.speedMBs}
         transferElapsedSecs={activeTransferJob?.elapsedSecs}
         activeToast={activeToast}
+        undoToasts={undoToasts}
         onToggleTheme={toggleTheme}
         onOpenQR={() => setIsQrOpen(true)}
         onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
@@ -2528,7 +2530,6 @@ const RoomDashboardContent: React.FC = () => {
       <Suspense fallback={<div aria-hidden="true" className="hidden" />}>
         <DirectDropManager
           myDeviceName={deviceName}
-          httpPort={serverInfo?.port}
           sendDirectSignal={sendDirectSignal}
           pendingSend={pendingDirectSend}
           onClearPendingSend={handleClearPendingDirectSend}

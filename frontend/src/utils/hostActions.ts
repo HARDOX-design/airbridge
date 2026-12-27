@@ -1,10 +1,12 @@
 import { getAuthHeaders } from './device.ts';
+import { formatApiError, isFeatureUnavailableResponse } from './serverCapabilities.ts';
 import { serverUrl } from './serverUrl.ts';
 
 export interface HostActionOptions {
   forbiddenError?: string;
   fallbackError: string;
   networkError: string;
+  unavailableError?: string;
   fetchImpl?: typeof fetch;
   headers?: Record<string, string>;
 }
@@ -41,13 +43,35 @@ export async function requestHostAction<T = Record<string, unknown>>(
       };
     }
 
+    if (isFeatureUnavailableResponse(res.status, data)) {
+      return {
+        ok: false,
+        status: res.status,
+        error: formatApiError({
+          status: res.status,
+          data,
+          fallback: options.fallbackError,
+          unavailableMessage: options.unavailableError,
+        }),
+      };
+    }
+
     const serverError =
       data && typeof data === 'object' && typeof (data as { error?: unknown }).error === 'string'
         ? (data as { error: string }).error.trim()
         : '';
 
     if (serverError) {
-      return { ok: false, status: res.status, error: serverError };
+      return {
+        ok: false,
+        status: res.status,
+        error: formatApiError({
+          status: res.status,
+          data,
+          fallback: options.fallbackError,
+          unavailableMessage: options.unavailableError,
+        }),
+      };
     }
 
     if (res.status === 403 && options.forbiddenError) {

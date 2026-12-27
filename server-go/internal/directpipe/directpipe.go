@@ -10,9 +10,11 @@ import (
 )
 
 const (
-	PipeTTL       = 5 * time.Minute
-	ConnectWait   = 60 * time.Second
-	StreamBufSize = 1 << 20
+	PipeTTL           = 5 * time.Minute
+	ConnectWait       = 60 * time.Second
+	StreamBufSize     = 1 << 20
+	MaxActivePipes    = 128
+	MaxPipesPerSender = 16
 )
 
 var pipeBufPool = sync.Pool{
@@ -35,11 +37,12 @@ func PutStreamBuf(b *[]byte) {
 }
 
 var (
-	ErrNotFound  = errors.New("direct pipe not found")
-	ErrForbidden = errors.New("not authorized for this direct pipe")
-	ErrDeclined  = errors.New("receiver declined direct transfer")
-	ErrTimeout   = errors.New("receiver did not accept in time")
-	ErrBusy      = errors.New("direct pipe stream already started")
+	ErrNotFound     = errors.New("direct pipe not found")
+	ErrForbidden    = errors.New("not authorized for this direct pipe")
+	ErrDeclined     = errors.New("receiver declined direct transfer")
+	ErrTimeout      = errors.New("receiver did not accept in time")
+	ErrBusy         = errors.New("direct pipe stream already started")
+	ErrTooManyPipes = errors.New("too many active direct pipes")
 )
 
 type Offer struct {
@@ -84,10 +87,7 @@ func New() *Manager {
 	}
 }
 
-func (m *Manager) Create(senderID, senderName, targetID, filename, contentType string, size int64, batch ...BatchMeta) Offer {
-	b := make([]byte, 12)
-	_, _ = rand.Read(b)
-	id := "dp_" + hex.EncodeToString(b)
+func (m *Manager) Create(senderID, senderName, targetID, filename, contentType string, size int64, batch ...BatchMeta) (Offer, error) {
 	now := time.Now()
 	if filename == "" {
 		filename = "transfer.bin"
@@ -95,6 +95,21 @@ func (m *Manager) Create(senderID, senderName, targetID, filename, contentType s
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	}
+
+	m.mu.Lock()
+	var stale []*Pipe
+	if len(m.pipes) >= MaxActivePipes || m.countSenderLocked(senderID) >= MaxPipesPerSender {
+		stale = m.pruneExpiredLocked(now)
+	}
+	if len(m.pipes) >= MaxActivePipes || m.countSenderLocked(senderID) >= MaxPipesPerSender {
+		m.mu.Unlock()
+		closeStalePipes(stale)
+		return Offer{}, ErrTooManyPipes
+	}
+
+	b := make([]byte, 12)
+	_, _ = rand.Read(b)
+	id := "dp_" + hex.EncodeToString(b)
 	pr, pw := io.Pipe()
 	offer := Offer{
 		PipeID:      id,
@@ -119,10 +134,20 @@ func (m *Manager) Create(senderID, senderName, targetID, filename, contentType s
 		cancelCh:      make(chan struct{}),
 		createdAt:     now,
 	}
-	m.mu.Lock()
 	m.pipes[id] = p
 	m.mu.Unlock()
-	return p.Offer
+	closeStalePipes(stale)
+	return p.Offer, nil
+}
+
+func (m *Manager) countSenderLocked(senderID string) int {
+	count := 0
+	for _, p := range m.pipes {
+		if p.SenderID == senderID {
+			count++
+		}
+	}
+	return count
 }
 
 // BatchMeta links multiple sequential Direct Drop live relay files into one batch.
@@ -146,7 +171,7 @@ func (m *Manager) Decline(pipeID, callerID string) (Offer, error) {
 		m.mu.Unlock()
 		return Offer{}, ErrNotFound
 	}
-	if p.TargetID != "" && callerID != p.TargetID && callerID != p.SenderID {
+	if callerID == "" || (callerID != p.TargetID && (p.SenderID == "" || callerID != p.SenderID)) {
 		m.mu.Unlock()
 		return Offer{}, ErrForbidden
 	}
@@ -173,7 +198,7 @@ func (m *Manager) BeginDownload(pipeID, callerID string) (Offer, io.ReadCloser, 
 		p.mu.Unlock()
 		return Offer{}, nil, ErrDeclined
 	}
-	if p.TargetID != "" && callerID != p.TargetID {
+	if p.TargetID == "" || callerID == "" || callerID != p.TargetID {
 		p.mu.Unlock()
 		return Offer{}, nil, ErrForbidden
 	}
@@ -198,7 +223,7 @@ func (m *Manager) StreamUpload(pipeID, callerID string, src io.Reader) (int64, e
 		p.mu.Unlock()
 		return 0, ErrDeclined
 	}
-	if p.SenderID != "" && callerID != p.SenderID {
+	if p.SenderID == "" || callerID == "" || callerID != p.SenderID {
 		p.mu.Unlock()
 		return 0, ErrForbidden
 	}
@@ -245,8 +270,15 @@ func (m *Manager) remove(pipeID string) {
 
 func (m *Manager) PruneExpired() int {
 	now := time.Now()
-	var stale []*Pipe
 	m.mu.Lock()
+	stale := m.pruneExpiredLocked(now)
+	m.mu.Unlock()
+	closeStalePipes(stale)
+	return len(stale)
+}
+
+func (m *Manager) pruneExpiredLocked(now time.Time) []*Pipe {
+	var stale []*Pipe
 	for id, p := range m.pipes {
 		p.mu.Lock()
 		active := p.uploadStarted && p.dlStarted && !p.done
@@ -256,13 +288,15 @@ func (m *Manager) PruneExpired() int {
 			delete(m.pipes, id)
 		}
 	}
-	m.mu.Unlock()
+	return stale
+}
+
+func closeStalePipes(stale []*Pipe) {
 	for _, p := range stale {
 		p.cancelOnce.Do(func() { close(p.cancelCh) })
 		_ = p.pr.CloseWithError(ErrTimeout)
 		_ = p.pw.CloseWithError(ErrTimeout)
 	}
-	return len(stale)
 }
 
 type closingReader struct {

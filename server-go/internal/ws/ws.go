@@ -75,6 +75,8 @@ func Upgrade(w http.ResponseWriter, r *http.Request, maxPayload int) (*Conn, err
 		return nil, ErrProtocol
 	}
 
+	setCookies := append([]string(nil), w.Header().Values("Set-Cookie")...)
+
 	hj, ok := w.(http.Hijacker)
 	if !ok {
 		http.Error(w, "WebSocket hijacking unsupported", http.StatusInternalServerError)
@@ -97,7 +99,13 @@ func Upgrade(w http.ResponseWriter, r *http.Request, maxPayload int) (*Conn, err
 	sb.WriteString("Connection: Upgrade\r\n")
 	sb.WriteString("Sec-WebSocket-Accept: ")
 	sb.WriteString(accept)
-	sb.WriteString("\r\n\r\n")
+	sb.WriteString("\r\n")
+	for _, c := range setCookies {
+		sb.WriteString("Set-Cookie: ")
+		sb.WriteString(c)
+		sb.WriteString("\r\n")
+	}
+	sb.WriteString("\r\n")
 
 	if _, err := rw.WriteString(sb.String()); err != nil {
 		_ = conn.Close()
