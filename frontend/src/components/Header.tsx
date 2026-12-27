@@ -81,6 +81,7 @@ import {
 } from '../utils/clipboard';
 import { useDisclosure } from '../hooks/useDisclosure';
 import { usePairingState } from '../hooks/usePairingState';
+import { isCapabilitySupported } from '../utils/serverCapabilities';
 import {
   PairingAddressModeToggle,
   PairingProtocolToggle,
@@ -234,7 +235,10 @@ export const Header: React.FC<HeaderProps> = ({
   const isDark = theme === 'dark';
   const isHost = Boolean(serverInfo?.isHost);
 
-  const shouldFetchIslandTicket = isExpanded && showIslandQr && officeSecurityEnabled && isHost;
+  const canUseQrJoinTickets = isCapabilitySupported(serverInfo?.capabilities, 'qrJoinTickets');
+  const canUpdateRoomSettings = isCapabilitySupported(serverInfo?.capabilities, 'roomSettings');
+  const shouldFetchIslandTicket =
+    isExpanded && showIslandQr && officeSecurityEnabled && isHost && canUseQrJoinTickets;
   const {
     loadingTicket: loadingIslandTicket,
     ticketStatus: islandTicketStatus,
@@ -299,6 +303,7 @@ export const Header: React.FC<HeaderProps> = ({
   };
 
   const handleApplyRoomLimit = async (nextLimit: number) => {
+    if (!canUpdateRoomSettings) return;
     const clamped = Math.max(0, Math.min(100, Math.round(nextLimit)));
     setTempMaxLimit(String(clamped));
     setSavingRoom(true);
@@ -311,6 +316,7 @@ export const Header: React.FC<HeaderProps> = ({
 
   const handleSaveRoomName = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (!canUpdateRoomSettings) return;
     const clean = tempRoomName.trim();
     if (!clean) return;
     setSavingRoom(true);
@@ -1330,7 +1336,7 @@ export const Header: React.FC<HeaderProps> = ({
                           />
                         </div>
 
-                        {isHost ? (
+                        {isHost && canUpdateRoomSettings ? (
                           <>
                             <form onSubmit={handleSaveRoomName} className="flex items-center gap-2">
                               <input
@@ -1458,7 +1464,9 @@ export const Header: React.FC<HeaderProps> = ({
                         ) : (
                           <div className={`flex items-center gap-2 text-xs ${islandMuted}`}>
                             <Lock className="w-3.5 h-3.5 shrink-0" />
-                            <span>{t('header.hostOnly')}</span>
+                            <span>
+                              {isHost ? t('header.roomSettingsUnavailable') : t('header.hostOnly')}
+                            </span>
                           </div>
                         )}
                       </div>
@@ -1477,8 +1485,11 @@ export const Header: React.FC<HeaderProps> = ({
                             type="button"
                             role="switch"
                             aria-checked={perm.val}
-                            disabled={!isHost || savingRoom}
-                            onClick={() => onUpdateRoomSettings({ [perm.key]: !perm.val })}
+                            disabled={!isHost || !canUpdateRoomSettings || savingRoom}
+                            onClick={() => {
+                              if (!canUpdateRoomSettings) return;
+                              void onUpdateRoomSettings({ [perm.key]: !perm.val });
+                            }}
                             className={`apple-press p-2.5 rounded-xl border text-start transition-colors disabled:opacity-60 flex items-center justify-between gap-2 ${
                               perm.val
                                 ? 'bg-emerald-500/10 border-emerald-500/30'

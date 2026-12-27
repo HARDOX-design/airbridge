@@ -1,4 +1,10 @@
 import { serverUrl } from '../utils/serverUrl';
+import {
+  DEFAULT_FEATURE_UNAVAILABLE_MESSAGE,
+  formatApiError,
+  isCapabilitySupported,
+  type ServerCapabilities,
+} from '../utils/serverCapabilities';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { SoundEffects } from '../components/SoundEffects';
 import { notifyIfHidden, shouldNotifyPeerEvent } from '../utils/desktopNotifications';
@@ -237,6 +243,7 @@ export interface ServerInfo {
   };
   approvedDevices?: string[];
   pendingApprovalRequests?: Array<{ id: string; name: string; ip: string; requestedAt: number }>;
+  capabilities?: ServerCapabilities;
 }
 
 export interface ClipboardItem {
@@ -560,6 +567,10 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   const toastStackRef = useRef<QueuedToastEntry[]>([]);
 
   const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null);
+  const serverInfoRef = useRef<ServerInfo | null>(null);
+  useEffect(() => {
+    serverInfoRef.current = serverInfo;
+  }, [serverInfo]);
 
   // Persistent Clipboard history hydrated asynchronously from IndexedDB
   const [clipboardItems, setClipboardItems] = useState<ClipboardItem[]>([]);
@@ -2239,7 +2250,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               showToast('Ticket verified. Waiting for host approval...');
             }
           } else {
-            showToast(data?.error || 'QR join ticket expired or already used. Enter Room PIN.');
+            showToast(
+              formatApiError({
+                status: res.status,
+                data,
+                fallback: 'QR join ticket expired or already used. Enter Room PIN.',
+              })
+            );
           }
         })
         .catch(() => {
@@ -2951,6 +2968,10 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
   // Customizable Room Settings (Room Name, Member Limit, Permissions)
   const updateRoomSettings = useCallback(async (patch: Partial<RoomSettings>): Promise<boolean> => {
+    if (!isCapabilitySupported(serverInfoRef.current?.capabilities, 'roomSettings')) {
+      showToast(DEFAULT_FEATURE_UNAVAILABLE_MESSAGE, 'info');
+      return false;
+    }
     const requestSeq = ++roomSettingsRequestSeqRef.current;
     inFlightRoomSettingsRef.current += 1;
     // Optimistically apply immediately so rapid stepper/preset clicks never flash stale values
@@ -2977,7 +2998,14 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       if (requestSeq === roomSettingsRequestSeqRef.current) {
         setRoomSettings(confirmedRoomSettingsRef.current);
         setServerInfo((prev) => (prev ? { ...prev, roomSettings: confirmedRoomSettingsRef.current } : prev));
-        showToast(data.error || 'Failed to update room settings', 'error');
+        showToast(
+          formatApiError({
+            status: res.status,
+            data,
+            fallback: 'Failed to update room settings',
+          }),
+          'error'
+        );
       }
       return false;
     } catch {
@@ -2994,6 +3022,10 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
   // Switch active host save folder at runtime (Host-only)
   const updateVaultDestination = useCallback(async (destination: string): Promise<{ ok: boolean; downloadsDir?: string; error?: string }> => {
+    if (!isCapabilitySupported(serverInfoRef.current?.capabilities, 'vaultDestination')) {
+      showToast(DEFAULT_FEATURE_UNAVAILABLE_MESSAGE, 'info');
+      return { ok: false, error: DEFAULT_FEATURE_UNAVAILABLE_MESSAGE };
+    }
     try {
       const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch(serverUrl('/api/vault/destination'), {
@@ -3010,7 +3042,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         showToast(`Save folder updated to ${data.downloadsDir || destination}`, 'success');
         return { ok: true, downloadsDir: data.downloadsDir };
       }
-      const errMsg = data.error || 'Failed to update save folder';
+      const errMsg = formatApiError({
+        status: res.status,
+        data,
+        fallback: 'Failed to update save folder',
+      });
       showToast(errMsg, 'error');
       return { ok: false, error: errMsg };
     } catch {

@@ -30,6 +30,7 @@ import { useFocusTransition } from '../hooks/useFocusTransition';
 import type { VaultAsyncStatus, VaultFileItem } from '../hooks/useVaultFiles';
 import { AsyncStateNotice } from './AsyncStateNotice';
 import { requestHostAction } from '../utils/hostActions';
+import { isCapabilitySupported } from '../utils/serverCapabilities';
 import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
 import type { OpenedFolderState } from './FolderBrowser';
 import { ConfirmModal } from './ConfirmModal';
@@ -1164,8 +1165,14 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     }
   };
 
+  const canUpdateRoomSettings = isCapabilitySupported(serverInfo?.capabilities, 'roomSettings');
+  const canUpdateVaultDestination = isCapabilitySupported(
+    serverInfo?.capabilities,
+    'vaultDestination'
+  );
   const canRevealInFileManager = Boolean(
-    serverInfo?.isHost && (isMac || isWindows || serverInfo?.isWindows)
+    serverInfo?.isHost && (isMac || isWindows || serverInfo?.isWindows) &&
+      isCapabilitySupported(serverInfo?.capabilities, 'openInFinder')
   );
   const revealTitle =
     isWindows || serverInfo?.isWindows
@@ -1173,6 +1180,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       : t('fileTransfer.revealInFinder');
 
   const handleOpenInFinder = useCallback(async (filename?: string) => {
+    if (!canRevealInFileManager) return;
     const isWin = isWindows || serverInfo?.isWindows || serverInfo?.platform === 'win32';
     const result = await requestHostAction(
       '/api/open-in-finder',
@@ -1181,6 +1189,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         forbiddenError: 'Only the host machine can reveal files in local file manager',
         fallbackError: isWin ? 'Failed to reveal in Explorer' : 'Failed to reveal in Finder',
         networkError: 'Failed to open file manager',
+        unavailableError: t('errors.featureUnavailable'),
       }
     );
     if (result.ok) {
@@ -1188,7 +1197,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     } else {
       showDeferredToast(result.error || 'Failed to open file manager', 'error');
     }
-  }, [isWindows, serverInfo?.isWindows, serverInfo?.platform, showDeferredToast]);
+  }, [canRevealInFileManager, isWindows, serverInfo?.isWindows, serverInfo?.platform, showDeferredToast, t]);
 
   const activeOpenedFolder =
     openedFolder && allFiles.some((f) => f.isDirectory && f.name === openedFolder.name)
@@ -1447,7 +1456,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             {t('fileTransfer.itemsCount', { count: allFiles.length })}
             {allFiles.length > 0 ? ` · ${formatByteCount(totalVaultSize)}` : ''}
           </span>
-          {serverInfo?.isHost && onUpdateVaultDestination ? (
+          {serverInfo?.isHost && onUpdateVaultDestination && canUpdateVaultDestination ? (
             <button
               type="button"
               onClick={openFolderModal}
@@ -1659,7 +1668,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                       )}
                     </button>
 
-                    {serverInfo?.isHost && onUpdateRoomSettings && (
+                    {serverInfo?.isHost && onUpdateRoomSettings && canUpdateRoomSettings && (
                       <label
                         data-testid="collision-policy-control"
                         className="relative flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs cursor-pointer transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"

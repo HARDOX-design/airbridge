@@ -292,12 +292,19 @@ func TestUploadPreflightNestedPathsSnapAndUnmatchedAPI404(t *testing.T) {
 
 	api := New(config.Config{Version: "1.2.0", Port: 5050, DataDir: t.TempDir()}, store, netinfo.Info{PrimaryIP: "127.0.0.1"})
 
-	// 1. Unmatched POST /api/... returns 404 (not 405 from GET / fallback).
+	// 1. Unmatched POST /api/... returns 501 FEATURE_UNAVAILABLE (not 405 from GET / fallback).
 	missReq := httptest.NewRequest(http.MethodPost, "/api/does-not-exist", nil)
 	missRec := httptest.NewRecorder()
 	api.Handler().ServeHTTP(missRec, missReq)
-	if missRec.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 for unmatched POST /api/, got %d", missRec.Code)
+	if missRec.Code != http.StatusNotImplemented {
+		t.Fatalf("expected 501 for unmatched POST /api/, got %d", missRec.Code)
+	}
+	var missResp map[string]string
+	if err := json.NewDecoder(missRec.Body).Decode(&missResp); err != nil {
+		t.Fatalf("decode unmatched /api/ response: %v", err)
+	}
+	if missResp["code"] != "FEATURE_UNAVAILABLE" {
+		t.Fatalf("expected FEATURE_UNAVAILABLE code, got %#v", missResp)
 	}
 
 	// 2. Upload preflight returns approved + collisionCount.
