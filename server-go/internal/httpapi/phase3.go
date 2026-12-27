@@ -53,6 +53,9 @@ func (s *Server) handleFilesStat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	store, release := s.acquireStore()
+	defer release()
+
 	permit := s.filePermitFunc(r)
 	results := make([]vault.StatResult, 0, len(body.Paths))
 	for _, raw := range body.Paths {
@@ -70,7 +73,7 @@ func (s *Server) handleFilesStat(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
 			return
 		}
-		st, err := s.store.StatEntryFiltered(trimmed, permit)
+		st, err := store.StatEntryFiltered(trimmed, permit)
 		if err != nil {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
 			return
@@ -114,7 +117,10 @@ func (s *Server) handleFileRename(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	newRel, isDir, err := s.store.Rename(normOld, body.NewName)
+	store, release := s.acquireStore()
+	defer release()
+
+	newRel, isDir, err := store.Rename(normOld, body.NewName)
 	if err != nil {
 		switch {
 		case errors.Is(err, vault.ErrInvalidName):
@@ -170,7 +176,9 @@ func (s *Server) handlePostDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
 		return
 	}
-	if err := s.store.Delete(normTarget); err != nil {
+	store, release := s.acquireStore()
+	defer release()
+	if err := store.Delete(normTarget); err != nil {
 		switch {
 		case errors.Is(err, vault.ErrNotFound):
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "File not found"})
@@ -229,6 +237,9 @@ func (s *Server) handleBulkDelete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	store, release := s.acquireStore()
+	defer release()
+
 	targetedChanged := false
 	for _, raw := range sorted {
 		name := strings.TrimSpace(raw)
@@ -236,7 +247,7 @@ func (s *Server) handleBulkDelete(w http.ResponseWriter, r *http.Request) {
 			errs = append(errs, map[string]string{"filename": raw, "error": "Invalid path"})
 			continue
 		}
-		if err := s.store.Delete(name); err != nil {
+		if err := store.Delete(name); err != nil {
 			msg := "Forbidden"
 			if errors.Is(err, vault.ErrNotFound) {
 				msg = "Not found"
@@ -282,7 +293,9 @@ func (s *Server) handleDownloadFolder(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) serveFolderZip(w http.ResponseWriter, r *http.Request, relDir, zipName string) {
-	plan, err := s.store.PlanFolderZipFiltered(relDir, s.filePermitFunc(r))
+	store, release := s.acquireStore()
+	defer release()
+	plan, err := store.PlanFolderZipFiltered(relDir, s.filePermitFunc(r))
 	if err != nil {
 		switch {
 		case errors.Is(err, vault.ErrNotFound):
@@ -296,7 +309,7 @@ func (s *Server) serveFolderZip(w http.ResponseWriter, r *http.Request, relDir, 
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, zipName))
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Length", strconv.FormatInt(plan.TotalSize, 10))
-	_ = s.store.StreamPlannedZip(w, plan)
+	_ = store.StreamPlannedZip(s.rateLimiter.WrapWriter(r.Context(), w), plan)
 }
 
 func (s *Server) handleDownloadBatchZip(w http.ResponseWriter, r *http.Request) {
@@ -326,7 +339,9 @@ func (s *Server) handleDownloadBatchZip(w http.ResponseWriter, r *http.Request) 
 			hadUnpermittedDescendant = true
 		}
 	}
-	validated, err := s.store.ValidateBatchPathsFiltered(body.Paths, s.filePermitFunc(r))
+	store, release := s.acquireStore()
+	defer release()
+	validated, err := store.ValidateBatchPathsFiltered(body.Paths, s.filePermitFunc(r))
 	if err != nil {
 		switch {
 		case errors.Is(err, vault.ErrNotFound):
@@ -340,7 +355,7 @@ func (s *Server) handleDownloadBatchZip(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
 		return
 	}
-	plan, err := s.store.PlanBatchZip(validated)
+	plan, err := store.PlanBatchZip(validated)
 	if err != nil {
 		switch {
 		case errors.Is(err, vault.ErrNotFound):
@@ -354,11 +369,13 @@ func (s *Server) handleDownloadBatchZip(w http.ResponseWriter, r *http.Request) 
 	w.Header().Set("Content-Disposition", `attachment; filename="AirBridge_Batch.zip"`)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Length", strconv.FormatInt(plan.TotalSize, 10))
-	_ = s.store.StreamPlannedZip(w, plan)
+	_ = store.StreamPlannedZip(s.rateLimiter.WrapWriter(r.Context(), w), plan)
 }
 
 func (s *Server) handleFolderManifestRoot(w http.ResponseWriter, r *http.Request) {
-	m, err := s.store.FolderManifestFiltered("", s.filePermitFunc(r))
+	store, release := s.acquireStore()
+	defer release()
+	m, err := store.FolderManifestFiltered("", s.filePermitFunc(r))
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to build folder manifest"})
 		return
@@ -372,7 +389,9 @@ func (s *Server) handleFolderManifestSub(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access denied: Invalid folder path"})
 		return
 	}
-	m, err := s.store.FolderManifestFiltered(rawRel, s.filePermitFunc(r))
+	store, release := s.acquireStore()
+	defer release()
+	m, err := store.FolderManifestFiltered(rawRel, s.filePermitFunc(r))
 	if err != nil {
 		switch {
 		case errors.Is(err, vault.ErrNotFound):
@@ -438,7 +457,17 @@ func (s *Server) handleUploadParallel(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Verified device identity required"})
 			return
 		}
-		st, completed, saveErr := s.uploads.WriteChunk(fileID, ownerID, filename, chunkIdx, totalChunks, part, s.store)
+		store, release := s.acquireStore()
+		policy := fields["collisionPolicy"]
+		if policy == "" {
+			policy = strings.TrimSpace(r.URL.Query().Get("collisionPolicy"))
+		}
+		if policy == "" {
+			policy = s.state.RoomSettings().CollisionPolicy
+		}
+		reader := s.rateLimiter.WrapReader(r.Context(), part)
+		st, completed, saveErr := s.uploads.WriteChunkWithPolicy(fileID, ownerID, filename, policy, chunkIdx, totalChunks, reader, store)
+		release()
 		_ = part.Close()
 		if saveErr != nil {
 			writeUploadErr(w, saveErr)

@@ -2,6 +2,7 @@ package hub
 
 import (
 	"encoding/json"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -72,6 +73,30 @@ func (h *Hub) ConnectedCount() int {
 		seen[c.info.ID] = struct{}{}
 	}
 	return len(seen)
+}
+
+func (h *Hub) ActiveClientCount() int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.clients)
+}
+
+// CloseAllWithEvent broadcasts an optional lifecycle event and closes all active WebSocket connections.
+func (h *Hub) CloseAllWithEvent(payload map[string]any, closeCode uint16, reason string) {
+	if payload != nil {
+		h.Broadcast(payload)
+		time.Sleep(40 * time.Millisecond)
+	}
+	h.mu.RLock()
+	targets := make([]*client, 0, len(h.clients))
+	for c := range h.clients {
+		targets = append(targets, c)
+	}
+	h.mu.RUnlock()
+	for _, c := range targets {
+		_ = c.conn.WriteClose(closeCode, reason)
+		_ = c.conn.Close()
+	}
 }
 
 func (h *Hub) Devices() []state.DeviceInfo {
@@ -507,7 +532,37 @@ func (h *Hub) ServeConn(conn *ws.Conn, initial state.DeviceInfo, isHost bool, se
 		info:   initial,
 	}
 
+	// Enforce maxParticipants atomically for new non-host peers (host and already-connected device IDs are exempt).
 	h.mu.Lock()
+	if !isHost {
+		maxP := h.state.RoomSettings().MaxParticipants
+		if maxP > 0 {
+			alreadyConnected := false
+			uniqueIDs := make(map[string]struct{}, len(h.clients))
+			for existing := range h.clients {
+				uniqueIDs[existing.info.ID] = struct{}{}
+				if existing.info.ID == initial.ID {
+					alreadyConnected = true
+				}
+			}
+			currCount := len(uniqueIDs)
+			if !alreadyConnected && currCount >= maxP {
+				h.mu.Unlock()
+				if raw, err := json.Marshal(map[string]any{
+					"type":            "room_full",
+					"maxParticipants": maxP,
+					"currentCount":    currCount,
+					"message":         fmt.Sprintf("Room is full (%d/%d people joined)", currCount, maxP),
+				}); err == nil {
+					_ = conn.WriteText(raw)
+				}
+				_ = conn.WriteClose(4003, "Room is full")
+				_ = conn.Close()
+				return
+			}
+		}
+	}
+
 	h.clients[c] = struct{}{}
 	h.recordRoomDirLocked(c.info)
 	dir := h.roomDirectoryLocked()
