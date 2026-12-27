@@ -202,6 +202,11 @@ export interface RoomSettings {
   requireReceiveReview?: boolean;
 }
 
+export interface HostClipboardSyncPolicy {
+  paused: boolean;
+  excludePasswords: boolean;
+}
+
 export interface ServerInfo {
   primaryIp: string;
   allIps: Array<{
@@ -235,6 +240,7 @@ export interface ServerInfo {
   isHost?: boolean;
   skipClientUploadHash?: boolean;
   roomSettings?: RoomSettings;
+  hostClipboardSync?: HostClipboardSyncPolicy;
   officeSecurity?: {
     enabled: boolean;
     requiresAuth: boolean;

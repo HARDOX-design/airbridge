@@ -92,12 +92,18 @@ type RoomSettings struct {
 	AllowChat      bool   `json:"allowChat"`
 }
 
+type HostClipboardSyncPolicy struct {
+	Paused           bool `json:"paused"`
+	ExcludePasswords bool `json:"excludePasswords"`
+}
+
 // Store holds in-memory Phase 2 room state (Phase 4 adds JSON persistence).
 type Store struct {
-	mu           sync.RWMutex
-	clipboard    []ClipboardItem
-	chat         []ChatMessage
-	roomSettings RoomSettings
+	mu                sync.RWMutex
+	clipboard         []ClipboardItem
+	chat              []ChatMessage
+	roomSettings      RoomSettings
+	hostClipboardSync HostClipboardSyncPolicy
 }
 
 func New() *Store {
@@ -110,6 +116,10 @@ func New() *Store {
 			AllowClipboard: true,
 			AllowChat:      true,
 		},
+		hostClipboardSync: HostClipboardSyncPolicy{
+			Paused:           false,
+			ExcludePasswords: true,
+		},
 	}
 }
 
@@ -117,6 +127,26 @@ func (s *Store) RoomSettings() RoomSettings {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.roomSettings
+}
+
+func (s *Store) HostClipboardSync() HostClipboardSyncPolicy {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.hostClipboardSync
+}
+
+func (s *Store) UpdateHostClipboardSync(paused *bool, excludePasswords *bool) (prev, next HostClipboardSyncPolicy) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev = s.hostClipboardSync
+	if paused != nil {
+		s.hostClipboardSync.Paused = *paused
+	}
+	if excludePasswords != nil {
+		s.hostClipboardSync.ExcludePasswords = *excludePasswords
+	}
+	next = s.hostClipboardSync
+	return prev, next
 }
 
 func (s *Store) ClipboardHistory() []ClipboardItem {

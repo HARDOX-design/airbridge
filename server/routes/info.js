@@ -138,6 +138,7 @@ function createServerInfoBuilder(options) {
     getSanitizedDownloadsDir,
     getUniqueDevices,
     getPublicUrlInfo: getPublicUrlInfoOpt,
+    getHostClipboardSyncPolicy,
   } = options;
 
   return function buildServerInfo({
@@ -267,6 +268,16 @@ function createServerInfoBuilder(options) {
         ? connectedCount
         : getUniqueDevices().length,
       roomSettings: safeState.roomSettings || { ...DEFAULT_ROOM_SETTINGS },
+      hostClipboardSync: (() => {
+        const raw =
+          typeof getHostClipboardSyncPolicy === 'function'
+            ? getHostClipboardSyncPolicy()
+            : null;
+        return {
+          paused: Boolean(raw && raw.paused === true),
+          excludePasswords: !raw || raw.excludePasswords !== false,
+        };
+      })(),
       officeSecurity: {
         enabled: isSecEnabled,
         requiresAuth: isSecEnabled && !isAuthed,

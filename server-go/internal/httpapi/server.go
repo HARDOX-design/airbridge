@@ -191,6 +191,8 @@ func (s *Server) routes() {
 
 	s.mux.HandleFunc("GET /api/clipboard", s.handleClipboardList)
 	s.mux.HandleFunc("POST /api/clipboard", s.handleClipboardAdd)
+	s.mux.HandleFunc("GET /api/clipboard/host-sync", s.handleHostClipboardSyncGet)
+	s.mux.HandleFunc("PATCH /api/clipboard/host-sync", s.handleHostClipboardSyncPatch)
 	s.mux.HandleFunc("POST /api/clipboard/image", s.handleClipboardImageAdd)
 	s.mux.HandleFunc("GET /api/clipboard/image/{id}", s.handleClipboardImageGet)
 	s.mux.HandleFunc("POST /api/clipboard/image/{id}/copy-host", s.handleClipboardImageCopyHost)
@@ -295,6 +297,7 @@ func (s *Server) serverInfoMap(isHost bool) map[string]any {
 		"downloadsDir":         s.store.Dir(),
 		"connectedCount":       s.hub.ConnectedCount(),
 		"roomSettings":         s.state.RoomSettings(),
+		"hostClipboardSync":    s.state.HostClipboardSync(),
 		"officeSecurity":       officeOut,
 		"skipClientUploadHash": true,
 		"capabilities":         s.serverCapabilities(),
@@ -681,6 +684,62 @@ func (s *Server) handleChatClear(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"success": true})
 }
 
+func (s *Server) isAuthorizedHostRequest(r *http.Request) bool {
+	if !isLoopbackRequest(r) {
+		return false
+	}
+	token := strings.TrimSpace(r.Header.Get("X-Airbridge-Host-Token"))
+	if token == "" {
+		token = strings.TrimSpace(r.URL.Query().Get("hostToken"))
+	}
+	return s.sec.VerifyHostToken(token)
+}
+
+func (s *Server) handleHostClipboardSyncGet(w http.ResponseWriter, r *http.Request) {
+	if !s.isAuthorizedHostRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "Only the host machine can view host clipboard sync policy",
+		})
+		return
+	}
+	policy := s.state.HostClipboardSync()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"paused":            policy.Paused,
+		"excludePasswords":  policy.ExcludePasswords,
+		"hostClipboardSync": policy,
+	})
+}
+
+func (s *Server) handleHostClipboardSyncPatch(w http.ResponseWriter, r *http.Request) {
+	if !s.isAuthorizedHostRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "Only the host machine can update host clipboard sync policy",
+		})
+		return
+	}
+	var body struct {
+		Paused           *bool `json:"paused"`
+		ExcludePasswords *bool `json:"excludePasswords"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid policy payload"})
+		return
+	}
+	prev, next := s.state.UpdateHostClipboardSync(body.Paused, body.ExcludePasswords)
+	if s.osclip != nil {
+		if prev.Paused && !next.Paused {
+			s.osclip.Reseed()
+		}
+		s.osclip.NotifyStateChanged()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":           true,
+		"paused":            next.Paused,
+		"excludePasswords":  next.ExcludePasswords,
+		"hostClipboardSync": next,
+	})
+}
+
 func (s *Server) handleClipboardList(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items": s.state.ClipboardHistory(),
@@ -708,7 +767,7 @@ func (s *Server) handleClipboardAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	item := s.state.NewTextClip(body.Text, body.From, s.resolveClientDeviceID(r), body.Timestamp)
 	s.state.AddClipboard(item)
-	if s.osclip != nil && strings.TrimSpace(body.Text) != "" {
+	if s.osclip != nil && strings.TrimSpace(body.Text) != "" && !s.state.HostClipboardSync().Paused {
 		s.osclip.SetLastText(body.Text)
 		if !isHost {
 			txt := body.Text
@@ -783,7 +842,7 @@ func (s *Server) handleClipboardImageAdd(w http.ResponseWriter, r *http.Request)
 	}
 	s.state.AddClipboard(clipItem)
 	s.pruneClipImages()
-	if s.osclip != nil {
+	if s.osclip != nil && !s.state.HostClipboardSync().Paused {
 		s.osclip.SetLastImageHash(saved.SHA256)
 		if !isHost {
 			fp, mt, sha := saved.FilePath, saved.MimeType, saved.SHA256

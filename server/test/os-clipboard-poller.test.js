@@ -740,4 +740,97 @@ describe('OS Clipboard Poller', () => {
     poller.stop();
     assert.equal(timers.getPendingCount(), 0);
   });
+
+  it('stops watcher when host clipboard sync is paused and re-seeds baseline on resume without broadcasting items copied while paused', async () => {
+    const timers = createFakeTimers();
+    const policy = { paused: false, excludePasswords: true };
+    let currentText = 'initial text';
+    let currentImageSig = '';
+    const broadcasts = [];
+    const recorded = [];
+    const watcherStarts = [];
+    let watcherStops = 0;
+    let watcherCallbacks = null;
+
+    const fakeWatcher = {
+      start(opts) {
+        watcherStarts.push(opts);
+        watcherCallbacks = opts;
+        return true;
+      },
+      stop() {
+        watcherStops++;
+      },
+    };
+
+    const poller = createOsClipboardPoller({
+      readOsClipboard: async () => currentText,
+      getOsClipboardImageSignature: async () => currentImageSig,
+      readOsClipboardImage: async () => null,
+      clipboardWatcher: fakeWatcher,
+      getHostClipboardSyncPolicy: () => ({ ...policy }),
+      stateStore: {
+        getState: () => ({
+          roomSettings: { allowClipboard: true },
+          clipboardHistory: recorded,
+        }),
+        recordClipboardItem: async (item) => {
+          recorded.push(item);
+        },
+      },
+      connectedClients: new Set(['client-1']),
+      broadcast: (msg) => broadcasts.push(msg),
+      getHostName: () => 'TestHost',
+      pollIntervalMs: 900,
+      setTimeoutFn: timers.setTimeoutFn,
+      clearTimeoutFn: timers.clearTimeoutFn,
+      nowFn: timers.getNow,
+      seedOnStart: true,
+    });
+
+    await poller.start();
+    assert.equal(poller.isWatching(), true);
+    assert.equal(watcherStarts.length, 1);
+    assert.equal(watcherStarts[0].excludePasswords, true);
+
+    // Pause host sync -> stops watcher immediately
+    policy.paused = true;
+    await poller.refresh();
+    assert.equal(poller.isWatching(), false);
+    assert.equal(watcherStops, 1);
+
+    // Copy private text while paused; even if a stray watcher event fires, nothing broadcasts
+    currentText = 'private text copied while paused';
+    watcherCallbacks.onChange('99');
+    await timers.flushMicrotasks();
+    assert.equal(broadcasts.length, 0);
+    assert.equal(recorded.length, 0);
+
+    // Resume host sync with reseed -> captures private text as baseline and restarts watcher
+    policy.paused = false;
+    await poller.refresh({ reseed: true });
+    assert.equal(poller.isWatching(), true);
+    assert.equal(watcherStarts.length, 2);
+
+    // Re-checking current clipboard must NOT broadcast text copied while paused
+    watcherCallbacks.onChange('100');
+    await timers.flushMicrotasks();
+    assert.equal(broadcasts.length, 0);
+    assert.equal(recorded.length, 0);
+
+    // Subsequent new copy after resume DOES broadcast
+    currentText = 'new text after resume';
+    watcherCallbacks.onChange('101');
+    await timers.flushMicrotasks();
+    assert.equal(broadcasts.length, 1);
+    assert.equal(broadcasts[0].payload.text, 'new text after resume');
+
+    // Toggling excludePasswords restarts watcher with updated flag
+    policy.excludePasswords = false;
+    await poller.refresh();
+    assert.equal(watcherStarts.length, 3);
+    assert.equal(watcherStarts[2].excludePasswords, false);
+
+    poller.stop();
+  });
 });
