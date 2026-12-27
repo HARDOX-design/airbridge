@@ -1013,7 +1013,7 @@
     })
     .catch(() => { /* keep clean Star label without count */ });
 
-  // Accurate OS detection (auto-highlights visitor's own platform instead of hardcoding Mac)
+  // Accurate OS detection (mobile handoff first, then desktop platform auto-highlight)
   const DL = {
     'macos-arm64': ['Download for macOS', 'For your Mac', 'https://github.com/ursishant/airbridge/releases/download/v1.2.0/AirBridge-v1.2.0-macos-arm64.tar.xz'],
     'macos-x64': ['Download for macOS Intel', 'For your Mac', 'https://github.com/ursishant/airbridge/releases/download/v1.2.0/AirBridge-v1.2.0-macos-x64.tar.xz'],
@@ -1021,8 +1021,92 @@
     'linux-x64': ['Download for Linux', 'For Linux', 'https://github.com/ursishant/airbridge/releases/download/v1.2.0/AirBridge-v1.2.0-linux-x64.tar.xz'],
     'linux-arm64': ['Download for Linux ARM64', 'For Linux', 'https://github.com/ursishant/airbridge/releases/download/v1.2.0/AirBridge-v1.2.0-linux-arm64.tar.xz'],
   };
+  function getCanonicalShareUrl() {
+    const canonical = document.querySelector('link[rel="canonical"]')?.href;
+    if (canonical) return canonical;
+    try {
+      const u = new URL(window.location.href);
+      if (u.protocol === 'http:' || u.protocol === 'https:') {
+        u.hash = '';
+        return u.toString();
+      }
+    } catch { /* fall back to canonical GitHub Pages URL */ }
+    return 'https://ursishant.github.io/airbridge/';
+  }
+
+  const mobileHandoffCard = document.getElementById('mobile-handoff-card');
+  const mobileShareBtn = document.getElementById('mobile-share-btn');
+  const mobileCopyBtn = document.getElementById('mobile-copy-btn');
+  const mobileCopyLabel = document.getElementById('mobile-copy-label');
+  const mobileFallbackWrap = document.getElementById('mobile-handoff-fallback');
+  const mobileFallbackInput = document.getElementById('mobile-handoff-url');
+  const defaultMobileCopyLabel = mobileCopyLabel?.textContent || 'Copy Link';
+  let mobileCopyTimer = null;
+
+  function revealMobileFallbackUrl(url) {
+    if (!mobileFallbackWrap || !mobileFallbackInput) return;
+    mobileFallbackInput.value = url;
+    mobileFallbackWrap.hidden = false;
+    mobileFallbackInput.focus();
+    mobileFallbackInput.select();
+    try { mobileFallbackInput.setSelectionRange(0, url.length); } catch { /* ignore */ }
+  }
+
+  async function copyMobileShareUrl() {
+    const url = getCanonicalShareUrl();
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
+      await navigator.clipboard.writeText(url);
+      toast('Link copied — open it on your desktop');
+      return true;
+    } catch {
+      revealMobileFallbackUrl(url);
+      toast('Select and copy the link below for desktop');
+      return false;
+    }
+  }
+
+  mobileShareBtn?.addEventListener('click', async () => {
+    const url = getCanonicalShareUrl();
+    if (typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: 'AirBridge — Local Wi-Fi File Transfer',
+          text: 'Install AirBridge on your computer to transfer files with your phone over local Wi-Fi.',
+          url,
+        });
+        toast('Shared AirBridge desktop link');
+        return;
+      } catch {
+        // Web Share declined or failed: fall back to clipboard copy
+      }
+    }
+    await copyMobileShareUrl();
+  });
+
+  mobileCopyBtn?.addEventListener('click', async () => {
+    const ok = await copyMobileShareUrl();
+    if (ok && mobileCopyLabel) {
+      mobileCopyLabel.textContent = 'Copied';
+      if (mobileCopyTimer) window.clearTimeout(mobileCopyTimer);
+      mobileCopyTimer = window.setTimeout(() => {
+        mobileCopyLabel.textContent = defaultMobileCopyLabel;
+        mobileCopyTimer = null;
+      }, 1400);
+    }
+  });
+
+  mobileFallbackInput?.addEventListener('click', () => {
+    mobileFallbackInput.select();
+    try { mobileFallbackInput.setSelectionRange(0, mobileFallbackInput.value.length); } catch { /* ignore */ }
+  });
+
   async function detectVisitorOs() {
     const ua = navigator.userAgent || '';
+    const isMobileUaData = navigator.userAgentData?.mobile === true;
+    const isMobileUa = /iPhone|iPad|iPod|Android/i.test(ua);
+    const isTouchIpadOs = /Macintosh/i.test(ua) && (navigator.maxTouchPoints || 0) > 1;
+    if (isMobileUaData || isMobileUa || isTouchIpadOs) return 'mobile';
     if (/Windows/i.test(ua)) return 'windows-x64';
     if (/Linux/i.test(ua) && !/Android/i.test(ua)) {
       if (/aarch64|arm64/i.test(ua)) return 'linux-arm64';
@@ -1040,11 +1124,25 @@
     return null;
   }
   detectVisitorOs().then((osKey) => {
-    if (!osKey || !DL[osKey]) return;
-    document.getElementById('hero-dl-label').textContent = DL[osKey][0];
-    document.getElementById('hero-dl-btn').href = DL[osKey][2];
-    const ctaLbl = document.getElementById('cta-dl-label');
+    const heroBtn = document.getElementById('hero-dl-btn');
+    const heroLbl = document.getElementById('hero-dl-label');
     const ctaBtn = document.getElementById('cta-dl-btn');
+    const ctaLbl = document.getElementById('cta-dl-label');
+    if (osKey === 'mobile') {
+      if (mobileHandoffCard) mobileHandoffCard.hidden = false;
+      if (mobileFallbackInput) mobileFallbackInput.value = getCanonicalShareUrl();
+      if (heroBtn) {
+        heroBtn.setAttribute('href', '#downloads');
+        heroBtn.hidden = true;
+      }
+      if (ctaBtn) ctaBtn.setAttribute('href', '#downloads');
+      if (ctaLbl) ctaLbl.textContent = 'View Desktop Releases';
+      document.querySelectorAll('[data-rec]').forEach((el) => { el.hidden = true; });
+      return;
+    }
+    if (!osKey || !DL[osKey]) return;
+    if (heroLbl) heroLbl.textContent = DL[osKey][0];
+    if (heroBtn) heroBtn.href = DL[osKey][2];
     if (ctaLbl) ctaLbl.textContent = DL[osKey][0];
     if (ctaBtn) ctaBtn.href = DL[osKey][2];
     const rec = document.querySelector(`[data-rec="${osKey}"]`);
