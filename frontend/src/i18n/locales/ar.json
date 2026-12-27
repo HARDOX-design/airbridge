@@ -1301,5 +1301,9 @@
   "filePreview.statusPipExited": "تم إيقاف وضع صورة داخل صورة",
   "filePreview.statusFullscreenEntered": "تم تفعيل ملء الشاشة",
   "filePreview.statusFullscreenExited": "تم إنهاء ملء الشاشة",
-  "roomDirectory.directDropAria": "Send directly to {name}"
+  "roomDirectory.directDropAria": "Send directly to {name}",
+  "errors.featureUnavailable": "هذا الإجراء غير متاح على هذا الخادم.",
+  "aboutUpdates.manualRestartGuidance": "إعادة التشغيل التلقائي غير متاحة في هذا الإصدار. أعد تشغيل AirBridge يدويًا لتطبيق التحديث.",
+  "networkSettings.autostartUnavailable": "التشغيل عند بدء النظام غير متاح على هذا الخادم.",
+  "header.roomSettingsUnavailable": "لا يمكن تعديل إعدادات الغرفة على هذا الخادم."
 }

@@ -501,7 +501,7 @@ describe('Service Worker parallel range download streaming', () => {
     }
   });
 
-  it('standardized transport: throws AbortError without posting error on SW cancel or external abort', async () => {
+  it('standardized transport: posts cancel error to SW port and throws AbortError on external abort', async () => {
     const receivedErrors: string[] = [];
     let swEnded = false;
     let sourceCancelled = false;
@@ -575,7 +575,82 @@ describe('Service Worker parallel range download streaming', () => {
 
     assert.equal(sourceCancelled, true, 'Expected underlying ReadableStream to be cancelled');
     assert.equal(swEnded, false, 'Must not send end on abort');
-    assert.deepEqual(receivedErrors, [], 'Must not send error message on abort/cancel');
+    assert.deepEqual(receivedErrors, ['Download cancelled'], 'Must send cancel error message to SW port on client abort');
+  });
+
+  it('standardized transport: throws AbortError without posting error back on SW cancel', async () => {
+    const receivedErrors: string[] = [];
+    let swEnded = false;
+    let sourceCancelled = false;
+    let swPort = null as MessagePort | null;
+
+    const controllerStub = {
+      postMessage(msg: any, transfer?: Transferable[]) {
+        swPort = transfer?.[0] as MessagePort;
+        swPort.onmessage = (ev: MessageEvent) => {
+          const item = ev.data;
+          if (item.type === 'chunk') {
+            swPort?.postMessage({ type: 'pull' });
+          } else if (item.type === 'end') {
+            swEnded = true;
+            swPort?.postMessage({ type: 'done' });
+          } else if (item.type === 'error') {
+            receivedErrors.push(item.message);
+          }
+        };
+        queueMicrotask(() => swPort?.postMessage({ type: 'ready', id: msg.id }));
+      },
+    };
+
+    setupSwStreamEnv();
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+        platform: 'MacIntel',
+        maxTouchPoints: 0,
+        serviceWorker: { controller: controllerStub },
+      },
+      configurable: true,
+      writable: true,
+    });
+    (globalThis as any).document.body.appendChild = (el: { src?: string }) => {
+      if (el.src?.startsWith('/sw-download/')) {
+        queueMicrotask(() => swPort?.postMessage({ type: 'start' }));
+      }
+    };
+
+    let reads = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        reads++;
+        if (reads === 1) {
+          controller.enqueue(new Uint8Array([1, 2, 3, 4]));
+          return;
+        }
+        await new Promise(() => {});
+      },
+      cancel() {
+        sourceCancelled = true;
+      },
+    });
+
+    const pending = downloadMod.streamReadableViaServiceWorker(
+      stream,
+      'sw-cancelled.bin',
+      'application/octet-stream',
+      16
+    );
+
+    await delay(15);
+    swPort?.postMessage({ type: 'cancel' });
+
+    await assert.rejects(pending, (err: unknown) => downloadMod.isAbortError(err));
+    await delay(15);
+    try { swPort?.close(); } catch {}
+
+    assert.equal(sourceCancelled, true, 'Expected underlying ReadableStream to be cancelled');
+    assert.equal(swEnded, false, 'Must not send end on SW cancel');
+    assert.deepEqual(receivedErrors, [], 'Must not send error message back on SW cancel');
   });
 
   it('standardized transport: posts error and yields a tick before closing port on non-abort stream failure', async () => {

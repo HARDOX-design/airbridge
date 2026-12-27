@@ -1,12 +1,15 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  createEmptyToastQueue,
   dismissToastEntry,
-  getActiveToastEntry,
+  getActiveStandardToastEntry,
+  getActiveUndoToastEntry,
   getNextToastTimeoutMs,
   pruneExpiredToasts,
   pushToastEntry,
   type QueuedToastEntry,
+  type ToastQueueState,
 } from '../src/utils/toastQueue.ts';
 
 function makeEntry(
@@ -28,69 +31,92 @@ function makeEntry(
   };
 }
 
-describe('toastQueue stack behavior', () => {
-  it('stacks rapid consecutive undoable toasts without dropping earlier undo actions', () => {
+describe('toastQueue two-lane behavior', () => {
+  it('stacks rapid consecutive undoable toasts in the undo lane without dropping earlier actions', () => {
     const t0 = 10_000;
-    let stack: QueuedToastEntry[] = [];
+    let queue: ToastQueueState = createEmptyToastQueue();
 
-    stack = pushToastEntry(stack, makeEntry(1, 'Removed Device A', t0 + 5000, true), t0);
-    assert.equal(getActiveToastEntry(stack)?.id, 1);
+    queue = pushToastEntry(queue, makeEntry(1, 'Removed Device A', t0 + 5000, true), t0);
+    assert.equal(getActiveUndoToastEntry(queue)?.id, 1);
+    assert.equal(getActiveStandardToastEntry(queue), null);
 
-    stack = pushToastEntry(stack, makeEntry(2, 'Removed Device B', t0 + 6000, true), t0 + 1000);
-    assert.equal(stack.length, 2);
-    assert.equal(getActiveToastEntry(stack)?.id, 2);
+    queue = pushToastEntry(queue, makeEntry(2, 'Removed Device B', t0 + 6000, true), t0 + 1000);
+    assert.equal(queue.undo.length, 2);
+    assert.equal(getActiveUndoToastEntry(queue)?.id, 2);
+    assert.equal(getActiveStandardToastEntry(queue), null);
 
     // Dismissing/undoing Device B surfaces Device A while still within its 5s window
-    stack = dismissToastEntry(stack, 2, t0 + 1500);
-    assert.equal(stack.length, 1);
-    assert.equal(getActiveToastEntry(stack)?.id, 1);
-    assert.equal(getNextToastTimeoutMs(stack, t0 + 1500), 3500);
+    queue = dismissToastEntry(queue, 2, t0 + 1500);
+    assert.equal(queue.undo.length, 1);
+    assert.equal(getActiveUndoToastEntry(queue)?.id, 1);
+    assert.equal(getNextToastTimeoutMs(queue, t0 + 1500), 3500);
   });
 
-  it('preserves pending undoable toasts underneath non-undoable info toasts', () => {
+  it('does not displace the active undoable toast when non-undoable info toasts arrive', () => {
     const t0 = 20_000;
-    let stack: QueuedToastEntry[] = [];
+    let queue: ToastQueueState = createEmptyToastQueue();
 
-    stack = pushToastEntry(stack, makeEntry(1, 'Removed iPad Pro from saved favorites', t0 + 5000, true), t0);
-    stack = pushToastEntry(stack, makeEntry(2, 'Copied to clipboard', t0 + 2500, false), t0 + 500);
+    queue = pushToastEntry(
+      queue,
+      makeEntry(1, 'Removed iPad Pro from saved favorites', t0 + 5000, true),
+      t0
+    );
+    queue = pushToastEntry(queue, makeEntry(2, 'Copied to clipboard', t0 + 5500, false), t0 + 1000);
 
-    // Non-undoable toast is shown on top
-    assert.equal(getActiveToastEntry(stack)?.id, 2);
-    assert.equal(stack.length, 2);
+    // Standard lane shows the info toast, while the undo lane still exposes the active undo entry
+    assert.equal(getActiveStandardToastEntry(queue)?.id, 2);
+    assert.equal(getActiveUndoToastEntry(queue)?.id, 1);
+    assert.equal(queue.undo.length, 1);
 
-    // Another non-undoable toast replaces only the prior non-undoable toast
-    stack = pushToastEntry(stack, makeEntry(3, 'Synced clipboard', t0 + 3000, false), t0 + 1000);
-    assert.equal(stack.length, 2);
+    // Another non-undoable toast replaces only the standard lane
+    queue = pushToastEntry(queue, makeEntry(3, 'Synced clipboard', t0 + 6000, false), t0 + 1500);
+    assert.equal(getActiveStandardToastEntry(queue)?.id, 3);
+    assert.equal(getActiveUndoToastEntry(queue)?.id, 1);
     assert.deepEqual(
-      stack.map((e) => e.id),
-      [1, 3]
+      queue.undo.map((e) => e.id),
+      [1]
     );
 
-    // Once the info toast expires at t0 + 3000, the undo toast resurfaces
-    stack = pruneExpiredToasts(stack, t0 + 3000);
-    assert.equal(stack.length, 1);
-    assert.equal(getActiveToastEntry(stack)?.id, 1);
-    assert.equal(getNextToastTimeoutMs(stack, t0 + 3000), 2000);
+    // Dismissing the undo toast leaves the standard toast intact
+    queue = dismissToastEntry(queue, 1, t0 + 2000);
+    assert.equal(getActiveUndoToastEntry(queue), null);
+    assert.equal(getActiveStandardToastEntry(queue)?.id, 3);
+    assert.equal(getNextToastTimeoutMs(queue, t0 + 2000), 4000);
   });
 
-  it('prunes expired toasts and returns null timeout when empty', () => {
+  it('prunes expired entries independently across both lanes and computes earliest timeout', () => {
     const t0 = 30_000;
-    let stack: QueuedToastEntry[] = [
-      makeEntry(1, 'Removed Device A', t0 + 5000, true),
-      makeEntry(2, 'Removed Device B', t0 + 6000, true),
-    ];
+    let queue: ToastQueueState = {
+      standard: makeEntry(10, 'Peer connected', t0 + 4500, false),
+      undo: [
+        makeEntry(1, 'Removed Device A', t0 + 5000, true),
+        makeEntry(2, 'Removed Device B', t0 + 6000, true),
+      ],
+    };
 
-    assert.equal(getNextToastTimeoutMs(stack, t0 + 2000), 3000);
+    assert.equal(getNextToastTimeoutMs(queue, t0 + 2000), 2500);
 
-    stack = pruneExpiredToasts(stack, t0 + 5000);
+    // Standard toast expires first at t0 + 4500; undo lane remains untouched
+    queue = pruneExpiredToasts(queue, t0 + 4500);
+    assert.equal(getActiveStandardToastEntry(queue), null);
     assert.deepEqual(
-      stack.map((e) => e.id),
+      queue.undo.map((e) => e.id),
+      [1, 2]
+    );
+    assert.equal(getNextToastTimeoutMs(queue, t0 + 4500), 500);
+
+    // Device A expires at t0 + 5000; Device B remains active
+    queue = pruneExpiredToasts(queue, t0 + 5000);
+    assert.deepEqual(
+      queue.undo.map((e) => e.id),
       [2]
     );
 
-    stack = pruneExpiredToasts(stack, t0 + 6000);
-    assert.equal(stack.length, 0);
-    assert.equal(getActiveToastEntry(stack), null);
-    assert.equal(getNextToastTimeoutMs(stack, t0 + 6000), null);
+    // Device B expires at t0 + 6000; both lanes empty
+    queue = pruneExpiredToasts(queue, t0 + 6000);
+    assert.equal(queue.undo.length, 0);
+    assert.equal(getActiveStandardToastEntry(queue), null);
+    assert.equal(getActiveUndoToastEntry(queue), null);
+    assert.equal(getNextToastTimeoutMs(queue, t0 + 6000), null);
   });
 });

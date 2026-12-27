@@ -1,0 +1,176 @@
+name: Build Go Beta Binaries
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Go beta version string (leading v is stripped, e.g. 2.0.0-beta.2)'
+        required: true
+        type: string
+      release_tag:
+        description: 'Optional existing GitHub pre-release tag to upload binaries to (e.g. go-beta-1)'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.release_tag || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build, Test & Smoke-Check Go Beta
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server-go/go.mod
+          cache: false
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 20
+          package-manager-cache: false
+
+      - name: Run Go unit tests
+        working-directory: server-go
+        run: go test -race ./...
+
+      - name: Install frontend dependencies
+        run: npm --prefix frontend ci --ignore-scripts
+
+      - name: Build production frontend bundle
+        run: npm --prefix frontend run build
+
+      - name: Cross-compile all Go beta targets
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          VERSION="${INPUT_VERSION#v}"
+          if [[ -z "$VERSION" || ! "$VERSION" =~ ^[0-9A-Za-z._+-]+$ ]]; then
+            echo "error: invalid version '${INPUT_VERSION}'" >&2
+            exit 1
+          fi
+          VERSION="$VERSION" PUBLIC_SRC="${PWD}/server/public" ./server-go/scripts/build.sh
+
+      - name: Verify checksums
+        working-directory: server-go/dist
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS.txt
+          ls -lh AirBridge-v* SHA256SUMS.txt
+
+      - name: Smoke test linux-x64 binary
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          VERSION="${INPUT_VERSION#v}"
+          ARCHIVE="${PWD}/server-go/dist/AirBridge-v${VERSION}-linux-x64.tar.xz"
+          TEST_DIR="${RUNNER_TEMP}/airbridge-go-smoke"
+          rm -rf "$TEST_DIR"
+          mkdir -p "${TEST_DIR}/bin" "${TEST_DIR}/uploads" "${TEST_DIR}/data"
+          tar -xJf "$ARCHIVE" -C "${TEST_DIR}/bin"
+          BIN_PATH="${TEST_DIR}/bin/AirBridge-linux-x64"
+          PORT=5059 DISABLE_HTTPS=1 AUTO_OPEN=false AIRBRIDGE_DISABLE_AUTO_UPDATE=1 \
+            AIRBRIDGE_UPLOADS_DIR="${TEST_DIR}/uploads" \
+            AIRBRIDGE_DATA_DIR="${TEST_DIR}/data" \
+            "$BIN_PATH" > "${TEST_DIR}/server.log" 2>&1 &
+          PID=$!
+          cleanup() {
+            kill "$PID" >/dev/null 2>&1 || true
+            wait "$PID" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          READY=0
+          for _ in $(seq 1 60); do
+            if ! kill -0 "$PID" >/dev/null 2>&1; then
+              echo "Go beta binary exited early!"
+              break
+            fi
+            if curl -sf "http://127.0.0.1:5059/api/info" >/dev/null 2>&1; then
+              READY=1
+              break
+            fi
+            sleep 0.25
+          done
+          if [ "$READY" -ne 1 ]; then
+            echo "=== SERVER LOG ==="
+            cat "${TEST_DIR}/server.log" || true
+            exit 1
+          fi
+          curl -sf "http://127.0.0.1:5059/api/info" | grep -q '"port":5059' || { cat "${TEST_DIR}/server.log"; exit 1; }
+          curl -sf "http://127.0.0.1:5059/" | grep -qi 'AirBridge' || { cat "${TEST_DIR}/server.log"; exit 1; }
+          curl -sf "http://127.0.0.1:5059/join" >/dev/null || { cat "${TEST_DIR}/server.log"; exit 1; }
+          curl -sf "http://127.0.0.1:5059/api/update/status" | grep -q '"currentVersion"' || { cat "${TEST_DIR}/server.log"; exit 1; }
+          echo "Smoke test passed for linux-x64 (v${VERSION})"
+
+      - name: Upload Go beta artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: go-beta-dist
+          path: |
+            server-go/dist/AirBridge-v*
+            server-go/dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Attest & Upload Go Beta Assets
+    needs: build
+    if: ${{ inputs.release_tag != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download Go beta artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: go-beta-dist
+          path: release-assets
+
+      - name: Verify checksums and target pre-release
+        working-directory: release-assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS.txt
+          IS_PRERELEASE="$(gh release view "$RELEASE_TAG" --repo "$REPO" --json isPrerelease --jq '.isPrerelease')"
+          if [ "$IS_PRERELEASE" != "true" ]; then
+            echo "error: release '${RELEASE_TAG}' must already exist and be marked as a pre-release" >&2
+            exit 1
+          fi
+          ls -lh
+
+      - name: Attest SLSA build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            release-assets/AirBridge-v*
+
+      - name: Upload assets to GitHub pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release upload "$RELEASE_TAG" release-assets/* --repo "$REPO" --clobber

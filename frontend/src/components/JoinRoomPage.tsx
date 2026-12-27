@@ -8,6 +8,7 @@ import {
   translateOfficeStatus,
   useTranslation,
 } from '../i18n';
+import { isCapabilitySupported, type ServerCapabilities } from '../utils/serverCapabilities';
 import { serverUrl } from '../utils/serverUrl';
 import { AirBridgeEmblem } from './AirBridgeLogo';
 import { LiveStatusRegion } from './LiveStatusRegion';
@@ -83,6 +84,8 @@ export const JoinRoomPage: React.FC = () => {
   const isWatchingApprovalRef = useRef(false);
   const activeDeviceIdRef = useRef('');
   const pendingFirstDigitFocusRef = useRef(false);
+  const pairingEventsSupportedRef = useRef<boolean | null>(null);
+  const capabilityProbePromiseRef = useRef<Promise<boolean> | null>(null);
 
   const code = digits.join('');
   const inputsDisabled = submitting || pendingApproval;
@@ -121,6 +124,30 @@ export const JoinRoomPage: React.FC = () => {
       document.title = previousTitle;
     };
   }, [t]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const probe = fetch(serverUrl('/api/info'), {
+      credentials: 'same-origin',
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        if (!res.ok) return true;
+        const info = (await res.json().catch(() => null)) as {
+          capabilities?: ServerCapabilities;
+        } | null;
+        return isCapabilitySupported(info?.capabilities, 'pairingEvents');
+      })
+      .catch(() => true)
+      .then((supported) => {
+        pairingEventsSupportedRef.current = supported;
+        return supported;
+      });
+    capabilityProbePromiseRef.current = probe;
+    return () => {
+      controller.abort();
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -199,33 +226,51 @@ export const JoinRoomPage: React.FC = () => {
   const startApprovalWatch = useCallback(() => {
     stopApprovalWatch();
     isWatchingApprovalRef.current = true;
+    const activeGeneration = pollGenerationRef.current;
 
-    if (typeof EventSource !== 'function') {
-      startApprovalPoll();
+    const beginWatch = (pairingEventsSupported: boolean) => {
+      if (!isWatchingApprovalRef.current || activeGeneration !== pollGenerationRef.current) {
+        return;
+      }
+      if (!pairingEventsSupported || typeof EventSource !== 'function') {
+        startApprovalPoll();
+        return;
+      }
+
+      try {
+        const es = new EventSource(serverUrl('/api/office/pairing-events'));
+        eventSourceRef.current = es;
+        es.addEventListener('approval_resolved', (event: MessageEvent<string>) => {
+          if (eventSourceRef.current !== es || !isWatchingApprovalRef.current) return;
+          try {
+            const payload = JSON.parse(event.data || '{}') as ApprovalStatusResponse;
+            handleApprovalResolution(payload, true);
+          } catch {}
+        });
+        es.onerror = () => {
+          if (eventSourceRef.current !== es || !isWatchingApprovalRef.current) return;
+          try {
+            es.close();
+          } catch {}
+          eventSourceRef.current = null;
+          startApprovalPoll();
+        };
+      } catch {
+        startApprovalPoll();
+      }
+    };
+
+    if (pairingEventsSupportedRef.current !== null) {
+      beginWatch(pairingEventsSupportedRef.current);
       return;
     }
 
-    try {
-      const es = new EventSource(serverUrl('/api/office/pairing-events'));
-      eventSourceRef.current = es;
-      es.addEventListener('approval_resolved', (event: MessageEvent<string>) => {
-        if (eventSourceRef.current !== es || !isWatchingApprovalRef.current) return;
-        try {
-          const payload = JSON.parse(event.data || '{}') as ApprovalStatusResponse;
-          handleApprovalResolution(payload, true);
-        } catch {}
-      });
-      es.onerror = () => {
-        if (eventSourceRef.current !== es || !isWatchingApprovalRef.current) return;
-        try {
-          es.close();
-        } catch {}
-        eventSourceRef.current = null;
-        startApprovalPoll();
-      };
-    } catch {
-      startApprovalPoll();
+    if (capabilityProbePromiseRef.current) {
+      void capabilityProbePromiseRef.current.then(beginWatch);
+      return;
     }
+
+    beginWatch(true);
   }, [handleApprovalResolution, startApprovalPoll, stopApprovalWatch]);
 
   const handleCancelWaiting = useCallback(() => {
