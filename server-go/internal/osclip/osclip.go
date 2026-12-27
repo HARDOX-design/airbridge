@@ -155,7 +155,6 @@ type Watcher struct {
 	stopped         bool
 	seedDone        bool
 	checkMu         sync.Mutex
-	notifyChangeCh  chan struct{}
 	fallbackPolling bool
 }
 
@@ -167,8 +166,7 @@ func New(cfg Config) *Watcher {
 		cfg.PollEvery = DefaultPollEvery
 	}
 	w := &Watcher{
-		cfg:            cfg,
-		notifyChangeCh: make(chan struct{}, 1),
+		cfg: cfg,
 	}
 	if w.cfg.readText == nil {
 		w.cfg.readText = w.defaultReadText
