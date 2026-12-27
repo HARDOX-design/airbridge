@@ -1,6 +1,8 @@
 package vault
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"os"
@@ -71,15 +73,32 @@ func IsUsableDirectory(dirPath string) bool {
 	return probeDirWritable(abs) == nil
 }
 
-func probeDirWritable(dir string) error {
-	f, err := os.CreateTemp(dir, ".airbridge-write-probe-*")
+func probeDirWritableInRoot(root *os.Root, relDir string) error {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return err
+	}
+	probeName := ".airbridge-write-probe-" + hex.EncodeToString(b[:])
+	probePath := probeName
+	if relDir != "" && relDir != "." {
+		probePath = filepath.Join(relDir, probeName)
+	}
+	f, err := root.OpenFile(probePath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
-	name := f.Name()
 	_ = f.Close()
-	_ = os.Remove(name)
+	_ = root.Remove(probePath)
 	return nil
+}
+
+func probeDirWritable(dir string) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return probeDirWritableInRoot(root, ".")
 }
 
 func allowedDestinationRoots(extraRoots ...string) []string {
@@ -131,21 +150,17 @@ func allowedDestinationRoots(extraRoots ...string) []string {
 	return roots
 }
 
-func isPathWithinRoots(target string, roots []string) bool {
-	sep := string(os.PathSeparator)
+func confinePathToRoot(target string, roots []string) (rootDir string, relPath string, ok bool) {
 	for _, root := range roots {
-		if target == root {
-			return true
+		rel, err := filepath.Rel(root, target)
+		if err != nil || !filepath.IsLocal(rel) {
+			continue
 		}
-		prefix := root
-		if !strings.HasSuffix(prefix, sep) {
-			prefix += sep
-		}
-		if strings.HasPrefix(target, prefix) {
-			return true
+		if info, statErr := os.Stat(root); statErr == nil && info.IsDir() {
+			return root, rel, true
 		}
 	}
-	return false
+	return "", "", false
 }
 
 // ValidateWritableDestination validates that rawPath is inside allowed storage roots,
@@ -164,17 +179,27 @@ func ValidateWritableDestination(rawPath string, extraRoots ...string) (canonica
 	}
 
 	roots := allowedDestinationRoots(extraRoots...)
-	if !isPathWithinRoots(resolved, roots) {
+	rootDir, relPath, ok := confinePathToRoot(resolved, roots)
+	if !ok || !filepath.IsLocal(relPath) {
 		return "", http.StatusBadRequest, "Selected folder must be inside your home directory, mounted drive, or temporary directory"
 	}
 
-	info, lstatErr := os.Lstat(resolved)
+	root, openErr := os.OpenRoot(rootDir)
+	if openErr != nil {
+		if errors.Is(openErr, os.ErrPermission) {
+			return "", http.StatusBadRequest, "Selected folder is not accessible"
+		}
+		return "", http.StatusBadRequest, "Failed to inspect selected folder"
+	}
+	defer root.Close()
+
+	info, lstatErr := root.Lstat(relPath)
 	if lstatErr != nil {
 		if errors.Is(lstatErr, os.ErrNotExist) {
-			if mkErr := os.MkdirAll(resolved, 0o755); mkErr != nil {
+			if mkErr := root.MkdirAll(relPath, 0o755); mkErr != nil {
 				return "", http.StatusBadRequest, "Selected folder is not writable"
 			}
-			info, lstatErr = os.Lstat(resolved)
+			info, lstatErr = root.Lstat(relPath)
 			if lstatErr != nil {
 				return "", http.StatusBadRequest, "Failed to inspect selected folder"
 			}
@@ -192,19 +217,27 @@ func ValidateWritableDestination(rawPath string, extraRoots ...string) (canonica
 		return "", http.StatusBadRequest, "Selected path is not a folder"
 	}
 
-	if err := probeDirWritable(resolved); err != nil {
+	if err := probeDirWritableInRoot(root, relPath); err != nil {
 		return "", http.StatusBadRequest, "Selected folder is not writable"
 	}
 
-	canonical, err := filepath.EvalSymlinks(resolved)
-	if err != nil || canonical == "" {
-		canonical = resolved
+	confined := rootDir
+	if relPath != "." {
+		confined = filepath.Join(rootDir, relPath)
 	}
-	if !isPathWithinRoots(canonical, roots) {
+	canonical, err := filepath.EvalSymlinks(confined)
+	if err != nil || canonical == "" {
+		canonical = confined
+	}
+	canonRoot, canonRel, ok := confinePathToRoot(canonical, roots)
+	if !ok || !filepath.IsLocal(canonRel) {
 		return "", http.StatusBadRequest, "Selected folder resolves outside allowed storage directories"
 	}
 
-	return canonical, http.StatusOK, ""
+	if canonRel == "." {
+		return canonRoot, http.StatusOK, ""
+	}
+	return filepath.Join(canonRoot, canonRel), http.StatusOK, ""
 }
 
 // StatForReveal confines a reveal lookup strictly inside the active os.Root,
