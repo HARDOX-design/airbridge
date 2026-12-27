@@ -438,13 +438,17 @@ func TestDirectoryWalkSkipsHiddenAndSymlinks(t *testing.T) {
 		t.Fatalf("ValidateBatchPaths = %v, want %v", batch, wantBatch)
 	}
 
-	// StreamBatchZip succeeds and produces readable bytes.
+	// PlanBatchZip + StreamPlannedZip succeeds and produces readable bytes.
+	plan, err := store.PlanBatchZip(batch)
+	if err != nil {
+		t.Fatalf("PlanBatchZip: %v", err)
+	}
 	var zipBuf bytes.Buffer
-	if err := store.StreamBatchZip(&zipBuf, batch); err != nil {
-		t.Fatalf("StreamBatchZip: %v", err)
+	if err := store.StreamPlannedZip(&zipBuf, plan); err != nil {
+		t.Fatalf("StreamPlannedZip: %v", err)
 	}
 	if zipBuf.Len() == 0 {
-		t.Fatalf("StreamBatchZip wrote 0 bytes")
+		t.Fatalf("StreamPlannedZip wrote 0 bytes")
 	}
 
 	// OpenFile reads regular file contents accurately.
