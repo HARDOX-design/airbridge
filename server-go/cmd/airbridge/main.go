@@ -62,6 +62,7 @@ func main() {
 		st.Restore(snap.Clipboard, snap.Chat)
 		sec.RestoreOffice(snap.OfficeSecurity, snap.ApprovedDevices, snap.TargetedFiles)
 		sec.PruneExpiredTargeted(time.Now().UnixMilli())
+		sh.Restore(snap.ShareLinks)
 	}
 	hb := hub.New(st, clipStore)
 	info := netinfo.Detect()
@@ -79,6 +80,7 @@ func main() {
 				TargetedFiles:   sec.TargetedSnapshot(),
 				Clipboard:       st.ClipboardHistory(),
 				Chat:            st.AllChatHistory(),
+				ShareLinks:      sh.Snapshot(),
 			})
 		}()
 	}
@@ -213,6 +215,7 @@ func main() {
 						TargetedFiles:   sec.TargetedSnapshot(),
 						Clipboard:       st.ClipboardHistory(),
 						Chat:            st.AllChatHistory(),
+						ShareLinks:      sh.Snapshot(),
 					})
 				}
 				sec.PruneExpired()
@@ -304,12 +307,14 @@ func main() {
 	case sig := <-sigCh:
 		log.Printf("received %s, shutting down gracefully", sig)
 		stopCleanup()
+		sh.CloseAllSSE()
 		_ = persist.Save(cfg.DataDir, persist.Snapshot{
 			OfficeSecurity:  sec.OfficeStatus(),
 			ApprovedDevices: sec.ApprovedList(),
 			TargetedFiles:   sec.TargetedSnapshot(),
 			Clipboard:       st.ClipboardHistory(),
 			Chat:            st.AllChatHistory(),
+			ShareLinks:      sh.Snapshot(),
 		})
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
