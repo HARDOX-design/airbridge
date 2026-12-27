@@ -217,17 +217,18 @@ describe('frontend production bundle budget', () => {
     const dashboardChunk = assets.find((file) => /^RoomDashboardApp-.*\.js$/.test(file));
     assert.ok(dashboardChunk, 'Expected RoomDashboardApp-*.js chunk in build output');
 
-    // Verify RoomDashboardApp dropped by >=115 kB raw and >=30 kB gzip from the 265.47 kB / 71.88 kB baseline
+    // DirectDropManager is lazy-split into its own chunk; allow ~1.8 kB for the inline Instant Send,
+    // Direct Drop trigger, Auto-accept toggle, and HTTP fast-mode controls while keeping >=113 kB off baseline.
     const dashboardBuf = fs.readFileSync(path.join(ASSETS_DIR, dashboardChunk));
     const dashboardRawBytes = dashboardBuf.length;
     const dashboardGzipBytes = zlib.gzipSync(dashboardBuf, { level: 9 }).length;
     assert.ok(
-      dashboardRawBytes <= 150_600,
-      `RoomDashboardApp chunk (${(dashboardRawBytes / 1000).toFixed(2)} kB raw) exceeded 150.60 kB regression budget`
+      dashboardRawBytes <= 152_400,
+      `RoomDashboardApp chunk (${(dashboardRawBytes / 1000).toFixed(2)} kB raw) exceeded 152.40 kB regression budget`
     );
     assert.ok(
-      dashboardGzipBytes <= 41_880,
-      `RoomDashboardApp chunk (${(dashboardGzipBytes / 1000).toFixed(2)} kB gzip) exceeded 41.88 kB regression budget`
+      dashboardGzipBytes <= 42_700,
+      `RoomDashboardApp chunk (${(dashboardGzipBytes / 1000).toFixed(2)} kB gzip) exceeded 42.70 kB regression budget`
     );
 
     // Verify dedicated lazy chunks were emitted

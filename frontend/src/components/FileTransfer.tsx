@@ -83,6 +83,7 @@ import {
   getGridImageKey,
 } from '../utils/thumbnailGuard';
 import { isEncryptedPayloadFilename } from '../utils/e2ee';
+import { buildHttpFastModeUrl } from '../utils/directTrust';
 import { useEncryptedFileDecrypt } from '../hooks/useEncryptedFileDecrypt';
 import {
   getMobileSaveHint,
@@ -1711,6 +1712,25 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                           </span>
                           {mobileTurboParallel && <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
                         </button>
+                      );
+                    })()}
+
+                    {(() => {
+                      const httpFastUrl = buildHttpFastModeUrl(serverInfo?.port);
+                      if (!httpFastUrl) return null;
+                      return (
+                        <a
+                          href={httpFastUrl}
+                          lang={/* H58_DEFERRED_EN */ deferredEnLang}
+                          className={VAULT_MENU_BETWEEN_CLASS}
+                          style={{ color: 'var(--accent)' }}
+                          title="Switch to plain HTTP on this LAN to skip TLS overhead for trusted transfers"
+                        >
+                          <span className="inline-flex items-center gap-2.5 min-w-0">
+                            <Zap className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span className="truncate">Fast mode (HTTP)</span>
+                          </span>
+                        </a>
                       );
                     })()}
                   </div>

@@ -95,7 +95,6 @@ function ScrollableHarness() {
         lastCloseEvent: null,
         serverInfo: MOCK_SERVER_INFO,
         onReconnect: () => {},
-        onOpenOnTheGo: () => {},
         showToast: () => {},
       })
     );

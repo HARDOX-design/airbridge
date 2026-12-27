@@ -1,0 +1,429 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO="${AIRBRIDGE_REPO:-ursishant/airbridge}"
+PORT="${AIRBRIDGE_PORT:-5050}"
+HTTPS_PORT="${AIRBRIDGE_HTTPS_PORT:-5443}"
+INSTALL_DIR="${AIRBRIDGE_BIN_DIR:-$HOME/.local/bin}"
+APP_BASE_DIR="${AIRBRIDGE_APP_DIR:-/Applications}"
+APP_NAME="${AIRBRIDGE_APP_NAME:-AirBridge.app}"
+BIN_PATH="$INSTALL_DIR/airbridge"
+DATA_DIR="${AIRBRIDGE_DATA_DIR:-$HOME/.airbridge}"
+UPLOADS_DIR="${AIRBRIDGE_UPLOADS_DIR:-$HOME/Downloads/AirBridge}"
+LOG_DIR="$HOME/Library/Logs/AirBridge"
+LAUNCH_AGENT="$HOME/Library/LaunchAgents/com.airbridge.server.plist"
+SYSTEMD_UNIT="$HOME/.config/systemd/user/airbridge.service"
+AUTOSTART_DESKTOP="$HOME/.config/autostart/airbridge.desktop"
+
+FROM_BIN=""
+RELEASE_TAG=""
+ENABLE_AUTOSTART=1
+OPEN_BROWSER=1
+DO_UNINSTALL=0
+
+usage() {
+  cat <<EOF
+Usage: install.sh [options]
+
+One-step installer for AirBridge (standalone binary, zero Node.js required).
+
+Options:
+  --from <path>       Install from a local AirBridge binary instead of downloading
+  --tag <tag>         Download a specific GitHub Release tag (default: latest Go release)
+  --port <port>       HTTP port (default: 5050)
+  --https-port <port> HTTPS port (default: 5443)
+  --app-dir <dir>     macOS .app install directory (default: /Applications)
+  --app-name <name>   macOS .app bundle name (default: AirBridge.app)
+  --no-autostart      Do not register login auto-start service
+  --no-open           Do not open the browser after install
+  --uninstall         Stop service and remove installed binary/app (keeps downloaded files)
+  -h, --help          Show this help
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --from)
+      FROM_BIN="${2:-}"
+      shift 2
+      ;;
+    --tag)
+      RELEASE_TAG="${2:-}"
+      shift 2
+      ;;
+    --port)
+      PORT="${2:-}"
+      shift 2
+      ;;
+    --https-port)
+      HTTPS_PORT="${2:-}"
+      shift 2
+      ;;
+    --app-dir)
+      APP_BASE_DIR="${2:-}"
+      shift 2
+      ;;
+    --app-name)
+      APP_NAME="${2:-}"
+      shift 2
+      ;;
+    --no-autostart)
+      ENABLE_AUTOSTART=0
+      shift
+      ;;
+    --no-open)
+      OPEN_BROWSER=0
+      shift
+      ;;
+    --uninstall)
+      DO_UNINSTALL=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+done
+
+case "$PORT" in
+  ''|*[!0-9]*)
+    echo "error: invalid --port value: $PORT" >&2
+    exit 1
+    ;;
+esac
+case "$HTTPS_PORT" in
+  ''|*[!0-9]*)
+    echo "error: invalid --https-port value: $HTTPS_PORT" >&2
+    exit 1
+    ;;
+esac
+
+OS_RAW="$(uname -s)"
+ARCH_RAW="$(uname -m)"
+case "$OS_RAW" in
+  Darwin) OS_LABEL="macos" ;;
+  Linux)  OS_LABEL="linux" ;;
+  *)
+    echo "error: unsupported OS: $OS_RAW (on Windows, run install.ps1)" >&2
+    exit 1
+    ;;
+esac
+case "$ARCH_RAW" in
+  arm64|aarch64) ARCH_LABEL="arm64" ;;
+  x86_64|amd64)  ARCH_LABEL="x64" ;;
+  *)
+    echo "error: unsupported architecture: $ARCH_RAW" >&2
+    exit 1
+    ;;
+esac
+ASSET_SUFFIX="${OS_LABEL}-${ARCH_LABEL}.tar.xz"
+
+uninstall_airbridge() {
+  echo "Uninstalling AirBridge..."
+  if [[ "$OS_LABEL" == "macos" ]]; then
+    if [[ -f "$LAUNCH_AGENT" ]]; then
+      launchctl unload "$LAUNCH_AGENT" 2>/dev/null || true
+      rm -f "$LAUNCH_AGENT"
+    fi
+    rm -rf "${APP_BASE_DIR:?}/${APP_NAME:?}"
+  else
+    if command -v systemctl >/dev/null 2>&1; then
+      systemctl --user disable --now airbridge.service 2>/dev/null || true
+    fi
+    rm -f "$SYSTEMD_UNIT" "$AUTOSTART_DESKTOP"
+    if command -v systemctl >/dev/null 2>&1; then
+      systemctl --user daemon-reload 2>/dev/null || true
+    fi
+  fi
+  rm -f "$BIN_PATH"
+  echo "Removed binary and app bundle. Saved files in $UPLOADS_DIR were kept."
+}
+
+if [[ "$DO_UNINSTALL" -eq 1 ]]; then
+  uninstall_airbridge
+  exit 0
+fi
+
+sha256_file() {
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  elif command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    echo ""
+  fi
+}
+
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+SOURCE_BIN=""
+if [[ -n "$FROM_BIN" ]]; then
+  if [[ ! -f "$FROM_BIN" ]]; then
+    echo "error: binary not found: $FROM_BIN" >&2
+    exit 1
+  fi
+  SOURCE_BIN="$FROM_BIN"
+  echo "Installing from local binary: $FROM_BIN"
+else
+  if ! command -v curl >/dev/null 2>&1; then
+    echo "error: curl is required to download AirBridge" >&2
+    exit 1
+  fi
+  if ! command -v tar >/dev/null 2>&1; then
+    echo "error: tar is required to extract AirBridge" >&2
+    exit 1
+  fi
+
+  API_URL="https://api.github.com/repos/$REPO/releases"
+  if [[ -n "$RELEASE_TAG" ]]; then
+    API_URL="https://api.github.com/repos/$REPO/releases/tags/$RELEASE_TAG"
+  fi
+
+  echo "Fetching release metadata from GitHub ($REPO)..."
+  REL_JSON="$(curl -fsSL "$API_URL")"
+  read -r ASSET_URL SUMS_URL ASSET_NAME <<EOF
+$(python3 -c '
+import json, sys
+suffix = sys.argv[1]
+data = json.load(sys.stdin)
+releases = [data] if isinstance(data, dict) else data
+for rel in releases:
+    if rel.get("draft"):
+        continue
+    assets = rel.get("assets") or []
+    match = next((a for a in assets if str(a.get("name", "")).endswith(suffix)), None)
+    sums = next((a for a in assets if a.get("name") == "SHA256SUMS.txt"), None)
+    if match:
+        print(match["browser_download_url"], sums["browser_download_url"] if sums else "-", match["name"])
+        sys.exit(0)
+sys.exit(1)
+' "$ASSET_SUFFIX" <<< "$REL_JSON")
+EOF
+
+  if [[ -z "${ASSET_URL:-}" ]]; then
+    echo "error: could not find release asset ending in $ASSET_SUFFIX" >&2
+    exit 1
+  fi
+
+  echo "Downloading $ASSET_NAME..."
+  curl -fsSL "$ASSET_URL" -o "$TMP_DIR/$ASSET_NAME"
+
+  if [[ "${SUMS_URL:-}" != "-" && -n "${SUMS_URL:-}" ]]; then
+    curl -fsSL "$SUMS_URL" -o "$TMP_DIR/SHA256SUMS.txt"
+    EXPECTED="$(grep "  $ASSET_NAME$" "$TMP_DIR/SHA256SUMS.txt" | awk '{print $1}' | head -n 1 || true)"
+    ACTUAL="$(sha256_file "$TMP_DIR/$ASSET_NAME")"
+    if [[ -n "$EXPECTED" && -n "$ACTUAL" && "$EXPECTED" != "$ACTUAL" ]]; then
+      echo "error: SHA-256 verification failed for $ASSET_NAME" >&2
+      exit 1
+    fi
+    if [[ -n "$EXPECTED" && -n "$ACTUAL" ]]; then
+      echo "SHA-256 verified."
+    fi
+  fi
+
+  tar -xJf "$TMP_DIR/$ASSET_NAME" -C "$TMP_DIR"
+  SOURCE_BIN="$(find "$TMP_DIR" -maxdepth 2 -type f -name 'AirBridge-*' ! -name '*.tar.xz' ! -name '*.zip' | head -n 1)"
+  if [[ -z "$SOURCE_BIN" ]]; then
+    echo "error: extracted archive did not contain an AirBridge binary" >&2
+    exit 1
+  fi
+fi
+
+mkdir -p "$INSTALL_DIR" "$DATA_DIR" "$UPLOADS_DIR"
+cp "$SOURCE_BIN" "$BIN_PATH"
+chmod 755 "$BIN_PATH"
+
+if [[ "$OS_LABEL" == "macos" ]]; then
+  xattr -d com.apple.quarantine "$BIN_PATH" 2>/dev/null || true
+  if command -v codesign >/dev/null 2>&1; then
+    codesign --force --sign - "$BIN_PATH" >/dev/null 2>&1 || true
+  fi
+
+  SCRIPT_DIR=""
+  if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
+    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  fi
+  ICON_SRC=""
+  if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/../AirBridge.app/Contents/Resources/AirBridge.icns" ]]; then
+    ICON_SRC="$SCRIPT_DIR/../AirBridge.app/Contents/Resources/AirBridge.icns"
+  fi
+
+  APP_BUNDLE="$APP_BASE_DIR/$APP_NAME"
+  mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
+  cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/airbridge-engine"
+  chmod 755 "$APP_BUNDLE/Contents/MacOS/airbridge-engine"
+  if [[ -n "$ICON_SRC" ]]; then
+    cp "$ICON_SRC" "$APP_BUNDLE/Contents/Resources/AirBridge.icns"
+  fi
+
+  cat <<PLIST > "$APP_BUNDLE/Contents/Info.plist"
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key>
+    <string>AirBridge</string>
+    <key>CFBundleIconFile</key>
+    <string>AirBridge</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.airbridge.go</string>
+    <key>CFBundleName</key>
+    <string>AirBridge</string>
+    <key>CFBundleDisplayName</key>
+    <string>AirBridge</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>2.0.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>12.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+</dict>
+</plist>
+PLIST
+
+  cat <<LAUNCHER > "$APP_BUNDLE/Contents/MacOS/AirBridge"
+#!/usr/bin/env bash
+set -euo pipefail
+SELF_DIR="\$(cd "\$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
+ENGINE="\$SELF_DIR/airbridge-engine"
+PORT="\${PORT:-$PORT}"
+HTTPS_PORT="\${HTTPS_PORT:-$HTTPS_PORT}"
+LOG_DIR="\$HOME/Library/Logs/AirBridge"
+mkdir -p "\$LOG_DIR" "$DATA_DIR" "$UPLOADS_DIR"
+chmod 700 "\$LOG_DIR"
+
+if ! curl -sf "http://127.0.0.1:\${PORT}/api/health" >/dev/null 2>&1; then
+  PORT="\$PORT" HTTPS_PORT="\$HTTPS_PORT" \\
+    AIRBRIDGE_UPLOADS_DIR="$UPLOADS_DIR" \\
+    AIRBRIDGE_DATA_DIR="$DATA_DIR" \\
+    AUTO_OPEN=false \\
+    nohup "\$ENGINE" >> "\$LOG_DIR/airbridge-go.log" 2>&1 &
+  for _ in {1..24}; do
+    if curl -sf "http://127.0.0.1:\${PORT}/api/health" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 0.25
+  done
+fi
+
+URL="http://localhost:\${PORT}"
+if [ -d "/Applications/Google Chrome.app" ]; then
+  open -na "/Applications/Google Chrome.app" --args --app="\$URL" --window-size=1150,820
+elif [ -d "/Applications/Brave Browser.app" ]; then
+  open -na "/Applications/Brave Browser.app" --args --app="\$URL" --window-size=1150,820
+elif [ -d "/Applications/Microsoft Edge.app" ]; then
+  open -na "/Applications/Microsoft Edge.app" --args --app="\$URL" --window-size=1150,820
+else
+  open "\$URL"
+fi
+LAUNCHER
+  chmod 755 "$APP_BUNDLE/Contents/MacOS/AirBridge"
+  xattr -dr com.apple.quarantine "$APP_BUNDLE" 2>/dev/null || true
+  if command -v codesign >/dev/null 2>&1; then
+    codesign --force --deep --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
+  fi
+  echo "Created macOS app bundle: $APP_BUNDLE"
+
+  if [[ "$ENABLE_AUTOSTART" -eq 1 ]]; then
+    mkdir -p "$(dirname "$LAUNCH_AGENT")" "$LOG_DIR"
+    chmod 700 "$LOG_DIR"
+    cat <<AGENT > "$LAUNCH_AGENT"
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.airbridge.server</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>$BIN_PATH</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PORT</key>
+        <string>$PORT</string>
+        <key>HTTPS_PORT</key>
+        <string>$HTTPS_PORT</string>
+        <key>AIRBRIDGE_UPLOADS_DIR</key>
+        <string>$UPLOADS_DIR</string>
+        <key>AIRBRIDGE_DATA_DIR</key>
+        <string>$DATA_DIR</string>
+        <key>AUTO_OPEN</key>
+        <string>false</string>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>$LOG_DIR/airbridge-go.log</string>
+    <key>StandardErrorPath</key>
+    <string>$LOG_DIR/airbridge-go.log</string>
+</dict>
+</plist>
+AGENT
+    launchctl unload "$LAUNCH_AGENT" 2>/dev/null || true
+    launchctl load "$LAUNCH_AGENT"
+    echo "Enabled background LaunchAgent: $LAUNCH_AGENT"
+  fi
+else
+  if [[ "$ENABLE_AUTOSTART" -eq 1 ]]; then
+    mkdir -p "$(dirname "$SYSTEMD_UNIT")"
+    cat <<UNIT > "$SYSTEMD_UNIT"
+[Unit]
+Description=AirBridge Local File Transfer Server
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=$BIN_PATH
+Environment=PORT=$PORT
+Environment=HTTPS_PORT=$HTTPS_PORT
+Environment=AIRBRIDGE_UPLOADS_DIR=$UPLOADS_DIR
+Environment=AIRBRIDGE_DATA_DIR=$DATA_DIR
+Environment=AUTO_OPEN=false
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+UNIT
+    if command -v systemctl >/dev/null 2>&1; then
+      systemctl --user daemon-reload 2>/dev/null || true
+      systemctl --user enable --now airbridge.service 2>/dev/null || true
+      echo "Enabled systemd user service: airbridge.service"
+    fi
+  fi
+fi
+
+echo ""
+echo "============================================================"
+echo "   AirBridge installed successfully (no Node.js required)"
+echo "============================================================"
+echo "  Binary:    $BIN_PATH"
+if [[ "$OS_LABEL" == "macos" ]]; then
+  echo "  App:       $APP_BASE_DIR/$APP_NAME"
+fi
+echo "  Host URL:  http://localhost:$PORT"
+echo "  Save Dir:  $UPLOADS_DIR"
+echo "  Uninstall: $0 --uninstall"
+echo "============================================================"
+
+if [[ "$OPEN_BROWSER" -eq 1 ]]; then
+  if [[ "$OS_LABEL" == "macos" ]]; then
+    open "$APP_BASE_DIR/$APP_NAME" 2>/dev/null || open "http://localhost:$PORT" 2>/dev/null || true
+  elif command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "http://localhost:$PORT" >/dev/null 2>&1 || true
+  fi
+fi

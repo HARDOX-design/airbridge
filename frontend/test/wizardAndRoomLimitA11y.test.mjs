@@ -28,25 +28,7 @@ import { createRoot } from 'react-dom/client';
 import { LazyMotion, domAnimation } from 'framer-motion';
 import '/src/index.css';
 import { I18nProvider } from '/src/i18n/index.ts';
-import { OnTheGoModal } from '/src/components/OnTheGoModal.tsx';
 import { SecurityTabPanel } from '/src/components/SecurityTabPanel.tsx';
-
-function WizardHarness() {
-  const [isOpen, setIsOpen] = useState(true);
-  return React.createElement(
-    'main',
-    {
-      className: 'min-h-screen p-6',
-      style: { background: 'var(--surface)', color: 'var(--text-primary)' },
-    },
-    React.createElement(OnTheGoModal, {
-      isOpen,
-      onClose: () => setIsOpen(false),
-      deferredPrompt: null,
-      onInstallPwa: () => {},
-    })
-  );
-}
 
 function SecurityLimitHarness({ initialIsHost, initialLimit }) {
   const [maxParticipants, setMaxParticipants] = useState(initialLimit);
@@ -126,7 +108,7 @@ function SecurityLimitHarness({ initialIsHost, initialLimit }) {
 
 function HarnessApp() {
   const params = new URLSearchParams(window.location.search);
-  const mode = params.get('mode') || 'wizard';
+  const mode = params.get('mode') || 'security';
   const isHost = params.get('isHost') !== 'false';
   const limit = Number.parseInt(params.get('limit') || '0', 10) || 0;
 
@@ -136,7 +118,10 @@ function HarnessApp() {
       initialLimit: limit,
     });
   }
-  return React.createElement(WizardHarness);
+  return React.createElement(SecurityLimitHarness, {
+    initialIsHost: true,
+    initialLimit: 0,
+  });
 }
 
 createRoot(document.getElementById('root')).render(
@@ -178,114 +163,6 @@ async function maybeScreenshot(page, filename) {
   if (!dir) return;
   fs.mkdirSync(dir, { recursive: true });
   await page.screenshot({ path: path.join(dir, filename) });
-}
-
-async function testOnTheGoModalStepSemantics(browser, baseUrl) {
-  console.log('Testing OnTheGoModal wizard step ARIA semantics...');
-  const context = await browser.newContext({
-    viewport: { width: 1280, height: 900 },
-    reducedMotion: 'reduce',
-  });
-
-  try {
-    const page = await context.newPage();
-    await page.goto(`${baseUrl}/wizard-room-limit-a11y.html?mode=wizard`);
-
-    const dialog = page.getByRole('dialog');
-    await dialog.waitFor({ state: 'visible', timeout: 5000 });
-
-    const nav = dialog.getByRole('navigation', { name: 'Setup progress' });
-    await nav.waitFor({ state: 'visible', timeout: 5000 });
-
-    // Verify ordered list structure: 2 accessible step items + 1 aria-hidden connector
-    const listStructure = await nav.evaluate((el) => {
-      const ol = el.querySelector('ol');
-      if (!ol) return null;
-      const children = Array.from(ol.children);
-      return {
-        childTags: children.map((c) => c.tagName),
-        accessibleItems: children.filter((c) => c.getAttribute('aria-hidden') !== 'true').length,
-        hiddenConnectors: children.filter((c) => c.getAttribute('aria-hidden') === 'true').length,
-      };
-    });
-
-    assert.ok(listStructure, 'Wizard stepper nav must contain an <ol> element');
-    assert.deepEqual(
-      listStructure.childTags,
-      ['LI', 'LI', 'LI'],
-      'Ordered list must only directly contain <li> elements'
-    );
-    assert.equal(listStructure.accessibleItems, 2, 'Wizard stepper must expose exactly 2 accessible list items');
-    assert.equal(listStructure.hiddenConnectors, 1, 'Visual connector between steps must have aria-hidden="true"');
-
-    // Step 1: "Devices" must have aria-current="step", "Setup" must be a button without aria-current
-    const step1Current = nav.locator('[aria-current="step"]');
-    assert.equal(await step1Current.count(), 1, 'Exactly one step must have aria-current="step" on step 1');
-    assert.match(await step1Current.textContent(), /Devices/, 'Step 1 active element must be Devices');
-
-    const step2Button = nav.getByRole('button', { name: /Setup/ });
-    assert.equal(await step2Button.isVisible(), true, 'Step 2 must be an interactive button while on step 1');
-    assert.equal(await step2Button.getAttribute('aria-current'), null, 'Inactive step 2 button must not have aria-current');
-
-    await maybeScreenshot(page, 'on-the-go-wizard-step-1.png');
-
-    // Axe check on Step 1 dialog
-    const step1Axe = await new AxeBuilder({ page }).include('[role="dialog"]').analyze();
-    assert.deepEqual(
-      step1Axe.violations,
-      [],
-      `Expected 0 axe violations on OnTheGoModal step 1, got: ${JSON.stringify(step1Axe.violations)}`
-    );
-
-    // Advance to Step 2 via "Continue to Setup" button
-    await dialog.getByRole('button', { name: /Continue to Setup/i }).click();
-
-    await page.waitForFunction(
-      () => {
-        const current = document.querySelector('[role="dialog"] nav [aria-current="step"]');
-        return Boolean(current && current.textContent && current.textContent.includes('Setup'));
-      },
-      null,
-      { timeout: 5000 }
-    );
-
-    // Step 2: "Setup" must have aria-current="step", "Devices" must be a button without aria-current
-    const step2Current = nav.locator('[aria-current="step"]');
-    assert.equal(await step2Current.count(), 1, 'Exactly one step must have aria-current="step" on step 2');
-    assert.match(await step2Current.textContent(), /Setup/, 'Step 2 active element must be Setup');
-
-    const step1Button = nav.getByRole('button', { name: /Devices/ });
-    assert.equal(await step1Button.isVisible(), true, 'Step 1 must become an interactive button while on step 2');
-    assert.equal(await step1Button.getAttribute('aria-current'), null, 'Inactive step 1 button must not have aria-current');
-
-    // Wait for AnimatePresence transition to finish rendering Step 2 content
-    await dialog.getByRole('button', { name: /Back to Devices/i }).waitFor({ state: 'visible', timeout: 5000 });
-    await maybeScreenshot(page, 'on-the-go-wizard-step-2.png');
-
-    // Axe check on Step 2 dialog
-    const step2Axe = await new AxeBuilder({ page }).include('[role="dialog"]').analyze();
-    assert.deepEqual(
-      step2Axe.violations,
-      [],
-      `Expected 0 axe violations on OnTheGoModal step 2, got: ${JSON.stringify(step2Axe.violations)}`
-    );
-
-    // Navigate back to Step 1 via the stepper button and verify aria-current moves back
-    await step1Button.click();
-    await page.waitForFunction(
-      () => {
-        const current = document.querySelector('[role="dialog"] nav [aria-current="step"]');
-        return Boolean(current && current.textContent && current.textContent.includes('Devices'));
-      },
-      null,
-      { timeout: 5000 }
-    );
-    assert.equal(await nav.locator('[aria-current="step"]').count(), 1, 'Exactly one step must have aria-current="step" after returning to step 1');
-
-    console.log('  [PASS] OnTheGoModal wizard step ARIA semantics');
-  } finally {
-    await context.close();
-  }
 }
 
 async function readPresetStates(group) {
@@ -445,7 +322,6 @@ async function main() {
   });
 
   try {
-    await testOnTheGoModalStepSemantics(browser, baseUrl);
     await testSecurityTabPanelRoomLimitSemantics(browser, baseUrl);
   } finally {
     await browser.close();

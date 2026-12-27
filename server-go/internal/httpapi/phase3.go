@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 
 	"github.com/ursishant/airbridge/server-go/internal/uploads"
@@ -226,7 +227,8 @@ func (s *Server) handleDownloadFolder(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) serveFolderZip(w http.ResponseWriter, relDir, zipName string) {
-	if _, err := s.store.FolderManifest(relDir); err != nil {
+	plan, err := s.store.PlanFolderZip(relDir)
+	if err != nil {
 		switch {
 		case errors.Is(err, vault.ErrNotFound):
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "Folder not found"})
@@ -238,7 +240,8 @@ func (s *Server) serveFolderZip(w http.ResponseWriter, relDir, zipName string) {
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, zipName))
 	w.Header().Set("Cache-Control", "no-store")
-	_ = s.store.StreamFolderZip(w, relDir)
+	w.Header().Set("Content-Length", strconv.FormatInt(plan.TotalSize, 10))
+	_ = s.store.StreamPlannedZip(w, plan)
 }
 
 func (s *Server) handleDownloadBatchZip(w http.ResponseWriter, r *http.Request) {
@@ -263,10 +266,21 @@ func (s *Server) handleDownloadBatchZip(w http.ResponseWriter, r *http.Request) 
 		}
 		return
 	}
+	plan, err := s.store.PlanBatchZip(validated)
+	if err != nil {
+		switch {
+		case errors.Is(err, vault.ErrNotFound):
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "One or more requested files were not found"})
+		default:
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access denied: Invalid file path"})
+		}
+		return
+	}
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", `attachment; filename="AirBridge_Batch.zip"`)
 	w.Header().Set("Cache-Control", "no-store")
-	_ = s.store.StreamBatchZip(w, validated)
+	w.Header().Set("Content-Length", strconv.FormatInt(plan.TotalSize, 10))
+	_ = s.store.StreamPlannedZip(w, plan)
 }
 
 func (s *Server) handleFolderManifestRoot(w http.ResponseWriter, _ *http.Request) {

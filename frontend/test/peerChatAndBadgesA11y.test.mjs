@@ -192,7 +192,6 @@ function HarnessApp() {
         onTabChange: () => {},
         onToggleTheme: () => {},
         onOpenQR: () => {},
-        onOpenOnTheGo: () => {},
         onUpdateName: () => {},
         onRingPhone: () => {},
         onPingMac: () => {},

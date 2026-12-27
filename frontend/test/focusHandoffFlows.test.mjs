@@ -27,7 +27,6 @@ import { createRoot } from 'react-dom/client';
 import { LazyMotion, domAnimation } from 'framer-motion';
 import '/src/index.css';
 import { I18nProvider } from '/src/i18n/index.ts';
-import { OnTheGoModal } from '/src/components/OnTheGoModal.tsx';
 import { RoomDirectoryCard } from '/src/components/RoomDirectoryCard.tsx';
 import { SystemAboutTabPanel } from '/src/components/SystemAboutTabPanel.tsx';
 import { NetworkTabPanel } from '/src/components/NetworkTabPanel.tsx';
@@ -35,31 +34,6 @@ import { PeerChat } from '/src/components/PeerChat.tsx';
 import { FileTransfer } from '/src/components/FileTransfer.tsx';
 import { FilePreviewModal } from '/src/components/FilePreviewModal.tsx';
 import { TransferManagerProvider } from '/src/contexts/TransferManagerContext.tsx';
-
-function OnTheGoHarness() {
-  const [open, setOpen] = useState(true);
-  return React.createElement(
-    'main',
-    { className: 'min-h-screen p-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
-    React.createElement('h1', { className: 'text-lg font-semibold mb-4' }, 'OnTheGo Focus Harness'),
-    React.createElement(
-      'button',
-      {
-        type: 'button',
-        'data-testid': 'open-onthego-btn',
-        className: 'ab-btn ab-btn-primary px-3 py-1.5 text-xs',
-        onClick: () => setOpen(true),
-      },
-      'Open On The Go'
-    ),
-    React.createElement(OnTheGoModal, {
-      isOpen: open,
-      onClose: () => setOpen(false),
-      deferredPrompt: null,
-      onInstallPwa: () => {},
-    })
-  );
-}
 
 function RoomDirectoryHarness() {
   const [entries, setEntries] = useState([
@@ -475,12 +449,11 @@ function FilePreviewHarness() {
   );
 }
 const params = new URLSearchParams(window.location.search);
-const view = params.get('view') || 'onthego';
+const view = params.get('view') || 'directory';
 
 function App() {
   let content = null;
-  if (view === 'onthego') content = React.createElement(OnTheGoHarness);
-  else if (view === 'directory') content = React.createElement(RoomDirectoryHarness);
+  if (view === 'directory') content = React.createElement(RoomDirectoryHarness);
   else if (view === 'system') content = React.createElement(SystemAboutHarness);
   else if (view === 'network') content = React.createElement(NetworkTabHarness);
   else if (view === 'chat') content = React.createElement(PeerChatHarness);
@@ -543,85 +516,6 @@ async function getActiveSummary(page) {
       className: typeof el.className === 'string' ? el.className : '',
     };
   });
-}
-
-async function testOnTheGoModal(browser, baseUrl, screenshotDir) {
-  const context = await browser.newContext({ viewport: { width: 1024, height: 768 }, reducedMotion: 'reduce' });
-  try {
-    const page = await context.newPage();
-    await page.addInitScript(() => {
-      localStorage.removeItem('airbridge_on_the_go_setup_v1');
-    });
-    await page.goto(`${baseUrl}/__focus-handoff-harness?view=onthego`, { waitUntil: 'networkidle' });
-    await page.waitForSelector('button:has-text("Continue to Setup")', { timeout: 10000 });
-
-    // Initial mount must stay inside dialog, not steal to body
-    const initialActive = await getActiveSummary(page);
-    assert.equal(initialActive?.isBody, false, 'OnTheGoModal initial focus must not be document.body');
-
-    // Step 1 -> Step 2 via Continue to Setup (waits for AnimatePresence mode="wait")
-    const continueBtn = page.locator('button:has-text("Continue to Setup")');
-    await continueBtn.focus();
-    await page.keyboard.press('Enter');
-    await page.waitForSelector('h3:has-text("Setup Progress")', { timeout: 5000 });
-    await waitForRafs(page, 4);
-
-    const step2Active = await getActiveSummary(page);
-    assert.equal(step2Active?.isBody, false, 'Step 1 -> Step 2 must not drop focus to document.body');
-    assert.equal(step2Active?.tag, 'H3', 'Step 1 -> Step 2 should focus Step 2 heading');
-    assert.match(step2Active?.text || '', /Setup Progress/i);
-
-    // Check first checklist step, then activate Reset Progress -> focus moves to first checklist step
-    const firstChecklistBtn = page.locator('button[aria-pressed]').first();
-    await firstChecklistBtn.click();
-    const resetBtn = page.locator('button:has-text("Reset Progress")');
-    assert.equal(await resetBtn.isDisabled(), false);
-    await resetBtn.focus();
-    await page.keyboard.press('Enter');
-    await waitForRafs(page, 4);
-
-    assert.equal(await resetBtn.isDisabled(), true, 'Reset Progress should disable after resetting');
-    const afterResetActive = await getActiveSummary(page);
-    assert.equal(afterResetActive?.isBody, false, 'Reset Progress must not drop focus to document.body');
-    assert.equal(afterResetActive?.tag, 'BUTTON', 'Reset Progress should focus first checklist step button');
-    assert.match(afterResetActive?.text || '', /^1/);
-
-    if (screenshotDir) {
-      fs.mkdirSync(screenshotDir, { recursive: true });
-      await page.screenshot({ path: path.join(screenshotDir, 'focus-handoff-onthego-step2.png') });
-    }
-
-    // Step 2 -> Step 1 via Back to Devices
-    const backBtn = page.locator('button:has-text("Back to Devices")');
-    await backBtn.focus();
-    await page.keyboard.press('Enter');
-    await page.waitForSelector('button:has-text("Continue to Setup")', { timeout: 5000 });
-    await waitForRafs(page, 4);
-
-    const step1Active = await getActiveSummary(page);
-    assert.equal(step1Active?.isBody, false, 'Step 2 -> Step 1 must not drop focus to document.body');
-    assert.equal(step1Active?.tag, 'H3', 'Step 2 -> Step 1 should focus Step 1 heading');
-    assert.match(step1Active?.text || '', /Computer/i);
-
-    // Step 1 -> Step 2 via step header button, then Step 2 -> Step 1 via Change Devices
-    const step2HeaderBtn = page.locator('button:has-text("Setup")').first();
-    await step2HeaderBtn.focus();
-    await page.keyboard.press('Enter');
-    await page.waitForSelector('button:has-text("Change Devices")', { timeout: 5000 });
-    await waitForRafs(page, 4);
-    assert.equal((await getActiveSummary(page))?.tag, 'H3');
-
-    const changeDevicesBtn = page.locator('button:has-text("Change Devices")');
-    await changeDevicesBtn.focus();
-    await page.keyboard.press('Enter');
-    await page.waitForSelector('button:has-text("Continue to Setup")', { timeout: 5000 });
-    await waitForRafs(page, 4);
-    assert.equal((await getActiveSummary(page))?.tag, 'H3');
-
-    console.log('  [PASS] OnTheGoModal: step transitions & Reset Progress focus handoff');
-  } finally {
-    await context.close();
-  }
 }
 
 async function testRoomDirectoryCard(browser, baseUrl, screenshotDir) {
@@ -1198,7 +1092,6 @@ async function main() {
 
   try {
     console.log('\nRunning focus handoff & menu button accessibility flow tests:');
-    await testOnTheGoModal(browser, baseUrl, screenshotDir);
     await testRoomDirectoryCard(browser, baseUrl, screenshotDir);
     await testSystemAboutTabPanel(browser, baseUrl);
     await testNetworkTabPanel(browser, baseUrl);

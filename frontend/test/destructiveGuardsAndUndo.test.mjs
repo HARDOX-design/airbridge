@@ -202,7 +202,6 @@ function HarnessApp() {
         activeToast,
         onToggleTheme: () => {},
         onOpenQR: () => {},
-        onOpenOnTheGo: () => {},
         onUpdateName: () => {},
         onRingPhone: () => {},
         onPingMac: () => {},

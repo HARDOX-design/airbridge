@@ -101,7 +101,6 @@ function Harness() {
         officePin: '1234',
         onSkipToDropzone: () => window.__pairingEvents.push('skip'),
         onOpenDiagnostics: () => window.__pairingEvents.push('diagnostics'),
-        onOpenOnTheGo: (tab) => window.__pairingEvents.push('onthego:' + tab),
         showToast: () => {},
       })
     )
@@ -248,10 +247,8 @@ try {
 
   // Test guided recovery drawer actions
   await page.getByRole('button', { name: /Run Diagnostics/i }).click();
-  await page.getByRole('button', { name: /Hotspot Mode/i }).click();
-  await page.getByRole('button', { name: /USB Cable/i }).click();
   const events = await page.evaluate(() => window.__pairingEvents);
-  assert.deepEqual(events, ['diagnostics', 'onthego:hotspot', 'onthego:usb']);
+  assert.deepEqual(events, ['diagnostics']);
 
   // Collapse and re-expand Connection Trouble? drawer and verify aria-controls lifecycle
   const recoveryToggle = page.getByTestId('first-run-recovery-toggle');

@@ -6,20 +6,25 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ursishant/airbridge/server-go/internal/clipimg"
 	"github.com/ursishant/airbridge/server-go/internal/config"
+	"github.com/ursishant/airbridge/server-go/internal/directpipe"
 	"github.com/ursishant/airbridge/server-go/internal/diskinfo"
 	"github.com/ursishant/airbridge/server-go/internal/hub"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
+	"github.com/ursishant/airbridge/server-go/internal/osclip"
 	"github.com/ursishant/airbridge/server-go/internal/security"
 	"github.com/ursishant/airbridge/server-go/internal/share"
 	"github.com/ursishant/airbridge/server-go/internal/state"
@@ -39,6 +44,9 @@ type Server struct {
 	uploads        *uploads.Manager
 	sec            *security.Manager
 	shares         *share.Store
+	direct         *directpipe.Manager
+	osclip         *osclip.Watcher
+	onStateChange  func()
 	upd            *updater.Updater
 	embedFS        fs.FS
 	tlsCertPEM     []byte
@@ -55,6 +63,9 @@ type Options struct {
 	Uploads        *uploads.Manager
 	Security       *security.Manager
 	Shares         *share.Store
+	DirectPipe     *directpipe.Manager
+	OSClip         *osclip.Watcher
+	OnStateChange  func()
 	Updater        *updater.Updater
 	EmbedFS        fs.FS
 	TLSCertPEM     []byte
@@ -78,6 +89,9 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	var up *uploads.Manager
 	var sec *security.Manager
 	var sh *share.Store
+	var dp *directpipe.Manager
+	var oc *osclip.Watcher
+	var onStateChange func()
 	var upd *updater.Updater
 	var embedFS fs.FS
 	var tlsCertPEM []byte
@@ -90,6 +104,9 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		up = opts[0].Uploads
 		sec = opts[0].Security
 		sh = opts[0].Shares
+		dp = opts[0].DirectPipe
+		oc = opts[0].OSClip
+		onStateChange = opts[0].OnStateChange
 		upd = opts[0].Updater
 		embedFS = opts[0].EmbedFS
 		tlsCertPEM = opts[0].TLSCertPEM
@@ -119,6 +136,9 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		uploads:        up,
 		sec:            sec,
 		shares:         sh,
+		direct:         dp,
+		osclip:         oc,
+		onStateChange:  onStateChange,
 		upd:            upd,
 		embedFS:        embedFS,
 		tlsCertPEM:     tlsCertPEM,
@@ -173,6 +193,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/clipboard", s.handleClipboardAdd)
 	s.mux.HandleFunc("POST /api/clipboard/image", s.handleClipboardImageAdd)
 	s.mux.HandleFunc("GET /api/clipboard/image/{id}", s.handleClipboardImageGet)
+	s.mux.HandleFunc("POST /api/clipboard/image/{id}/copy-host", s.handleClipboardImageCopyHost)
 	s.mux.HandleFunc("PATCH /api/clipboard/{id}/pin", s.handleClipboardPin)
 	s.mux.HandleFunc("DELETE /api/clipboard/{id}", s.handleClipboardDelete)
 	s.mux.HandleFunc("POST /api/clipboard/clear", s.handleClipboardClear)
@@ -180,6 +201,7 @@ func (s *Server) routes() {
 	s.registerPhase3Routes()
 	s.registerPhase4Routes()
 	s.registerPhase5Routes()
+	s.registerDirectRoutes()
 	s.mux.HandleFunc("/api/", s.handleAPIUnmatched)
 	s.mux.HandleFunc("/", s.handleStatic)
 }
@@ -248,24 +270,25 @@ func (s *Server) serverInfoMap(isHost bool) map[string]any {
 	}
 	baseURL := fmt.Sprintf("http://%s:%d", s.net.PrimaryIP, s.cfg.Port)
 	out := map[string]any{
-		"primaryIp":      s.net.PrimaryIP,
-		"allIps":         allIPs,
-		"port":           s.cfg.Port,
-		"httpsPort":      nil,
-		"tls":            map[string]any{"enabled": false},
-		"url":            baseURL,
-		"localHostname":  s.net.LocalHostname,
-		"hostname":       s.net.Hostname,
-		"platform":       runtimePlatform(),
-		"os":             s.net.OSDisplay,
-		"isWindows":      s.net.IsWindows,
-		"isMac":          s.net.IsMac,
-		"isLinux":        s.net.IsLinux,
-		"isHost":         isHost,
-		"downloadsDir":   s.store.Dir(),
-		"connectedCount": s.hub.ConnectedCount(),
-		"roomSettings":   s.state.RoomSettings(),
-		"officeSecurity": officeOut,
+		"primaryIp":            s.net.PrimaryIP,
+		"allIps":               allIPs,
+		"port":                 s.cfg.Port,
+		"httpsPort":            nil,
+		"tls":                  map[string]any{"enabled": false},
+		"url":                  baseURL,
+		"localHostname":        s.net.LocalHostname,
+		"hostname":             s.net.Hostname,
+		"platform":             runtimePlatform(),
+		"os":                   s.net.OSDisplay,
+		"isWindows":            s.net.IsWindows,
+		"isMac":                s.net.IsMac,
+		"isLinux":              s.net.IsLinux,
+		"isHost":               isHost,
+		"downloadsDir":         s.store.Dir(),
+		"connectedCount":       s.hub.ConnectedCount(),
+		"roomSettings":         s.state.RoomSettings(),
+		"officeSecurity":       officeOut,
+		"skipClientUploadHash": true,
 	}
 	if s.httpsPort > 0 {
 		out["httpsPort"] = s.httpsPort
@@ -433,8 +456,92 @@ func (s *Server) handleServeFile(prefix string) http.HandlerFunc {
 		if r.URL.Query().Get("download") == "1" {
 			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, strings.ReplaceAll(baseName, `"`, "_")))
 		}
+		if r.TLS != nil && r.Method == http.MethodGet &&
+			r.Header.Get("If-Range") == "" &&
+			r.Header.Get("If-Modified-Since") == "" &&
+			r.Header.Get("If-None-Match") == "" {
+			if serveFileFastTLS(w, r, f, baseName, info) {
+				return
+			}
+		}
 		http.ServeContent(w, r, baseName, info.ModTime(), f)
 	}
+}
+
+var tlsCopyBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 1<<20) // 1 MiB pooled buffer avoids 32 KiB read/4 KiB write TLS overhead
+		return &b
+	},
+}
+
+func serveFileFastTLS(w http.ResponseWriter, r *http.Request, f *os.File, baseName string, info os.FileInfo) bool {
+	size := info.Size()
+	start := int64(0)
+	end := size - 1
+	status := http.StatusOK
+
+	if rng := strings.TrimSpace(r.Header.Get("Range")); rng != "" {
+		if !strings.HasPrefix(rng, "bytes=") || strings.Contains(rng, ",") {
+			return false
+		}
+		spec := strings.TrimPrefix(rng, "bytes=")
+		parts := strings.SplitN(spec, "-", 2)
+		if len(parts) != 2 {
+			return false
+		}
+		if parts[0] == "" {
+			suffix, err := strconv.ParseInt(parts[1], 10, 64)
+			if err != nil || suffix <= 0 {
+				return false
+			}
+			if suffix > size {
+				suffix = size
+			}
+			start = size - suffix
+		} else {
+			s, err := strconv.ParseInt(parts[0], 10, 64)
+			if err != nil || s < 0 || s >= size {
+				return false
+			}
+			start = s
+			if parts[1] != "" {
+				e, err := strconv.ParseInt(parts[1], 10, 64)
+				if err != nil || e < start {
+					return false
+				}
+				if e < end {
+					end = e
+				}
+			}
+		}
+		if _, err := f.Seek(start, io.SeekStart); err != nil {
+			return false
+		}
+		status = http.StatusPartialContent
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, size))
+	}
+
+	contentLen := end - start + 1
+	if size == 0 {
+		contentLen = 0
+	}
+	if ct := mime.TypeByExtension(filepath.Ext(baseName)); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	} else {
+		w.Header().Set("Content-Type", "application/octet-stream")
+	}
+	w.Header().Set("Accept-Ranges", "bytes")
+	w.Header().Set("Last-Modified", info.ModTime().UTC().Format(http.TimeFormat))
+	w.Header().Set("Content-Length", strconv.FormatInt(contentLen, 10))
+	w.WriteHeader(status)
+	if contentLen <= 0 {
+		return true
+	}
+	bufPtr := tlsCopyBufPool.Get().(*[]byte)
+	_, _ = io.CopyBuffer(w, io.LimitReader(f, contentLen), *bufPtr)
+	tlsCopyBufPool.Put(bufPtr)
+	return true
 }
 
 func (s *Server) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
@@ -506,6 +613,16 @@ func (s *Server) handleClipboardAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	item := s.state.NewTextClip(body.Text, body.From, s.resolveClientDeviceID(r), body.Timestamp)
 	s.state.AddClipboard(item)
+	if s.osclip != nil && strings.TrimSpace(body.Text) != "" {
+		s.osclip.SetLastText(body.Text)
+		if !isHost {
+			txt := body.Text
+			go func() { _ = s.osclip.WriteText(txt) }()
+		}
+	}
+	if s.onStateChange != nil {
+		s.onStateChange()
+	}
 	s.hub.Broadcast(map[string]any{
 		"type":    "clipboard_sync",
 		"payload": item,
@@ -571,6 +688,16 @@ func (s *Server) handleClipboardImageAdd(w http.ResponseWriter, r *http.Request)
 	}
 	s.state.AddClipboard(clipItem)
 	s.pruneClipImages()
+	if s.osclip != nil {
+		s.osclip.SetLastImageHash(saved.SHA256)
+		if !isHost {
+			fp, mt, sha := saved.FilePath, saved.MimeType, saved.SHA256
+			go func() { _ = s.osclip.WriteImageFile(fp, mt, sha) }()
+		}
+	}
+	if s.onStateChange != nil {
+		s.onStateChange()
+	}
 	s.hub.Broadcast(map[string]any{
 		"type":    "clipboard_sync",
 		"payload": clipItem,
@@ -604,6 +731,33 @@ func (s *Server) handleClipboardImageGet(w http.ResponseWriter, r *http.Request)
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, fname))
 	}
 	http.ServeContent(w, r, id+"."+resolved.Ext, time.Time{}, resolved.File)
+}
+
+func (s *Server) handleClipboardImageCopyHost(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Only the host machine can copy images to the host clipboard"})
+		return
+	}
+	if s.clips == nil || s.osclip == nil || !s.osclip.Supported() {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Host clipboard image copy is unavailable"})
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	resolved, err := s.clips.Resolve(id)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Clipboard image not found"})
+		return
+	}
+	_ = resolved.File.Close()
+	sha := ""
+	if entry, ok := s.state.FindClipboard(id); ok {
+		sha = entry.SHA256
+	}
+	if err := s.osclip.WriteImageFile(resolved.FilePath, resolved.MimeType, sha); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Could not write image to host clipboard"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"success": true})
 }
 
 func (s *Server) handleClipboardPin(w http.ResponseWriter, r *http.Request) {
@@ -643,6 +797,9 @@ func (s *Server) handleClipboardPin(w http.ResponseWriter, r *http.Request) {
 		msg["pinnedAt"] = updated.PinnedAt
 	}
 	s.hub.Broadcast(msg)
+	if s.onStateChange != nil {
+		s.onStateChange()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
 		"item":    updated,
@@ -667,9 +824,12 @@ func (s *Server) handleClipboardDelete(w http.ResponseWriter, r *http.Request) {
 		s.clips.DeleteByID(removed.ImageID)
 	}
 	s.hub.Broadcast(map[string]any{
-		"type": "clipboard_deleted",
+		"type": "clipboard_delete",
 		"id":   removed.ID,
 	})
+	if s.onStateChange != nil {
+		s.onStateChange()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
 		"id":      removed.ID,
@@ -691,6 +851,9 @@ func (s *Server) handleClipboardClear(w http.ResponseWriter, r *http.Request) {
 		"type":            "clipboard_cleared",
 		"preservedPinned": preserved,
 	})
+	if s.onStateChange != nil {
+		s.onStateChange()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":         true,
 		"preservedPinned": preserved,

@@ -232,7 +232,7 @@ func (s *Store) SaveStreamRel(rawRel, policy string, r io.Reader) (string, int64
 		if err != nil {
 			return "", 0, false, err
 		}
-		written, copyErr := io.Copy(f, r)
+		written, copyErr := copyWithPool(f, r)
 		closeErr := f.Close()
 		if copyErr != nil || closeErr != nil {
 			_ = s.root.Remove(targetOS)
@@ -253,7 +253,7 @@ func (s *Store) SaveStreamRel(rawRel, policy string, r io.Reader) (string, int64
 		if err != nil {
 			return "", 0, false, err
 		}
-		written, copyErr := io.Copy(f, r)
+		written, copyErr := copyWithPool(f, r)
 		closeErr := f.Close()
 		if copyErr != nil || closeErr != nil {
 			if copyErr != nil {
@@ -290,7 +290,7 @@ func (s *Store) SaveStreamRel(rawRel, policy string, r io.Reader) (string, int64
 		return "", 0, false, errors.New("could not allocate unique filename")
 	}
 
-	written, copyErr := io.Copy(f, r)
+	written, copyErr := copyWithPool(f, r)
 	closeErr := f.Close()
 	if copyErr != nil || closeErr != nil {
 		_ = s.root.Remove(filepath.FromSlash(targetPosix))
@@ -392,7 +392,7 @@ func (s *Store) SaveStream(rawName string, r io.Reader) (string, int64, error) {
 		return "", 0, errors.New("could not allocate unique filename")
 	}
 
-	written, copyErr := io.Copy(f, r)
+	written, copyErr := copyWithPool(f, r)
 	closeErr := f.Close()
 	if copyErr != nil || closeErr != nil {
 		_ = s.root.Remove(target)
@@ -402,6 +402,13 @@ func (s *Store) SaveStream(rawName string, r io.Reader) (string, int64, error) {
 		return "", 0, closeErr
 	}
 	return target, written, nil
+}
+
+func copyWithPool(dst io.Writer, src io.Reader) (int64, error) {
+	bufPtr := copyBufPool.Get().(*[]byte)
+	n, err := io.CopyBuffer(dst, src, *bufPtr)
+	copyBufPool.Put(bufPtr)
+	return n, err
 }
 
 func normalizeRelPath(raw string) (string, error) {

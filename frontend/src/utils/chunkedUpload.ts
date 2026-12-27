@@ -110,7 +110,7 @@ export function getOptimalChunkSize(fileSize: number): number {
   return 4 * 1024 * 1024; // 4MB chunks for smaller files
 }
 
-const MAX_PARALLEL_CHUNKS = isMobileUpload ? 3 : 4;
+const MAX_PARALLEL_CHUNKS = isMobileUpload ? 4 : 6;
 export const LARGE_FILE_THRESHOLD = 16 * 1024 * 1024; // 16MB - switch to chunked streaming
 const MAX_CONCURRENT_BATCHES = isMobileUpload ? 3 : 4;
 const MAX_CONCURRENT_LARGE_FILES = isMobileUpload ? 2 : 2;
@@ -367,6 +367,7 @@ export interface UploadOptions {
   e2ee?: UploadE2eeOptions;
   throttle?: ThrottleCoordinator;
   preflightToken?: string;
+  skipClientHash?: boolean;
   onFileProgress?: (updates: UploadFileProgressUpdate[]) => void;
   fileKeyResolver?: (item: TraversedFile) => string;
 }
@@ -879,10 +880,11 @@ async function uploadSingleFileChunked(
   let pausedNotified = false;
 
   const digestCacheKey = getFileDigestCacheKey(item);
-  const cachedSha256 = abenc2Session ? null : (options?.digestCache?.get(digestCacheKey) ?? null);
+  const skipHash = Boolean(abenc2Session || options?.skipClientHash);
+  const cachedSha256 = skipHash ? null : (options?.digestCache?.get(digestCacheKey) ?? null);
   const hashAbortController = new AbortController();
   let resolvedSha256: string | null = cachedSha256;
-  const hashPromise = abenc2Session
+  const hashPromise = skipHash
     ? Promise.resolve(null)
     : cachedSha256
       ? Promise.resolve(cachedSha256)
@@ -998,21 +1000,24 @@ async function uploadSmallBatch(
   const signal = options?.signal;
 
   if (signal?.aborted) throw createAbortError();
+  const skipBatchHash = Boolean(options?.skipClientHash);
   const expectedSha256s = new Array<string>(batch.length);
   const uncachedEntries: Array<{ index: number; item: TraversedFile; cacheKey: string }> = [];
 
-  for (let i = 0; i < batch.length; i++) {
-    const item = batch[i];
-    const cacheKey = getFileDigestCacheKey(item);
-    const cachedDigest = options?.digestCache?.get(cacheKey);
-    if (cachedDigest) {
-      expectedSha256s[i] = cachedDigest;
-    } else {
-      uncachedEntries.push({ index: i, item, cacheKey });
+  if (!skipBatchHash) {
+    for (let i = 0; i < batch.length; i++) {
+      const item = batch[i];
+      const cacheKey = getFileDigestCacheKey(item);
+      const cachedDigest = options?.digestCache?.get(cacheKey);
+      if (cachedDigest) {
+        expectedSha256s[i] = cachedDigest;
+      } else {
+        uncachedEntries.push({ index: i, item, cacheKey });
+      }
     }
   }
 
-  if (uncachedEntries.length > 0) {
+  if (!skipBatchHash && uncachedEntries.length > 0) {
     let nextIdx = 0;
     const hashWorkerCount = Math.min(
       uncachedEntries.length,
@@ -1037,7 +1042,9 @@ async function uploadSmallBatch(
   const formData = new FormData();
   const paths = batch.map((item) => item.relativePath);
   formData.append('paths', JSON.stringify(paths));
-  formData.append('expectedSha256s', JSON.stringify(expectedSha256s));
+  if (!skipBatchHash) {
+    formData.append('expectedSha256s', JSON.stringify(expectedSha256s));
+  }
   formData.append('sender', sender);
   appendUploadOptions(formData, options);
   batch.forEach(({ file, relativePath }) => {

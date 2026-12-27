@@ -308,7 +308,6 @@ function TargetSizeHarness() {
             : null,
         onToggleTheme: () => {},
         onOpenQR: () => {},
-        onOpenOnTheGo: () => {},
         onUpdateName: () => {},
         onRingPhone: () => {},
         onPingMac: () => {},
@@ -408,7 +407,6 @@ function TargetSizeHarness() {
         lastCloseEvent: null,
         serverInfo: MOCK_SERVER_INFO,
         onReconnect: () => {},
-        onOpenOnTheGo: () => {},
         showToast: () => {},
       })
     );

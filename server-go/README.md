@@ -192,7 +192,7 @@ When Office Room PIN is enabled, all `/api/*` routes require authorization **exc
 
 Accepts `?id=`, `?deviceId=`, or `X-Device-Id` for persistent device IDs and `?name=` for display name.
 
-- **Server to client**: `init` (includes `clientId`, `deviceInfo`, `devices`, `roomDirectory`, `chatHistory`, `clipboardHistory`, `serverInfo`, `isHost`, `roomSettings`, `officeSecurity`), `devices_update` (deduplicated), `chat_message`, `chat_message_rejected`, `chat_cleared`, `clipboard_sync`, `clipboard_pin`, `clipboard_deleted`, `clipboard_cleared`, `files_uploaded`, `office_security_updated`, `toast`.
+- **Server to client**: `init` (includes `clientId`, `deviceInfo`, `devices`, `roomDirectory`, `chatHistory`, `clipboardHistory`, `serverInfo`, `isHost`, `roomSettings`, `officeSecurity`), `devices_update` (deduplicated), `chat_message`, `chat_message_rejected`, `chat_cleared`, `clipboard_sync`, `clipboard_pin`, `clipboard_delete`, `clipboard_cleared`, `files_uploaded`, `office_security_updated`, `toast`.
 - **Client to server** (fields wrapped in `payload`): `identify`, `battery_update`, `clipboard_sync`, `send_message` (broadcast or 1:1 via `targetId`), `clear_chat`, `delete_clipboard_item`, `clear_clipboard`, `ring_device`, `ping_host` / `ping_mac`.
 
 ## Security Model

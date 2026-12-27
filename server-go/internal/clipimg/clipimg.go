@@ -34,11 +34,13 @@ type Saved struct {
 	Size      int64
 	Filename  string
 	SHA256    string
+	FilePath  string
 	Timestamp int64
 }
 
 type Resolved struct {
 	File     *os.File
+	FilePath string
 	MimeType string
 	Ext      string
 	Size     int64
@@ -125,6 +127,7 @@ func (s *Store) Save(data []byte, rawName string) (Saved, error) {
 		Size:      int64(len(data)),
 		Filename:  name,
 		SHA256:    hex.EncodeToString(sum[:]),
+		FilePath:  filepath.Join(s.dir, diskName),
 		Timestamp: ts,
 	}, nil
 }
@@ -158,6 +161,7 @@ func (s *Store) Resolve(id string) (*Resolved, error) {
 		}
 		return &Resolved{
 			File:     f,
+			FilePath: filepath.Join(s.dir, fname),
 			MimeType: c.mime,
 			Ext:      c.ext,
 			Size:     info.Size(),

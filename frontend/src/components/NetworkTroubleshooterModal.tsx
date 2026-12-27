@@ -3,7 +3,6 @@ import { m, useReducedMotion } from 'framer-motion';
 import {
   Activity,
   AlertTriangle,
-  Cable,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -12,7 +11,6 @@ import {
   ExternalLink,
   Loader2,
   Network,
-  Radio,
   RefreshCw,
   Shield,
   Terminal,
@@ -27,7 +25,6 @@ import { useTabList } from '../hooks/useTabList';
 import { ScrollableRegion } from './ScrollableRegion';
 import { SlidingIndicator } from './SlidingIndicator';
 import type { ConnectionState, DisconnectInfo, ServerInfo } from '../hooks/useWebSocket';
-import type { OnTheGoTab } from './OnTheGoModal';
 import {
   buildDiagnosticReport,
   buildFallbackFirewallCommands,
@@ -55,7 +52,6 @@ interface NetworkTroubleshooterModalProps {
   lastCloseEvent: DisconnectInfo | null;
   serverInfo: ServerInfo | null;
   onReconnect: () => void;
-  onOpenOnTheGo: (tab: OnTheGoTab) => void;
   showToast?: (msg: string, type?: 'info' | 'success' | 'error' | 'warning') => void;
 }
 
@@ -86,7 +82,6 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
   lastCloseEvent,
   serverInfo,
   onReconnect,
-  onOpenOnTheGo,
   showToast,
 }) => {
   const { t, locale } = useTranslation();
@@ -895,47 +890,6 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
             )}
           </div>
         )}
-      </section>
-
-      {/* Fallback Connection Modes -> OnTheGoModal */}
-      <section
-        aria-label={t('troubleshooter.alternativeModesAria')}
-        className="rounded-2xl p-4 border flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-        style={{ background: 'var(--surface-alt)', borderColor: 'var(--border)' }}
-      >
-        <div className="min-w-0">
-          <h3 className="font-display text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
-            Still blocked on office Wi-Fi?
-          </h3>
-          <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-            Bypass router isolation using a direct phone Hotspot or USB-C tethering cable.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              onOpenOnTheGo('hotspot');
-            }}
-            className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
-          >
-            <Radio className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Hotspot Mode</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              onOpenOnTheGo('usb');
-            }}
-            className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
-          >
-            <Cable className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>USB Cable</span>
-          </button>
-        </div>
       </section>
     </AccessibleModal>
   );

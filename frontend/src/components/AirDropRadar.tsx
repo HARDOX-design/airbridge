@@ -1,5 +1,5 @@
 import React, { useState, useRef, Suspense } from 'react';
-import { FolderUp, Upload, Clock, QrCode, FileText, ClipboardPaste } from 'lucide-react';
+import { FolderUp, Upload, Clock, QrCode, FileText, ClipboardPaste, Zap } from 'lucide-react';
 import type { ConnectedDevice, RoomDirectoryEntry, ServerInfo, ShowToastOptions } from '../hooks/useWebSocket';
 import { buildHttpsSwitchUrl, isWebCryptoAvailable } from '../utils/e2ee';
 import { formatDurationMs, formatByteCount } from '../utils/formatDuration';
@@ -47,6 +47,7 @@ interface AirDropRadarProps {
   onToggleTargetDevice?: (deviceId: string) => void;
   onClearTargetDevices?: () => void;
   onMessagePeer?: (deviceId: string) => void;
+  onDirectDrop?: (deviceId: string, displayName: string) => void;
   offlineDmDeviceIds?: ReadonlySet<string>;
   onUpdateRoomDirectoryEntry?: (
     deviceId: string,
@@ -74,6 +75,8 @@ interface AirDropRadarProps {
   encryptPassphrase?: string;
   onToggleEncrypt?: () => void;
   onChangeEncryptPassphrase?: (value: string) => void;
+  instantSend?: boolean;
+  onToggleInstantSend?: () => void;
   stagedItems?: StagedItem[];
   onPickText?: () => void;
   onPickClipboard?: () => void;
@@ -97,6 +100,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   onToggleTargetDevice,
   onClearTargetDevices,
   onMessagePeer,
+  onDirectDrop,
   offlineDmDeviceIds,
   onUpdateRoomDirectoryEntry,
   onRemoveRoomDirectoryEntry,
@@ -117,6 +121,8 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   encryptPassphrase = '',
   onToggleEncrypt,
   onChangeEncryptPassphrase,
+  instantSend = true,
+  onToggleInstantSend,
   stagedItems = [],
   onPickText,
   onPickClipboard,
@@ -373,23 +379,54 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                 )}
               </div>
 
-              {onToggleEncrypt && (
+              {(onToggleEncrypt || onToggleInstantSend) && (
                 <div className="mt-3 flex flex-col items-center gap-2 w-full max-w-md">
-                  <UploadEncryptionToggle
-                    encryptEnabled={encryptEnabled}
-                    encryptionActive={encryptionActive}
-                    onToggle={onToggleEncrypt}
-                    size="sm"
-                  />
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    {onToggleInstantSend && (
+                      <button
+                        type="button"
+                        onClick={onToggleInstantSend}
+                        aria-pressed={instantSend}
+                        title="Start uploading immediately on drop/pick without a second confirmation click"
+                        className="apple-press inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full text-[11px] font-medium border transition-colors"
+                        style={
+                          instantSend && !encryptEnabled
+                            ? {
+                                background: 'var(--accent-soft)',
+                                borderColor: 'var(--accent)',
+                                color: 'var(--accent)',
+                              }
+                            : {
+                                background: 'var(--surface-alt)',
+                                borderColor: 'var(--border)',
+                                color: 'var(--text-secondary)',
+                              }
+                        }
+                      >
+                        <Zap className="w-3 h-3 shrink-0" aria-hidden="true" />
+                        <span>{instantSend ? 'Instant send ON' : 'Stage first'}</span>
+                      </button>
+                    )}
+                    {onToggleEncrypt && (
+                      <UploadEncryptionToggle
+                        encryptEnabled={encryptEnabled}
+                        encryptionActive={encryptionActive}
+                        onToggle={onToggleEncrypt}
+                        size="sm"
+                      />
+                    )}
+                  </div>
 
-                  <UploadEncryptionPanel
-                    encryptEnabled={encryptEnabled}
-                    webCryptoReady={webCryptoReady}
-                    encryptPassphrase={encryptPassphrase}
-                    onChangeEncryptPassphrase={onChangeEncryptPassphrase}
-                    httpsSwitchUrl={httpsSwitchUrl}
-                    variant="radar"
-                  />
+                  {onToggleEncrypt && (
+                    <UploadEncryptionPanel
+                      encryptEnabled={encryptEnabled}
+                      webCryptoReady={webCryptoReady}
+                      encryptPassphrase={encryptPassphrase}
+                      onChangeEncryptPassphrase={onChangeEncryptPassphrase}
+                      httpsSwitchUrl={httpsSwitchUrl}
+                      variant="radar"
+                    />
+                  )}
                 </div>
               )}
             </div>
@@ -461,6 +498,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
           onToggleTargetDevice={onToggleTargetDevice}
           onClearTargetDevices={onClearTargetDevices}
           onMessagePeer={onMessagePeer}
+          onDirectDrop={onDirectDrop}
           offlineDmDeviceIds={offlineDmDeviceIds}
           onPeerDragOver={(e, deviceId) => {
             e.preventDefault();

@@ -561,7 +561,6 @@ function ColocatedLiveRegionsHarness() {
           allIps: [{ address: '192.168.1.42', interface: 'en0', isWifi: true }],
         },
         onReconnect: () => {},
-        onOpenOnTheGo: () => {},
       })
     );
   }

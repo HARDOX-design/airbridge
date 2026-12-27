@@ -226,6 +226,7 @@ export interface ServerInfo {
   isMac?: boolean;
   isLinux?: boolean;
   isHost?: boolean;
+  skipClientUploadHash?: boolean;
   roomSettings?: RoomSettings;
   officeSecurity?: {
     enabled: boolean;
@@ -1653,6 +1654,17 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               break;
             }
 
+            case 'direct_signal':
+            case 'direct_signal_error':
+            case 'direct_pipe_offer':
+            case 'direct_pipe_declined':
+            case 'direct_pipe_progress':
+            case 'direct_pipe_done':
+            case 'direct_pipe_error': {
+              window.dispatchEvent(new CustomEvent('airbridge_direct_event', { detail: data }));
+              break;
+            }
+
             case 'toast': {
               if (
                 typeof data.rejectedMessageId === 'string' &&
@@ -2681,6 +2693,14 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     }
   }, [showToast]);
 
+  const sendDirectSignal = useCallback((targetId: string, signal: Record<string, unknown>): boolean => {
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'direct_signal', payload: { targetId, signal } }));
+      return true;
+    }
+    return false;
+  }, []);
+
   const ringDevice = useCallback((target: RingTarget, targetDeviceId?: string, targetLabel?: string) => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       const payload: { type: 'ring_device'; target: RingTarget; targetDeviceId?: string } = {
@@ -3416,6 +3436,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     deleteClipboardItem,
     clearClipboard,
     ringDevice,
+    sendDirectSignal,
     dismissRing,
     pingMac: pingHost,
     pingHost,

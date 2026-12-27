@@ -33,12 +33,26 @@ type client struct {
 }
 
 type Hub struct {
-	mu          sync.RWMutex
-	clients     map[*client]struct{}
-	roomDir     map[string]RoomDirectoryEntry
-	lastDevices string
-	state       *state.Store
-	clips       *clipimg.Store
+	mu                 sync.RWMutex
+	clients            map[*client]struct{}
+	roomDir            map[string]RoomDirectoryEntry
+	lastDevices        string
+	state              *state.Store
+	clips              *clipimg.Store
+	onClientsChanged   func()
+	onPeerClipboard    func(text string)
+	onHostClipboard    func(text string)
+	onClipboardMutated func()
+}
+
+// SetClipboardHooks attaches optional OS clipboard sync and persistence hooks.
+func (h *Hub) SetClipboardHooks(onClientsChanged func(), onPeerClipboard func(text string), onHostClipboard func(text string), onMutated func()) {
+	h.mu.Lock()
+	h.onClientsChanged = onClientsChanged
+	h.onPeerClipboard = onPeerClipboard
+	h.onHostClipboard = onHostClipboard
+	h.onClipboardMutated = onMutated
+	h.mu.Unlock()
 }
 
 func New(st *state.Store, cs *clipimg.Store) *Hub {
@@ -185,6 +199,32 @@ func (h *Hub) KickDevice(devID string) {
 // HasActiveID reports whether a device ID currently has a live WebSocket connection.
 func (h *Hub) HasActiveID(id string) bool {
 	return h.hasOnlineID(id)
+}
+
+// SendToDevice delivers msg strictly to active sockets belonging to targetID.
+func (h *Hub) SendToDevice(targetID string, msg any) bool {
+	if targetID == "" {
+		return false
+	}
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		return false
+	}
+	h.mu.RLock()
+	var targets []*client
+	for c := range h.clients {
+		if c.info.ID == targetID {
+			targets = append(targets, c)
+		}
+	}
+	h.mu.RUnlock()
+	if len(targets) == 0 {
+		return false
+	}
+	for _, c := range targets {
+		_ = c.conn.WriteText(raw)
+	}
+	return true
 }
 
 func (h *Hub) RoomDirectory() []RoomDirectoryEntry {
@@ -424,7 +464,11 @@ func (h *Hub) ServeConn(conn *ws.Conn, initial state.DeviceInfo, isHost bool, se
 	h.clients[c] = struct{}{}
 	h.recordRoomDirLocked(c.info)
 	dir := h.roomDirectoryLocked()
+	onClients := h.onClientsChanged
 	h.mu.Unlock()
+	if onClients != nil {
+		onClients()
+	}
 
 	devs := h.Devices()
 	rs := h.state.RoomSettings()
@@ -455,8 +499,12 @@ func (h *Hub) ServeConn(conn *ws.Conn, initial state.DeviceInfo, isHost bool, se
 	defer func() {
 		h.mu.Lock()
 		delete(h.clients, c)
+		onClients := h.onClientsChanged
 		h.mu.Unlock()
 		_ = conn.Close()
+		if onClients != nil {
+			onClients()
+		}
 		h.BroadcastDevices()
 	}()
 
@@ -552,6 +600,19 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 		}
 		item := h.state.NewTextClip(p.Text, from, c.info.ID, p.Timestamp)
 		h.state.AddClipboard(item)
+		h.mu.RLock()
+		onPeer := h.onPeerClipboard
+		onHost := h.onHostClipboard
+		onMutated := h.onClipboardMutated
+		h.mu.RUnlock()
+		if !c.isHost && onPeer != nil && strings.TrimSpace(p.Text) != "" {
+			onPeer(p.Text)
+		} else if c.isHost && onHost != nil {
+			onHost(p.Text)
+		}
+		if onMutated != nil {
+			onMutated()
+		}
 		h.Broadcast(map[string]any{
 			"type":    "clipboard_sync",
 			"payload": item,
@@ -690,9 +751,15 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 			h.clips.DeleteByID(removed.ImageID)
 		}
 		h.Broadcast(map[string]any{
-			"type": "clipboard_deleted",
+			"type": "clipboard_delete",
 			"id":   removed.ID,
 		})
+		h.mu.RLock()
+		onMutated := h.onClipboardMutated
+		h.mu.RUnlock()
+		if onMutated != nil {
+			onMutated()
+		}
 
 	case "clear_clipboard":
 		if !c.isHost {
@@ -720,6 +787,12 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 			"type":            "clipboard_cleared",
 			"preservedPinned": preserved,
 		})
+		h.mu.RLock()
+		onMutated := h.onClipboardMutated
+		h.mu.RUnlock()
+		if onMutated != nil {
+			onMutated()
+		}
 
 	case "ring_device":
 		var p struct {
@@ -786,6 +859,31 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 		}
 		for _, hc := range hosts {
 			_ = hc.conn.WriteJSON(msg)
+		}
+
+	case "direct_signal":
+		var p struct {
+			TargetID string          `json:"targetId"`
+			Signal   json.RawMessage `json:"signal"`
+		}
+		if err := json.Unmarshal(env.Payload, &p); err != nil {
+			return
+		}
+		targetID := strings.TrimSpace(p.TargetID)
+		if targetID == "" || len(p.Signal) == 0 {
+			return
+		}
+		if !h.SendToDevice(targetID, map[string]any{
+			"type":     "direct_signal",
+			"fromId":   c.info.ID,
+			"fromName": c.info.Name,
+			"signal":   json.RawMessage(p.Signal),
+		}) {
+			_ = c.conn.WriteJSON(map[string]any{
+				"type":     "direct_signal_error",
+				"targetId": targetID,
+				"reason":   "peer_offline",
+			})
 		}
 	}
 }

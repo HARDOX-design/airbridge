@@ -5,7 +5,6 @@ import {
   Activity,
   AlertCircle,
   ArrowRight,
-  Cable,
   Check,
   ChevronDown,
   ChevronUp,
@@ -13,10 +12,8 @@ import {
   Download,
   RefreshCw,
   Shield,
-  Wifi,
 } from 'lucide-react';
 import type { ServerInfo } from '../hooks/useWebSocket';
-import type { OnTheGoTab } from './OnTheGoModal';
 import { useDisclosure } from '../hooks/useDisclosure';
 import { usePairingState } from '../hooks/usePairingState';
 import { useTabList } from '../hooks/useTabList';
@@ -43,7 +40,6 @@ interface FirstRunPairingStageProps {
   officePin?: string;
   onSkipToDropzone: () => void;
   onOpenDiagnostics?: () => void;
-  onOpenOnTheGo?: (tab?: OnTheGoTab) => void;
   showToast?: (message: string, type?: 'info' | 'success' | 'error' | 'warning') => void;
 }
 
@@ -53,7 +49,6 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
   officePin = '',
   onSkipToDropzone,
   onOpenDiagnostics,
-  onOpenOnTheGo,
   showToast,
 }) => {
   const { t } = useTranslation();
@@ -567,73 +562,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                   </div>
                 </button>
 
-                {/* Tile 2: Hotspot Mode */}
-                <button
-                  type="button"
-                  onClick={() => onOpenOnTheGo?.('hotspot')}
-                  disabled={!onOpenOnTheGo}
-                  className="apple-press flex items-start gap-3 p-3 rounded-lg border text-start transition-colors group disabled:opacity-60 hover:border-[#94A3B8] dark:hover:border-[#3F3F46]"
-                  style={{
-                    background: 'var(--surface)',
-                    borderColor: 'var(--border)',
-                  }}
-                >
-                  <span
-                    className="mt-0.5 w-7 h-7 rounded-md border flex items-center justify-center shrink-0 text-ab-textSecondary group-hover:text-[#0F172A] dark:group-hover:text-white transition-colors"
-                    style={{
-                      background: 'var(--surface-alt)',
-                      borderColor: 'var(--border)',
-                    }}
-                  >
-                    <Wifi className="w-3.5 h-3.5" aria-hidden="true" />
-                  </span>
-                  <div className="min-w-0">
-                    <div
-                      className="text-xs font-semibold mb-0.5"
-                      style={{ color: 'var(--text-primary)' }}
-                    >
-                      {t('pairing.troubleHotspotTitle')}
-                    </div>
-                    <p className="text-[11px] text-ab-textSecondary leading-snug">
-                      {t('pairing.troubleHotspotDesc')}
-                    </p>
-                  </div>
-                </button>
-
-                {/* Tile 3: USB Cable */}
-                <button
-                  type="button"
-                  onClick={() => onOpenOnTheGo?.('usb')}
-                  disabled={!onOpenOnTheGo}
-                  className="apple-press flex items-start gap-3 p-3 rounded-lg border text-start transition-colors group disabled:opacity-60 hover:border-[#94A3B8] dark:hover:border-[#3F3F46]"
-                  style={{
-                    background: 'var(--surface)',
-                    borderColor: 'var(--border)',
-                  }}
-                >
-                  <span
-                    className="mt-0.5 w-7 h-7 rounded-md border flex items-center justify-center shrink-0 text-ab-textSecondary group-hover:text-[#0F172A] dark:group-hover:text-white transition-colors"
-                    style={{
-                      background: 'var(--surface-alt)',
-                      borderColor: 'var(--border)',
-                    }}
-                  >
-                    <Cable className="w-3.5 h-3.5" aria-hidden="true" />
-                  </span>
-                  <div className="min-w-0">
-                    <div
-                      className="text-xs font-semibold mb-0.5"
-                      style={{ color: 'var(--text-primary)' }}
-                    >
-                      {t('pairing.troubleUsbTitle')}
-                    </div>
-                    <p className="text-[11px] text-ab-textSecondary leading-snug">
-                      {t('pairing.troubleUsbDesc')}
-                    </p>
-                  </div>
-                </button>
-
-                {/* Tile 4: TLS Certificate (gated on local TLS certificate availability) */}
+                {/* Tile 2: TLS Certificate (gated on local TLS certificate availability) */}
                 {hasTlsCert ? (
                   <a
                     href={serverUrl('/api/office/tls-cert')}

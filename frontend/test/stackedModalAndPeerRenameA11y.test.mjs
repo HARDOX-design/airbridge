@@ -319,7 +319,6 @@ function HeaderRenameHarness() {
       onTabChange: () => {},
       onToggleTheme: () => {},
       onOpenQR: () => {},
-      onOpenOnTheGo: () => {},
       onUpdateName: () => {},
       onRingPhone: () => {},
       onPingMac: () => {},

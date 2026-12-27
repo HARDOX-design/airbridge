@@ -17,7 +17,59 @@ import (
 
 const (
 	MaxTotalChunks = 50000
+	chunkBufSize   = 1 << 20 // 1 MiB pooled buffer eliminates 32 KiB syscall churn
 )
+
+var uploadBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, chunkBufSize)
+		return &b
+	},
+}
+
+type chunkSeqReader struct {
+	root   *os.Root
+	fileID string
+	total  int
+	idx    int
+	cur    *os.File
+}
+
+func (c *chunkSeqReader) Read(p []byte) (int, error) {
+	for {
+		if c.cur == nil {
+			if c.idx >= c.total {
+				return 0, io.EOF
+			}
+			partRel := filepath.Join(c.fileID, fmt.Sprintf("chunk-%d.part", c.idx))
+			f, err := c.root.Open(partRel)
+			if err != nil {
+				return 0, err
+			}
+			c.cur = f
+		}
+		n, err := c.cur.Read(p)
+		if err == io.EOF {
+			_ = c.cur.Close()
+			c.cur = nil
+			c.idx++
+			if n > 0 {
+				return n, nil
+			}
+			continue
+		}
+		return n, err
+	}
+}
+
+func (c *chunkSeqReader) Close() error {
+	if c.cur != nil {
+		err := c.cur.Close()
+		c.cur = nil
+		return err
+	}
+	return nil
+}
 
 var (
 	ErrInvalidFileID = errors.New("invalid fileId")
@@ -144,7 +196,9 @@ func (m *Manager) WriteChunk(fileID, ownerID, filename string, chunkIndex, total
 	if err != nil {
 		return Status{}, false, err
 	}
-	_, copyErr := io.Copy(f, r)
+	bufPtr := uploadBufPool.Get().(*[]byte)
+	_, copyErr := io.CopyBuffer(f, r, *bufPtr)
+	uploadBufPool.Put(bufPtr)
 	closeErr := f.Close()
 	if copyErr != nil || closeErr != nil {
 		_ = m.root.Remove(chunkRel)
@@ -179,42 +233,20 @@ func (m *Manager) WriteChunk(fileID, ownerID, filename string, chunkIndex, total
 		return m.snapshotLocked(fileID), false, nil
 	}
 
-	pr, pw := io.Pipe()
-	errCh := make(chan error, 1)
-	go func() {
-		defer pw.Close()
-		for i := 0; i < total; i++ {
-			partRel := filepath.Join(fileID, fmt.Sprintf("chunk-%d.part", i))
-			cf, err := m.root.Open(partRel)
-			if err != nil {
-				_ = pw.CloseWithError(err)
-				errCh <- err
-				return
-			}
-			_, err = io.Copy(pw, cf)
-			_ = cf.Close()
-			if err != nil {
-				_ = pw.CloseWithError(err)
-				errCh <- err
-				return
-			}
-		}
-		errCh <- nil
-	}()
-
-	savedName, savedSize, _, saveErr := store.SaveStreamRel(finalName, "auto_suffix", pr)
-	_ = pr.Close()
-	pipeErr := <-errCh
-	if saveErr != nil || pipeErr != nil {
+	seq := &chunkSeqReader{
+		root:   m.root,
+		fileID: fileID,
+		total:  total,
+	}
+	savedName, savedSize, _, saveErr := store.SaveStreamRel(finalName, "auto_suffix", seq)
+	_ = seq.Close()
+	if saveErr != nil {
 		m.mu.Lock()
 		if cur, ok := m.transfers[fileID]; ok {
 			cur.merging = false
 		}
 		m.mu.Unlock()
-		if saveErr != nil {
-			return Status{}, false, saveErr
-		}
-		return Status{}, false, pipeErr
+		return Status{}, false, saveErr
 	}
 
 	m.mu.Lock()

@@ -1,0 +1,280 @@
+package directpipe
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"io"
+	"sync"
+	"time"
+)
+
+const (
+	PipeTTL       = 5 * time.Minute
+	ConnectWait   = 60 * time.Second
+	StreamBufSize = 1 << 20
+)
+
+var pipeBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, StreamBufSize)
+		return &b
+	},
+}
+
+// GetStreamBuf borrows a 1 MiB transfer buffer from the pool.
+func GetStreamBuf() *[]byte {
+	return pipeBufPool.Get().(*[]byte)
+}
+
+// PutStreamBuf returns a borrowed 1 MiB transfer buffer to the pool.
+func PutStreamBuf(b *[]byte) {
+	if b != nil && len(*b) == StreamBufSize {
+		pipeBufPool.Put(b)
+	}
+}
+
+var (
+	ErrNotFound  = errors.New("direct pipe not found")
+	ErrForbidden = errors.New("not authorized for this direct pipe")
+	ErrDeclined  = errors.New("receiver declined direct transfer")
+	ErrTimeout   = errors.New("receiver did not accept in time")
+	ErrBusy      = errors.New("direct pipe stream already started")
+)
+
+type Offer struct {
+	PipeID      string `json:"pipeId"`
+	SenderID    string `json:"senderId"`
+	SenderName  string `json:"senderName"`
+	TargetID    string `json:"targetId"`
+	Filename    string `json:"filename"`
+	Size        int64  `json:"size"`
+	ContentType string `json:"contentType"`
+	ExpiresAt   int64  `json:"expiresAt"`
+	BatchID     string `json:"batchId,omitempty"`
+	BatchIndex  int    `json:"batchIndex,omitempty"`
+	BatchTotal  int    `json:"batchTotal,omitempty"`
+}
+
+type Pipe struct {
+	Offer
+	pr            *io.PipeReader
+	pw            *io.PipeWriter
+	receiverReady chan struct{}
+	readyOnce     sync.Once
+	cancelCh      chan struct{}
+	cancelOnce    sync.Once
+	mu            sync.Mutex
+	uploadStarted bool
+	dlStarted     bool
+	declined      bool
+	done          bool
+	createdAt     time.Time
+}
+
+// Manager coordinates zero-disk in-memory live pass-through streams between two peers.
+type Manager struct {
+	mu    sync.Mutex
+	pipes map[string]*Pipe
+}
+
+func New() *Manager {
+	return &Manager{
+		pipes: make(map[string]*Pipe),
+	}
+}
+
+func (m *Manager) Create(senderID, senderName, targetID, filename, contentType string, size int64, batch ...BatchMeta) Offer {
+	b := make([]byte, 12)
+	_, _ = rand.Read(b)
+	id := "dp_" + hex.EncodeToString(b)
+	now := time.Now()
+	if filename == "" {
+		filename = "transfer.bin"
+	}
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	pr, pw := io.Pipe()
+	offer := Offer{
+		PipeID:      id,
+		SenderID:    senderID,
+		SenderName:  senderName,
+		TargetID:    targetID,
+		Filename:    filename,
+		Size:        size,
+		ContentType: contentType,
+		ExpiresAt:   now.Add(PipeTTL).UnixMilli(),
+	}
+	if len(batch) > 0 {
+		offer.BatchID = batch[0].ID
+		offer.BatchIndex = batch[0].Index
+		offer.BatchTotal = batch[0].Total
+	}
+	p := &Pipe{
+		Offer:         offer,
+		pr:            pr,
+		pw:            pw,
+		receiverReady: make(chan struct{}),
+		cancelCh:      make(chan struct{}),
+		createdAt:     now,
+	}
+	m.mu.Lock()
+	m.pipes[id] = p
+	m.mu.Unlock()
+	return p.Offer
+}
+
+// BatchMeta links multiple sequential Direct Drop live relay files into one batch.
+type BatchMeta struct {
+	ID    string
+	Index int
+	Total int
+}
+
+func (m *Manager) Get(pipeID string) (*Pipe, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p, ok := m.pipes[pipeID]
+	return p, ok
+}
+
+func (m *Manager) Decline(pipeID, callerID string) (Offer, error) {
+	m.mu.Lock()
+	p, ok := m.pipes[pipeID]
+	if !ok {
+		m.mu.Unlock()
+		return Offer{}, ErrNotFound
+	}
+	if p.TargetID != "" && callerID != p.TargetID && callerID != p.SenderID {
+		m.mu.Unlock()
+		return Offer{}, ErrForbidden
+	}
+	delete(m.pipes, pipeID)
+	m.mu.Unlock()
+
+	p.mu.Lock()
+	p.declined = true
+	p.mu.Unlock()
+	p.cancelOnce.Do(func() { close(p.cancelCh) })
+	_ = p.pr.CloseWithError(ErrDeclined)
+	_ = p.pw.CloseWithError(ErrDeclined)
+	return p.Offer, nil
+}
+
+// BeginDownload registers the authorized target as the stream reader and unblocks the sender.
+func (m *Manager) BeginDownload(pipeID, callerID string) (Offer, io.ReadCloser, error) {
+	p, ok := m.Get(pipeID)
+	if !ok {
+		return Offer{}, nil, ErrNotFound
+	}
+	p.mu.Lock()
+	if p.declined {
+		p.mu.Unlock()
+		return Offer{}, nil, ErrDeclined
+	}
+	if p.TargetID != "" && callerID != p.TargetID {
+		p.mu.Unlock()
+		return Offer{}, nil, ErrForbidden
+	}
+	if p.dlStarted {
+		p.mu.Unlock()
+		return Offer{}, nil, ErrBusy
+	}
+	p.dlStarted = true
+	p.mu.Unlock()
+	p.readyOnce.Do(func() { close(p.receiverReady) })
+	return p.Offer, &closingReader{pipe: p, mgr: m}, nil
+}
+
+// StreamUpload waits for the receiver to accept/open download and copies src straight into the pipe.
+func (m *Manager) StreamUpload(pipeID, callerID string, src io.Reader) (int64, error) {
+	p, ok := m.Get(pipeID)
+	if !ok {
+		return 0, ErrNotFound
+	}
+	p.mu.Lock()
+	if p.declined {
+		p.mu.Unlock()
+		return 0, ErrDeclined
+	}
+	if p.SenderID != "" && callerID != p.SenderID {
+		p.mu.Unlock()
+		return 0, ErrForbidden
+	}
+	if p.uploadStarted {
+		p.mu.Unlock()
+		return 0, ErrBusy
+	}
+	p.uploadStarted = true
+	p.mu.Unlock()
+
+	timer := time.NewTimer(ConnectWait)
+	defer timer.Stop()
+	select {
+	case <-p.receiverReady:
+	case <-p.cancelCh:
+		return 0, ErrDeclined
+	case <-timer.C:
+		m.remove(pipeID)
+		_ = p.pw.CloseWithError(ErrTimeout)
+		_ = p.pr.CloseWithError(ErrTimeout)
+		return 0, ErrTimeout
+	}
+
+	bufPtr := GetStreamBuf()
+	n, err := io.CopyBuffer(p.pw, src, *bufPtr)
+	PutStreamBuf(bufPtr)
+	if err != nil {
+		_ = p.pw.CloseWithError(err)
+	} else {
+		_ = p.pw.Close()
+	}
+	p.mu.Lock()
+	p.done = true
+	p.mu.Unlock()
+	m.remove(pipeID)
+	return n, err
+}
+
+func (m *Manager) remove(pipeID string) {
+	m.mu.Lock()
+	delete(m.pipes, pipeID)
+	m.mu.Unlock()
+}
+
+func (m *Manager) PruneExpired() int {
+	now := time.Now()
+	var stale []*Pipe
+	m.mu.Lock()
+	for id, p := range m.pipes {
+		p.mu.Lock()
+		active := p.uploadStarted && p.dlStarted && !p.done
+		p.mu.Unlock()
+		if !active && now.Sub(p.createdAt) > PipeTTL {
+			stale = append(stale, p)
+			delete(m.pipes, id)
+		}
+	}
+	m.mu.Unlock()
+	for _, p := range stale {
+		p.cancelOnce.Do(func() { close(p.cancelCh) })
+		_ = p.pr.CloseWithError(ErrTimeout)
+		_ = p.pw.CloseWithError(ErrTimeout)
+	}
+	return len(stale)
+}
+
+type closingReader struct {
+	pipe *Pipe
+	mgr  *Manager
+}
+
+func (c *closingReader) Read(p []byte) (int, error) {
+	return c.pipe.pr.Read(p)
+}
+
+func (c *closingReader) Close() error {
+	c.mgr.remove(c.pipe.PipeID)
+	return c.pipe.pr.Close()
+}

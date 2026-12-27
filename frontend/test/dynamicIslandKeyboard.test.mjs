@@ -116,7 +116,6 @@ function DynamicIslandHarness() {
       onTabChange: () => {},
       onToggleTheme: () => setTheme((t) => (t === 'dark' ? 'light' : 'dark')),
       onOpenQR: () => {},
-      onOpenOnTheGo: () => {},
       onUpdateName: () => {},
       onRingPhone: () => {},
       onPingMac: () => {},

@@ -27,7 +27,6 @@ import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { LazyMotion, domAnimation } from 'framer-motion';
 import '/src/index.css';
-import { OnTheGoModal } from '/src/components/OnTheGoModal.tsx';
 import { IncomingTransferModal } from '/src/components/IncomingTransferModal.tsx';
 import { ShareLinkModal } from '/src/components/ShareLinkModal.tsx';
 import { OfficeSecuritySettingsModal } from '/src/components/OfficeSecuritySettingsModal.tsx';
@@ -289,13 +288,7 @@ function ContrastHarness() {
 
   return React.createElement(
     'main',
-    { className: 'min-h-screen p-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
-    React.createElement(OnTheGoModal, {
-      isOpen: true,
-      onClose: () => {},
-      deferredPrompt: mode === 'install' ? {} : null,
-      onInstallPwa: () => {},
-    })
+    { className: 'min-h-screen p-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } }
   );
 }
 
@@ -503,216 +496,6 @@ async function runProgressBarContrastCheck(page, label, failures, minRatio = 3.0
       .map((c) => `${c.fillHex} vs track ${c.trackHex} (${c.fillVsTrack}:1), vs strip ${c.containerHex} (${c.fillVsContainer}:1)`)
       .join('; ');
     console.log(`  [PASS] ${label} [${summary}]`);
-  }
-}
-
-async function runHeadingOrderCheck(page, label, failures) {
-  const headings = await page.evaluate(() => {
-    const dialog = document.querySelector('[role="dialog"]');
-    if (!dialog) return [];
-    return Array.from(dialog.querySelectorAll('h1, h2, h3, h4, h5, h6')).map((el) => ({
-      level: Number(el.tagName.slice(1)),
-      tag: el.tagName.toLowerCase(),
-      text: (el.textContent || '').trim(),
-      html: el.outerHTML,
-    }));
-  });
-
-  if (headings.length < 2) {
-    failures.push({
-      label,
-      target: '[role="dialog"] headings',
-      summary: `Expected an <h2> modal title and at least one <h3> section heading, found ${headings.length} heading(s).`,
-      html: headings.map((h) => h.html).join('\n'),
-    });
-    console.error(`  [FAIL] ${label}: insufficient headings (${headings.length})`);
-    return;
-  }
-
-  const issues = [];
-  if (headings[0].level !== 2) {
-    issues.push(`Expected first heading to be h2, found ${headings[0].tag} ("${headings[0].text}").`);
-  }
-  if (!headings.some((h) => h.level === 3)) {
-    issues.push('Expected at least one h3 heading inside dialog, found none.');
-  }
-  for (let i = 1; i < headings.length; i += 1) {
-    if (headings[i].level > headings[i - 1].level + 1) {
-      issues.push(
-        `Skipped heading level from ${headings[i - 1].tag} ("${headings[i - 1].text}") to ${headings[i].tag} ("${headings[i].text}").`
-      );
-    }
-  }
-
-  if (issues.length > 0) {
-    for (const issue of issues) {
-      failures.push({
-        label,
-        target: '[role="dialog"] headings',
-        summary: `SC 1.3.1 heading hierarchy failed: ${issue}`,
-        html: headings.map((h) => `<${h.tag}>${h.text}</${h.tag}>`).join(' '),
-      });
-    }
-    console.error(`  [FAIL] ${label}: ${issues.length} heading hierarchy issue(s)`);
-  } else {
-    const outline = headings.map((h) => h.tag).join(' -> ');
-    console.log(`  [PASS] ${label} [${outline}]`);
-  }
-}
-
-async function runCheckableStepContrastCheck(page, label, failures, minRatio = 3.0) {
-  const buttons = page.locator('[role="dialog"] button[aria-pressed]');
-  const count = await buttons.count();
-  for (let i = 0; i < count; i += 1) {
-    const btn = buttons.nth(i);
-    if ((await btn.getAttribute('aria-pressed')) === 'false') {
-      await btn.click();
-    }
-  }
-
-  await page.waitForFunction(() => {
-    const checked = Array.from(document.querySelectorAll('[role="dialog"] button[aria-pressed="true"]'));
-    if (checked.length === 0) return false;
-    return checked.every((button) => {
-      const circle = button.firstElementChild;
-      if (!circle || typeof circle.getAnimations !== 'function') return true;
-      return circle.getAnimations().every((anim) => anim.playState !== 'running');
-    });
-  }, { timeout: 3000 });
-  await page.waitForTimeout(100);
-
-  const checks = await page.evaluate(() => {
-    function parseRgba(cssColor) {
-      if (!cssColor || cssColor === 'transparent') {
-        return { r: 0, g: 0, b: 0, a: 0 };
-      }
-      const match = cssColor.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
-      if (!match) return null;
-      return {
-        r: Number(match[1]),
-        g: Number(match[2]),
-        b: Number(match[3]),
-        a: match[4] !== undefined ? Number(match[4]) : 1,
-      };
-    }
-
-    function compositeOver(fg, bg) {
-      const a = fg.a;
-      return {
-        r: fg.r * a + bg.r * (1 - a),
-        g: fg.g * a + bg.g * (1 - a),
-        b: fg.b * a + bg.b * (1 - a),
-        a: 1,
-      };
-    }
-
-    function resolveEffectiveBackground(element) {
-      const layers = [];
-      let current = element;
-      while (current && current.nodeType === 1) {
-        const parsed = parseRgba(getComputedStyle(current).backgroundColor);
-        if (parsed && parsed.a > 0) {
-          layers.push(parsed);
-          if (parsed.a >= 0.999) break;
-        }
-        current = current.parentElement;
-      }
-      let result = { r: 255, g: 255, b: 255, a: 1 };
-      for (let i = layers.length - 1; i >= 0; i -= 1) {
-        result = compositeOver(layers[i], result);
-      }
-      return result;
-    }
-
-    function toLinear(channel) {
-      const s = channel / 255;
-      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-    }
-
-    function relativeLuminance(color) {
-      return 0.2126 * toLinear(color.r) + 0.7152 * toLinear(color.g) + 0.0722 * toLinear(color.b);
-    }
-
-    function contrastRatio(c1, c2) {
-      const l1 = relativeLuminance(c1);
-      const l2 = relativeLuminance(c2);
-      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
-    }
-
-    function toHex(color) {
-      return (
-        '#' +
-        [color.r, color.g, color.b]
-          .map((v) => Math.round(v).toString(16).padStart(2, '0'))
-          .join('')
-          .toUpperCase()
-      );
-    }
-
-    const checkedButtons = Array.from(document.querySelectorAll('[role="dialog"] button[aria-pressed="true"]'));
-    return checkedButtons.map((button, index) => {
-      const circle = button.firstElementChild;
-      const surface = button.parentElement;
-      const circleBg = circle ? resolveEffectiveBackground(circle) : null;
-      const cardBg = surface ? resolveEffectiveBackground(surface) : { r: 255, g: 255, b: 255, a: 1 };
-      const parsedFg = circle ? parseRgba(getComputedStyle(circle).color) : null;
-      const iconFg = parsedFg && circleBg ? compositeOver(parsedFg, circleBg) : null;
-      const circleVsCard = circleBg ? contrastRatio(circleBg, cardBg) : 0;
-      const iconVsCircle = iconFg && circleBg ? contrastRatio(iconFg, circleBg) : 0;
-      return {
-        index,
-        text: (button.textContent || '').trim().slice(0, 60),
-        circleHex: circleBg ? toHex(circleBg) : 'none',
-        cardHex: toHex(cardBg),
-        iconHex: iconFg ? toHex(iconFg) : 'none',
-        circleVsCard: Number(circleVsCard.toFixed(2)),
-        iconVsCircle: Number(iconVsCircle.toFixed(2)),
-        html: button.outerHTML,
-      };
-    });
-  });
-
-  if (checks.length === 0) {
-    failures.push({
-      label,
-      target: '[role="dialog"] button[aria-pressed="true"]',
-      summary: 'Expected at least one checked CheckableStep button for SC 1.4.11 verification, found 0.',
-      html: '',
-    });
-    console.error(`  [FAIL] ${label}: no checked CheckableStep found`);
-    return;
-  }
-
-  let failedCount = 0;
-  for (const check of checks) {
-    if (check.circleVsCard < minRatio) {
-      failedCount += 1;
-      failures.push({
-        label,
-        target: `CheckableStep[${check.index}] "${check.text}" (indicator vs card)`,
-        summary: `SC 1.4.11 non-text contrast failed: indicator ${check.circleHex} vs card ${check.cardHex} is ${check.circleVsCard}:1 (minimum ${minRatio.toFixed(1)}:1).`,
-        html: check.html,
-      });
-    }
-    if (check.iconVsCircle < minRatio) {
-      failedCount += 1;
-      failures.push({
-        label,
-        target: `CheckableStep[${check.index}] "${check.text}" (checkmark vs indicator)`,
-        summary: `SC 1.4.11 non-text contrast failed: checkmark ${check.iconHex} vs indicator ${check.circleHex} is ${check.iconVsCircle}:1 (minimum ${minRatio.toFixed(1)}:1).`,
-        html: check.html,
-      });
-    }
-  }
-
-  if (failedCount > 0) {
-    console.error(`  [FAIL] ${label}: ${failedCount} SC 1.4.11 CheckableStep contrast check(s) failed`);
-  } else {
-    const minCircleVsCard = Math.min(...checks.map((c) => c.circleVsCard)).toFixed(2);
-    const minIconVsCircle = Math.min(...checks.map((c) => c.iconVsCircle)).toFixed(2);
-    console.log(
-      `  [PASS] ${label} [${checks.length} checked step(s), min indicator/card ${minCircleVsCard}:1, min check/indicator ${minIconVsCircle}:1]`
-    );
   }
 }
 
@@ -1182,113 +965,13 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await joinContext.close();
   }
 
-  // Pass 4: OnTheGoModal (2-step device-pair wizard: Step 1 Devices + Step 2 Setup across modes) & DeviceOsIcon pills
+  // Pass 4: DeviceOsIcon pills & modals
   const harnessContext = await createThemedContext();
   try {
     const page = await harnessContext.newPage();
     await page.goto(`${baseUrl}/contrast-harness.html?mode=pills`, { waitUntil: 'networkidle' });
     await page.waitForSelector('text=Linux', { timeout: 5000 });
     await runContrastCheck(page, `${theme}: DeviceOsIcon pills (Linux & Android)`, failures);
-
-    // Step 1: Devices selector
-    await page.evaluate(() => localStorage.removeItem('airbridge_on_the_go_wizard'));
-    await page.goto(`${baseUrl}/contrast-harness.html?mode=install`, { waitUntil: 'networkidle' });
-    await page.waitForSelector('text=AirBridge "On The Go"', { timeout: 5000 });
-    await page.waitForSelector('text=Continue to Setup', { timeout: 5000 });
-    await runHeadingOrderCheck(page, `${theme}: OnTheGoModal (Step 1 - Devices headings)`, failures);
-    await runContrastCheck(page, `${theme}: OnTheGoModal (Step 1 - Devices)`, failures);
-    await runControlBorderContrastCheck(
-      page,
-      `${theme}: OnTheGoModal (Step 1 - inactive step badge border)`,
-      '[role="dialog"] button:not([aria-pressed]) > span.rounded-full',
-      failures,
-      { minCount: 1 }
-    );
-    await runControlBorderContrastCheck(
-      page,
-      `${theme}: OnTheGoModal (Step 1 - unselected choice button borders)`,
-      '[role="dialog"] button[aria-pressed="false"]',
-      failures,
-      { minCount: 5 }
-    );
-    await page.locator('[role="dialog"] button[aria-pressed="false"]').first().hover();
-    await runControlBorderContrastCheck(
-      page,
-      `${theme}: OnTheGoModal (Step 1 - hovered unselected choice button borders)`,
-      '[role="dialog"] button[aria-pressed="false"]',
-      failures,
-      { minCount: 5 }
-    );
-    if (process.env.CONTRAST_SCREENSHOT_DIR) {
-      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `onthego-step1-${theme}.png`) });
-    }
-
-    // Step 2: Setup checklist with Install Web App CTA (deferredPrompt present)
-    await page.getByRole('button', { name: 'Continue to Setup' }).click();
-    await page.waitForSelector('text=Setup progress', { timeout: 5000 });
-    await runHeadingOrderCheck(page, `${theme}: OnTheGoModal (Step 2 - Install headings)`, failures);
-    await runContrastCheck(page, `${theme}: OnTheGoModal (Step 2 - Install CTA)`, failures);
-    await runControlBorderContrastCheck(
-      page,
-      `${theme}: OnTheGoModal (Step 2 - unchecked checklist circle borders)`,
-      '[role="dialog"] button[aria-pressed="false"] > span:first-child',
-      failures,
-      { minCount: 2 }
-    );
-    if (process.env.CONTRAST_SCREENSHOT_DIR) {
-      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `onthego-step2-unchecked-${theme}.png`) });
-    }
-    await runCheckableStepContrastCheck(
-      page,
-      `${theme}: OnTheGoModal (Step 2 - Install checked steps)`,
-      failures
-    );
-    await runContrastCheck(page, `${theme}: OnTheGoModal (Step 2 - Install checked text)`, failures);
-    if (process.env.CONTRAST_SCREENSHOT_DIR) {
-      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `onthego-${theme}.png`) });
-    }
-
-    // Step 2: Manual browser status (no deferredPrompt) + Windows & iPhone pair
-    await page.goto(`${baseUrl}/contrast-harness.html?mode=ready`, { waitUntil: 'networkidle' });
-    await page.waitForSelector('text=Setup progress', { timeout: 5000 });
-    await page.getByRole('button', { name: 'Change devices' }).click();
-    await page.getByRole('button', { name: /Windows/i }).click();
-    await page.getByRole('button', { name: /iPhone/i }).click();
-    await page.getByRole('button', { name: 'Continue to Setup' }).click();
-    await page.waitForSelector('text=Manual Safari install needed', { timeout: 5000 });
-    await runContrastCheck(page, `${theme}: OnTheGoModal (Step 2 - Windows & iPhone Manual)`, failures);
-
-    // Step 2: Hotspot Mode
-    await page.getByRole('button', { name: 'Change devices' }).click();
-    await page.getByRole('button', { name: /Hotspot Mode/i }).click();
-    await page.getByRole('button', { name: 'Continue to Setup' }).click();
-    await page.waitForSelector('text=Personal Hotspot', { timeout: 5000 });
-    await runHeadingOrderCheck(page, `${theme}: OnTheGoModal (Step 2 - Hotspot headings)`, failures);
-    await runContrastCheck(page, `${theme}: OnTheGoModal (Step 2 - Hotspot Mode)`, failures);
-    await runCheckableStepContrastCheck(
-      page,
-      `${theme}: OnTheGoModal (Step 2 - Hotspot checked steps)`,
-      failures
-    );
-    await runContrastCheck(page, `${theme}: OnTheGoModal (Step 2 - Hotspot checked text)`, failures);
-    if (process.env.CONTRAST_SCREENSHOT_DIR) {
-      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `onthego-hotspot-${theme}.png`) });
-    }
-
-    // Step 2: USB Cable Mode
-    await page.getByRole('button', { name: 'Change devices' }).click();
-    await page.getByRole('button', { name: /USB Cable/i }).click();
-    await page.getByRole('button', { name: 'Continue to Setup' }).click();
-    await page.waitForSelector('text=Setup progress', { timeout: 5000 });
-    await page.waitForSelector('text=USB', { timeout: 5000 });
-    await runHeadingOrderCheck(page, `${theme}: OnTheGoModal (Step 2 - USB headings)`, failures);
-    await runContrastCheck(page, `${theme}: OnTheGoModal (Step 2 - USB Cable)`, failures);
-    await runCheckableStepContrastCheck(
-      page,
-      `${theme}: OnTheGoModal (Step 2 - USB checked steps)`,
-      failures
-    );
-    await runContrastCheck(page, `${theme}: OnTheGoModal (Step 2 - USB checked text)`, failures);
 
     // IncomingTransferModal with collision and non-collision files
     await page.goto(`${baseUrl}/contrast-harness.html?mode=incoming-transfer`, { waitUntil: 'networkidle' });

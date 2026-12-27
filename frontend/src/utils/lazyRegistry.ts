@@ -74,8 +74,8 @@ export const LazyCameraRapidSnap = createLazyComponent(() =>
   import('../components/CameraRapidSnap.tsx').then((m) => ({ default: m.CameraRapidSnap }))
 );
 
-export const LazyOnTheGoModal = createLazyComponent(() =>
-  import('../components/OnTheGoModal.tsx').then((m) => ({ default: m.OnTheGoModal }))
+export const LazyDirectDropManager = createLazyComponent(() =>
+  import('../components/DirectDropManager.tsx').then((m) => ({ default: m.DirectDropManager }))
 );
 
 export const LazyNetworkTroubleshooterModal = createLazyComponent(() =>

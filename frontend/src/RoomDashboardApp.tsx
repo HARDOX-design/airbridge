@@ -16,7 +16,6 @@ import {
   type SurfaceStyle,
   type UiPreferences,
 } from './utils/uiPreferences';
-import type { OnTheGoTab } from './components/OnTheGoModal';
 import { SkipLink } from './components/SkipLink';
 import { AirDropRadar } from './components/AirDropRadar';
 import { FileTransfer, type TransferTimingRecord } from './components/FileTransfer';
@@ -46,13 +45,13 @@ import {
   LazyCommandPaletteModal,
   LazyDevicePairingQR,
   LazyDeviceRemoteTools,
+  LazyDirectDropManager,
   LazyDragDropPortal,
   LazyFirstRunPairingStage,
   LazyIncomingTransferModal,
   LazyNetworkTroubleshooterModal,
   LazyOfficeLockModal,
   LazyOfficeSecuritySettingsModal,
-  LazyOnTheGoModal,
   LazyPeerChat,
   LazyRingingModal,
   LazyStageTextModal,
@@ -70,10 +69,10 @@ const OfficeLockModal = unwrapLazy(LazyOfficeLockModal);
 const DevicePairingQR = unwrapLazy(LazyDevicePairingQR);
 const UniversalClipboard = unwrapLazy(LazyUniversalClipboard);
 const DeviceRemoteTools = unwrapLazy(LazyDeviceRemoteTools);
+const DirectDropManager = unwrapLazy(LazyDirectDropManager);
 const PeerChat = unwrapLazy(LazyPeerChat);
 const CameraRapidSnap = unwrapLazy(LazyCameraRapidSnap);
 const RingingModal = unwrapLazy(LazyRingingModal);
-const OnTheGoModal = unwrapLazy(LazyOnTheGoModal);
 const NetworkTroubleshooterModal = unwrapLazy(LazyNetworkTroubleshooterModal);
 const OfficeSecuritySettingsModal = unwrapLazy(LazyOfficeSecuritySettingsModal);
 const IncomingTransferModal = unwrapLazy(LazyIncomingTransferModal);
@@ -400,6 +399,7 @@ const RoomDashboardContent: React.FC = () => {
     deleteClipboardItem,
     clearClipboard,
     ringDevice,
+    sendDirectSignal,
     dismissRing,
     pingMac,
     pingHost,
@@ -449,15 +449,23 @@ const RoomDashboardContent: React.FC = () => {
   const [pairingStageDismissed, setPairingStageDismissed] = useState(false);
   const [isQrOpen, setIsQrOpen] = useState(false);
   const [isCameraSnapOpen, setIsCameraSnapOpen] = useState(false);
-  const [isOnTheGoOpen, setIsOnTheGoOpen] = useState(false);
-  const [onTheGoTab, setOnTheGoTab] = useState<OnTheGoTab | undefined>(undefined);
+  const directDropInputRef = useRef<HTMLInputElement | null>(null);
+  const directDropTargetRef = useRef<{ peerId: string; peerName: string } | null>(null);
+  const [pendingDirectSend, setPendingDirectSend] = useState<{
+    peerId: string;
+    peerName: string;
+    files: File[];
+    nonce: number;
+  } | null>(null);
+  const handleDirectDropPick = useCallback((peerId: string, peerName: string) => {
+    directDropTargetRef.current = { peerId, peerName };
+    directDropInputRef.current?.click();
+  }, []);
+  const handleClearPendingDirectSend = useCallback(() => {
+    setPendingDirectSend(null);
+  }, []);
   const [isDiagnosticsOpen, setIsDiagnosticsOpen] = useState(false);
   const [isOfficeSecurityOpen, setIsOfficeSecurityOpen] = useState(false);
-
-  const openOnTheGo = (tab?: OnTheGoTab) => {
-    setOnTheGoTab(tab);
-    setIsOnTheGoOpen(true);
-  };
   const [isCommandOpen, setIsCommandOpen] = useState(false);
   const [isApprovingReq, setIsApprovingReq] = useState(false);
   const [shareQueueNowMs, setShareQueueNowMs] = useState(() => Date.now());
@@ -726,6 +734,24 @@ const RoomDashboardContent: React.FC = () => {
   const [sharedClipboardDraft, setSharedClipboardDraft] = useState('');
   const [sharedChatDraft, setSharedChatDraft] = useState('');
   const [encryptEnabled, setEncryptEnabled] = useState(false);
+  const [instantSend, setInstantSend] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('airbridge_instant_send') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const toggleInstantSend = useCallback(() => {
+    setInstantSend((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('airbridge_instant_send', next ? 'true' : 'false');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
   const [encryptPassphrase, setEncryptPassphrase] = useState('');
   const [initialShareState] = useState(() => readAndClearShareQueryParams());
   const isConsumingShareRef = useRef(false);
@@ -858,6 +884,26 @@ const RoomDashboardContent: React.FC = () => {
     activeTabRef.current = activeTab;
   }, [activeTab]);
 
+  const dispatchUpload = useCallback((files: TraversedFile[], targetIds: string[], encrypted = false) => {
+    const hasFolder = files.some((item) => item.relativePath.includes('/'));
+    const label = hasFolder
+      ? `${files[0].relativePath.split('/')[0] || 'folder'} (${files.length.toLocaleString()} files)`
+      : files.length === 1
+      ? files[0].file.name
+      : `${files.length} files`;
+    enqueueUpload({
+      items: files,
+      sender: deviceName,
+      label,
+      targetIds,
+      options: encrypted
+        ? { e2ee: { passphrase: encryptPassphrase } }
+        : serverInfo?.skipClientUploadHash
+        ? { skipClientHash: true }
+        : undefined,
+    });
+  }, [enqueueUpload, deviceName, encryptPassphrase, serverInfo?.skipClientUploadHash]);
+
   const handleGlobalUpload = useCallback((
     items: TraversedFile[] | FileList | File[],
     _isFromInput = false,
@@ -900,6 +946,23 @@ const RoomDashboardContent: React.FC = () => {
       setSelectedTargetIds(explicitTargetIds);
     }
 
+    const totalDropBytes = shareable.reduce((sum, item) => sum + (item.file.size || 0), 0);
+    const capacity = evaluateStagingCapacity(totalDropBytes, serverInfo?.availableUploadBytes);
+    if (instantSend && !encryptEnabled && stagedItems.length === 0 && !capacity.isOverCapacity) {
+      const targetIds = explicitTargetIds && explicitTargetIds.length > 0 ? explicitTargetIds : selectedTargetIds;
+      dispatchUpload(shareable, targetIds, false);
+      if (activeTabRef.current !== 'files') {
+        handleTabChange('files');
+      }
+      if (skippedHidden.length > 0) {
+        showDeferredToast(
+          `Skipped ${skippedHidden.length.toLocaleString()} hidden dotfile${skippedHidden.length === 1 ? '' : 's'} (.git, .DS_Store)`,
+          'info',
+        );
+      }
+      return;
+    }
+
     const { addedCount, duplicateCount } = stageFiles(shareable);
     void refreshInfo();
     const switchedFromOtherTab = activeTabRef.current !== 'files';
@@ -930,7 +993,7 @@ const RoomDashboardContent: React.FC = () => {
         'info',
       );
     }
-  }, [isOfficeLocked, serverInfo?.isHost, roomSettings.allowUploads, stageFiles, refreshInfo, handleTabChange, showDeferredToast]);
+  }, [isOfficeLocked, serverInfo?.isHost, serverInfo?.availableUploadBytes, roomSettings.allowUploads, instantSend, encryptEnabled, stagedItems.length, selectedTargetIds, dispatchUpload, stageFiles, refreshInfo, handleTabChange, showDeferredToast]);
 
   useEffect(() => {
     stageIncomingFilesRef.current = handleGlobalUpload;
@@ -1244,21 +1307,7 @@ const RoomDashboardContent: React.FC = () => {
     }
 
     const targetIds = explicitTargetIds && explicitTargetIds.length > 0 ? explicitTargetIds : selectedTargetIds;
-    const hasFolder = files.some((item) => item.relativePath.includes('/'));
-    const rootFolder = hasFolder ? files[0].relativePath.split('/')[0] : '';
-    const label = hasFolder
-      ? `${rootFolder || 'folder'} (${files.length.toLocaleString()} files)`
-      : files.length === 1
-      ? files[0].file.name
-      : `${files.length} files`;
-
-    enqueueUpload({
-      items: files,
-      sender: deviceName,
-      label,
-      targetIds,
-      options: encryptEnabled ? { e2ee: { passphrase: encryptPassphrase } } : undefined,
-    });
+    dispatchUpload(files, targetIds, encryptEnabled);
     return true;
   };
 
@@ -1614,7 +1663,6 @@ const RoomDashboardContent: React.FC = () => {
         activeToast={activeToast}
         onToggleTheme={toggleTheme}
         onOpenQR={() => setIsQrOpen(true)}
-        onOpenOnTheGo={() => openOnTheGo()}
         onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
         onReconnect={retryConnection}
         onOpenSecuritySettings={() => setIsOfficeSecurityOpen(true)}
@@ -1932,7 +1980,6 @@ const RoomDashboardContent: React.FC = () => {
                   officePin={officePin}
                   onSkipToDropzone={() => setPairingStageDismissed(true)}
                   onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
-                  onOpenOnTheGo={openOnTheGo}
                   showToast={showToast}
                 />
               </Suspense>
@@ -1950,6 +1997,7 @@ const RoomDashboardContent: React.FC = () => {
                 }
                 onClearTargetDevices={() => setSelectedTargetIds([])}
                 onMessagePeer={handleMessagePeer}
+                onDirectDrop={handleDirectDropPick}
                 offlineDmDeviceIds={offlineDmDeviceIds}
                 onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
                 onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}
@@ -1970,6 +2018,8 @@ const RoomDashboardContent: React.FC = () => {
                 encryptPassphrase={encryptPassphrase}
                 onToggleEncrypt={() => setEncryptEnabled((prev) => !prev)}
                 onChangeEncryptPassphrase={setEncryptPassphrase}
+                instantSend={instantSend}
+                onToggleInstantSend={toggleInstantSend}
                 stagedItems={stagedItems}
                 onPickText={() => handleOpenStageTextModal('')}
                 onPickClipboard={() => void handlePickClipboardForStaging()}
@@ -2453,6 +2503,39 @@ const RoomDashboardContent: React.FC = () => {
         </Suspense>
       )}
 
+      <input
+        ref={directDropInputRef}
+        type="file"
+        multiple
+        className="hidden"
+        aria-hidden="true"
+        tabIndex={-1}
+        onChange={(e) => {
+          const files = e.target.files ? Array.from(e.target.files) : [];
+          const target = directDropTargetRef.current;
+          e.target.value = '';
+          if (files.length > 0 && target) {
+            setPendingDirectSend({
+              peerId: target.peerId,
+              peerName: target.peerName,
+              files,
+              nonce: Date.now(),
+            });
+          }
+        }}
+      />
+
+      <Suspense fallback={null}>
+        <DirectDropManager
+          myDeviceName={deviceName}
+          httpPort={serverInfo?.port}
+          sendDirectSignal={sendDirectSignal}
+          pendingSend={pendingDirectSend}
+          onClearPendingSend={handleClearPendingDirectSend}
+          showToast={showToast}
+        />
+      </Suspense>
+
       {isCameraSnapOpen && (
         <Suspense
           fallback={
@@ -2468,25 +2551,6 @@ const RoomDashboardContent: React.FC = () => {
             deviceName={deviceName}
             showToast={showToast}
             confettiEnabled={uiPrefs.confettiEnabled}
-          />
-        </Suspense>
-      )}
-
-      {isOnTheGoOpen && (
-        <Suspense
-          fallback={
-            <ModalLoadingShell
-              title={t('onTheGo.title')}
-              onClose={() => setIsOnTheGoOpen(false)}
-            />
-          }
-        >
-          <OnTheGoModal
-            isOpen={isOnTheGoOpen}
-            onClose={() => setIsOnTheGoOpen(false)}
-            deferredPrompt={deferredPrompt}
-            onInstallPwa={handleInstallPwa}
-            initialTab={onTheGoTab}
           />
         </Suspense>
       )}
@@ -2508,7 +2572,6 @@ const RoomDashboardContent: React.FC = () => {
             lastCloseEvent={lastCloseEvent}
             serverInfo={serverInfo}
             onReconnect={retryConnection}
-            onOpenOnTheGo={openOnTheGo}
             showToast={showToast}
           />
         </Suspense>

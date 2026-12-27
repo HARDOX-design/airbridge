@@ -10,15 +10,18 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/ursishant/airbridge/server-go/internal/clipimg"
 	"github.com/ursishant/airbridge/server-go/internal/config"
+	"github.com/ursishant/airbridge/server-go/internal/directpipe"
 	"github.com/ursishant/airbridge/server-go/internal/embedui"
 	"github.com/ursishant/airbridge/server-go/internal/httpapi"
 	"github.com/ursishant/airbridge/server-go/internal/hub"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
+	"github.com/ursishant/airbridge/server-go/internal/osclip"
 	"github.com/ursishant/airbridge/server-go/internal/persist"
 	"github.com/ursishant/airbridge/server-go/internal/security"
 	"github.com/ursishant/airbridge/server-go/internal/share"
@@ -54,6 +57,7 @@ func main() {
 	st := state.New()
 	sec := security.New()
 	sh := share.New()
+	dp := directpipe.New()
 	if snap, ok, err := persist.Load(cfg.DataDir); err == nil && ok {
 		st.Restore(snap.Clipboard, snap.Chat)
 		sec.RestoreOffice(snap.OfficeSecurity, snap.ApprovedDevices, snap.TargetedFiles)
@@ -64,6 +68,84 @@ func main() {
 	embedded := embedui.FS()
 	upd := updater.New(cfg.Version, embedded != nil)
 
+	var persistMu sync.Mutex
+	saveSnapshot := func() {
+		go func() {
+			persistMu.Lock()
+			defer persistMu.Unlock()
+			_ = persist.Save(cfg.DataDir, persist.Snapshot{
+				OfficeSecurity:  sec.OfficeStatus(),
+				ApprovedDevices: sec.ApprovedList(),
+				TargetedFiles:   sec.TargetedSnapshot(),
+				Clipboard:       st.ClipboardHistory(),
+				Chat:            st.AllChatHistory(),
+			})
+		}()
+	}
+
+	clipWatcher := osclip.New(osclip.Config{
+		SeedOnStart: true,
+		CanSync: func() bool {
+			return hb.ConnectedCount() > 0 && st.RoomSettings().AllowClipboard
+		},
+		OnText: func(text string) {
+			if !st.RoomSettings().AllowClipboard {
+				return
+			}
+			item := st.NewTextClip(text, info.Hostname, "", 0)
+			st.AddClipboard(item)
+			saveSnapshot()
+			hb.Broadcast(map[string]any{
+				"type":    "clipboard_sync",
+				"payload": item,
+			})
+		},
+		OnImage: func(data []byte, filename string) {
+			if !st.RoomSettings().AllowClipboard {
+				return
+			}
+			saved, saveErr := clipStore.Save(data, filename)
+			if saveErr != nil {
+				return
+			}
+			item := state.ClipboardItem{
+				ID:        saved.ID,
+				Kind:      "image",
+				Text:      "",
+				ImageID:   saved.ImageID,
+				ImageURL:  saved.ImageURL,
+				MimeType:  saved.MimeType,
+				Size:      saved.Size,
+				Filename:  saved.Filename,
+				SHA256:    saved.SHA256,
+				From:      info.Hostname,
+				Timestamp: saved.Timestamp,
+			}
+			st.AddClipboard(item)
+			keep := make(map[string]struct{})
+			for _, it := range st.ClipboardHistory() {
+				if it.ImageID != "" {
+					keep[it.ImageID] = struct{}{}
+				}
+			}
+			clipStore.PruneTo(keep)
+			saveSnapshot()
+			hb.Broadcast(map[string]any{
+				"type":    "clipboard_sync",
+				"payload": item,
+			})
+		},
+	})
+	hb.SetClipboardHooks(
+		clipWatcher.NotifyStateChanged,
+		func(text string) {
+			clipWatcher.SetLastText(text)
+			go func() { _ = clipWatcher.WriteText(text) }()
+		},
+		clipWatcher.SetLastText,
+		saveSnapshot,
+	)
+
 	var tlsBundle *tlscert.Bundle
 	var httpsListener net.Listener
 	httpsPort := 0
@@ -73,16 +155,17 @@ func main() {
 			log.Printf("warning: failed to prepare TLS certificate: %v (HTTPS disabled)", tlsErr)
 		} else {
 			httpsAddr := fmt.Sprintf("%s:%d", cfg.Host, cfg.HTTPSPort)
-			ln, lnErr := tls.Listen("tcp", httpsAddr, &tls.Config{
-				Certificates: []tls.Certificate{bundle.Cert},
-				MinVersion:   tls.VersionTLS12,
-			})
+			rawLn, lnErr := net.Listen("tcp", httpsAddr)
 			if lnErr != nil {
 				log.Printf("warning: failed to listen on HTTPS %s: %v (HTTPS disabled)", httpsAddr, lnErr)
 			} else {
+				ln := tls.NewListener(&tunedListener{Listener: rawLn}, &tls.Config{
+					Certificates: []tls.Certificate{bundle.Cert},
+					MinVersion:   tls.VersionTLS12,
+				})
 				tlsBundle = bundle
 				httpsListener = ln
-				if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok {
+				if tcpAddr, ok := rawLn.Addr().(*net.TCPAddr); ok {
 					httpsPort = tcpAddr.Port
 				} else {
 					httpsPort = cfg.HTTPSPort
@@ -92,15 +175,18 @@ func main() {
 	}
 
 	opts := httpapi.Options{
-		State:     st,
-		Clips:     clipStore,
-		Hub:       hb,
-		Uploads:   uploadMgr,
-		Security:  sec,
-		Shares:    sh,
-		Updater:   upd,
-		EmbedFS:   embedded,
-		HTTPSPort: httpsPort,
+		State:         st,
+		Clips:         clipStore,
+		Hub:           hb,
+		Uploads:       uploadMgr,
+		Security:      sec,
+		Shares:        sh,
+		DirectPipe:    dp,
+		OSClip:        clipWatcher,
+		OnStateChange: saveSnapshot,
+		Updater:       upd,
+		EmbedFS:       embedded,
+		HTTPSPort:     httpsPort,
 	}
 	if tlsBundle != nil {
 		opts.TLSCertPEM = tlsBundle.CertPEM
@@ -110,6 +196,8 @@ func main() {
 
 	cleanupCtx, stopCleanup := context.WithCancel(context.Background())
 	defer stopCleanup()
+	clipWatcher.Start(cleanupCtx)
+	defer clipWatcher.Stop()
 	go func() {
 		ticker := time.NewTicker(5 * time.Minute)
 		defer ticker.Stop()
@@ -128,6 +216,7 @@ func main() {
 					})
 				}
 				sec.PruneExpired()
+				dp.PruneExpired()
 				uploadMgr.ReapExpired(24 * time.Hour)
 			}
 		}
@@ -166,6 +255,12 @@ func main() {
 		}
 	}
 
+	httpLn, httpLnErr := net.Listen("tcp", addr)
+	if httpLnErr != nil {
+		log.Fatalf("failed to listen on %s: %v", addr, httpLnErr)
+	}
+	tunedHTTPLn := &tunedListener{Listener: httpLn}
+
 	fmt.Println("============================================================")
 	fmt.Printf("   AirBridge (Go engine v%s) - Phase 5 Side-by-Side\n", cfg.Version)
 	fmt.Println("============================================================")
@@ -186,7 +281,7 @@ func main() {
 
 	errCh := make(chan error, 2)
 	go func() {
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := srv.Serve(tunedHTTPLn); err != nil && err != http.ErrServerClosed {
 			errCh <- err
 		}
 	}()
@@ -227,6 +322,23 @@ func main() {
 			log.Printf("graceful shutdown error: %v", err)
 		}
 	}
+}
+
+type tunedListener struct {
+	net.Listener
+}
+
+func (l *tunedListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	if tcp, ok := conn.(*net.TCPConn); ok {
+		_ = tcp.SetNoDelay(true)
+		_ = tcp.SetReadBuffer(1 << 20)
+		_ = tcp.SetWriteBuffer(1 << 20)
+	}
+	return conn, nil
 }
 
 type tlsNoiseFilter struct {

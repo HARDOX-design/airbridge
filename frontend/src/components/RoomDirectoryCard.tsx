@@ -1,4 +1,4 @@
-import React, { useCallback, useId, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   Check,
   MessageSquare,
@@ -6,10 +6,12 @@ import {
   Pencil,
   Pin,
   PinOff,
+  ShieldCheck,
   Star,
   UserMinus,
   WifiOff,
   X,
+  Zap,
 } from 'lucide-react';
 import type { ShowToastOptions } from '../hooks/useWebSocket';
 import type { RoomDirectoryEntry } from '../utils/roomDirectory';
@@ -39,6 +41,11 @@ import { useFocusTransition } from '../hooks/useFocusTransition';
 import { useMenuButton } from '../hooks/useMenuButton';
 import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
 import { getFocusableElements } from '../utils/focusManagement';
+import {
+  DIRECT_TRUST_CHANGED_EVENT,
+  loadTrustedDirectPeers,
+  setTrustedDirectPeer,
+} from '../utils/directTrust';
 
 const PeerRenamePopover = LazyPeerRenamePopover.Component;
 
@@ -123,6 +130,7 @@ export interface RoomDirectoryCardProps {
   onToggleTargetDevice?: (deviceId: string) => void;
   onClearTargetDevices?: () => void;
   onMessagePeer?: (deviceId: string) => void;
+  onDirectDrop?: (deviceId: string, displayName: string) => void;
   offlineDmDeviceIds?: ReadonlySet<string>;
   onPeerDragOver?: (e: React.DragEvent, deviceId: string) => void;
   onPeerDragLeave?: (e: React.DragEvent, deviceId: string) => void;
@@ -158,6 +166,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   onToggleTargetDevice,
   onClearTargetDevices,
   onMessagePeer,
+  onDirectDrop,
   offlineDmDeviceIds,
   onPeerDragOver,
   onPeerDragLeave,
@@ -180,6 +189,17 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   const [aliasDraft, setAliasDraft] = useState('');
   const [aliasError, setAliasError] = useState<string | null>(null);
   const [busyDeviceId, setBusyDeviceId] = useState<string | null>(null);
+  const [trustedDirectIds, setTrustedDirectIds] = useState<Set<string>>(
+    () => new Set(Object.keys(loadTrustedDirectPeers()))
+  );
+
+  useEffect(() => {
+    const syncTrusted = () => {
+      setTrustedDirectIds(new Set(Object.keys(loadTrustedDirectPeers())));
+    };
+    window.addEventListener(DIRECT_TRUST_CHANGED_EVENT, syncTrusted);
+    return () => window.removeEventListener(DIRECT_TRUST_CHANGED_EVENT, syncTrusted);
+  }, []);
   const [prevPendingRemovalIds, setPrevPendingRemovalIds] = useState<string[]>(() =>
     pendingRemovals.map((entry) => entry.deviceId)
   );
@@ -460,7 +480,9 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
 
     const canEditLocalNickname = Boolean(isRemotePeer && onSetPeerNickname);
     const canRemoveLocalFavorite = Boolean(isRemotePeer && isFavorite && onToggleFavoritePeer);
-    const hasLocalMenuGroup = canEditLocalNickname || canRemoveLocalFavorite;
+    const isDirectTrusted = isRemotePeer && trustedDirectIds.has(entry.deviceId);
+    const canToggleDirectTrust = Boolean(isRemotePeer && (onDirectDrop || isDirectTrusted));
+    const hasLocalMenuGroup = canEditLocalNickname || canRemoveLocalFavorite || canToggleDirectTrust;
 
     const canHostManage = Boolean(isHost && isServerBacked && onUpdateEntry);
     const canHostRemove = Boolean(
@@ -549,6 +571,20 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
                 aria-label={t('roomDirectory.pinnedBadge')}
               >
                 <Pin className="w-3.5 h-3.5" fill="currentColor" aria-hidden="true" />
+              </span>
+            )}
+            {isDirectTrusted && (
+              <span
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0"
+                style={{
+                  background: 'rgba(16, 185, 129, 0.12)',
+                  color: 'var(--status-success-text)',
+                  border: '1px solid rgba(16, 185, 129, 0.28)',
+                }}
+                title="Direct Drops from this device are auto-accepted"
+              >
+                <ShieldCheck className="w-3 h-3" aria-hidden="true" />
+                <span>Auto</span>
               </span>
             )}
             {!isServerBacked ? (
@@ -666,6 +702,23 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
               </button>
             )}
 
+            {onDirectDrop && entry.isOnline && entry.deviceId !== myDeviceId && (
+              <button
+                type="button"
+                onClick={() => onDirectDrop(entry.deviceId, resolvedName)}
+                className={`apple-press w-7 h-7 min-w-[28px] min-h-[28px] rounded-lg inline-flex items-center justify-center border transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                style={{
+                  background: 'var(--accent-soft)',
+                  borderColor: 'var(--accent)',
+                  color: 'var(--accent)',
+                }}
+                title={t('roomDirectory.directDropAria', { name: resolvedName })}
+                aria-label={t('roomDirectory.directDropAria', { name: resolvedName })}
+              >
+                <Zap className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
+
             {onMessagePeer && (entry.isOnline || offlineDmDeviceIds?.has(entry.deviceId)) && (
               <button
                 type="button"
@@ -717,6 +770,33 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
                       >
                         <Pencil className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />
                         <span>{t('roomDirectory.menuEditPersonalNickname')}</span>
+                      </button>
+                    )}
+                    {canToggleDirectTrust && (
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={isDirectTrusted}
+                        onClick={() => {
+                          const next = !isDirectTrusted;
+                          setTrustedDirectPeer(entry.deviceId, resolvedName, next);
+                          setOpenMenuDeviceId(null);
+                          restoreTriggerFocus(entry.deviceId);
+                          showToast?.(
+                            next
+                              ? `Auto-accept enabled for ${resolvedName}`
+                              : `Auto-accept disabled for ${resolvedName}`,
+                            'info'
+                          );
+                        }}
+                        className={`w-full text-start px-3 py-1.5 min-h-[32px] text-xs font-medium flex items-center justify-between gap-2 transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                        style={{ color: isDirectTrusted ? 'var(--status-success-text)' : 'var(--text-primary)' }}
+                      >
+                        <span className="inline-flex items-center gap-2.5 min-w-0">
+                          <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span className="truncate">Auto-accept Direct Drops</span>
+                        </span>
+                        {isDirectTrusted && <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
                       </button>
                     )}
                     {canRemoveLocalFavorite && onToggleFavoritePeer && (

@@ -22,7 +22,6 @@ import {
   Plus,
   Lock,
   Activity,
-  Plane,
   Pin,
   Star,
   RefreshCw,
@@ -65,7 +64,6 @@ import {
   LazyHeaderQuickQr,
   LazyNetworkTroubleshooterModal,
   LazyOfficeSecuritySettingsModal,
-  LazyOnTheGoModal,
   LazyPeerRenamePopover,
   createPrefetchHandlers,
   preloadTab,
@@ -123,7 +121,6 @@ interface HeaderProps {
   activeToast?: ToastInfo | string | null;
   onToggleTheme: () => void;
   onOpenQR: () => void;
-  onOpenOnTheGo: () => void;
   onOpenDiagnostics?: () => void;
   onReconnect?: () => void;
   onOpenSecuritySettings?: () => void;
@@ -168,7 +165,6 @@ export const Header: React.FC<HeaderProps> = ({
   activeToast = null,
   onToggleTheme,
   onOpenQR,
-  onOpenOnTheGo,
   onOpenDiagnostics,
   onReconnect,
   onOpenSecuritySettings,
@@ -914,19 +910,6 @@ export const Header: React.FC<HeaderProps> = ({
                               <span>{t('header.diagnostics')}</span>
                             </button>
                           )}
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setIsExpanded(false);
-                              onOpenOnTheGo();
-                            }}
-                            {...createPrefetchHandlers(LazyOnTheGoModal.preload)}
-                            className={`apple-press h-8 px-3 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 border transition-colors ${islandSoftBg} ${islandHoverBg} ${islandBorder}`}
-                          >
-                            <Plane className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>{t('header.onTheGo')}</span>
-                          </button>
 
                           {onOpenSecuritySettings && (
                             <button
