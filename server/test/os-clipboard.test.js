@@ -7,6 +7,7 @@ const {
   buildMacUtf8Env,
   parseMacClipboardImageSignature,
   readOsClipboard,
+  runClipboardCommand,
   writeOsClipboard,
   readOsClipboardImage,
   createOsClipboardWatcher,
@@ -119,6 +120,127 @@ describe('osClipboard UTF-8 handling', () => {
 
     assert.equal(await writeOsClipboard('', { platform: 'darwin' }), false);
     assert.equal(await writeOsClipboard('hello', { platform: 'linux' }), false);
+  });
+
+  it('runClipboardCommand kills child with SIGTERM and resolves false on timeout', async () => {
+    const proc = createFakeChildProcess();
+    proc.stdin = Object.assign(new EventEmitter(), {
+      end: () => {},
+    });
+
+    // Keep the event loop active while waiting on the unref'd timeout timer.
+    const keepAlive = setInterval(() => {}, 100);
+    let result;
+    try {
+      result = await runClipboardCommand(
+        () => proc,
+        'pbcopy',
+        [],
+        'hello',
+        {},
+        20,
+      );
+    } finally {
+      clearInterval(keepAlive);
+    }
+
+    assert.equal(result, false);
+    assert.deepEqual(proc.killedWith, ['SIGTERM']);
+  });
+
+  it('runClipboardCommand resolves false on stdin error event and settles once', async () => {
+    const proc = createFakeChildProcess();
+    proc.stdin = Object.assign(new EventEmitter(), {
+      end: () => {
+        setImmediate(() => {
+          proc.stdin.emit('error', new Error('EPIPE'));
+          proc.emit('close', 0, null);
+        });
+      },
+    });
+
+    const result = await runClipboardCommand(
+      () => proc,
+      'pbcopy',
+      [],
+      'hello',
+      {},
+      1000,
+    );
+
+    assert.equal(result, false);
+  });
+
+  it('runClipboardCommand resolves false when stdin or stdin.end is missing', async () => {
+    const noStdin = await runClipboardCommand(
+      () => createFakeChildProcess(),
+      'pbcopy',
+      [],
+      'hello',
+      {},
+      1000,
+    );
+    assert.equal(noStdin, false);
+
+    const noStdinEnd = await runClipboardCommand(
+      () => Object.assign(createFakeChildProcess(), { stdin: {} }),
+      'pbcopy',
+      [],
+      'hello',
+      {},
+      1000,
+    );
+    assert.equal(noStdinEnd, false);
+  });
+
+  it('runClipboardCommand calls proc.unref only when unref is true', async () => {
+    let unrefFalseCount = 0;
+    const okUnrefFalse = await runClipboardCommand(
+      () => {
+        const proc = createFakeChildProcess();
+        proc.unref = () => {
+          unrefFalseCount++;
+        };
+        proc.stdin = Object.assign(new EventEmitter(), {
+          end: () => {
+            setImmediate(() => proc.emit('close', 0, null));
+          },
+        });
+        return proc;
+      },
+      'pbcopy',
+      [],
+      'hello',
+      {},
+      1000,
+      { unref: false },
+    );
+    assert.equal(okUnrefFalse, true);
+    assert.equal(unrefFalseCount, 0);
+
+    let unrefTrueCount = 0;
+    const okUnrefTrue = await runClipboardCommand(
+      () => {
+        const proc = createFakeChildProcess();
+        proc.unref = () => {
+          unrefTrueCount++;
+        };
+        proc.stdin = Object.assign(new EventEmitter(), {
+          end: () => {
+            setImmediate(() => proc.emit('close', 0, null));
+          },
+        });
+        return proc;
+      },
+      'wl-copy',
+      [],
+      'hello',
+      {},
+      1000,
+      { unref: true },
+    );
+    assert.equal(okUnrefTrue, true);
+    assert.equal(unrefTrueCount, 1);
   });
 
   it(

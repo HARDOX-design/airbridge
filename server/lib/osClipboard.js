@@ -74,22 +74,15 @@ function readOsClipboard({
   });
 }
 
-function writeOsClipboard(
+function runClipboardCommand(
+  spawn,
+  cmd,
+  args,
   text,
-  {
-    platform = process.platform,
-    env = process.env,
-    spawn = defaultSpawn,
-    timeoutMs = 3000,
-  } = {},
+  opts,
+  timeoutMs = 3000,
+  { unref = false } = {},
 ) {
-  if (typeof text !== 'string' || text.length === 0) {
-    return Promise.resolve(false);
-  }
-  if (platform !== 'darwin' && platform !== 'win32') {
-    return Promise.resolve(false);
-  }
-
   return new Promise((resolve) => {
     let settled = false;
     let timer = null;
@@ -105,19 +98,7 @@ function writeOsClipboard(
 
     let proc;
     try {
-      if (platform === 'darwin') {
-        proc = spawn('pbcopy', [], { env: buildMacUtf8Env(env) });
-      } else {
-        proc = spawn(
-          'powershell',
-          [
-            '-NoProfile',
-            '-Command',
-            '[Console]::InputEncoding = [System.Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())',
-          ],
-          { env },
-        );
-      }
+      proc = spawn(cmd, args, opts);
     } catch {
       finish(false);
       return;
@@ -138,6 +119,9 @@ function writeOsClipboard(
       timer.unref?.();
     }
 
+    if (unref) {
+      proc.unref?.();
+    }
     proc.on?.('error', () => finish(false));
     proc.stdin?.on?.('error', () => finish(false));
     proc.on?.('close', (code, signal) => finish(code === 0 && !signal));
@@ -149,6 +133,47 @@ function writeOsClipboard(
       finish(false);
     }
   });
+}
+
+function writeOsClipboard(
+  text,
+  {
+    platform = process.platform,
+    env = process.env,
+    spawn = defaultSpawn,
+    timeoutMs = 3000,
+  } = {},
+) {
+  if (typeof text !== 'string' || text.length === 0) {
+    return Promise.resolve(false);
+  }
+  if (platform === 'darwin') {
+    return runClipboardCommand(
+      spawn,
+      'pbcopy',
+      [],
+      text,
+      { env: buildMacUtf8Env(env) },
+      timeoutMs,
+      { unref: false },
+    );
+  }
+  if (platform === 'win32') {
+    return runClipboardCommand(
+      spawn,
+      'powershell',
+      [
+        '-NoProfile',
+        '-Command',
+        '[Console]::InputEncoding = [System.Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())',
+      ],
+      text,
+      { env },
+      timeoutMs,
+      { unref: false },
+    );
+  }
+  return Promise.resolve(false);
 }
 
 const MAC_CLIPBOARD_IMAGE_CLASSES = {
@@ -671,6 +696,7 @@ module.exports = {
   parseMacClipboardImageClass,
   parseMacClipboardImageSignature,
   readOsClipboard,
+  runClipboardCommand,
   writeOsClipboard,
   getOsClipboardImageSignature,
   readOsClipboardImage,
