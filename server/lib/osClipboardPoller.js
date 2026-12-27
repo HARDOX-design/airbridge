@@ -469,7 +469,6 @@ function createOsClipboardPoller({
     } finally {
       if (
         !stopped &&
-        enabled &&
         ((!clipboardWatcher && (!lazyPolling || canWatch())) ||
           (fallbackToPolling && canWatch()))
       ) {

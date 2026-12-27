@@ -46,6 +46,9 @@ func (s *Server) handleUploadPreflight(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	store, release := s.acquireStore()
+	defer release()
+
 	var totalBytes uint64
 	overflow := false
 	collisionCount := 0
@@ -69,7 +72,7 @@ func (s *Server) handleUploadPreflight(w http.ResponseWriter, r *http.Request) {
 		if rel == "" {
 			rel = strings.TrimSpace(f.Name)
 		}
-		coll := rel != "" && s.store.Exists(rel)
+		coll := rel != "" && store.Exists(rel)
 		if coll {
 			collisionCount++
 		}
@@ -89,7 +92,7 @@ func (s *Server) handleUploadPreflight(w http.ResponseWriter, r *http.Request) {
 		"collisionCount": collisionCount,
 		"files":          filesOut,
 	}
-	if sp, ok := diskinfo.Stat(s.store.Dir()); ok {
+	if sp, ok := diskinfo.Stat(store.Dir()); ok {
 		resp["freeDiskBytes"] = sp.FreeBytes
 		resp["availableUploadBytes"] = sp.AvailableBytes
 		if overflow || (totalBytes > 0 && totalBytes > sp.AvailableBytes) {
@@ -141,7 +144,10 @@ func (s *Server) handleUploadSnap(w http.ResponseWriter, r *http.Request) {
 			_ = part.Close()
 			continue
 		}
-		savedName, written, saveErr := s.store.SaveStream(part.FileName(), part)
+		store, release := s.acquireStore()
+		defer release()
+		reader := s.rateLimiter.WrapReader(r.Context(), part)
+		savedName, written, _, saveErr := store.SaveStreamRel(part.FileName(), s.state.RoomSettings().CollisionPolicy, reader)
 		_ = part.Close()
 		if saveErr != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to save snap"})
@@ -228,7 +234,10 @@ func (s *Server) handleRoomDirectoryDelete(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleTLSCert(w http.ResponseWriter, _ *http.Request) {
-	if len(s.tlsCertPEM) == 0 {
+	s.runtimeMu.RLock()
+	pemBytes := s.tlsCertPEM
+	s.runtimeMu.RUnlock()
+	if len(pemBytes) == 0 {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "HTTPS is not enabled"})
 		return
 	}
@@ -236,7 +245,7 @@ func (s *Server) handleTLSCert(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Disposition", `attachment; filename="airbridge-cert.pem"`)
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(s.tlsCertPEM)
+	_, _ = w.Write(pemBytes)
 }
 
 func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {

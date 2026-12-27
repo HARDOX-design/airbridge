@@ -291,10 +291,29 @@ async function runThemeSuite(browser, baseUrl, theme) {
     await maybeScreenshot(page, `direct-drop-${theme}-done.png`);
 
     // 4. Error state (assertive live region announces error with var(--danger) contrast)
+    // Start a fresh active transfer (peer-alice is trusted, so it auto-accepts into transferring_pipe)
+    // because completed is a terminal state and ignores late direct_pipe_error events.
+    await page.evaluate(() => {
+      window.__dispatchDirectEvent({
+        type: 'direct_pipe_offer',
+        offer: {
+          pipeId: 'pipe-error-1',
+          senderId: 'peer-alice',
+          senderName: 'Alice MacBook',
+          targetId: 'peer-local',
+          filename: 'quarterly-report.pdf',
+          size: 10 * 1024 * 1024,
+          contentType: 'application/pdf',
+          expiresAt: Date.now() + 60000,
+        },
+      });
+    });
+    await waitForActiveLiveRegion(statusRegion, { expectedText: 'Live Relay (native speed)' });
+
     await page.evaluate(() => {
       window.__dispatchDirectEvent({
         type: 'direct_pipe_error',
-        pipeId: 'pipe-incoming-1',
+        pipeId: 'pipe-error-1',
         error: 'Connection interrupted by peer',
       });
     });

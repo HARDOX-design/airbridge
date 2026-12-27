@@ -20,9 +20,11 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/embedui"
 	"github.com/ursishant/airbridge/server-go/internal/httpapi"
 	"github.com/ursishant/airbridge/server-go/internal/hub"
+	"github.com/ursishant/airbridge/server-go/internal/lifecycle"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
 	"github.com/ursishant/airbridge/server-go/internal/osclip"
 	"github.com/ursishant/airbridge/server-go/internal/persist"
+	"github.com/ursishant/airbridge/server-go/internal/ratelimit"
 	"github.com/ursishant/airbridge/server-go/internal/security"
 	"github.com/ursishant/airbridge/server-go/internal/share"
 	"github.com/ursishant/airbridge/server-go/internal/state"
@@ -36,11 +38,51 @@ func main() {
 	updater.CleanupOldBinary()
 
 	cfg := config.Load()
-	store, err := vault.Open(cfg.UploadsDir)
-	if err != nil {
-		log.Fatalf("failed to open vault directory %q: %v", cfg.UploadsDir, err)
+
+	st := state.New()
+	sec := security.New()
+	sh := share.New()
+	dp := directpipe.New()
+	if snap, ok, err := persist.Load(cfg.DataDir); err == nil && ok {
+		st.Restore(snap.Clipboard, snap.Chat)
+		sec.RestoreOffice(snap.OfficeSecurity, snap.ApprovedDevices, snap.TargetedFiles)
+		sec.PruneExpiredTargeted(time.Now().UnixMilli())
+		sh.Restore(snap.ShareLinks)
+		if snap.RoomSettings != nil {
+			st.SetRoomSettings(*snap.RoomSettings)
+		}
+		if snap.NetworkSettings != nil {
+			st.SetNetworkSettings(*snap.NetworkSettings)
+		}
+		if strings.TrimSpace(snap.VaultDestination) != "" {
+			st.SetVaultDestination(snap.VaultDestination)
+		}
 	}
-	defer store.Close()
+
+	// Restore persisted vaultDestination on boot unless AIRBRIDGE_UPLOADS_DIR is explicitly set.
+	uploadsDir := cfg.UploadsDir
+	if strings.TrimSpace(os.Getenv("AIRBRIDGE_UPLOADS_DIR")) == "" {
+		if persistedDest := st.VaultDestination(); persistedDest != "" && vault.IsUsableDirectory(persistedDest) {
+			uploadsDir = persistedDest
+		}
+	}
+
+	// Resolve startup HTTP/HTTPS ports from persisted networkSettings unless env vars override.
+	startupNet := netinfo.ResolveStartupNetworkConfig(os.Getenv, st.NetworkSettings())
+	if strings.TrimSpace(os.Getenv("PORT")) == "" {
+		cfg.Port = startupNet.HTTPPort
+	}
+	if strings.TrimSpace(os.Getenv("HTTPS_PORT")) == "" {
+		cfg.HTTPSPort = startupNet.HTTPSPort
+	}
+	if strings.TrimSpace(os.Getenv("DISABLE_HTTPS")) == "" {
+		cfg.DisableTLS = !startupNet.HTTPSEnabled
+	}
+
+	store, err := vault.Open(uploadsDir)
+	if err != nil {
+		log.Fatalf("failed to open vault directory %q: %v", uploadsDir, err)
+	}
 
 	clipStore, err := clipimg.Open(cfg.DataDir)
 	if err != nil {
@@ -54,34 +96,34 @@ func main() {
 	}
 	defer uploadMgr.Close()
 
-	st := state.New()
-	sec := security.New()
-	sh := share.New()
-	dp := directpipe.New()
-	if snap, ok, err := persist.Load(cfg.DataDir); err == nil && ok {
-		st.Restore(snap.Clipboard, snap.Chat)
-		sec.RestoreOffice(snap.OfficeSecurity, snap.ApprovedDevices, snap.TargetedFiles)
-		sec.PruneExpiredTargeted(time.Now().UnixMilli())
-		sh.Restore(snap.ShareLinks)
-	}
 	hb := hub.New(st, clipStore)
-	info := netinfo.Detect()
+	info := netinfo.DetectWithSettings(st.NetworkSettings())
 	embedded := embedui.FS()
 	upd := updater.New(cfg.Version, embedded != nil)
+	rl := ratelimit.New(st.NetworkSettings().TransferRateLimitBytesPerSec)
+
+	buildSnapshot := func() persist.Snapshot {
+		rs := st.RoomSettings()
+		ns := st.NetworkSettings()
+		return persist.Snapshot{
+			OfficeSecurity:   sec.OfficeStatus(),
+			ApprovedDevices:  sec.ApprovedList(),
+			TargetedFiles:    sec.TargetedSnapshot(),
+			Clipboard:        st.ClipboardHistory(),
+			Chat:             st.AllChatHistory(),
+			ShareLinks:       sh.Snapshot(),
+			RoomSettings:     &rs,
+			NetworkSettings:  &ns,
+			VaultDestination: st.VaultDestination(),
+		}
+	}
 
 	var persistMu sync.Mutex
 	saveSnapshot := func() {
 		go func() {
 			persistMu.Lock()
 			defer persistMu.Unlock()
-			_ = persist.Save(cfg.DataDir, persist.Snapshot{
-				OfficeSecurity:  sec.OfficeStatus(),
-				ApprovedDevices: sec.ApprovedList(),
-				TargetedFiles:   sec.TargetedSnapshot(),
-				Clipboard:       st.ClipboardHistory(),
-				Chat:            st.AllChatHistory(),
-				ShareLinks:      sh.Snapshot(),
-			})
+			_ = persist.Save(cfg.DataDir, buildSnapshot())
 		}()
 	}
 
@@ -151,19 +193,26 @@ func main() {
 	var tlsBundle *tlscert.Bundle
 	var httpsListener net.Listener
 	httpsPort := 0
+	tlsStatus := "disabled"
+	tlsErrMsg := ""
 	if !cfg.DisableTLS {
 		bundle, tlsErr := tlscert.LoadOrCreate(cfg.DataDir, info.Hostname, info.AllIPs)
 		if tlsErr != nil {
+			tlsStatus = "error"
+			tlsErrMsg = tlsErr.Error()
 			log.Printf("warning: failed to prepare TLS certificate: %v (HTTPS disabled)", tlsErr)
 		} else {
 			httpsAddr := fmt.Sprintf("%s:%d", cfg.Host, cfg.HTTPSPort)
 			rawLn, lnErr := net.Listen("tcp", httpsAddr)
 			if lnErr != nil {
+				tlsStatus = "error"
+				tlsErrMsg = lnErr.Error()
 				log.Printf("warning: failed to listen on HTTPS %s: %v (HTTPS disabled)", httpsAddr, lnErr)
 			} else {
 				ln := tls.NewListener(&tunedListener{Listener: rawLn}, newHTTPSConfig(bundle.Cert))
 				tlsBundle = bundle
 				httpsListener = ln
+				tlsStatus = "ready"
 				if tcpAddr, ok := rawLn.Addr().(*net.TCPAddr); ok {
 					httpsPort = tcpAddr.Port
 				} else {
@@ -186,10 +235,15 @@ func main() {
 		Updater:       upd,
 		EmbedFS:       embedded,
 		HTTPSPort:     httpsPort,
+		TLSStatus:     tlsStatus,
+		TLSError:      tlsErrMsg,
+		RateLimiter:   rl,
+		DetectNet:     netinfo.DetectWithSettings,
 	}
 	if tlsBundle != nil {
 		opts.TLSCertPEM = tlsBundle.CertPEM
 		opts.TLSFingerprint = tlsBundle.Fingerprint
+		opts.TLSValidTo = tlsBundle.ValidTo
 	}
 	api := httpapi.New(cfg, store, info, opts)
 
@@ -206,14 +260,9 @@ func main() {
 				return
 			case now := <-ticker.C:
 				if sec.PruneExpiredTargeted(now.UnixMilli()) > 0 {
-					_ = persist.Save(cfg.DataDir, persist.Snapshot{
-						OfficeSecurity:  sec.OfficeStatus(),
-						ApprovedDevices: sec.ApprovedList(),
-						TargetedFiles:   sec.TargetedSnapshot(),
-						Clipboard:       st.ClipboardHistory(),
-						Chat:            st.AllChatHistory(),
-						ShareLinks:      sh.Snapshot(),
-					})
+					persistMu.Lock()
+					_ = persist.Save(cfg.DataDir, buildSnapshot())
+					persistMu.Unlock()
 				}
 				sec.PruneExpired()
 				dp.PruneExpired()
@@ -247,13 +296,14 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       300 * time.Second,
 	}
+	httpsErrLog := log.New(tlsNoiseFilter{out: os.Stderr}, "", log.LstdFlags)
 	var httpsSrv *http.Server
 	if httpsListener != nil {
 		httpsSrv = &http.Server{
 			Handler:           api.Handler(),
 			ReadHeaderTimeout: 10 * time.Second,
 			IdleTimeout:       300 * time.Second,
-			ErrorLog:          log.New(tlsNoiseFilter{out: os.Stderr}, "", log.LstdFlags),
+			ErrorLog:          httpsErrLog,
 		}
 	}
 
@@ -266,6 +316,39 @@ func main() {
 		listenPort = tcpAddr.Port
 	}
 	tunedHTTPLn := &tunedListener{Listener: httpLn}
+
+	lc := lifecycle.New(lifecycle.Config{
+		Host:    cfg.Host,
+		DataDir: cfg.DataDir,
+		Handler: api.Handler(),
+		GetHostname: func() string {
+			return info.Hostname
+		},
+		GetIPs: func() []string {
+			return netinfo.DetectWithSettings(st.NetworkSettings()).AllIPs
+		},
+		WrapListener: func(ln net.Listener) net.Listener {
+			return &tunedListener{Listener: ln}
+		},
+		NewTLSConfig:  newHTTPSConfig,
+		HTTPSErrorLog: httpsErrLog,
+		OnRuntimeUpdated: func(newHTTPPort, newHTTPSPort int, bundle *tlscert.Bundle, status, errMsg string) {
+			api.UpdateRuntime(newHTTPPort, newHTTPSPort, bundle, status, errMsg)
+		},
+		OnDrainWS: func(payload map[string]any, closeCode uint16, reason string) {
+			hb.CloseAllWithEvent(payload, closeCode, reason)
+		},
+		OnStop: func() {
+			stopCleanup()
+			sh.CloseAllSSE()
+			persistMu.Lock()
+			_ = persist.Save(cfg.DataDir, buildSnapshot())
+			persistMu.Unlock()
+		},
+	})
+	lc.AttachInitial(srv, tunedHTTPLn, listenPort, httpsSrv, httpsListener, httpsPort, tlsBundle)
+	api.SetLifecycle(lc)
+	api.UpdateRuntime(listenPort, httpsPort, tlsBundle, tlsStatus, tlsErrMsg)
 
 	fmt.Println("============================================================")
 	fmt.Printf("   AirBridge (Go engine v%s) - Phase 5 Side-by-Side\n", cfg.Version)
@@ -316,28 +399,11 @@ func main() {
 		if err != nil {
 			log.Fatalf("server error: %v", err)
 		}
+	case <-lc.StopChan():
+		log.Printf("server stopped via host API")
 	case sig := <-sigCh:
 		log.Printf("received %s, shutting down gracefully", sig)
-		stopCleanup()
-		sh.CloseAllSSE()
-		_ = persist.Save(cfg.DataDir, persist.Snapshot{
-			OfficeSecurity:  sec.OfficeStatus(),
-			ApprovedDevices: sec.ApprovedList(),
-			TargetedFiles:   sec.TargetedSnapshot(),
-			Clipboard:       st.ClipboardHistory(),
-			Chat:            st.AllChatHistory(),
-			ShareLinks:      sh.Snapshot(),
-		})
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if httpsSrv != nil {
-			if err := httpsSrv.Shutdown(ctx); err != nil {
-				log.Printf("HTTPS graceful shutdown error: %v", err)
-			}
-		}
-		if err := srv.Shutdown(ctx); err != nil {
-			log.Printf("graceful shutdown error: %v", err)
-		}
+		_ = lc.Stop()
 	}
 }
 

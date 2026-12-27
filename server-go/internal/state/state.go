@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ursishant/airbridge/server-go/internal/netinfo"
 )
 
 const (
@@ -86,10 +88,13 @@ type ChatMessage struct {
 }
 
 type RoomSettings struct {
-	Name           string `json:"name"`
-	AllowUploads   bool   `json:"allowUploads"`
-	AllowClipboard bool   `json:"allowClipboard"`
-	AllowChat      bool   `json:"allowChat"`
+	RoomName             string `json:"roomName"`
+	MaxParticipants      int    `json:"maxParticipants"`
+	AllowUploads         bool   `json:"allowUploads"`
+	AllowChat            bool   `json:"allowChat"`
+	AllowClipboard       bool   `json:"allowClipboard"`
+	CollisionPolicy      string `json:"collisionPolicy"`
+	RequireReceiveReview bool   `json:"requireReceiveReview"`
 }
 
 type HostClipboardSyncPolicy struct {
@@ -97,25 +102,69 @@ type HostClipboardSyncPolicy struct {
 	ExcludePasswords bool `json:"excludePasswords"`
 }
 
-// Store holds in-memory Phase 2 room state (Phase 4 adds JSON persistence).
+func DefaultRoomSettings() RoomSettings {
+	return RoomSettings{
+		RoomName:             "AirBridge Room",
+		MaxParticipants:      0,
+		AllowUploads:         true,
+		AllowChat:            true,
+		AllowClipboard:       true,
+		CollisionPolicy:      "auto_suffix",
+		RequireReceiveReview: false,
+	}
+}
+
+func IsValidCollisionPolicy(policy string) bool {
+	switch strings.ToLower(strings.TrimSpace(policy)) {
+	case "auto_suffix", "overwrite", "skip":
+		return true
+	default:
+		return false
+	}
+}
+
+func NormalizeCollisionPolicy(policy string) string {
+	switch strings.ToLower(strings.TrimSpace(policy)) {
+	case "overwrite":
+		return "overwrite"
+	case "skip":
+		return "skip"
+	default:
+		return "auto_suffix"
+	}
+}
+
+func NormalizeRoomSettings(in RoomSettings) RoomSettings {
+	out := in
+	name := truncateRunes(strings.TrimSpace(out.RoomName), 40)
+	if name == "" {
+		name = "AirBridge Room"
+	}
+	out.RoomName = name
+	if out.MaxParticipants < 0 || out.MaxParticipants > 100 {
+		out.MaxParticipants = 0
+	}
+	out.CollisionPolicy = NormalizeCollisionPolicy(out.CollisionPolicy)
+	return out
+}
+
+// Store holds in-memory room state (persisted to state.json via internal/persist).
 type Store struct {
 	mu                sync.RWMutex
 	clipboard         []ClipboardItem
 	chat              []ChatMessage
 	roomSettings      RoomSettings
 	hostClipboardSync HostClipboardSyncPolicy
+	networkSettings   netinfo.NetworkSettings
+	vaultDestination  string
 }
 
 func New() *Store {
 	return &Store{
-		clipboard: []ClipboardItem{},
-		chat:      []ChatMessage{},
-		roomSettings: RoomSettings{
-			Name:           "AirBridge Room",
-			AllowUploads:   true,
-			AllowClipboard: true,
-			AllowChat:      true,
-		},
+		clipboard:       []ClipboardItem{},
+		chat:            []ChatMessage{},
+		roomSettings:    DefaultRoomSettings(),
+		networkSettings: netinfo.DefaultNetworkSettings(),
 		hostClipboardSync: HostClipboardSyncPolicy{
 			Paused:           false,
 			ExcludePasswords: true,
@@ -147,6 +196,44 @@ func (s *Store) UpdateHostClipboardSync(paused *bool, excludePasswords *bool) (p
 	}
 	next = s.hostClipboardSync
 	return prev, next
+}
+
+func (s *Store) SetRoomSettings(rs RoomSettings) RoomSettings {
+	norm := NormalizeRoomSettings(rs)
+	s.mu.Lock()
+	s.roomSettings = norm
+	s.mu.Unlock()
+	return norm
+}
+
+func (s *Store) NetworkSettings() netinfo.NetworkSettings {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := s.networkSettings
+	out.InterfacePatterns = append([]string{}, s.networkSettings.InterfacePatterns...)
+	return out
+}
+
+func (s *Store) SetNetworkSettings(ns netinfo.NetworkSettings) netinfo.NetworkSettings {
+	norm := netinfo.NormalizeNetworkSettings(ns)
+	s.mu.Lock()
+	s.networkSettings = norm
+	s.mu.Unlock()
+	out := norm
+	out.InterfacePatterns = append([]string{}, norm.InterfacePatterns...)
+	return out
+}
+
+func (s *Store) VaultDestination() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.vaultDestination
+}
+
+func (s *Store) SetVaultDestination(dir string) {
+	s.mu.Lock()
+	s.vaultDestination = strings.TrimSpace(dir)
+	s.mu.Unlock()
 }
 
 func (s *Store) ClipboardHistory() []ClipboardItem {

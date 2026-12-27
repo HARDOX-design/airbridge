@@ -1,0 +1,1093 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/ursishant/airbridge/server-go/internal/autostart"
+	"github.com/ursishant/airbridge/server-go/internal/lifecycle"
+	"github.com/ursishant/airbridge/server-go/internal/netinfo"
+	"github.com/ursishant/airbridge/server-go/internal/state"
+	"github.com/ursishant/airbridge/server-go/internal/vault"
+)
+
+// LifecycleController abstracts server port rebinding and graceful shutdown for httpapi.
+type LifecycleController interface {
+	ActiveRuntime() netinfo.RuntimePorts
+	IsRebinding() bool
+	IsStopping() bool
+	CanStageRebind(target netinfo.NetworkSettings) bool
+	CheckPortsAvailable(target netinfo.NetworkSettings) (code, protocol string, port int, errMsg string, ok bool)
+	Rebind(target netinfo.NetworkSettings, deferTeardown bool) lifecycle.RebindResult
+	Stop() error
+}
+
+func (s *Server) registerDesktopSettingsRoutes() {
+	s.mux.HandleFunc("POST /api/office/room-settings", s.handleOfficeRoomSettings)
+	s.mux.HandleFunc("POST /api/vault/destination", s.handleVaultDestination)
+	s.mux.HandleFunc("POST /api/open-in-finder", s.handleOpenInFinder)
+
+	s.mux.HandleFunc("GET /api/network-settings", s.handleGetNetworkSettings)
+	s.mux.HandleFunc("POST /api/network-settings", s.handlePostNetworkSettings)
+	s.mux.HandleFunc("POST /api/network-settings/restart", s.handleNetworkSettingsRestart)
+	s.mux.HandleFunc("POST /api/network-settings/stop", s.handleNetworkSettingsStop)
+
+	s.mux.HandleFunc("GET /api/network-settings/autostart", s.handleGetAutostart)
+	s.mux.HandleFunc("POST /api/network-settings/autostart", s.handlePostAutostart)
+
+	s.mux.HandleFunc("GET /api/diagnostics", s.handleDiagnostics)
+	s.mux.HandleFunc("POST /api/diagnostics/open-firewall", s.handleOpenFirewall)
+}
+
+// isVerifiedHostRequest enforces strict host-only authorization: loopback origin,
+// non-simulated peer, and constant-time verified boot host token.
+func (s *Server) isVerifiedHostRequest(r *http.Request) bool {
+	if !isLoopbackRequest(r) {
+		return false
+	}
+	if r.URL.Query().Get("simulatePeer") == "1" {
+		return false
+	}
+	token := strings.TrimSpace(r.Header.Get("x-airbridge-host-token"))
+	if token == "" {
+		token = strings.TrimSpace(r.URL.Query().Get("hostToken"))
+	}
+	return s.sec.VerifyHostToken(token)
+}
+
+func (s *Server) handleOfficeRoomSettings(w http.ResponseWriter, r *http.Request) {
+	if !s.isVerifiedHostRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "Only the host machine can customize room settings",
+		})
+		return
+	}
+
+	var raw map[string]json.RawMessage
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&raw); err != nil && !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+		return
+	}
+
+	cur := s.state.RoomSettings()
+
+	if v, ok := raw["roomName"]; ok && string(v) != "null" {
+		var name string
+		if err := json.Unmarshal(v, &name); err == nil {
+			clean := strings.TrimSpace(name)
+			runes := []rune(clean)
+			if len(runes) > 40 {
+				clean = string(runes[:40])
+			}
+			if clean != "" {
+				cur.RoomName = clean
+			}
+		}
+	}
+
+	if v, ok := raw["maxParticipants"]; ok && string(v) != "null" {
+		parsed, okInt := parseJSONInt(v)
+		if !okInt || parsed < 0 || parsed > 100 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "maxParticipants must be between 0 (unlimited) and 100",
+			})
+			return
+		}
+		cur.MaxParticipants = parsed
+	}
+
+	if v, ok := raw["allowUploads"]; ok {
+		var b bool
+		if err := json.Unmarshal(v, &b); err == nil {
+			cur.AllowUploads = b
+		}
+	}
+	if v, ok := raw["allowChat"]; ok {
+		var b bool
+		if err := json.Unmarshal(v, &b); err == nil {
+			cur.AllowChat = b
+		}
+	}
+	if v, ok := raw["allowClipboard"]; ok {
+		var b bool
+		if err := json.Unmarshal(v, &b); err == nil {
+			cur.AllowClipboard = b
+		}
+	}
+	if v, ok := raw["requireReceiveReview"]; ok {
+		var b bool
+		if err := json.Unmarshal(v, &b); err == nil {
+			cur.RequireReceiveReview = b
+		}
+	}
+
+	if v, ok := raw["collisionPolicy"]; ok {
+		var cp string
+		if err := json.Unmarshal(v, &cp); err != nil || !state.IsValidCollisionPolicy(cp) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "collisionPolicy must be auto_suffix, overwrite, or skip",
+			})
+			return
+		}
+		cur.CollisionPolicy = state.NormalizeCollisionPolicy(cp)
+	}
+
+	updated := s.state.SetRoomSettings(cur)
+	s.savePersistentState()
+	s.persistState()
+
+	s.hub.Broadcast(map[string]any{
+		"type":         "room_settings_updated",
+		"roomSettings": updated,
+	})
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":      true,
+		"roomSettings": updated,
+	})
+}
+
+func (s *Server) handleVaultDestination(w http.ResponseWriter, r *http.Request) {
+	if !s.isVerifiedHostRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "Only the host machine can change the save folder",
+		})
+		return
+	}
+
+	var body struct {
+		Destination string `json:"destination"`
+		Path        string `json:"path"`
+		Directory   string `json:"directory"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+		return
+	}
+
+	rawDest := body.Destination
+	if strings.TrimSpace(rawDest) == "" {
+		rawDest = body.Path
+	}
+	if strings.TrimSpace(rawDest) == "" {
+		rawDest = body.Directory
+	}
+
+	canonicalDir, statusCode, errMsg := vault.ValidateWritableDestination(rawDest, s.activeStoreDir(), s.cfg.UploadsDir)
+	if errMsg != "" {
+		writeJSON(w, statusCode, map[string]string{"error": errMsg})
+		return
+	}
+
+	nextStore, err := vault.Open(canonicalDir)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Selected folder is not accessible"})
+		return
+	}
+
+	_, activeInPrev := s.swapStore(nextStore)
+	s.state.SetVaultDestination(canonicalDir)
+	s.savePersistentState()
+	s.persistState()
+
+	displayDir := vault.SanitizeDisplayPath(canonicalDir)
+	s.hub.Broadcast(map[string]any{
+		"type":            "vault_changed",
+		"affectedFolders": []string{},
+		"fullRefresh":     true,
+		"downloadsDir":    displayDir,
+	})
+	s.hub.Broadcast(map[string]any{
+		"type":         "room_settings_updated",
+		"roomSettings": s.state.RoomSettings(),
+		"downloadsDir": displayDir,
+	})
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":                      true,
+		"downloadsDir":                 displayDir,
+		"activeTransfersInOriginalDir": activeInPrev,
+	})
+}
+
+func (s *Server) handleOpenInFinder(w http.ResponseWriter, r *http.Request) {
+	if !s.isVerifiedHostRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "Only the host machine can reveal files in local file manager",
+		})
+		return
+	}
+
+	var body struct {
+		Filename string `json:"filename"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+		return
+	}
+
+	store, release := s.acquireStore()
+	defer release()
+
+	rawFilename := strings.TrimSpace(body.Filename)
+	var targetPath string
+	var isDir bool
+	if rawFilename == "" {
+		targetPath = store.Dir()
+		isDir = true
+	} else {
+		var err error
+		targetPath, isDir, err = store.StatForReveal(rawFilename)
+		if err != nil {
+			if errors.Is(err, vault.ErrNotFound) {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "Target path does not exist"})
+				return
+			}
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access denied: Invalid path"})
+			return
+		}
+	}
+
+	runner := s.openFileManager
+	if runner == nil {
+		runner = defaultOpenInFileManager
+	}
+	platform, err := runner(targetPath, isDir)
+	if err != nil {
+		msg := "Failed to reveal file"
+		switch platform {
+		case "windows":
+			msg = "Failed to reveal in File Explorer"
+		case "macos":
+			msg = "Failed to reveal in Finder"
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": msg})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":  true,
+		"opened":   filepath.Base(targetPath),
+		"platform": platform,
+	})
+}
+
+func defaultOpenInFileManager(targetPath string, isDir bool) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	switch runtime.GOOS {
+	case "windows":
+		args := []string{targetPath}
+		if !isDir {
+			args = []string{"/select," + targetPath}
+		}
+		err := exec.CommandContext(ctx, "explorer.exe", args...).Run()
+		if err != nil {
+			var exitErr *exec.ExitError
+			if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+				return "windows", nil
+			}
+			return "windows", err
+		}
+		return "windows", nil
+
+	case "darwin":
+		args := []string{targetPath}
+		if !isDir {
+			args = []string{"-R", targetPath}
+		}
+		err := exec.CommandContext(ctx, "open", args...).Run()
+		return "macos", err
+
+	default:
+		dirToOpen := targetPath
+		if !isDir {
+			dirToOpen = filepath.Dir(targetPath)
+		}
+		err := exec.CommandContext(ctx, "xdg-open", dirToOpen).Run()
+		return "linux", err
+	}
+}
+
+func (s *Server) activeRuntimePorts() netinfo.RuntimePorts {
+	if s.lifecycle != nil {
+		rt := s.lifecycle.ActiveRuntime()
+		if rt.HTTPPort > 0 {
+			return rt
+		}
+	}
+	httpPort, httpsPort := s.activePorts()
+	var httpsPtr *int
+	if httpsPort > 0 {
+		p := httpsPort
+		httpsPtr = &p
+	}
+	return netinfo.RuntimePorts{
+		HTTPPort:     httpPort,
+		HTTPSPort:    httpsPtr,
+		HTTPSEnabled: httpsPort > 0,
+	}
+}
+
+func (s *Server) buildNetworkSettingsPayload(settings netinfo.NetworkSettings, info netinfo.Info) map[string]any {
+	activeRuntime := s.activeRuntimePorts()
+	restartRequired := netinfo.IsRestartRequired(settings, activeRuntime)
+	interfaces := info.Interfaces
+	if interfaces == nil {
+		interfaces = []netinfo.InterfaceEntry{}
+	}
+	return map[string]any{
+		"networkSettings": settings,
+		"activeRuntime":   activeRuntime,
+		"restartRequired": restartRequired,
+		"preview": map[string]any{
+			"primaryIp":  info.PrimaryIP,
+			"allIps":     interfaces,
+			"allIgnored": info.AllIgnored,
+		},
+	}
+}
+
+func (s *Server) handleGetNetworkSettings(w http.ResponseWriter, r *http.Request) {
+	if !s.isVerifiedHostRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "Only the host machine can view network settings",
+		})
+		return
+	}
+	settings := s.state.NetworkSettings()
+	info := s.currentNetInfo()
+	writeJSON(w, http.StatusOK, s.buildNetworkSettingsPayload(settings, info))
+}
+
+func (s *Server) handlePostNetworkSettings(w http.ResponseWriter, r *http.Request) {
+	if !s.isVerifiedHostRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "Only the host machine can modify network settings",
+		})
+		return
+	}
+
+	var raw map[string]json.RawMessage
+	if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&raw); err != nil || raw == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid network settings payload"})
+		return
+	}
+
+	var patch netinfo.NetworkSettingsPatch
+
+	if v, ok := raw["httpPort"]; ok {
+		p, okInt := parseStrictJSONInt(v)
+		if !okInt {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": fmt.Sprintf("HTTP port must be an integer between %d and %d", netinfo.MinPort, netinfo.MaxPort),
+			})
+			return
+		}
+		patch.HTTPPort = &p
+	}
+	if v, ok := raw["httpsEnabled"]; ok {
+		var b bool
+		if err := json.Unmarshal(v, &b); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "httpsEnabled must be a boolean"})
+			return
+		}
+		patch.HTTPSEnabled = &b
+	}
+	if v, ok := raw["httpsPort"]; ok {
+		p, okInt := parseStrictJSONInt(v)
+		if !okInt {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": fmt.Sprintf("HTTPS port must be an integer between %d and %d", netinfo.MinPort, netinfo.MaxPort),
+			})
+			return
+		}
+		patch.HTTPSPort = &p
+	}
+	if v, ok := raw["interfaceFilterMode"]; ok {
+		var m string
+		if err := json.Unmarshal(v, &m); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "interfaceFilterMode must be none, allowlist, or blocklist",
+			})
+			return
+		}
+		patch.InterfaceFilterMode = &m
+	}
+	if v, ok := raw["interfacePatterns"]; ok {
+		var arr []string
+		if err := json.Unmarshal(v, &arr); err != nil || arr == nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "interfacePatterns must be an array of strings",
+			})
+			return
+		}
+		patch.InterfacePatterns = &arr
+	}
+	if v, ok := raw["transferRateLimitBytesPerSec"]; ok {
+		rate, okInt := parseStrictJSONInt64(v)
+		if !okInt {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "Transfer speed limit must be 0 (unlimited) or a positive integer in bytes per second",
+			})
+			return
+		}
+		patch.TransferRateLimitBytesPerSec = &rate
+	}
+
+	next, err := netinfo.ValidateNetworkSettingsPatch(patch, s.state.NetworkSettings())
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+
+	saved := s.state.SetNetworkSettings(next)
+	s.savePersistentState()
+	s.persistState()
+
+	if s.rateLimiter != nil {
+		s.rateLimiter.SetRate(saved.TransferRateLimitBytesPerSec)
+	}
+
+	info := s.currentNetInfo()
+	activeRuntime := s.activeRuntimePorts()
+
+	rateDetail := "unlimited"
+	if saved.TransferRateLimitBytesPerSec > 0 {
+		rateDetail = fmt.Sprintf("%d B/s", saved.TransferRateLimitBytesPerSec)
+	}
+	httpsDetail := "disabled"
+	if saved.HTTPSEnabled {
+		httpsDetail = strconv.Itoa(saved.HTTPSPort)
+	}
+	s.sec.LogAudit(
+		"network_settings_updated",
+		clientIP(r),
+		fmt.Sprintf("HTTP %d, HTTPS %s, filter %s, speed %s", saved.HTTPPort, httpsDetail, saved.InterfaceFilterMode, rateDetail),
+	)
+
+	wsEvent := map[string]any{
+		"type":      "network_settings_updated",
+		"primaryIp": info.PrimaryIP,
+		"allIps":    info.Interfaces,
+		"url":       fmt.Sprintf("http://%s:%d", info.PrimaryIP, activeRuntime.HTTPPort),
+	}
+	if activeRuntime.HTTPSPort != nil && *activeRuntime.HTTPSPort > 0 {
+		wsEvent["httpsUrl"] = fmt.Sprintf("https://%s:%d", info.PrimaryIP, *activeRuntime.HTTPSPort)
+	}
+	s.hub.Broadcast(wsEvent)
+
+	resp := s.buildNetworkSettingsPayload(saved, info)
+	resp["success"] = true
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleNetworkSettingsRestart(w http.ResponseWriter, r *http.Request) {
+	if !s.isVerifiedHostRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "Only the host machine can restart the server",
+		})
+		return
+	}
+	if s.lifecycle == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+			"error": "Server lifecycle manager is unavailable",
+		})
+		return
+	}
+	activeRuntime := s.activeRuntimePorts()
+	if s.lifecycle.IsRebinding() || s.lifecycle.IsStopping() {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":         "Server is already restarting or stopping",
+			"activeRuntime": activeRuntime,
+		})
+		return
+	}
+
+	settings := s.state.NetworkSettings()
+	info := s.currentNetInfo()
+	remoteIP := clientIP(r)
+
+	if s.lifecycle.CanStageRebind(settings) {
+		res := s.lifecycle.Rebind(settings, true)
+		if !res.OK {
+			statusCode := res.StatusCode
+			if statusCode == 0 {
+				if res.Code == "EADDRINUSE" {
+					statusCode = http.StatusConflict
+				} else {
+					statusCode = http.StatusInternalServerError
+				}
+			}
+			code := res.Code
+			if code == "" {
+				code = "BIND_FAILED"
+			}
+			errMsg := res.Error
+			if errMsg == "" {
+				errMsg = "Failed to restart server on updated ports"
+			}
+			s.sec.LogAudit("server_restart_failed", remoteIP, fmt.Sprintf("%s: %s", code, errMsg))
+			writeJSON(w, statusCode, map[string]any{
+				"error":         errMsg,
+				"code":          code,
+				"rolledBack":    res.RolledBack,
+				"activeRuntime": res.ActiveRuntime,
+			})
+			return
+		}
+
+		confirmed := res.ActiveRuntime
+		redirectURL := fmt.Sprintf("http://localhost:%d", confirmed.HTTPPort)
+		primaryURL := fmt.Sprintf("http://%s:%d", info.PrimaryIP, confirmed.HTTPPort)
+		var httpsRedirectURL any = nil
+		httpsLog := " (HTTPS off)"
+		if confirmed.HTTPSEnabled && confirmed.HTTPSPort != nil && *confirmed.HTTPSPort > 0 {
+			httpsRedirectURL = fmt.Sprintf("https://localhost:%d", *confirmed.HTTPSPort)
+			httpsLog = fmt.Sprintf(" / HTTPS %d", *confirmed.HTTPSPort)
+		}
+
+		s.sec.LogAudit(
+			"server_restarted",
+			remoteIP,
+			fmt.Sprintf("Rebound from HTTP %d to HTTP %d%s", activeRuntime.HTTPPort, confirmed.HTTPPort, httpsLog),
+		)
+
+		writeJSON(w, http.StatusOK, map[string]any{
+			"success":          true,
+			"restarting":       true,
+			"staged":           true,
+			"bound":            true,
+			"activeRuntime":    confirmed,
+			"targetRuntime":    confirmed,
+			"redirectUrl":      redirectURL,
+			"primaryUrl":       primaryURL,
+			"httpsRedirectUrl": httpsRedirectURL,
+		})
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		if res.Teardown != nil {
+			go func() {
+				time.Sleep(25 * time.Millisecond)
+				res.Teardown()
+			}()
+		}
+		return
+	}
+
+	if code, proto, port, errMsg, ok := s.lifecycle.CheckPortsAvailable(settings); !ok {
+		s.sec.LogAudit("server_restart_failed", remoteIP, fmt.Sprintf("%s on %s port %d: %s", code, proto, port, errMsg))
+		statusCode := http.StatusInternalServerError
+		if code == "EADDRINUSE" {
+			statusCode = http.StatusConflict
+		}
+		writeJSON(w, statusCode, map[string]any{
+			"error":         errMsg,
+			"code":          code,
+			"rolledBack":    true,
+			"activeRuntime": activeRuntime,
+		})
+		return
+	}
+
+	var targetHTTPSPtr *int
+	var httpsRedirectURL any = nil
+	httpsLog := " (HTTPS off)"
+	if settings.HTTPSEnabled {
+		p := settings.HTTPSPort
+		targetHTTPSPtr = &p
+		httpsRedirectURL = fmt.Sprintf("https://localhost:%d", settings.HTTPSPort)
+		httpsLog = fmt.Sprintf(" / HTTPS %d", settings.HTTPSPort)
+	}
+	targetRuntime := netinfo.RuntimePorts{
+		HTTPPort:     settings.HTTPPort,
+		HTTPSPort:    targetHTTPSPtr,
+		HTTPSEnabled: settings.HTTPSEnabled,
+	}
+
+	s.sec.LogAudit(
+		"server_restarted",
+		remoteIP,
+		fmt.Sprintf("Rebinding from HTTP %d to HTTP %d%s", activeRuntime.HTTPPort, settings.HTTPPort, httpsLog),
+	)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":          true,
+		"restarting":       true,
+		"staged":           false,
+		"bound":            false,
+		"activeRuntime":    activeRuntime,
+		"targetRuntime":    targetRuntime,
+		"redirectUrl":      fmt.Sprintf("http://localhost:%d", settings.HTTPPort),
+		"primaryUrl":       fmt.Sprintf("http://%s:%d", info.PrimaryIP, settings.HTTPPort),
+		"httpsRedirectUrl": httpsRedirectURL,
+	})
+	if fl, ok := w.(http.Flusher); ok {
+		fl.Flush()
+	}
+	go func() {
+		time.Sleep(25 * time.Millisecond)
+		_ = s.lifecycle.Rebind(settings, false)
+	}()
+}
+
+func (s *Server) handleNetworkSettingsStop(w http.ResponseWriter, r *http.Request) {
+	if !s.isVerifiedHostRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "Only the host machine can stop the server",
+		})
+		return
+	}
+	if s.lifecycle == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+			"error": "Server lifecycle manager is unavailable",
+		})
+		return
+	}
+	activeRuntime := s.activeRuntimePorts()
+	if s.lifecycle.IsRebinding() || s.lifecycle.IsStopping() {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":         "Server is already restarting or stopping",
+			"activeRuntime": activeRuntime,
+		})
+		return
+	}
+
+	s.sec.LogAudit(
+		"server_stopped",
+		clientIP(r),
+		fmt.Sprintf("Host requested server stop on HTTP %d", activeRuntime.HTTPPort),
+	)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":       true,
+		"stopping":      true,
+		"activeRuntime": activeRuntime,
+	})
+	if fl, ok := w.(http.Flusher); ok {
+		fl.Flush()
+	}
+	go func() {
+		time.Sleep(25 * time.Millisecond)
+		_ = s.lifecycle.Stop()
+	}()
+}
+
+func (s *Server) autostartOptions() autostart.Options {
+	if s.autostartOpts != nil {
+		return *s.autostartOpts
+	}
+	return autostart.Options{}
+}
+
+func (s *Server) handleGetAutostart(w http.ResponseWriter, r *http.Request) {
+	if !s.isVerifiedHostRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "Only the host machine can view auto-start settings",
+		})
+		return
+	}
+	status, err := autostart.GetStatus(s.autostartOptions())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}
+
+func (s *Server) handlePostAutostart(w http.ResponseWriter, r *http.Request) {
+	if !s.isVerifiedHostRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "Only the host machine can modify auto-start settings",
+		})
+		return
+	}
+	var raw map[string]json.RawMessage
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&raw); err != nil || raw == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": `Request body must include a boolean "enabled" field`,
+		})
+		return
+	}
+	enabledRaw, ok := raw["enabled"]
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": `Request body must include a boolean "enabled" field`,
+		})
+		return
+	}
+	var enable bool
+	if err := json.Unmarshal(enabledRaw, &enable); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": `Request body must include a boolean "enabled" field`,
+		})
+		return
+	}
+
+	var (
+		res autostart.Status
+		err error
+	)
+	if enable {
+		res, err = autostart.Enable(s.autostartOptions())
+	} else {
+		res, err = autostart.Disable(s.autostartOptions())
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+
+	methodStr := ""
+	if res.Method != nil {
+		methodStr = *res.Method
+	}
+	actionWord := "Disabled"
+	if enable {
+		actionWord = "Enabled"
+	}
+	s.sec.LogAudit(
+		"autostart_updated",
+		clientIP(r),
+		fmt.Sprintf("%s launch at startup (%s/%s)", actionWord, res.Platform, methodStr),
+	)
+
+	out := map[string]any{
+		"success":   true,
+		"enabled":   res.Enabled,
+		"supported": res.Supported,
+		"platform":  res.Platform,
+		"method":    res.Method,
+		"path":      res.Path,
+	}
+	if res.Removed != nil {
+		out["removed"] = *res.Removed
+	}
+	if len(res.Paths) > 0 {
+		out["paths"] = res.Paths
+	}
+	if res.Label != "" {
+		out["label"] = res.Label
+	}
+	if res.SystemdEnabled != nil {
+		out["systemdEnabled"] = *res.SystemdEnabled
+	}
+	if res.Details != nil {
+		out["details"] = res.Details
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
+	info := s.currentNetInfo()
+	isHost := isLoopbackRequest(r) && r.URL.Query().Get("simulatePeer") != "1"
+	off := s.sec.OfficeStatus()
+	rs := s.state.RoomSettings()
+	rt := s.activeRuntimePorts()
+
+	s.runtimeMu.RLock()
+	fp := s.tlsFingerprint
+	validTo := s.tlsValidTo
+	tlsStatus := s.tlsStatus
+	tlsErrMsg := s.tlsErrMsg
+	s.runtimeMu.RUnlock()
+
+	if tlsStatus == "" {
+		if rt.HTTPSEnabled {
+			tlsStatus = "ready"
+		} else {
+			tlsStatus = "disabled"
+		}
+	}
+
+	var fpOut any = nil
+	if fp != "" && rt.HTTPSEnabled {
+		fpOut = fp
+	}
+	var validToOut any = nil
+	if validTo != "" && rt.HTTPSEnabled {
+		validToOut = validTo
+	}
+	var genOut any = nil
+	if rt.HTTPSEnabled {
+		genOut = "go-ecdsa-p256"
+	}
+	var errMsgOut any = nil
+	if tlsErrMsg != "" {
+		errMsgOut = tlsErrMsg
+	}
+
+	hostOS := "linux"
+	if info.IsWindows {
+		hostOS = "windows"
+	} else if info.IsMac {
+		hostOS = "macos"
+	}
+
+	interfaces := info.Interfaces
+	if interfaces == nil {
+		interfaces = []netinfo.InterfaceEntry{}
+	}
+
+	httpsPortInt := 0
+	if rt.HTTPSPort != nil {
+		httpsPortInt = *rt.HTTPSPort
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"timestamp": time.Now().UnixMilli(),
+		"hostname":  info.Hostname,
+		"platform":  runtimePlatform(),
+		"os":        info.OSDisplay,
+		"isHost":    isHost,
+		"ports": map[string]any{
+			"http":  rt.HTTPPort,
+			"https": rt.HTTPSPort,
+		},
+		"tls": map[string]any{
+			"enabled":        rt.HTTPSEnabled,
+			"status":         tlsStatus,
+			"generator":      genOut,
+			"fallbackReason": nil,
+			"errorCode":      nil,
+			"errorMessage":   errMsgOut,
+			"fingerprint256": fpOut,
+			"validTo":        validToOut,
+		},
+		"primaryIp":  info.PrimaryIP,
+		"interfaces": interfaces,
+		"websocket": map[string]any{
+			"activeClients": s.hub.ActiveClientCount(),
+			"uniqueDevices": s.hub.ConnectedCount(),
+			"maxClients":    100,
+		},
+		"officeSecurity": map[string]any{
+			"enabled":         off.Enabled,
+			"requireApproval": off.Enabled && off.RequireApproval,
+		},
+		"roomSettings": map[string]any{
+			"maxParticipants": rs.MaxParticipants,
+		},
+		"firewall": map[string]any{
+			"hostOs":   hostOS,
+			"commands": buildFirewallCommands(rt.HTTPPort, httpsPortInt),
+		},
+	})
+}
+
+func (s *Server) handleOpenFirewall(w http.ResponseWriter, r *http.Request) {
+	if !s.isVerifiedHostRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "Only the host machine can open firewall settings",
+		})
+		return
+	}
+
+	runner := s.openFirewall
+	if runner == nil {
+		runner = defaultOpenFirewall
+	}
+	supported, platform, err := runner()
+	if err != nil {
+		errMsg := "Failed to open firewall settings"
+		if platform == "macos" {
+			errMsg = "Failed to open macOS Firewall settings"
+		} else if platform == "windows" {
+			errMsg = "Failed to open Windows Defender Firewall"
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]any{
+			"ok":        false,
+			"supported": supported,
+			"platform":  platform,
+			"error":     errMsg,
+		})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"supported": supported,
+		"platform":  platform,
+	})
+}
+
+func defaultOpenFirewall() (supported bool, platform string, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	switch runtime.GOOS {
+	case "darwin":
+		err = exec.CommandContext(ctx, "open", "x-apple.systempreferences:com.apple.preference.security?Firewall").Run()
+		return true, "macos", err
+	case "windows":
+		err = exec.CommandContext(ctx, "mmc.exe", "wf.msc").Run()
+		return true, "windows", err
+	case "linux":
+		return false, "linux", nil
+	default:
+		return false, runtimePlatform(), nil
+	}
+}
+
+func buildFirewallCommands(httpPort, httpsPort int) map[string][]map[string]string {
+	safeHTTP := httpPort
+	if safeHTTP <= 0 || safeHTTP > 65535 {
+		safeHTTP = netinfo.DefaultHTTPPort
+	}
+	safeHTTPS := 0
+	if httpsPort > 0 && httpsPort <= 65535 {
+		safeHTTPS = httpsPort
+	}
+
+	exePath := "airbridge"
+	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
+		if resolved, symErr := filepath.EvalSymlinks(exe); symErr == nil && resolved != "" {
+			exePath = resolved
+		} else {
+			exePath = exe
+		}
+	}
+
+	lsofCmd := fmt.Sprintf("lsof -nP -iTCP:%d -sTCP:LISTEN", safeHTTP)
+	if safeHTTPS > 0 {
+		lsofCmd = fmt.Sprintf("lsof -nP -iTCP:%d,%d -sTCP:LISTEN", safeHTTP, safeHTTPS)
+	}
+
+	macos := []map[string]string{
+		{
+			"label":   "Allow AirBridge through macOS Application Firewall",
+			"command": fmt.Sprintf(`sudo /usr/libexec/ApplicationFirewall/socketfilterfw --add %q && sudo /usr/libexec/ApplicationFirewall/socketfilterfw --unblockapp %q`, exePath, exePath),
+		},
+		{
+			"label":   fmt.Sprintf("Verify AirBridge is listening on port %d", safeHTTP),
+			"command": lsofCmd,
+		},
+		{
+			"label":   "Verify mDNS (.local discovery) on UDP port 5353",
+			"command": "lsof -nP -iUDP:5353",
+		},
+	}
+
+	windows := []map[string]string{
+		{
+			"label":   fmt.Sprintf("Allow inbound HTTP port %d (PowerShell Admin)", safeHTTP),
+			"command": fmt.Sprintf(`New-NetFirewallRule -DisplayName "AirBridge HTTP (%d)" -Direction Inbound -Protocol TCP -LocalPort %d -Action Allow`, safeHTTP, safeHTTP),
+		},
+	}
+	if safeHTTPS > 0 {
+		windows = append(windows, map[string]string{
+			"label":   fmt.Sprintf("Allow inbound HTTPS port %d (PowerShell Admin)", safeHTTPS),
+			"command": fmt.Sprintf(`New-NetFirewallRule -DisplayName "AirBridge HTTPS (%d)" -Direction Inbound -Protocol TCP -LocalPort %d -Action Allow`, safeHTTPS, safeHTTPS),
+		})
+	}
+	windows = append(windows, map[string]string{
+		"label":   "Allow inbound mDNS (.local discovery) UDP port 5353 (PowerShell Admin)",
+		"command": `New-NetFirewallRule -DisplayName "AirBridge mDNS (5353)" -Direction Inbound -Protocol UDP -LocalPort 5353 -Action Allow`,
+	})
+
+	ufwLabel := fmt.Sprintf("Allow port %d and mDNS (5353/udp) with UFW", safeHTTP)
+	ufwCmd := fmt.Sprintf(`sudo ufw allow %d/tcp comment "AirBridge HTTP" && sudo ufw allow 5353/udp comment "AirBridge mDNS"`, safeHTTP)
+	fwLabel := fmt.Sprintf("Allow port %d and mDNS (5353/udp) with firewalld", safeHTTP)
+	fwCmd := fmt.Sprintf(`sudo firewall-cmd --add-port=%d/tcp --add-port=5353/udp --permanent && sudo firewall-cmd --reload`, safeHTTP)
+	if safeHTTPS > 0 {
+		ufwLabel = fmt.Sprintf("Allow ports %d, %d, and mDNS (5353/udp) with UFW", safeHTTP, safeHTTPS)
+		ufwCmd = fmt.Sprintf(`sudo ufw allow %d/tcp comment "AirBridge HTTP" && sudo ufw allow %d/tcp comment "AirBridge HTTPS" && sudo ufw allow 5353/udp comment "AirBridge mDNS"`, safeHTTP, safeHTTPS)
+		fwLabel = fmt.Sprintf("Allow ports %d, %d, and mDNS (5353/udp) with firewalld", safeHTTP, safeHTTPS)
+		fwCmd = fmt.Sprintf(`sudo firewall-cmd --add-port=%d/tcp --add-port=%d/tcp --add-port=5353/udp --permanent && sudo firewall-cmd --reload`, safeHTTP, safeHTTPS)
+	}
+	linux := []map[string]string{
+		{"label": ufwLabel, "command": ufwCmd},
+		{"label": fwLabel, "command": fwCmd},
+	}
+
+	return map[string][]map[string]string{
+		"macos":   macos,
+		"windows": windows,
+		"linux":   linux,
+	}
+}
+
+func parseJSONInt(raw json.RawMessage) (int, bool) {
+	var n int
+	if err := json.Unmarshal(raw, &n); err == nil {
+		return n, true
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		parsed, err := strconv.Atoi(strings.TrimSpace(s))
+		if err == nil {
+			return parsed, true
+		}
+	}
+	return 0, false
+}
+
+func parseStrictJSONInt(raw json.RawMessage) (int, bool) {
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s == "null" || s == "true" || s == "false" || s == `""` {
+		return 0, false
+	}
+	var f float64
+	if err := json.Unmarshal(raw, &f); err == nil {
+		if float64(int(f)) != f {
+			return 0, false
+		}
+		return int(f), true
+	}
+	var str string
+	if err := json.Unmarshal(raw, &str); err == nil {
+		trimmed := strings.TrimSpace(str)
+		if trimmed == "" {
+			return 0, false
+		}
+		parsed, err := strconv.Atoi(trimmed)
+		if err == nil {
+			return parsed, true
+		}
+	}
+	return 0, false
+}
+
+func parseStrictJSONInt64(raw json.RawMessage) (int64, bool) {
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s == "null" || s == "true" || s == "false" || s == `""` {
+		return 0, false
+	}
+	var i int64
+	if err := json.Unmarshal(raw, &i); err == nil {
+		return i, true
+	}
+	var f float64
+	if err := json.Unmarshal(raw, &f); err == nil {
+		if float64(int64(f)) != f {
+			return 0, false
+		}
+		return int64(f), true
+	}
+	var str string
+	if err := json.Unmarshal(raw, &str); err == nil {
+		trimmed := strings.TrimSpace(str)
+		if trimmed == "" {
+			return 0, false
+		}
+		parsed, err := strconv.ParseInt(trimmed, 10, 64)
+		if err == nil {
+			return parsed, true
+		}
+	}
+	return 0, false
+}
