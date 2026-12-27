@@ -294,6 +294,15 @@ func (s *Store) AddChatMessage(msg ChatMessage) {
 	}
 }
 
+// AllChatHistory returns a snapshot of both broadcast and private 1:1 messages for persistence.
+func (s *Store) AllChatHistory() []ChatMessage {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]ChatMessage, len(s.chat))
+	copy(out, s.chat)
+	return out
+}
+
 func (s *Store) ChatHistoryFor(clientID string) []ChatMessage {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

@@ -100,8 +100,10 @@ func (s *Store) Rename(rawOldRel, rawNewLeaf string) (string, bool, error) {
 	if newClean == oldClean {
 		return filepath.ToSlash(newClean), info.IsDir(), nil
 	}
-	if _, err := s.root.Lstat(newClean); err == nil {
-		return "", false, ErrConflict
+	if newInfo, err := s.root.Lstat(newClean); err == nil {
+		if !os.SameFile(info, newInfo) {
+			return "", false, ErrConflict
+		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", false, ErrForbidden
 	}

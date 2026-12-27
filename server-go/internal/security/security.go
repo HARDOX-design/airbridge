@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +21,9 @@ const (
 	DeviceCookieName  = "airbridge_device"
 	SessionCookieName = "airbridge_session"
 	MaxAuditEntries   = 200
+	MaxPendingGlobal  = 50
+	MaxPendingPerIP   = 3
+	PendingTTL        = 15 * time.Minute
 )
 
 type OfficeConfig struct {
@@ -31,6 +35,7 @@ type OfficeConfig struct {
 
 type PendingRequest struct {
 	ID          string `json:"id"`
+	SessionID   string `json:"-"`
 	Name        string `json:"name"`
 	IP          string `json:"ip"`
 	OS          string `json:"os"`
@@ -68,14 +73,17 @@ type Manager struct {
 	secret     []byte
 	hostSecret string
 
-	mu       sync.Mutex
-	office   OfficeConfig
-	approved map[string]struct{}
-	pending  map[string]PendingRequest
-	targeted map[string]TargetedMeta
-	audit    []AuditEvent
-	codes    map[string]pairingCode
-	limiters map[string]map[string]rateWindow
+	mu               sync.Mutex
+	office           OfficeConfig
+	approved         map[string]struct{}
+	approvedSessions map[string]struct{}
+	revokedAt        map[string]int64
+	pending          map[string]PendingRequest
+	denied           map[string]time.Time
+	targeted         map[string]TargetedMeta
+	audit            []AuditEvent
+	codes            map[string]pairingCode
+	limiters         map[string]map[string]rateWindow
 }
 
 func New() *Manager {
@@ -92,12 +100,15 @@ func New() *Manager {
 			RequireApproval: false,
 			SessionVersion:  1,
 		},
-		approved: make(map[string]struct{}),
-		pending:  make(map[string]PendingRequest),
-		targeted: make(map[string]TargetedMeta),
-		audit:    make([]AuditEvent, 0, 32),
-		codes:    make(map[string]pairingCode),
-		limiters: make(map[string]map[string]rateWindow),
+		approved:         make(map[string]struct{}),
+		approvedSessions: make(map[string]struct{}),
+		revokedAt:        make(map[string]int64),
+		pending:          make(map[string]PendingRequest),
+		denied:           make(map[string]time.Time),
+		targeted:         make(map[string]TargetedMeta),
+		audit:            make([]AuditEvent, 0, 32),
+		codes:            make(map[string]pairingCode),
+		limiters:         make(map[string]map[string]rateWindow),
 	}
 }
 
@@ -112,43 +123,108 @@ func (m *Manager) VerifyHostToken(raw string) bool {
 	return subtle.ConstantTimeCompare([]byte(raw), []byte(m.hostSecret)) == 1
 }
 
-func (m *Manager) SignToken(purpose, subject string, version int) string {
-	exp := time.Now().Add(24 * time.Hour).Unix()
-	payload := fmt.Sprintf("%s|%s|%d|%d", purpose, subject, version, exp)
+func (m *Manager) signRaw(payload string) string {
 	mac := hmac.New(sha256.New, m.secret)
 	_, _ = mac.Write([]byte(payload))
 	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 	return base64.RawURLEncoding.EncodeToString([]byte(payload)) + "." + sig
 }
 
-func (m *Manager) VerifyToken(raw, wantPurpose string) (subject string, version int, ok bool) {
+func (m *Manager) verifyRaw(raw string) ([]string, bool) {
 	parts := strings.SplitN(raw, ".", 2)
 	if len(parts) != 2 {
-		return "", 0, false
+		return nil, false
 	}
 	decoded, err := base64.RawURLEncoding.DecodeString(parts[0])
 	if err != nil {
-		return "", 0, false
+		return nil, false
 	}
 	mac := hmac.New(sha256.New, m.secret)
 	_, _ = mac.Write(decoded)
 	wantSig := mac.Sum(nil)
 	gotSig, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil || !hmac.Equal(gotSig, wantSig) {
+		return nil, false
+	}
+	return strings.Split(string(decoded), "|"), true
+}
+
+func (m *Manager) SignToken(purpose, subject string, version int) string {
+	exp := time.Now().Add(24 * time.Hour).Unix()
+	payload := fmt.Sprintf("%s|%s|%d|%d", purpose, subject, version, exp)
+	return m.signRaw(payload)
+}
+
+func (m *Manager) VerifyToken(raw, wantPurpose string) (subject string, version int, ok bool) {
+	fields, ok := m.verifyRaw(raw)
+	if !ok || len(fields) != 4 || fields[0] != wantPurpose {
 		return "", 0, false
 	}
-	fields := strings.Split(string(decoded), "|")
-	if len(fields) != 4 || fields[0] != wantPurpose {
+	exp, err := strconv.ParseInt(fields[3], 10, 64)
+	if err != nil || time.Now().Unix() > exp {
 		return "", 0, false
 	}
-	var exp int64
-	if _, err := fmt.Sscanf(fields[3], "%d", &exp); err != nil || time.Now().Unix() > exp {
-		return "", 0, false
-	}
-	if _, err := fmt.Sscanf(fields[2], "%d", &version); err != nil {
+	version, err = strconv.Atoi(fields[2])
+	if err != nil {
 		return "", 0, false
 	}
 	return fields[1], version, true
+}
+
+// SignSessionToken binds a session cookie/bearer token to a random sessionID and issued-at timestamp
+// so stealing a peer's deviceId cannot bypass host approval and kicked sessions are immediately rejected.
+func (m *Manager) SignSessionToken(devID, sessionID string, version int) string {
+	now := time.Now()
+	exp := now.Add(24 * time.Hour).Unix()
+	payload := fmt.Sprintf("session|%s|%s|%d|%d|%d", devID, sessionID, version, exp, now.UnixNano())
+	return m.signRaw(payload)
+}
+
+func (m *Manager) VerifySessionToken(raw string) (devID, sessionID string, version int, iatNs int64, ok bool) {
+	fields, ok := m.verifyRaw(raw)
+	if !ok || fields[0] != "session" {
+		return "", "", 0, 0, false
+	}
+	if len(fields) == 6 {
+		ver, err1 := strconv.Atoi(fields[3])
+		exp, err2 := strconv.ParseInt(fields[4], 10, 64)
+		iat, err3 := strconv.ParseInt(fields[5], 10, 64)
+		if err1 != nil || err2 != nil || err3 != nil || time.Now().Unix() > exp {
+			return "", "", 0, 0, false
+		}
+		return fields[1], fields[2], ver, iat, true
+	}
+	return "", "", 0, 0, false
+}
+
+func (m *Manager) SignDeviceToken(devID string) string {
+	return m.SignToken("device", devID, 1)
+}
+
+func (m *Manager) VerifyDeviceToken(raw string) (string, bool) {
+	subj, ver, ok := m.VerifyToken(raw, "device")
+	if !ok || ver != 1 || subj == "" {
+		return "", false
+	}
+	return subj, true
+}
+
+func NewSessionID() string {
+	b := make([]byte, 12)
+	_, _ = rand.Read(b)
+	return "sid_" + hex.EncodeToString(b)
+}
+
+func ExtractSessionToken(r *http.Request) string {
+	if auth := strings.TrimSpace(r.Header.Get("Authorization")); len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
+		if tok := strings.TrimSpace(auth[7:]); tok != "" {
+			return tok
+		}
+	}
+	if c, err := r.Cookie(SessionCookieName); err == nil && c.Value != "" {
+		return c.Value
+	}
+	return ""
 }
 
 func (m *Manager) SetCookie(w http.ResponseWriter, name, value string, secure bool) {
@@ -169,22 +245,38 @@ func (m *Manager) OfficeStatus() OfficeConfig {
 	return m.office
 }
 
+func (m *Manager) OfficeStatusPublic() OfficeConfig {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := m.office
+	cp.PIN = ""
+	return cp
+}
+
 func (m *Manager) ConfigureOffice(enabled, requireApproval bool, pin string) OfficeConfig {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if pin != "" && isFourDigitPIN(pin) {
-		m.office.PIN = pin
+	prevEnabled := m.office.Enabled
+	prevApproval := m.office.RequireApproval
+	prevPIN := m.office.PIN
+
+	cleanPIN := strings.TrimSpace(pin)
+	if isFourDigitPIN(cleanPIN) {
+		m.office.PIN = cleanPIN
 	} else if enabled && !isFourDigitPIN(m.office.PIN) {
 		m.office.PIN = GeneratePIN()
 	}
-	// Rotating security settings invalidates older sessions cleanly.
-	if m.office.Enabled != enabled || m.office.RequireApproval != requireApproval || (pin != "" && pin != m.office.PIN) {
+
+	// Rotating security settings or the PIN invalidates older sessions cleanly.
+	if prevEnabled != enabled || prevApproval != requireApproval || m.office.PIN != prevPIN {
 		m.office.SessionVersion++
+		m.approvedSessions = make(map[string]struct{})
 	}
 	m.office.Enabled = enabled
 	m.office.RequireApproval = requireApproval
 	if !enabled {
 		m.pending = make(map[string]PendingRequest)
+		m.denied = make(map[string]time.Time)
 	}
 	return m.office
 }
@@ -224,8 +316,13 @@ func (m *Manager) ApprovedList() []string {
 func (m *Manager) PendingList() []PendingRequest {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	now := time.Now()
 	out := make([]PendingRequest, 0, len(m.pending))
-	for _, req := range m.pending {
+	for id, req := range m.pending {
+		if now.Sub(time.UnixMilli(req.RequestedAt)) > PendingTTL {
+			delete(m.pending, id)
+			continue
+		}
 		out = append(out, req)
 	}
 	return out
@@ -246,46 +343,126 @@ func (m *Manager) IsAuthorized(r *http.Request, isHost bool, devID string) (auth
 	if !m.office.Enabled || isHost {
 		return true, false
 	}
-	c, err := r.Cookie(SessionCookieName)
-	if err != nil || c.Value == "" {
-		_, isPend := m.pending[devID]
-		return false, isPend
+	raw := ExtractSessionToken(r)
+	if raw == "" {
+		if devID != "" {
+			if req, isPend := m.pending[devID]; isPend && time.Since(time.UnixMilli(req.RequestedAt)) <= PendingTTL {
+				return false, true
+			}
+		}
+		return false, false
 	}
-	subj, ver, ok := m.VerifyToken(c.Value, "session")
+	tokDev, sid, ver, iatNs, ok := m.VerifySessionToken(raw)
 	if !ok || ver != m.office.SessionVersion {
 		return false, false
 	}
+	if revNs, wasRevoked := m.revokedAt[tokDev]; wasRevoked && iatNs <= revNs {
+		return false, false
+	}
 	if m.office.RequireApproval {
-		if _, isApp := m.approved[subj]; !isApp {
-			_, isPend := m.pending[subj]
-			return false, isPend
+		if _, isApp := m.approvedSessions[sid]; !isApp {
+			if req, isPend := m.pending[tokDev]; isPend && req.SessionID == sid && time.Since(time.UnixMilli(req.RequestedAt)) <= PendingTTL {
+				return false, true
+			}
+			return false, false
 		}
 	}
 	return true, false
 }
 
-func (m *Manager) RequestApproval(devID, name, ip, osName string) PendingRequest {
+// ApprovalStatus returns ("approved"|"pending"|"denied"|"expired"|"none") for a caller.
+func (m *Manager) ApprovalStatus(r *http.Request, isHost bool, devID string) (status string, authed bool) {
+	if isHost {
+		return "approved", true
+	}
+	authed, pending := m.IsAuthorized(r, false, devID)
+	if authed {
+		return "approved", true
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if pending {
+		return "pending", false
+	}
+	if devID != "" {
+		if until, ok := m.denied[devID]; ok {
+			if time.Now().Before(until) {
+				return "denied", false
+			}
+			delete(m.denied, devID)
+			return "expired", false
+		}
+		if req, ok := m.pending[devID]; ok && time.Since(time.UnixMilli(req.RequestedAt)) > PendingTTL {
+			delete(m.pending, devID)
+			return "expired", false
+		}
+	}
+	return "none", false
+}
+
+func (m *Manager) ApproveSession(sid string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if sid != "" {
+		m.approvedSessions[sid] = struct{}{}
+	}
+}
+
+func (m *Manager) RequestApproval(devID, sessionID, name, ip, osName string) (PendingRequest, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now()
+	// Prune expired entries first so stale requests never fill slots.
+	for id, req := range m.pending {
+		if now.Sub(time.UnixMilli(req.RequestedAt)) > PendingTTL {
+			delete(m.pending, id)
+		}
+	}
+	if _, exists := m.pending[devID]; !exists {
+		if len(m.pending) >= MaxPendingGlobal {
+			return PendingRequest{}, false
+		}
+		ipCount := 0
+		for _, req := range m.pending {
+			if req.IP == ip {
+				ipCount++
+			}
+		}
+		if ipCount >= MaxPendingPerIP {
+			return PendingRequest{}, false
+		}
+	}
+	delete(m.denied, devID)
 	req := PendingRequest{
 		ID:          devID,
+		SessionID:   sessionID,
 		Name:        name,
 		IP:          ip,
 		OS:          osName,
-		RequestedAt: time.Now().UnixMilli(),
+		RequestedAt: now.UnixMilli(),
 	}
 	m.pending[devID] = req
-	return req
+	return req, true
 }
 
 func (m *Manager) DecideApproval(devID string, approve bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	req, hadPending := m.pending[devID]
 	delete(m.pending, devID)
 	if approve {
 		m.approved[devID] = struct{}{}
+		delete(m.denied, devID)
+		if hadPending && req.SessionID != "" {
+			m.approvedSessions[req.SessionID] = struct{}{}
+		}
 	} else {
 		delete(m.approved, devID)
+		m.denied[devID] = time.Now().Add(PendingTTL)
+		if hadPending && req.SessionID != "" {
+			delete(m.approvedSessions, req.SessionID)
+		}
+		m.revokedAt[devID] = time.Now().UnixNano()
 	}
 }
 
@@ -293,15 +470,25 @@ func (m *Manager) RevokeDevice(devID string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.approved, devID)
+	if req, ok := m.pending[devID]; ok && req.SessionID != "" {
+		delete(m.approvedSessions, req.SessionID)
+	}
 	delete(m.pending, devID)
+	m.revokedAt[devID] = time.Now().UnixNano()
 }
 
 func (m *Manager) IssuePairingCode() (string, time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	now := time.Now()
+	for k, v := range m.codes {
+		if v.used || now.After(v.expiresAt) {
+			delete(m.codes, k)
+		}
+	}
 	n, _ := rand.Int(rand.Reader, big.NewInt(900000))
 	code := fmt.Sprintf("%06d", 100000+n.Int64())
-	exp := time.Now().Add(5 * time.Minute)
+	exp := now.Add(5 * time.Minute)
 	m.codes[code] = pairingCode{code: code, expiresAt: exp}
 	return code, exp
 }
@@ -339,6 +526,38 @@ func (m *Manager) AllowRate(bucket, ip string, limit int, window time.Duration) 
 	w.count++
 	b[ip] = w
 	return true
+}
+
+// PruneExpired evicts stale rate-limit windows, pairing codes, pending approval requests, and denied entries.
+func (m *Manager) PruneExpired() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now()
+	for bucket, entries := range m.limiters {
+		for ip, w := range entries {
+			if now.After(w.resetAt) {
+				delete(entries, ip)
+			}
+		}
+		if len(entries) == 0 {
+			delete(m.limiters, bucket)
+		}
+	}
+	for k, c := range m.codes {
+		if c.used || now.After(c.expiresAt) {
+			delete(m.codes, k)
+		}
+	}
+	for id, req := range m.pending {
+		if now.Sub(time.UnixMilli(req.RequestedAt)) > PendingTTL {
+			delete(m.pending, id)
+		}
+	}
+	for id, until := range m.denied {
+		if now.After(until) {
+			delete(m.denied, id)
+		}
+	}
 }
 
 func (m *Manager) LogAudit(action, ip, detail string) {
@@ -418,6 +637,12 @@ func (m *Manager) IsPermittedForFile(relPath string, isHost bool, devID string) 
 	meta, ok := m.targeted[relPath]
 	if !ok {
 		return true
+	}
+	if meta.ExpiresAt > 0 && meta.ExpiresAt <= time.Now().UnixMilli() {
+		return false
+	}
+	if meta.MaxDownloads != nil && meta.DownloadCount >= *meta.MaxDownloads {
+		return false
 	}
 	if len(meta.RecipientIDs) == 0 {
 		return false

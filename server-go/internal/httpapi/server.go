@@ -189,19 +189,35 @@ func (s *Server) handleAPIUnmatched(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleWSUpgrade(w http.ResponseWriter, r *http.Request) {
+	isHost := isLoopbackRequest(r)
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		if u, err := url.Parse(origin); err != nil || !strings.EqualFold(u.Host, r.Host) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden origin"})
+			return
+		}
+	}
+	devID := s.resolveClientDeviceID(r)
+	authed, pending := s.sec.IsAuthorized(r, isHost, devID)
+	if !authed {
+		status := http.StatusUnauthorized
+		msg := "Room PIN required"
+		if pending {
+			status = http.StatusForbidden
+			msg = "Host approval required"
+		}
+		writeJSON(w, status, map[string]any{"error": msg, "requiresAuth": true, "isPendingApproval": pending})
+		return
+	}
+	// If no verified device cookie is present and the claimed ID already belongs to an active
+	// connection, assign a fresh ID so unverified peers cannot hijack another device's DMs.
+	if s.verifiedCookieDeviceID(r) == "" && devID != "" && s.hub.HasActiveID(devID) {
+		devID = state.GenerateID("dev")
+	}
 	conn, err := ws.Upgrade(w, r, ws.DefaultMaxSize)
 	if err != nil {
 		return
 	}
 	remoteIP := clientIP(r)
-	isHost := isLoopbackRequest(r)
-	devID := strings.TrimSpace(r.URL.Query().Get("deviceId"))
-	if devID == "" {
-		devID = strings.TrimSpace(r.URL.Query().Get("id"))
-	}
-	if devID == "" {
-		devID = strings.TrimSpace(r.Header.Get("X-Device-Id"))
-	}
 	name := strings.TrimSpace(r.URL.Query().Get("name"))
 	if name == "" && isHost {
 		name = s.net.Hostname
@@ -436,11 +452,15 @@ func (s *Server) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	s.hub.Broadcast(map[string]any{
+		"type": "file_deleted",
+		"path": rawRel,
+	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleChatList(w http.ResponseWriter, r *http.Request) {
-	clientID := requestDeviceID(r)
+	clientID := s.resolveClientDeviceID(r)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"messages": s.state.ChatHistoryFor(clientID),
 	})
@@ -484,7 +504,7 @@ func (s *Server) handleClipboardAdd(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "Clipboard text exceeds the 256 KiB limit"})
 		return
 	}
-	item := s.state.NewTextClip(body.Text, body.From, requestDeviceID(r), body.Timestamp)
+	item := s.state.NewTextClip(body.Text, body.From, s.resolveClientDeviceID(r), body.Timestamp)
 	s.state.AddClipboard(item)
 	s.hub.Broadcast(map[string]any{
 		"type":    "clipboard_sync",
@@ -546,7 +566,7 @@ func (s *Server) handleClipboardImageAdd(w http.ResponseWriter, r *http.Request)
 		Filename:  saved.Filename,
 		SHA256:    saved.SHA256,
 		From:      from,
-		FromID:    requestDeviceID(r),
+		FromID:    s.resolveClientDeviceID(r),
 		Timestamp: saved.Timestamp,
 	}
 	s.state.AddClipboard(clipItem)
@@ -631,7 +651,7 @@ func (s *Server) handleClipboardPin(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleClipboardDelete(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
-	removed, err := s.state.DeleteClipboard(id, isLoopbackRequest(r), requestDeviceID(r))
+	removed, err := s.state.DeleteClipboard(id, isLoopbackRequest(r), s.resolveClientDeviceID(r))
 	if err != nil {
 		switch {
 		case errors.Is(err, state.ErrClipNotFound):
@@ -781,11 +801,38 @@ func isLoopbackRequest(r *http.Request) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+func (s *Server) verifiedCookieDeviceID(r *http.Request) string {
+	if raw := strings.TrimSpace(r.Header.Get("x-airbridge-device-token")); raw != "" {
+		if id, ok := s.sec.VerifyDeviceToken(raw); ok {
+			return id
+		}
+	}
+	if c, err := r.Cookie(security.DeviceCookieName); err == nil && c.Value != "" {
+		if id, ok := s.sec.VerifyDeviceToken(c.Value); ok {
+			return id
+		}
+	}
+	return ""
+}
+
+func (s *Server) resolveClientDeviceID(r *http.Request) string {
+	if id := s.verifiedCookieDeviceID(r); id != "" {
+		return id
+	}
+	return requestDeviceID(r)
+}
+
 func requestDeviceID(r *http.Request) string {
+	if id := strings.TrimSpace(r.Header.Get("x-airbridge-device-id")); id != "" {
+		return id
+	}
 	if id := strings.TrimSpace(r.Header.Get("X-Device-Id")); id != "" {
 		return id
 	}
-	return strings.TrimSpace(r.URL.Query().Get("deviceId"))
+	if id := strings.TrimSpace(r.URL.Query().Get("deviceId")); id != "" {
+		return id
+	}
+	return strings.TrimSpace(r.URL.Query().Get("id"))
 }
 
 func sniffOSFromUA(ua string) string {

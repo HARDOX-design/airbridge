@@ -11,6 +11,7 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/persist"
 	"github.com/ursishant/airbridge/server-go/internal/security"
 	"github.com/ursishant/airbridge/server-go/internal/share"
+	"github.com/ursishant/airbridge/server-go/internal/state"
 	"github.com/ursishant/airbridge/server-go/internal/vault"
 )
 
@@ -62,7 +63,7 @@ func (s *Server) savePersistentState() {
 		ApprovedDevices: s.sec.ApprovedList(),
 		TargetedFiles:   s.sec.TargetedSnapshot(),
 		Clipboard:       s.state.ClipboardHistory(),
-		Chat:            s.state.ChatHistoryFor(""),
+		Chat:            s.state.AllChatHistory(),
 	})
 }
 
@@ -85,12 +86,10 @@ func (s *Server) handleOfficeConfigure(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := s.sec.ConfigureOffice(body.Enabled, body.RequireApproval, body.PIN)
+	peerCfg := s.sec.OfficeStatusPublic()
 	s.sec.LogAudit("office_configured", clientIP(r), "Office security updated")
 	s.savePersistentState()
-	s.hub.Broadcast(map[string]any{
-		"type":           "office_security_updated",
-		"officeSecurity": cfg,
-	})
+	s.hub.BroadcastOfficeSecurity(cfg, peerCfg)
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "officeSecurity": cfg})
 }
 
@@ -115,55 +114,71 @@ func (s *Server) handleOfficeVerifyPIN(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	devID := requestDeviceID(r)
+	devID := s.resolveClientDeviceID(r)
 	if devID == "" {
-		devID = "dev_" + strings.ReplaceAll(time.Now().Format("150405.000000"), ".", "")
+		devID = state.GenerateID("dev")
+	}
+	if s.verifiedCookieDeviceID(r) == "" {
+		s.sec.SetCookie(w, security.DeviceCookieName, s.sec.SignDeviceToken(devID), s.isSecureCookie(r))
 	}
 	off := s.sec.OfficeStatus()
-	token := s.sec.SignToken("session", devID, off.SessionVersion)
+	sid := security.NewSessionID()
+	token := s.sec.SignSessionToken(devID, sid, off.SessionVersion)
 	s.sec.SetCookie(w, security.SessionCookieName, token, s.isSecureCookie(r))
 
 	if off.Enabled && off.RequireApproval && !isLoopbackRequest(r) {
-		authed, _ := s.sec.IsAuthorized(r, false, devID)
-		if !authed {
-			name := strings.TrimSpace(body.Name)
-			if name == "" {
-				name = "LAN Device"
-			}
-			osName := strings.TrimSpace(body.OS)
-			if osName == "" {
-				osName = sniffOSFromUA(r.UserAgent())
-			}
-			reqItem := s.sec.RequestApproval(devID, name, ip, osName)
-			s.sec.LogAudit("approval_requested", ip, devID)
-			s.hub.Broadcast(map[string]any{
-				"type":    "pending_approval",
-				"request": reqItem,
-			})
-			writeJSON(w, http.StatusAccepted, map[string]any{
-				"success":           true,
-				"deviceId":          devID,
-				"isPendingApproval": true,
-				"requiresApproval":  true,
-			})
+		name := strings.TrimSpace(body.Name)
+		if name == "" {
+			name = "LAN Device"
+		}
+		osName := strings.TrimSpace(body.OS)
+		if osName == "" {
+			osName = sniffOSFromUA(r.UserAgent())
+		}
+		reqItem, accepted := s.sec.RequestApproval(devID, sid, name, ip, osName)
+		if !accepted {
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many pending approval requests"})
 			return
 		}
+		s.sec.LogAudit("approval_requested", ip, devID)
+		s.hub.Broadcast(map[string]any{
+			"type":    "device_approval_requested",
+			"device":  reqItem,
+			"request": reqItem,
+		})
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"success":           true,
+			"deviceId":          devID,
+			"token":             token,
+			"approved":          false,
+			"pendingApproval":   true,
+			"isPendingApproval": true,
+			"requiresApproval":  true,
+		})
+		return
 	}
 
 	s.sec.LogAudit("pin_verified", ip, devID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":           true,
 		"deviceId":          devID,
+		"token":             token,
+		"approved":          true,
+		"pendingApproval":   false,
 		"isPendingApproval": false,
 	})
 }
 
 func (s *Server) handleOfficeApprovalStatus(w http.ResponseWriter, r *http.Request) {
-	devID := requestDeviceID(r)
-	authed, pending := s.sec.IsAuthorized(r, isLoopbackRequest(r), devID)
+	devID := s.resolveClientDeviceID(r)
+	status, authed := s.sec.ApprovalStatus(r, isLoopbackRequest(r), devID)
 	writeJSON(w, http.StatusOK, map[string]any{
+		"status":     status,
 		"authorized": authed,
-		"pending":    pending,
+		"approved":   authed,
+		"pending":    status == "pending",
+		"denied":     status == "denied",
+		"expired":    status == "expired",
 		"deviceId":   devID,
 	})
 }
@@ -175,20 +190,41 @@ func (s *Server) handleOfficeApproveDevice(w http.ResponseWriter, r *http.Reques
 	}
 	var body struct {
 		DeviceID string `json:"deviceId"`
+		Approved *bool  `json:"approved"`
 		Approve  *bool  `json:"approve"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil || strings.TrimSpace(body.DeviceID) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "deviceId is required"})
 		return
 	}
-	approve := true
-	if body.Approve != nil {
-		approve = *body.Approve
+	var decision *bool
+	if body.Approved != nil {
+		decision = body.Approved
+	} else if body.Approve != nil {
+		decision = body.Approve
 	}
+	if decision == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "approved boolean is required"})
+		return
+	}
+	approve := *decision
 	devID := strings.TrimSpace(body.DeviceID)
 	s.sec.DecideApproval(devID, approve)
 	s.sec.LogAudit("approval_decision", clientIP(r), devID)
 	s.savePersistentState()
+	status := "denied"
+	if approve {
+		status = "approved"
+	}
+	s.hub.Broadcast(map[string]any{
+		"type":     "device_approval_resolved",
+		"deviceId": devID,
+		"approved": approve,
+		"status":   status,
+	})
+	if !approve {
+		s.hub.KickDevice(devID)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "deviceId": devID, "approved": approve})
 }
 
@@ -208,7 +244,7 @@ func (s *Server) handleOfficeKickDevice(w http.ResponseWriter, r *http.Request) 
 	s.sec.RevokeDevice(devID)
 	s.sec.LogAudit("device_kicked", clientIP(r), devID)
 	s.savePersistentState()
-	s.hub.Broadcast(map[string]any{"type": "device_kicked", "deviceId": devID})
+	s.hub.KickDevice(devID)
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "deviceId": devID})
 }
 
@@ -242,16 +278,30 @@ func (s *Server) handleOfficeRedeemCode(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid or expired pairing code"})
 		return
 	}
-	devID := requestDeviceID(r)
+	devID := s.resolveClientDeviceID(r)
 	if devID == "" {
-		devID = "dev_pair_" + strings.ReplaceAll(time.Now().Format("150405.000000"), ".", "")
+		devID = state.GenerateID("dev_pair")
+	}
+	if s.verifiedCookieDeviceID(r) == "" {
+		s.sec.SetCookie(w, security.DeviceCookieName, s.sec.SignDeviceToken(devID), s.isSecureCookie(r))
 	}
 	off := s.sec.OfficeStatus()
-	s.sec.DecideApproval(devID, true)
-	tok := s.sec.SignToken("session", devID, off.SessionVersion)
+	sid := security.NewSessionID()
+	tok := s.sec.SignSessionToken(devID, sid, off.SessionVersion)
 	s.sec.SetCookie(w, security.SessionCookieName, tok, s.isSecureCookie(r))
+	// A host-issued single-use 6-digit pairing code grants session approval directly (matching Node).
+	s.sec.ApproveSession(sid)
+	s.sec.DecideApproval(devID, true)
+	s.savePersistentState()
 	s.sec.LogAudit("pairing_code_redeemed", ip, devID)
-	writeJSON(w, http.StatusOK, map[string]any{"success": true, "deviceId": devID})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":           true,
+		"deviceId":          devID,
+		"token":             tok,
+		"approved":          true,
+		"pendingApproval":   false,
+		"isPendingApproval": false,
+	})
 }
 
 func (s *Server) handleOfficeAudit(w http.ResponseWriter, r *http.Request) {
@@ -288,7 +338,28 @@ func (s *Server) handleShareCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	link := s.shares.Create(strings.TrimSpace(body.Path), "", st.IsDirectory, st.Size, strings.TrimSpace(body.PIN), body.MaxDownloads, body.SingleUse, body.ExpiresMinutes)
-	writeJSON(w, http.StatusCreated, map[string]any{"success": true, "link": link})
+	writeJSON(w, http.StatusCreated, shareLinkResponse(*link))
+}
+
+func shareLinkResponse(l share.Link) map[string]any {
+	return map[string]any{
+		"success":       true,
+		"link":          l,
+		"id":            l.ID,
+		"token":         l.Token,
+		"path":          l.Path,
+		"name":          l.Name,
+		"isDirectory":   l.IsDirectory,
+		"size":          l.Size,
+		"requiresPin":   l.RequiresPIN,
+		"requirePin":    l.RequiresPIN,
+		"maxDownloads":  l.MaxDownloads,
+		"downloadCount": l.DownloadCount,
+		"singleUse":     l.SingleUse,
+		"expiresAt":     l.ExpiresAt,
+		"revoked":       l.Revoked,
+		"createdAt":     l.CreatedAt,
+	}
 }
 
 func (s *Server) handleShareList(w http.ResponseWriter, r *http.Request) {
@@ -309,7 +380,7 @@ func (s *Server) handleShareGet(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Share link not found"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"link": l})
+	writeJSON(w, http.StatusOK, shareLinkResponse(l))
 }
 
 func (s *Server) handleSharePatch(w http.ResponseWriter, r *http.Request) {
@@ -330,7 +401,7 @@ func (s *Server) handleSharePatch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Share link not found"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"success": true, "link": l})
+	writeJSON(w, http.StatusOK, shareLinkResponse(l))
 }
 
 func (s *Server) handleShareDelete(w http.ResponseWriter, r *http.Request) {
@@ -370,7 +441,12 @@ func (s *Server) handleShareVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	accessTok := s.sec.SignToken("share:"+link.ID, link.Token, 1)
-	writeJSON(w, http.StatusOK, map[string]any{"success": true, "accessToken": accessTok})
+	s.sec.SetCookie(w, "airbridge_share_"+link.ID, accessTok, s.isSecureCookie(r))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":     true,
+		"verified":    true,
+		"accessToken": accessTok,
+	})
 }
 
 func (s *Server) checkShareAccess(r *http.Request, link share.Link) bool {
@@ -379,7 +455,15 @@ func (s *Server) checkShareAccess(r *http.Request, link share.Link) bool {
 	}
 	tok := r.URL.Query().Get("access")
 	if tok == "" {
+		tok = r.Header.Get("x-airbridge-share-access")
+	}
+	if tok == "" {
 		tok = r.Header.Get("X-Share-Access-Token")
+	}
+	if tok == "" {
+		if c, err := r.Cookie("airbridge_share_" + link.ID); err == nil {
+			tok = c.Value
+		}
 	}
 	subj, _, ok := s.sec.VerifyToken(tok, "share:"+link.ID)
 	return ok && subj == link.Token
@@ -436,24 +520,32 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	consumed, err := s.shares.ConsumeDownload(tok)
-	if err != nil {
-		writeShareErr(w, err)
-		return
-	}
-	if consumed.IsDirectory {
+	if link.IsDirectory {
+		if _, err := s.store.FolderManifest(link.Path); err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "The shared item is no longer available"})
+			return
+		}
+		consumed, err := s.shares.ConsumeDownload(tok)
+		if err != nil {
+			writeShareErr(w, err)
+			return
+		}
 		w.Header().Set("Content-Type", "application/zip")
 		w.Header().Set("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(consumed.Name, `"`, "_")+`.zip"`)
 		w.Header().Set("Cache-Control", "no-store")
 		_ = s.store.StreamFolderZip(w, consumed.Path)
 		return
 	}
-	f, info, baseName, err := s.store.OpenFile(consumed.Path)
+	f, info, baseName, err := s.store.OpenFile(link.Path)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "The shared item is no longer available"})
 		return
 	}
 	defer f.Close()
+	if _, err := s.shares.ConsumeDownload(tok); err != nil {
+		writeShareErr(w, err)
+		return
+	}
 	w.Header().Set("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(baseName, `"`, "_")+`"`)
 	http.ServeContent(w, r, baseName, info.ModTime(), f)
 }

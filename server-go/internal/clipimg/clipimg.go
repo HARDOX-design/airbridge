@@ -185,6 +185,7 @@ func (s *Store) PruneTo(keepIDs map[string]struct{}) {
 	if err != nil {
 		return
 	}
+	cutoff := time.Now().Add(-30 * time.Second)
 	for _, de := range entries {
 		name := de.Name()
 		ext := filepath.Ext(name)
@@ -193,6 +194,9 @@ func (s *Store) PruneTo(keepIDs map[string]struct{}) {
 			continue
 		}
 		if _, keep := keepIDs[base]; !keep {
+			if info, statErr := de.Info(); statErr == nil && info.ModTime().After(cutoff) {
+				continue
+			}
 			_ = s.root.Remove(name)
 		}
 	}

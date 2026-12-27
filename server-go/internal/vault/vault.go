@@ -225,10 +225,23 @@ func (s *Store) SaveStreamRel(rawRel, policy string, r io.Reader) (string, int64
 	normPolicy := strings.ToLower(strings.TrimSpace(policy))
 	if normPolicy == "skip" {
 		targetOS := filepath.FromSlash(relPosix)
-		if _, statErr := s.root.Lstat(targetOS); statErr == nil {
+		f, err := s.root.OpenFile(targetOS, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if errors.Is(err, os.ErrExist) {
 			return relPosix, 0, true, nil
 		}
-		normPolicy = "auto_suffix"
+		if err != nil {
+			return "", 0, false, err
+		}
+		written, copyErr := io.Copy(f, r)
+		closeErr := f.Close()
+		if copyErr != nil || closeErr != nil {
+			_ = s.root.Remove(targetOS)
+			if copyErr != nil {
+				return "", 0, false, copyErr
+			}
+			return "", 0, false, closeErr
+		}
+		return relPosix, written, false, nil
 	}
 
 	if normPolicy == "overwrite" {
@@ -324,22 +337,24 @@ func sanitizeUploadRelPath(raw string) (string, error) {
 	parts := strings.Split(normalized, "/")
 	clean := make([]string, 0, len(parts))
 	for i, part := range parts {
-		part = strings.TrimSpace(strings.TrimLeft(part, "."))
-		if part == "" || part == "." || part == ".." {
+		part = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(part), ". "))
+		if part == "" || part == "." || part == ".." || strings.HasPrefix(part, ".") {
 			if i == len(parts)-1 && len(clean) == 0 {
 				return "upload.bin", nil
 			}
 			continue
 		}
-		if len(part) > 200 {
+		runes := []rune(part)
+		if len(runes) > 200 {
 			if i == len(parts)-1 {
 				ext := path.Ext(part)
-				if len(ext) > 16 {
-					ext = ""
+				extRunes := []rune(ext)
+				if len(extRunes) > 16 {
+					extRunes = nil
 				}
-				part = part[:200-len(ext)] + ext
+				part = string(runes[:200-len(extRunes)]) + string(extRunes)
 			} else {
-				part = part[:200]
+				part = string(runes[:200])
 			}
 		}
 		clean = append(clean, part)

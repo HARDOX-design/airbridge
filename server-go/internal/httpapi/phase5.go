@@ -43,7 +43,8 @@ func (s *Server) handleUploadPreflight(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var totalBytes int64
+	var totalBytes uint64
+	overflow := false
 	collisionCount := 0
 	type fileOut struct {
 		RelativePath string `json:"relativePath"`
@@ -54,7 +55,12 @@ func (s *Server) handleUploadPreflight(w http.ResponseWriter, r *http.Request) {
 	filesOut := make([]fileOut, 0, len(body.Files))
 	for _, f := range body.Files {
 		if f.Size > 0 {
-			totalBytes += f.Size
+			add := uint64(f.Size)
+			if add > ^uint64(0)-totalBytes {
+				overflow = true
+			} else {
+				totalBytes += add
+			}
 		}
 		rel := strings.TrimSpace(f.RelativePath)
 		if rel == "" {
@@ -83,7 +89,7 @@ func (s *Server) handleUploadPreflight(w http.ResponseWriter, r *http.Request) {
 	if sp, ok := diskinfo.Stat(s.store.Dir()); ok {
 		resp["freeDiskBytes"] = sp.FreeBytes
 		resp["availableUploadBytes"] = sp.AvailableBytes
-		if totalBytes > 0 && uint64(totalBytes) > sp.AvailableBytes {
+		if overflow || (totalBytes > 0 && totalBytes > sp.AvailableBytes) {
 			writeJSON(w, http.StatusInsufficientStorage, map[string]any{
 				"error":                "Insufficient disk space on host storage",
 				"freeDiskBytes":        sp.FreeBytes,

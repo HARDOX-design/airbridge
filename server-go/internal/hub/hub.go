@@ -103,6 +103,88 @@ func (h *Hub) recordRoomDirLocked(info state.DeviceInfo) {
 		entry.IP = info.IP
 	}
 	h.roomDir[info.ID] = entry
+	h.evictRoomDirLocked()
+}
+
+const maxRoomDirEntries = 100
+
+func (h *Hub) evictRoomDirLocked() {
+	if len(h.roomDir) <= maxRoomDirEntries {
+		return
+	}
+	online := make(map[string]struct{}, len(h.clients))
+	for c := range h.clients {
+		online[c.info.ID] = struct{}{}
+	}
+	for len(h.roomDir) > maxRoomDirEntries {
+		oldestID := ""
+		var oldestAt int64
+		for id, entry := range h.roomDir {
+			if entry.IsPinned {
+				continue
+			}
+			if _, isOn := online[id]; isOn {
+				continue
+			}
+			if oldestID == "" || entry.LastSeenAt < oldestAt {
+				oldestID = id
+				oldestAt = entry.LastSeenAt
+			}
+		}
+		if oldestID == "" {
+			return
+		}
+		delete(h.roomDir, oldestID)
+	}
+}
+
+// BroadcastOfficeSecurity sends the Room PIN strictly to host connections while
+// broadcasting the sanitized config (without PIN) to all peer connections.
+func (h *Hub) BroadcastOfficeSecurity(hostCfg, peerCfg any) {
+	hostRaw, err1 := json.Marshal(map[string]any{"type": "office_security_updated", "officeSecurity": hostCfg})
+	peerRaw, err2 := json.Marshal(map[string]any{"type": "office_security_updated", "officeSecurity": peerCfg})
+	if err1 != nil || err2 != nil {
+		return
+	}
+	h.mu.RLock()
+	targets := make([]*client, 0, len(h.clients))
+	for c := range h.clients {
+		targets = append(targets, c)
+	}
+	h.mu.RUnlock()
+	for _, c := range targets {
+		if c.isHost {
+			_ = c.conn.WriteText(hostRaw)
+		} else {
+			_ = c.conn.WriteText(peerRaw)
+		}
+	}
+}
+
+// KickDevice notifies only sockets belonging to devID and closes them cleanly.
+func (h *Hub) KickDevice(devID string) {
+	raw, err := json.Marshal(map[string]any{"type": "device_kicked", "deviceId": devID})
+	if err != nil {
+		return
+	}
+	h.mu.RLock()
+	var targets []*client
+	for c := range h.clients {
+		if c.info.ID == devID {
+			targets = append(targets, c)
+		}
+	}
+	h.mu.RUnlock()
+	for _, c := range targets {
+		_ = c.conn.WriteText(raw)
+		_ = c.conn.WriteClose(1000, "kicked")
+		_ = c.conn.Close()
+	}
+}
+
+// HasActiveID reports whether a device ID currently has a live WebSocket connection.
+func (h *Hub) HasActiveID(id string) bool {
+	return h.hasOnlineID(id)
 }
 
 func (h *Hub) RoomDirectory() []RoomDirectoryEntry {
@@ -640,23 +722,53 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 		})
 
 	case "ring_device":
-		target := strings.TrimSpace(env.DeviceID)
-		if target == "" {
-			var p struct {
-				DeviceID string `json:"deviceId"`
-				TargetID string `json:"targetId"`
+		var p struct {
+			Target         string `json:"target"`
+			TargetDeviceID string `json:"targetDeviceId"`
+			DeviceID       string `json:"deviceId"`
+			TargetID       string `json:"targetId"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		if len(env.Payload) > 0 {
+			var sub struct {
+				Target         string `json:"target"`
+				TargetDeviceID string `json:"targetDeviceId"`
+				DeviceID       string `json:"deviceId"`
+				TargetID       string `json:"targetId"`
 			}
-			_ = json.Unmarshal(env.Payload, &p)
-			target = strings.TrimSpace(p.DeviceID)
-			if target == "" {
-				target = strings.TrimSpace(p.TargetID)
+			_ = json.Unmarshal(env.Payload, &sub)
+			if p.Target == "" {
+				p.Target = sub.Target
+			}
+			if p.TargetDeviceID == "" {
+				p.TargetDeviceID = sub.TargetDeviceID
+			}
+			if p.DeviceID == "" {
+				p.DeviceID = sub.DeviceID
+			}
+			if p.TargetID == "" {
+				p.TargetID = sub.TargetID
 			}
 		}
+		targetName := strings.TrimSpace(p.Target)
+		targetID := strings.TrimSpace(p.TargetDeviceID)
+		if targetID == "" {
+			targetID = strings.TrimSpace(p.TargetID)
+		}
+		if targetID == "" {
+			targetID = strings.TrimSpace(p.DeviceID)
+		}
+		if targetID == "" {
+			targetID = strings.TrimSpace(env.DeviceID)
+		}
 		h.Broadcast(map[string]any{
-			"type":     "ring_device",
-			"deviceId": target,
-			"fromId":   c.info.ID,
-			"fromName": c.info.Name,
+			"type":           "ring_device",
+			"target":         targetName,
+			"targetDeviceId": targetID,
+			"deviceId":       targetID,
+			"from":           c.info.Name,
+			"fromId":         c.info.ID,
+			"fromName":       c.info.Name,
 		})
 
 	case "ping_host", "ping_mac":

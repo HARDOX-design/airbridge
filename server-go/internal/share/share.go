@@ -45,6 +45,7 @@ type Link struct {
 	IsDirectory   bool   `json:"isDirectory"`
 	Size          int64  `json:"size"`
 	RequiresPIN   bool   `json:"requiresPin"`
+	RequirePIN    bool   `json:"requirePin"`
 	pin           string
 	MaxDownloads  int   `json:"maxDownloads"`
 	DownloadCount int   `json:"downloadCount"`
@@ -60,6 +61,7 @@ type PublicMeta struct {
 	IsDirectory        bool   `json:"isDirectory"`
 	Size               int64  `json:"size"`
 	RequiresPIN        bool   `json:"requiresPin"`
+	RequirePIN         bool   `json:"requirePin"`
 	SingleUse          bool   `json:"singleUse"`
 	MaxDownloads       int    `json:"maxDownloads"`
 	DownloadCount      int    `json:"downloadCount"`
@@ -110,6 +112,7 @@ func (s *Store) Create(relPath, name string, isDir bool, size int64, pin string,
 		IsDirectory:  isDir,
 		Size:         size,
 		RequiresPIN:  pin != "",
+		RequirePIN:   pin != "",
 		pin:          pin,
 		MaxDownloads: maxDownloads,
 		SingleUse:    singleUse,
@@ -184,6 +187,7 @@ func (s *Store) Meta(token string) (PublicMeta, error) {
 		IsDirectory:        l.IsDirectory,
 		Size:               l.Size,
 		RequiresPIN:        l.RequiresPIN,
+		RequirePIN:         l.RequiresPIN,
 		SingleUse:          l.SingleUse,
 		MaxDownloads:       l.MaxDownloads,
 		DownloadCount:      l.DownloadCount,

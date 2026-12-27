@@ -123,9 +123,10 @@ func main() {
 						ApprovedDevices: sec.ApprovedList(),
 						TargetedFiles:   sec.TargetedSnapshot(),
 						Clipboard:       st.ClipboardHistory(),
-						Chat:            st.ChatHistoryFor(""),
+						Chat:            st.AllChatHistory(),
 					})
 				}
+				sec.PruneExpired()
 				uploadMgr.ReapExpired(24 * time.Hour)
 			}
 		}
@@ -211,7 +212,7 @@ func main() {
 			ApprovedDevices: sec.ApprovedList(),
 			TargetedFiles:   sec.TargetedSnapshot(),
 			Clipboard:       st.ClipboardHistory(),
-			Chat:            st.ChatHistoryFor(""),
+			Chat:            st.AllChatHistory(),
 		})
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()

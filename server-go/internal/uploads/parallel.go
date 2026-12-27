@@ -47,6 +47,7 @@ type transfer struct {
 	received    map[int]struct{}
 	paused      bool
 	aborted     bool
+	merging     bool
 	completed   bool
 	savedName   string
 	savedSize   int64
@@ -116,7 +117,7 @@ func (m *Manager) WriteChunk(fileID, ownerID, filename string, chunkIndex, total
 		}
 		m.transfers[fileID] = tr
 	} else {
-		if tr.ownerID != "" && ownerID != "" && tr.ownerID != ownerID {
+		if tr.ownerID != "" && tr.ownerID != ownerID {
 			m.mu.Unlock()
 			return Status{}, false, ErrForbidden
 		}
@@ -124,7 +125,7 @@ func (m *Manager) WriteChunk(fileID, ownerID, filename string, chunkIndex, total
 			m.mu.Unlock()
 			return Status{}, false, ErrAborted
 		}
-		if tr.completed {
+		if tr.completed || tr.merging {
 			st := tr.snapshot()
 			m.mu.Unlock()
 			return st, false, nil
@@ -159,11 +160,19 @@ func (m *Manager) WriteChunk(fileID, ownerID, filename string, chunkIndex, total
 		m.mu.Unlock()
 		return Status{}, false, ErrAborted
 	}
+	if tr.completed || tr.merging {
+		st := tr.snapshot()
+		m.mu.Unlock()
+		return st, false, nil
+	}
 	tr.received[chunkIndex] = struct{}{}
 	tr.updatedAt = time.Now()
 	completeNow := len(tr.received) == tr.totalChunks
 	finalName := tr.filename
 	total := tr.totalChunks
+	if completeNow {
+		tr.merging = true
+	}
 	m.mu.Unlock()
 
 	if !completeNow {
@@ -196,22 +205,32 @@ func (m *Manager) WriteChunk(fileID, ownerID, filename string, chunkIndex, total
 	savedName, savedSize, _, saveErr := store.SaveStreamRel(finalName, "auto_suffix", pr)
 	_ = pr.Close()
 	pipeErr := <-errCh
-	if saveErr != nil {
-		return Status{}, false, saveErr
-	}
-	if pipeErr != nil {
+	if saveErr != nil || pipeErr != nil {
+		m.mu.Lock()
+		if cur, ok := m.transfers[fileID]; ok {
+			cur.merging = false
+		}
+		m.mu.Unlock()
+		if saveErr != nil {
+			return Status{}, false, saveErr
+		}
 		return Status{}, false, pipeErr
 	}
 
 	m.mu.Lock()
-	if cur, ok := m.transfers[fileID]; ok {
-		cur.completed = true
-		cur.savedName = savedName
-		cur.savedSize = savedSize
-		cur.updatedAt = time.Now()
+	cur, ok := m.transfers[fileID]
+	if !ok || cur.aborted {
+		m.mu.Unlock()
+		_ = store.Delete(savedName)
+		return Status{}, false, ErrAborted
 	}
+	cur.merging = false
+	cur.completed = true
+	cur.savedName = savedName
+	cur.savedSize = savedSize
+	cur.updatedAt = time.Now()
 	_ = m.root.RemoveAll(fileID)
-	st := m.transfers[fileID].snapshot()
+	st := cur.snapshot()
 	m.mu.Unlock()
 	return st, true, nil
 }
@@ -226,7 +245,7 @@ func (m *Manager) GetStatus(fileID, ownerID string) (Status, error) {
 	if !ok {
 		return Status{}, ErrNotFound
 	}
-	if tr.ownerID != "" && ownerID != "" && tr.ownerID != ownerID {
+	if tr.ownerID != "" && tr.ownerID != ownerID {
 		return Status{}, ErrForbidden
 	}
 	return tr.snapshot(), nil
@@ -242,7 +261,7 @@ func (m *Manager) Pause(fileID, ownerID string) (Status, error) {
 	if !ok {
 		return Status{}, ErrNotFound
 	}
-	if tr.ownerID != "" && ownerID != "" && tr.ownerID != ownerID {
+	if tr.ownerID != "" && tr.ownerID != ownerID {
 		return Status{}, ErrForbidden
 	}
 	if tr.aborted {
@@ -265,7 +284,7 @@ func (m *Manager) Abort(fileID, ownerID string) error {
 	if !ok {
 		return ErrNotFound
 	}
-	if tr.ownerID != "" && ownerID != "" && tr.ownerID != ownerID {
+	if tr.ownerID != "" && tr.ownerID != ownerID {
 		return ErrForbidden
 	}
 	tr.aborted = true
@@ -280,6 +299,9 @@ func (m *Manager) ReapExpired(maxAge time.Duration) int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for id, tr := range m.transfers {
+		if tr.merging {
+			continue
+		}
 		if tr.updatedAt.Before(cutoff) {
 			if !tr.completed {
 				_ = m.root.RemoveAll(id)
