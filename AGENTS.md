@@ -75,6 +75,21 @@ npm run test:cli
 - `npm run check`: Runs `node --check` across all JS source and test files in `server/`.
 - `npm run test:cli`: Runs the CLI receive test suite under `bin/test/` from the repository root (`cd bin && node --test`); requires installed `server/` dependencies (`cd server && npm ci --ignore-scripts`).
 
+### Go Server (`server-go/`)
+
+```bash
+cd server-go
+go test -race ./...
+cd ..
+npm --prefix frontend ci --ignore-scripts
+npm --prefix frontend run build
+PUBLIC_SRC="$PWD/server/public" ./server-go/scripts/build.sh
+```
+
+- `go test -race ./...`: Runs the full Go unit and integration test suite with the race detector enabled (matching the `verify` job in `.github/workflows/release-go.yml`).
+- `npm --prefix frontend run build`: Produces the React bundle at `server/public/` required by `-tags embed_ui`.
+- `PUBLIC_SRC="$PWD/server/public" ./server-go/scripts/build.sh`: Stages `server/public/` into `server-go/internal/embedui/web/` (cleaned up on exit), compiles all five `CGO_ENABLED=0` binaries with `-tags embed_ui -trimpath` and version `-ldflags`, packages each archive, and writes `SHA256SUMS.txt`. To build and smoke-test a single native binary locally (matching the `build` matrix in `.github/workflows/release-go.yml`), stage `server/public/` into `server-go/internal/embedui/web/`, build with `CGO_ENABLED=0 go build -tags embed_ui -trimpath -ldflags="-s -w -X github.com/ursishant/airbridge/server-go/internal/config.Version=<version>" -o /tmp/airbridge-go ./cmd/airbridge`, run with `PORT=5059 DISABLE_HTTPS=1 AUTO_OPEN=false AIRBRIDGE_DISABLE_AUTO_UPDATE=1`, and verify `GET /api/info`, `GET /`, `GET /join`, and `GET /api/update/status`.
+
 ### CLI & Script Checks
 
 ```bash
