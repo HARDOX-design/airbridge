@@ -20,7 +20,7 @@
     "test:command-palette": "node test/commandPaletteFlows.test.mjs",
     "test:pairing-stage": "node test/pairingStage.test.mjs",
     "test:drag-drop": "node test/dragDropVisibility.test.mjs",
-    "test:docs-a11y": "node test/docs-a11y.audit.mjs",
+    "test:docs-a11y": "node test/docs-a11y.audit.mjs && node test/docs-landing-a11y.audit.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

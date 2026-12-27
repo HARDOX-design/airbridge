@@ -9,7 +9,7 @@ const {
 } = require('node:child_process');
 const { readHostRuntimeToken } = require('../security/hostRuntimeToken');
 const { openBrowserUrl } = require('./openBrowserUrl');
-const { writeOsClipboard } = require('./osClipboard');
+const { runClipboardCommand, writeOsClipboard } = require('./osClipboard');
 
 const SUPPORTED_TRAY_PLATFORMS = new Set(['darwin', 'win32', 'linux']);
 const DEFAULT_POLL_INTERVAL_MS = 5000;
@@ -323,57 +323,6 @@ function defaultOpenUrl(
   openBrowserUrl(url, { platform, execFile });
 }
 
-function runClipboardCommand(spawn, cmd, args, text, opts, timeoutMs = 3000) {
-  return new Promise((resolve) => {
-    let settled = false;
-    let timer = null;
-    const finish = (ok) => {
-      if (settled) return;
-      settled = true;
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
-      }
-      resolve(Boolean(ok));
-    };
-
-    let child;
-    try {
-      child = spawn(cmd, args, opts);
-    } catch {
-      finish(false);
-      return;
-    }
-
-    if (!child || !child.stdin || typeof child.stdin.end !== 'function') {
-      finish(false);
-      return;
-    }
-
-    if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
-      timer = setTimeout(() => {
-        try {
-          child.kill?.('SIGTERM');
-        } catch {}
-        finish(false);
-      }, timeoutMs);
-      timer.unref?.();
-    }
-
-    child.unref?.();
-    child.on?.('error', () => finish(false));
-    child.stdin?.on?.('error', () => finish(false));
-    child.on?.('close', (code, signal) => finish(code === 0 && !signal));
-    child.on?.('exit', (code, signal) => finish(code === 0 && !signal));
-
-    try {
-      child.stdin.end(text, 'utf8');
-    } catch {
-      finish(false);
-    }
-  });
-}
-
 async function defaultWriteClipboard(
   text,
   {
@@ -418,6 +367,7 @@ async function defaultWriteClipboard(
         text,
         { env, stdio: ['pipe', 'ignore', 'ignore'] },
         timeoutMs,
+        { unref: true },
       );
       if (ok) {
         return true;

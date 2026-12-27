@@ -38,7 +38,8 @@ func assertNoOfficeSessionCookies(t *testing.T, res *http.Response) {
 }
 
 func TestShareBundleCreationZipDownloadAndItemEncryptedHeader(t *testing.T) {
-	srv, upDir, _, _ := newPhase4TestServer(t)
+	srv, upDir, _, sec := newPhase4TestServer(t)
+	hostTok := sec.HostSecret()
 
 	_ = os.WriteFile(filepath.Join(upDir, "one.txt"), []byte("first-file"), 0o644)
 	_ = os.WriteFile(filepath.Join(upDir, "two.txt"), []byte("second-file"), 0o644)
@@ -46,10 +47,7 @@ func TestShareBundleCreationZipDownloadAndItemEncryptedHeader(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(upDir, "three.abenc"), abenc, 0o644)
 
 	// Create bundle with 3 files.
-	cr, err := http.Post(srv.URL+"/api/share-links", "application/json", strings.NewReader(`{"mode":"send","paths":["one.txt","two.txt","three.abenc"]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
+	cr := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","paths":["one.txt","two.txt","three.abenc"]}`)
 	var created map[string]any
 	_ = json.NewDecoder(cr.Body).Decode(&created)
 	cr.Body.Close()
@@ -139,13 +137,11 @@ func makeMultipartUpload(t *testing.T, fieldName, fileName string, content []byt
 }
 
 func TestShareReceiveDropboxUploadQuotaAndTraversalBlock(t *testing.T) {
-	srv, upDir, _, _ := newPhase4TestServer(t)
+	srv, upDir, _, sec := newPhase4TestServer(t)
+	hostTok := sec.HostSecret()
 
 	// Create pathless receive drop-box link (singleUse -> maxDownloads=1).
-	cr, err := http.Post(srv.URL+"/api/share-links", "application/json", strings.NewReader(`{"mode":"receive","singleUse":true}`))
-	if err != nil {
-		t.Fatal(err)
-	}
+	cr := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"receive","singleUse":true}`)
 	var created map[string]any
 	_ = json.NewDecoder(cr.Body).Decode(&created)
 	cr.Body.Close()
@@ -210,11 +206,12 @@ func TestShareReceiveDropboxUploadQuotaAndTraversalBlock(t *testing.T) {
 }
 
 func TestShareManualApprovalDownloadAndUpload(t *testing.T) {
-	srv, upDir, _, _ := newPhase4TestServer(t)
+	srv, upDir, _, sec := newPhase4TestServer(t)
+	hostTok := sec.HostSecret()
 	_ = os.WriteFile(filepath.Join(upDir, "manual.txt"), []byte("approved-content"), 0o644)
 
 	// Create send link with autoAccept: false.
-	cr, _ := http.Post(srv.URL+"/api/share-links", "application/json", strings.NewReader(`{"mode":"send","path":"manual.txt","autoAccept":false}`))
+	cr := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"manual.txt","autoAccept":false}`)
 	var created map[string]any
 	_ = json.NewDecoder(cr.Body).Decode(&created)
 	cr.Body.Close()
@@ -250,7 +247,7 @@ func TestShareManualApprovalDownloadAndUpload(t *testing.T) {
 	}
 
 	// Host approves request.
-	decRes, _ := http.Post(srv.URL+"/api/share-links/"+id+"/requests/"+reqID+"/decision", "application/json", strings.NewReader(`{"decision":"accept"}`))
+	decRes := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links/"+id+"/requests/"+reqID+"/decision", hostTok, `{"decision":"accept"}`)
 	decRes.Body.Close()
 	if decRes.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 decision, got %d", decRes.StatusCode)
@@ -282,16 +279,18 @@ func TestShareSSELiveEventsAndCleanup(t *testing.T) {
 	store, _ := vault.Open(upDir)
 	t.Cleanup(func() { _ = store.Close() })
 	sh := share.New()
+	sec := security.New()
+	hostTok := sec.HostSecret()
 	cfg := config.Config{Host: "127.0.0.1", Port: 5050, UploadsDir: upDir, DataDir: dataDir, Version: "1.2.0"}
 	info := netinfo.Info{PrimaryIP: "192.168.1.10", AllIPs: []string{"192.168.1.10"}, Hostname: "host"}
-	srv := httptest.NewServer(New(cfg, store, info, Options{Shares: sh}).Handler())
+	srv := httptest.NewServer(New(cfg, store, info, Options{Security: sec, Shares: sh}).Handler())
 	t.Cleanup(func() {
 		sh.CloseAllSSE()
 		srv.Close()
 	})
 
 	_ = os.WriteFile(filepath.Join(upDir, "live.txt"), []byte("live"), 0o644)
-	cr, _ := http.Post(srv.URL+"/api/share-links", "application/json", strings.NewReader(`{"mode":"send","path":"live.txt"}`))
+	cr := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"live.txt"}`)
 	var created map[string]any
 	_ = json.NewDecoder(cr.Body).Decode(&created)
 	cr.Body.Close()
@@ -321,9 +320,7 @@ func TestShareSSELiveEventsAndCleanup(t *testing.T) {
 	_, _ = reader.ReadString('\n') // blank line
 
 	// Trigger PATCH (requirePin=true) -> expect pin_updated SSE frame.
-	pReq, _ := http.NewRequest(http.MethodPatch, srv.URL+"/api/share-links/"+id, strings.NewReader(`{"requirePin":true,"pin":"1234"}`))
-	pReq.Header.Set("Content-Type", "application/json")
-	pRes, _ := http.DefaultClient.Do(pReq)
+	pRes := doHostJSON(t, http.MethodPatch, srv.URL+"/api/share-links/"+id, hostTok, `{"requirePin":true,"pin":"1234"}`)
 	pRes.Body.Close()
 
 	evLine, err := reader.ReadString('\n')
@@ -334,8 +331,7 @@ func TestShareSSELiveEventsAndCleanup(t *testing.T) {
 	}
 
 	// Trigger DELETE (revoke) -> expect revoked SSE frame and clean stream termination.
-	delReq, _ := http.NewRequest(http.MethodDelete, srv.URL+"/api/share-links/"+id, nil)
-	delRes, _ := http.DefaultClient.Do(delReq)
+	delRes := doHostJSON(t, http.MethodDelete, srv.URL+"/api/share-links/"+id, hostTok, "")
 	delRes.Body.Close()
 
 	evLine2, err := reader.ReadString('\n')
@@ -354,12 +350,13 @@ func TestShareSSELiveEventsAndCleanup(t *testing.T) {
 }
 
 func TestSharePreviewPoliciesAndListFilters(t *testing.T) {
-	srv, upDir, _, _ := newPhase4TestServer(t)
+	srv, upDir, _, sec := newPhase4TestServer(t)
+	hostTok := sec.HostSecret()
 	_ = os.WriteFile(filepath.Join(upDir, "hello.txt"), []byte("preview-me"), 0o644)
 	_ = os.WriteFile(filepath.Join(upDir, "other.txt"), []byte("other"), 0o644)
 
 	// 1. Unlimited autoAccept file -> GET & HEAD preview allowed without incrementing downloadCount.
-	cr1, _ := http.Post(srv.URL+"/api/share-links", "application/json", strings.NewReader(`{"mode":"send","path":"hello.txt","autoAccept":true}`))
+	cr1 := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"hello.txt","autoAccept":true}`)
 	var l1 map[string]any
 	_ = json.NewDecoder(cr1.Body).Decode(&l1)
 	cr1.Body.Close()
@@ -380,7 +377,7 @@ func TestSharePreviewPoliciesAndListFilters(t *testing.T) {
 	}
 
 	// 2. Single-use link -> preview rejected with 403.
-	cr2, _ := http.Post(srv.URL+"/api/share-links", "application/json", strings.NewReader(`{"mode":"send","path":"hello.txt","singleUse":true}`))
+	cr2 := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"hello.txt","singleUse":true}`)
 	var l2 map[string]any
 	_ = json.NewDecoder(cr2.Body).Decode(&l2)
 	cr2.Body.Close()
@@ -391,7 +388,7 @@ func TestSharePreviewPoliciesAndListFilters(t *testing.T) {
 	}
 
 	// 3. Download-limited link -> preview rejected with 403.
-	cr3, _ := http.Post(srv.URL+"/api/share-links", "application/json", strings.NewReader(`{"mode":"send","path":"hello.txt","maxDownloads":3}`))
+	cr3 := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"hello.txt","maxDownloads":3}`)
 	var l3 map[string]any
 	_ = json.NewDecoder(cr3.Body).Decode(&l3)
 	cr3.Body.Close()
@@ -402,7 +399,7 @@ func TestSharePreviewPoliciesAndListFilters(t *testing.T) {
 	}
 
 	// 4. Manual approval link -> preview rejected with 403.
-	cr4, _ := http.Post(srv.URL+"/api/share-links", "application/json", strings.NewReader(`{"mode":"send","path":"hello.txt","autoAccept":false}`))
+	cr4 := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"hello.txt","autoAccept":false}`)
 	var l4 map[string]any
 	_ = json.NewDecoder(cr4.Body).Decode(&l4)
 	cr4.Body.Close()
@@ -413,7 +410,7 @@ func TestSharePreviewPoliciesAndListFilters(t *testing.T) {
 	}
 
 	// 5. PIN-protected link without verification -> preview rejected with 401.
-	cr5, _ := http.Post(srv.URL+"/api/share-links", "application/json", strings.NewReader(`{"mode":"send","path":"other.txt","requirePin":true,"pin":"5555"}`))
+	cr5 := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"other.txt","requirePin":true,"pin":"5555"}`)
 	var l5 map[string]any
 	_ = json.NewDecoder(cr5.Body).Decode(&l5)
 	cr5.Body.Close()
@@ -424,11 +421,11 @@ func TestSharePreviewPoliciesAndListFilters(t *testing.T) {
 	}
 
 	// 6. Receive link for list filter check.
-	cr6, _ := http.Post(srv.URL+"/api/share-links", "application/json", strings.NewReader(`{"mode":"receive"}`))
+	cr6 := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"receive"}`)
 	cr6.Body.Close()
 
 	// Filter by ?mode=receive.
-	lr, _ := http.Get(srv.URL + "/api/share-links?mode=receive")
+	lr := doHostJSON(t, http.MethodGet, srv.URL+"/api/share-links?mode=receive", hostTok, "")
 	var listRecv struct {
 		Links []map[string]any `json:"links"`
 	}
@@ -439,7 +436,7 @@ func TestSharePreviewPoliciesAndListFilters(t *testing.T) {
 	}
 
 	// Filter by ?path=other.txt.
-	lp, _ := http.Get(srv.URL + "/api/share-links?path=other.txt")
+	lp := doHostJSON(t, http.MethodGet, srv.URL+"/api/share-links?path=other.txt", hostTok, "")
 	var listPath struct {
 		Links []map[string]any `json:"links"`
 	}
@@ -457,7 +454,7 @@ func TestShareLinksPersistAcrossRestartWith0600StateFile(t *testing.T) {
 	_ = os.MkdirAll(upDir, 0o755)
 	_ = os.WriteFile(filepath.Join(upDir, "persist.txt"), []byte("survive-restart"), 0o644)
 
-	startServer := func(restore bool) (*httptest.Server, *share.Store, func()) {
+	startServer := func(restore bool) (*httptest.Server, *share.Store, *security.Manager, func()) {
 		store, err := vault.Open(upDir)
 		if err != nil {
 			t.Fatal(err)
@@ -491,12 +488,13 @@ func TestShareLinksPersistAcrossRestartWith0600StateFile(t *testing.T) {
 			_ = cs.Close()
 			_ = store.Close()
 		}
-		return srv, sh, cleanup
+		return srv, sh, sec, cleanup
 	}
 
 	// First boot: create PIN-protected send link + receive link, perform download and upload.
-	srv1, _, cleanup1 := startServer(false)
-	crSend, _ := http.Post(srv1.URL+"/api/share-links", "application/json", strings.NewReader(`{"mode":"send","path":"persist.txt","requirePin":true,"pin":"8899","maxDownloads":5}`))
+	srv1, _, sec1, cleanup1 := startServer(false)
+	hostTok1 := sec1.HostSecret()
+	crSend := doHostJSON(t, http.MethodPost, srv1.URL+"/api/share-links", hostTok1, `{"mode":"send","path":"persist.txt","requirePin":true,"pin":"8899","maxDownloads":5}`)
 	var sendLink map[string]any
 	_ = json.NewDecoder(crSend.Body).Decode(&sendLink)
 	crSend.Body.Close()
@@ -511,7 +509,7 @@ func TestShareLinksPersistAcrossRestartWith0600StateFile(t *testing.T) {
 	dl, _ := http.Get(srv1.URL + "/api/share/" + sendTok + "/download?access=" + vOut.AccessToken)
 	dl.Body.Close()
 
-	crRecv, _ := http.Post(srv1.URL+"/api/share-links", "application/json", strings.NewReader(`{"mode":"receive","maxDownloads":4}`))
+	crRecv := doHostJSON(t, http.MethodPost, srv1.URL+"/api/share-links", hostTok1, `{"mode":"receive","maxDownloads":4}`)
 	var recvLink map[string]any
 	_ = json.NewDecoder(crRecv.Body).Decode(&recvLink)
 	crRecv.Body.Close()
@@ -532,7 +530,7 @@ func TestShareLinksPersistAcrossRestartWith0600StateFile(t *testing.T) {
 	}
 
 	// Second boot: restore from state.json and verify PINs and counters survived.
-	srv2, _, cleanup2 := startServer(true)
+	srv2, _, _, cleanup2 := startServer(true)
 	defer cleanup2()
 
 	badPin, _ := http.Post(srv2.URL+"/api/share/"+sendTok+"/verify", "application/json", strings.NewReader(`{"pin":"0000"}`))

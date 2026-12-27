@@ -16,10 +16,7 @@ const DEFAULT_SERVER_WS_PATH = path.resolve(
 function resolveWebSocketCtor(options = {}) {
   const preferWsPackage = Boolean(options.preferWsPackage);
   if (!preferWsPackage) {
-    const hasGlobalOverride = Object.prototype.hasOwnProperty.call(
-      options,
-      'globalWebSocket',
-    );
+    const hasGlobalOverride = Object.hasOwn(options, 'globalWebSocket');
     const globalCtor = hasGlobalOverride
       ? options.globalWebSocket
       : globalThis.WebSocket;

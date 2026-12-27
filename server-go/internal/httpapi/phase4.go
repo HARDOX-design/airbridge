@@ -84,8 +84,11 @@ func (s *Server) isSecureCookie(r *http.Request) bool {
 }
 
 func (s *Server) handleOfficeConfigure(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) {
+	if !s.isHostAuthorized(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Only the host machine can configure office security"})
+		return
+	}
+	if !requireJSONContentType(w, r) {
 		return
 	}
 	var body struct {
@@ -113,6 +116,9 @@ func (s *Server) handleOfficeVerifyPIN(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
 	if !isLoopbackRequest(r) && !s.sec.AllowRate("verify_pin", ip, 10, time.Minute) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many PIN attempts. Try again shortly."})
+		return
+	}
+	if !requireJSONContentType(w, r) {
 		return
 	}
 	var body struct {
@@ -203,8 +209,11 @@ func (s *Server) handleOfficeApprovalStatus(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) handleOfficeApproveDevice(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) {
+	if !s.isHostAuthorized(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Only the host machine can approve devices"})
+		return
+	}
+	if !requireJSONContentType(w, r) {
 		return
 	}
 	var body struct {
@@ -248,8 +257,11 @@ func (s *Server) handleOfficeApproveDevice(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleOfficeKickDevice(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) {
+	if !s.isHostAuthorized(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Only the host machine can kick devices"})
+		return
+	}
+	if !requireJSONContentType(w, r) {
 		return
 	}
 	var body struct {
@@ -268,7 +280,7 @@ func (s *Server) handleOfficeKickDevice(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleOfficePairingCode(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) {
+	if !s.isHostAuthorized(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Only the host machine can create pairing codes"})
 		return
 	}
@@ -283,6 +295,9 @@ func (s *Server) handleOfficeRedeemCode(w http.ResponseWriter, r *http.Request) 
 	ip := clientIP(r)
 	if !isLoopbackRequest(r) && !s.sec.AllowRate("redeem_code", ip, 10, time.Minute) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many attempts"})
+		return
+	}
+	if !requireJSONContentType(w, r) {
 		return
 	}
 	var body struct {
@@ -326,7 +341,7 @@ func (s *Server) handleOfficeRedeemCode(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleOfficeAudit(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) {
+	if !s.isHostAuthorized(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Only the host machine can view security audit logs"})
 		return
 	}
@@ -334,8 +349,11 @@ func (s *Server) handleOfficeAudit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleShareCreate(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) {
+	if !s.isHostAuthorized(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Only the host machine can create share links"})
+		return
+	}
+	if !requireJSONContentType(w, r) {
 		return
 	}
 	var body struct {
@@ -540,7 +558,7 @@ func (s *Server) shareLinkResponse(l share.Link) map[string]any {
 }
 
 func (s *Server) handleShareList(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) {
+	if !s.isHostAuthorized(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Only the host machine can list share links"})
 		return
 	}
@@ -555,7 +573,7 @@ func (s *Server) handleShareList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleShareGet(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) {
+	if !s.isHostAuthorized(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
 		return
 	}
@@ -568,8 +586,11 @@ func (s *Server) handleShareGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSharePatch(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) {
+	if !s.isHostAuthorized(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+		return
+	}
+	if !requireJSONContentType(w, r) {
 		return
 	}
 	var body struct {
@@ -633,7 +654,7 @@ func (s *Server) handleSharePatch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleShareDelete(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) {
+	if !s.isHostAuthorized(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
 		return
 	}
@@ -653,8 +674,11 @@ func (s *Server) handleShareDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleShareRequestDecision(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) {
+	if !s.isHostAuthorized(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Only the host machine can decide share access requests"})
+		return
+	}
+	if !requireJSONContentType(w, r) {
 		return
 	}
 	var body struct {
@@ -699,6 +723,9 @@ func (s *Server) handleShareVerify(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
 	if !isLoopbackRequest(r) && !s.sec.AllowRate("share_verify", ip, 10, time.Minute) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many PIN attempts"})
+		return
+	}
+	if !requireJSONContentType(w, r) {
 		return
 	}
 	var body struct {
@@ -807,6 +834,9 @@ func (s *Server) handleShareRequestAccess(w http.ResponseWriter, r *http.Request
 	ip := clientIP(r)
 	if !isLoopbackRequest(r) && !s.sec.AllowRate("share_req_access", ip, 60, time.Minute) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many access requests"})
+		return
+	}
+	if !requireJSONContentType(w, r) {
 		return
 	}
 	tok := r.PathValue("token")
