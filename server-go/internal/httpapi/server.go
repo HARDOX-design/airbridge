@@ -864,13 +864,7 @@ func (s *Server) pruneClipImages() {
 	if s.clips == nil {
 		return
 	}
-	keep := make(map[string]struct{})
-	for _, it := range s.state.ClipboardHistory() {
-		if it.ImageID != "" {
-			keep[it.ImageID] = struct{}{}
-		}
-	}
-	s.clips.PruneTo(keep)
+	s.clips.PruneTo(state.ClipboardImageIDs(s.state.ClipboardHistory()))
 }
 
 func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {

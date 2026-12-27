@@ -74,22 +74,30 @@ func (h *Hub) ConnectedCount() int {
 	return len(seen)
 }
 
-func (h *Hub) Devices() []state.DeviceInfo {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	byID := make(map[string]state.DeviceInfo, len(h.clients))
+func (h *Hub) liveClientsByIDLocked() map[string]state.DeviceInfo {
+	liveByID := make(map[string]state.DeviceInfo, len(h.clients))
 	for c := range h.clients {
-		prev, exists := byID[c.info.ID]
+		prev, exists := liveByID[c.info.ID]
 		if !exists || c.info.LastSeen >= prev.LastSeen {
-			byID[c.info.ID] = c.info
+			liveByID[c.info.ID] = c.info
 		}
 	}
+	return liveByID
+}
+
+func sortedDevices(byID map[string]state.DeviceInfo) []state.DeviceInfo {
 	out := make([]state.DeviceInfo, 0, len(byID))
 	for _, d := range byID {
 		out = append(out, d)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
+}
+
+func (h *Hub) Devices() []state.DeviceInfo {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return sortedDevices(h.liveClientsByIDLocked())
 }
 
 func (h *Hub) recordRoomDirLocked(info state.DeviceInfo) {
@@ -234,14 +242,10 @@ func (h *Hub) RoomDirectory() []RoomDirectoryEntry {
 }
 
 func (h *Hub) roomDirectoryLocked() []RoomDirectoryEntry {
-	liveByID := make(map[string]state.DeviceInfo, len(h.clients))
-	for c := range h.clients {
-		prev, exists := liveByID[c.info.ID]
-		if !exists || c.info.LastSeen >= prev.LastSeen {
-			liveByID[c.info.ID] = c.info
-		}
-	}
+	return h.roomDirectoryWithLiveLocked(h.liveClientsByIDLocked())
+}
 
+func (h *Hub) roomDirectoryWithLiveLocked(liveByID map[string]state.DeviceInfo) []RoomDirectoryEntry {
 	merged := make([]RoomDirectoryEntry, 0, len(h.roomDir)+len(liveByID))
 	seen := make(map[string]struct{}, len(h.roomDir)+len(liveByID))
 	for id, entry := range h.roomDir {
@@ -401,19 +405,9 @@ func (h *Hub) Broadcast(msg any) {
 
 func (h *Hub) BroadcastDevices() {
 	h.mu.Lock()
-	byID := make(map[string]state.DeviceInfo, len(h.clients))
-	for c := range h.clients {
-		prev, exists := byID[c.info.ID]
-		if !exists || c.info.LastSeen >= prev.LastSeen {
-			byID[c.info.ID] = c.info
-		}
-	}
-	devs := make([]state.DeviceInfo, 0, len(byID))
-	for _, d := range byID {
-		devs = append(devs, d)
-	}
-	sort.Slice(devs, func(i, j int) bool { return devs[i].ID < devs[j].ID })
-	dir := h.roomDirectoryLocked()
+	liveByID := h.liveClientsByIDLocked()
+	devs := sortedDevices(liveByID)
+	dir := h.roomDirectoryWithLiveLocked(liveByID)
 	raw, err := json.Marshal(map[string]any{
 		"type":          "devices_update",
 		"devices":       devs,
@@ -775,13 +769,7 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 		_ = json.Unmarshal(env.Payload, &p)
 		preserved, remaining := h.state.ClearClipboard(p.IncludePinned)
 		if h.clips != nil {
-			keep := make(map[string]struct{}, len(remaining))
-			for _, it := range remaining {
-				if it.ImageID != "" {
-					keep[it.ImageID] = struct{}{}
-				}
-			}
-			h.clips.PruneTo(keep)
+			h.clips.PruneTo(state.ClipboardImageIDs(remaining))
 		}
 		h.Broadcast(map[string]any{
 			"type":            "clipboard_cleared",
