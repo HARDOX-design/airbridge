@@ -209,7 +209,8 @@ function createDirectPipeRouter(options) {
       req.query && typeof req.query.tok === 'string'
         ? req.query.tok.trim()
         : '';
-    const tokenPayload = rawTok ? verifyDirectPipeToken(rawTok, pipeId) : null;
+    // Always verify outside presence checks so user input cannot guard the token check
+    const tokenPayload = verifyDirectPipeToken(rawTok, pipeId);
 
     const proceedDownload = (callerId) => {
       let downloadHandle;
