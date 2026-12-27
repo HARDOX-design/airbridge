@@ -390,6 +390,7 @@ async function testPeerCardDropOpensComposer(browser, baseUrl) {
           port: 5050,
           httpsPort: null,
           mdnsActive: true,
+          directDropSupported: true,
           localHostname: 'airbridge.local',
           hostname: 'Studio Mac',
           os: 'macOS',
@@ -449,6 +450,19 @@ async function testPeerCardDropOpensComposer(browser, baseUrl) {
               officeSecurityEnabled: false,
               isAuthenticated: true,
               isHost: true,
+              serverInfo: {
+                primaryIp: '192.168.1.42',
+                port: 5050,
+                httpsPort: null,
+                mdnsActive: true,
+                directDropSupported: true,
+                localHostname: 'airbridge.local',
+                hostname: 'Studio Mac',
+                os: 'macOS',
+                isMac: true,
+                isHost: true,
+                allIps: [{ address: '192.168.1.42', interface: 'en0', isWifi: true }],
+              },
             })
           );
         } catch {

@@ -10,7 +10,7 @@ const DEFAULT_SERVER_QR_PATH = path.resolve(
 );
 
 function resolveQrCodeTerminal(options = {}) {
-  if (Object.prototype.hasOwnProperty.call(options, 'qrModule')) {
+  if (Object.hasOwn(options, 'qrModule')) {
     return options.qrModule || null;
   }
 
@@ -186,7 +186,7 @@ async function createShareLinkForUpload(options = {}) {
   const shareUrl = `${lanOrigin}${sharePath.startsWith('/') ? sharePath : `/${sharePath}`}`;
 
   const qrRenderOpts = {};
-  if (Object.prototype.hasOwnProperty.call(options, 'qrModule')) {
+  if (Object.hasOwn(options, 'qrModule')) {
     qrRenderOpts.qrModule = qrModule;
   }
   if (requireFn) qrRenderOpts.requireFn = requireFn;

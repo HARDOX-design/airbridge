@@ -72,10 +72,7 @@ function parseBandwidthRate(input, label = '--throttle') {
 
   const value = Number(match[1]);
   const unit = match[2];
-  const multiplier = Object.prototype.hasOwnProperty.call(
-    UNIT_MULTIPLIERS,
-    unit,
-  )
+  const multiplier = Object.hasOwn(UNIT_MULTIPLIERS, unit)
     ? UNIT_MULTIPLIERS[unit]
     : null;
 

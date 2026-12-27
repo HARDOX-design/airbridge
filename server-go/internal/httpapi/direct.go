@@ -72,6 +72,9 @@ func (s *Server) handleDirectPipeOffer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Direct pipe not configured"})
 		return
 	}
+	if !requireJSONContentType(w, r) {
+		return
+	}
 	var body struct {
 		TargetID     string `json:"targetId"`
 		Filename     string `json:"filename"`

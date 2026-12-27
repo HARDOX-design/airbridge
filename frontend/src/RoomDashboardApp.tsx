@@ -2012,8 +2012,8 @@ const RoomDashboardContent: React.FC = () => {
                 }
                 onClearTargetDevices={() => setSelectedTargetIds([])}
                 onMessagePeer={handleMessagePeer}
-                onDirectDrop={handleDirectDropPick}
-                onPeerDropFiles={handlePeerDropFiles}
+                onDirectDrop={serverInfo?.directDropSupported ? handleDirectDropPick : undefined}
+                onPeerDropFiles={serverInfo?.directDropSupported ? handlePeerDropFiles : undefined}
                 offlineDmDeviceIds={offlineDmDeviceIds}
                 onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
                 onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}

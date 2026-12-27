@@ -63,6 +63,11 @@ type pairingCode struct {
 	used      bool
 }
 
+type joinTicket struct {
+	expiresAt time.Time
+	used      bool
+}
+
 type rateWindow struct {
 	count   int
 	resetAt time.Time
@@ -84,6 +89,7 @@ type Manager struct {
 	targeted         map[string]TargetedMeta
 	audit            []AuditEvent
 	codes            map[string]pairingCode
+	tickets          map[string]joinTicket
 	limiters         map[string]map[string]rateWindow
 }
 
@@ -109,6 +115,7 @@ func New() *Manager {
 		targeted:         make(map[string]TargetedMeta),
 		audit:            make([]AuditEvent, 0, 32),
 		codes:            make(map[string]pairingCode),
+		tickets:          make(map[string]joinTicket),
 		limiters:         make(map[string]map[string]rateWindow),
 	}
 }
@@ -531,6 +538,44 @@ func (m *Manager) RedeemPairingCode(code string) bool {
 	return true
 }
 
+const DefaultJoinTicketTTL = 5 * time.Minute
+
+func (m *Manager) IssueJoinTicket(ttl time.Duration) (string, time.Time) {
+	if ttl <= 0 {
+		ttl = DefaultJoinTicketTTL
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now()
+	for k, v := range m.tickets {
+		if v.used || now.After(v.expiresAt) {
+			delete(m.tickets, k)
+		}
+	}
+	raw := make([]byte, 32)
+	_, _ = rand.Read(raw)
+	ticket := base64.RawURLEncoding.EncodeToString(raw)
+	exp := now.Add(ttl)
+	m.tickets[ticket] = joinTicket{expiresAt: exp}
+	return ticket, exp
+}
+
+func (m *Manager) RedeemJoinTicket(ticket string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ticket = strings.TrimSpace(ticket)
+	if ticket == "" {
+		return false
+	}
+	entry, ok := m.tickets[ticket]
+	if !ok || entry.used || time.Now().After(entry.expiresAt) {
+		return false
+	}
+	entry.used = true
+	m.tickets[ticket] = entry
+	return true
+}
+
 func (m *Manager) AllowRate(bucket, ip string, limit int, window time.Duration) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -571,6 +616,11 @@ func (m *Manager) PruneExpired() {
 	for k, c := range m.codes {
 		if c.used || now.After(c.expiresAt) {
 			delete(m.codes, k)
+		}
+	}
+	for k, t := range m.tickets {
+		if t.used || now.After(t.expiresAt) {
+			delete(m.tickets, k)
 		}
 	}
 	for id, req := range m.pending {

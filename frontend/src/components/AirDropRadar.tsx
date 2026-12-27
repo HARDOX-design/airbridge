@@ -28,7 +28,7 @@ const StagingQueueCard = LazyStagingQueueCard.Component;
 import { UploadEncryptionPanel, UploadEncryptionToggle } from './UploadEncryptionControls';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from '../utils/folderUpload';
 import { formatRecipientSummary, type StagedItem } from '../utils/stagingQueue';
-import { useTranslation } from '../i18n';
+import { getDeferredEnglishLang, useTranslation } from '../i18n';
 
 interface AirDropRadarProps {
   isConnected?: boolean;
@@ -136,7 +136,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   isSendingStaged = false,
   isGlobalDragging = false,
 }) => {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const [isDraggingStage, setIsDraggingStage] = useState(false);
   const [hoveredTargetPeerId, setHoveredTargetPeerId] = useState<string | null>(null);
   const [wasGlobalDragging, setWasGlobalDragging] = useState(isGlobalDragging);
@@ -214,12 +214,11 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         dispatchDropped(extractFilesFromList(e.dataTransfer.files));
       }
     } catch (error) {
-      showToast(
-        error instanceof Error
-          ? error.message
-          : 'Could not read the dropped files. Select them again using Files or Folder.',
-        'error'
-      );
+      if (error instanceof Error && error.message.trim().length > 0) {
+        showToast(error.message, 'error', { lang: getDeferredEnglishLang(locale) });
+      } else {
+        showToast(t('radar.dropReadError'), 'error');
+      }
     }
   };
 
@@ -400,7 +399,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                         type="button"
                         onClick={onToggleInstantSend}
                         aria-pressed={instantSend}
-                        title="Start uploading immediately on drop/pick without a second confirmation click"
+                        title={t('radar.instantSendTitle')}
                         className="apple-press inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full text-[11px] font-medium border transition-colors"
                         style={
                           instantSend && !encryptEnabled
@@ -417,7 +416,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                         }
                       >
                         <Zap className="w-3 h-3 shrink-0" aria-hidden="true" />
-                        <span>{instantSend ? 'Instant send ON' : 'Stage first'}</span>
+                        <span>{instantSend ? t('radar.instantSendOn') : t('radar.stageFirst')}</span>
                       </button>
                     )}
                     {onToggleEncrypt && (
@@ -456,10 +455,15 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
             >
               <Clock className="w-3 h-3 shrink-0" style={{ color: 'var(--success)' }} />
               <span className="truncate max-w-[200px] sm:max-w-[300px]">
-                Uploaded {lastUploadSummary.label} ({formatByteCount(lastUploadSummary.totalBytes)})
+                {t('radar.uploadedSummary', {
+                  label: lastUploadSummary.label,
+                  size: formatByteCount(lastUploadSummary.totalBytes),
+                })}
               </span>
               <span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
-                in {formatDurationMs(lastUploadSummary.durationMs)}
+                {t('radar.uploadedInDuration', {
+                  duration: formatDurationMs(lastUploadSummary.durationMs),
+                })}
               </span>
               {lastUploadSummary.avgSpeedMBs > 0 && (
                 <span style={{ color: 'var(--success)' }}>
