@@ -75,6 +75,31 @@ npm run test:cli
 - `npm run check`: Runs `node --check` across all JS source and test files in `server/`.
 - `npm run test:cli`: Runs the CLI receive test suite under `bin/test/` from the repository root (`cd bin && node --test`); requires installed `server/` dependencies (`cd server && npm ci --ignore-scripts`).
 
+### Go Backend (`server-go/`)
+
+```bash
+cd server-go
+test -z "$(gofmt -l .)"
+go vet ./...
+GOOS=windows GOARCH=amd64 go vet ./...
+GOOS=darwin GOARCH=arm64 go vet ./...
+(
+  STAGE_DIR="internal/embedui/web"
+  trap 'rm -rf "$STAGE_DIR"' EXIT
+  rm -rf "$STAGE_DIR"
+  mkdir -p "$STAGE_DIR"
+  printf '<!doctype html>\n' > "$STAGE_DIR/index.html"
+  go vet -tags embed_ui ./...
+)
+go test -race -v ./...
+```
+
+- Matches the `server-go` CI job (Go `1.25` from `server-go/go.mod`, zero third-party dependencies).
+- `gofmt -l .`: Fails if any Go file under `server-go/` is unformatted (run `gofmt -w .` to format).
+- `go vet ./...`, `GOOS=windows GOARCH=amd64 go vet ./...`, and `GOOS=darwin GOARCH=arm64 go vet ./...`: Verifies host and cross-platform build-tagged files (`diskinfo_windows.go`, `diskinfo_unix.go`).
+- `go vet -tags embed_ui ./...`: Verifies `internal/embedui/embed_all.go` with a temporary `internal/embedui/web/index.html` placeholder cleaned up via `trap`.
+- `go test -race -v ./...`: Runs all Go unit tests with the race detector enabled.
+
 ### CLI & Script Checks
 
 ```bash
@@ -192,7 +217,7 @@ Enable the repository-tracked pre-commit hook once per clone:
 npm run hooks:install
 ```
 
-This runs `git config core.hooksPath .githooks`. On `git commit`, `.githooks/pre-commit` runs `node --check`, `oxlint --deny-warnings`, and `prettier --check` (when root `node_modules` is installed via `npm ci --ignore-scripts`) on staged non-frontend `.js`/`.cjs`/`.mjs` files under `bin/`, `server/`, `scripts/`, and `tools/tray-helper/` (while still running `node --check` on other staged non-frontend JS files), validates staged shell scripts (`*.sh`, `*.command`, and `.githooks/pre-commit`) with `bash -n`/`sh -n` and `shellcheck` (when installed locally), and runs `npm --prefix frontend run typecheck` followed by `npm --prefix frontend run lint` when non-dist files under `frontend/` are staged (requiring `frontend/node_modules`; install with `npm --prefix frontend ci --ignore-scripts`). The hook uses portable POSIX `sh` (`#!/usr/bin/env sh`) and works on macOS, Linux, and Windows via Git Bash.
+This runs `git config core.hooksPath .githooks`. On `git commit`, `.githooks/pre-commit` runs `node --check`, `oxlint --deny-warnings`, and `prettier --check` (when root `node_modules` is installed via `npm ci --ignore-scripts`) on staged non-frontend `.js`/`.cjs`/`.mjs` files under `bin/`, `server/`, `scripts/`, and `tools/tray-helper/` (while still running `node --check` on other staged non-frontend JS files), validates staged shell scripts (`*.sh`, `*.command`, and `.githooks/pre-commit`) with `bash -n`/`sh -n` and `shellcheck` (when installed locally), checks staged `server-go/*.go` files with `gofmt -l` and runs `go vet ./...` in `server-go/` (when `gofmt` and `go` are installed locally, printing a notice and skipping otherwise), and runs `npm --prefix frontend run typecheck` followed by `npm --prefix frontend run lint` when non-dist files under `frontend/` are staged (requiring `frontend/node_modules`; install with `npm --prefix frontend ci --ignore-scripts`). The hook uses portable POSIX `sh` (`#!/usr/bin/env sh`) and works on macOS, Linux, and Windows via Git Bash.
 
 ## Conventions
 
