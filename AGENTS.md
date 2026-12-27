@@ -102,10 +102,13 @@ go test -race -v ./...
 
 ### Go Releases (`server-go/`)
 
+### Go Beta Workflow (`server-go/`)
+
 ```bash
 cd server-go
 go test -race ./...
 cd ..
+<<<<<<< HEAD
 npm --prefix frontend ci --ignore-scripts
 npm --prefix frontend run build
 PUBLIC_SRC="$PWD/server/public" ./server-go/scripts/build.sh
@@ -114,6 +117,18 @@ PUBLIC_SRC="$PWD/server/public" ./server-go/scripts/build.sh
 - `go test -race ./...`: Runs the full Go unit and integration test suite with the race detector enabled (matching the `verify` job in `.github/workflows/release-go.yml`).
 - `npm --prefix frontend run build`: Produces the React bundle at `server/public/` required by `-tags embed_ui`.
 - `PUBLIC_SRC="$PWD/server/public" ./server-go/scripts/build.sh`: Stages `server/public/` into `server-go/internal/embedui/web/` (cleaned up on exit), compiles all five `CGO_ENABLED=0` binaries with `-tags embed_ui -trimpath` and version `-ldflags`, packages each archive, and writes `SHA256SUMS.txt`. To build and smoke-test a single native binary locally (matching the `build` matrix in `.github/workflows/release-go.yml`), stage `server/public/` into `server-go/internal/embedui/web/`, build with `CGO_ENABLED=0 go build -tags embed_ui -trimpath -ldflags="-s -w -X github.com/ursishant/airbridge/server-go/internal/config.Version=<version>" -o /tmp/airbridge-go ./cmd/airbridge`, run with `PORT=5059 DISABLE_HTTPS=1 AUTO_OPEN=false AIRBRIDGE_DISABLE_AUTO_UPDATE=1`, and verify `GET /api/info`, `GET /`, `GET /join`, and `GET /api/update/status`.
+=======
+bash -n server-go/scripts/build.sh
+shellcheck server-go/scripts/build.sh
+npm --prefix frontend run build
+VERSION=2.0.0-beta.2 PUBLIC_SRC="$PWD/server/public" ./server-go/scripts/build.sh
+(cd server-go/dist && sha256sum -c SHA256SUMS.txt)
+```
+
+- `go test -race ./...`: Runs all Go server unit tests with the race detector enabled (matching `.github/workflows/build-go-beta.yml`).
+- `server-go/scripts/build.sh`: Embeds the production React bundle from `PUBLIC_SRC`, cross-compiles all five standalone targets (`macos-arm64`, `macos-x64`, `linux-arm64`, `linux-x64`, `windows-x64`), and writes sorted `SHA256SUMS.txt` entries using `sha256sum` (with `shasum -a 256` fallback on macOS).
+- Manual Go beta releases run via `.github/workflows/build-go-beta.yml` (`workflow_dispatch`), which also smoke-tests the `linux-x64` binary, attests SLSA build provenance, and uploads assets to an existing pre-release tag without modifying `.github/workflows/release.yml`.
+>>>>>>> origin/stitch/add-go-beta-provenance-workflow-jm1-5f31b2f2-2788-4c36-b166-ba295bedb5b1
 
 ### CLI & Script Checks
 
