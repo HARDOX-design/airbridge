@@ -2099,112 +2099,6 @@ async function downloadAndMaybeDecryptFile(options) {
   }
 }
 
-function normalizeDecryptionConcurrency(concurrency) {
-  return Math.min(
-    normalizeConcurrency(concurrency),
-    Math.max(1, os.availableParallelism()),
-  );
-}
-
-async function decryptExtractedFilesIfNeeded(entries, options) {
-  const {
-    outDir,
-    overwrite = false,
-    decrypt = false,
-    keepEncrypted = false,
-    getPassphrase = null,
-    concurrency = DEFAULT_CONCURRENCY,
-    createdDirs = null,
-    inFlightDirs = null,
-    signal = null,
-    decryptConcurrency = null,
-    decryptFile = decryptDownloadedFile,
-  } = options;
-
-  if (keepEncrypted || !Array.isArray(entries) || entries.length === 0) {
-    return entries;
-  }
-
-  const needsDecryption = entries.map((entry) =>
-    Boolean(
-      entry &&
-      !entry.decrypted &&
-      entry.localPath &&
-      shouldDecryptTarget(entry.remotePath, { decrypt, keepEncrypted }),
-    ),
-  );
-  if (!needsDecryption.some(Boolean)) {
-    return entries.slice();
-  }
-
-  if (signal && signal.aborted) {
-    throw createAbortError('Decryption cancelled.');
-  }
-
-  const passphrase = await getPassphrase();
-  const workerLimit =
-    decryptConcurrency !== null && decryptConcurrency !== undefined
-      ? resolveDecryptConcurrency(decryptConcurrency)
-      : normalizeDecryptionConcurrency(concurrency);
-  const decryptController = new AbortController();
-  let onExternalAbort = null;
-  if (signal) {
-    if (signal.aborted) {
-      decryptController.abort(signal.reason);
-    } else {
-      onExternalAbort = () => decryptController.abort(signal.reason);
-      signal.addEventListener('abort', onExternalAbort, { once: true });
-    }
-  }
-
-  try {
-    return await mapWithConcurrency(
-      entries,
-      workerLimit,
-      async (entry, idx) => {
-        if (!needsDecryption[idx]) {
-          return entry;
-        }
-
-        if (decryptController.signal.aborted) {
-          throw createAbortError('Decryption cancelled.');
-        }
-
-        try {
-          const decrypted = await decryptFile({
-            encryptedPath: entry.localPath,
-            removeEncryptedSource: true,
-            targetDir: path.dirname(entry.localPath),
-            outDir,
-            fallbackName: path.basename(entry.localPath),
-            overwrite,
-            passphrase,
-            createdDirs,
-            inFlightDirs,
-            signal: decryptController.signal,
-          });
-          return {
-            remotePath: decrypted.remotePath,
-            localPath: decrypted.localPath,
-            size: decrypted.size,
-            decrypted: true,
-          };
-        } catch (err) {
-          if (!decryptController.signal.aborted) {
-            decryptController.abort(err);
-          }
-          throw err;
-        }
-      },
-      { abortOnError: true },
-    );
-  } finally {
-    if (signal && onExternalAbort) {
-      signal.removeEventListener('abort', onExternalAbort);
-    }
-  }
-}
-
 async function fetchShareLinkMeta({
   baseUrl,
   token,
@@ -3349,7 +3243,6 @@ module.exports = {
   downloadAndMaybeDecryptFile,
   downloadArchiveToDir,
   downloadFolderViaManifest,
-  decryptExtractedFilesIfNeeded,
   resolveDecryptConcurrency,
   downloadShareLink,
   downloadTargets,
