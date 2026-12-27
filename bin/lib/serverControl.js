@@ -146,10 +146,10 @@ function findRuntimeTokenMetadata(options = {}) {
   return candidates[0] || null;
 }
 
-function formatBaseUrl(host, port) {
+function formatBaseUrl(host, port, protocol = 'http:') {
   const formattedHost =
     host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
-  return `http://${formattedHost}:${port}`;
+  return `${protocol}//${formattedHost}:${port}`;
 }
 
 function parseUrlParts(rawUrl, sourceLabel) {
@@ -177,6 +177,70 @@ function parseUrlParts(rawUrl, sourceLabel) {
   };
 }
 
+function selectConnectionPin(cliPin, ...fallbackPins) {
+  if (cliPin !== null && cliPin !== undefined) {
+    return cliPin;
+  }
+  for (const fallbackPin of fallbackPins) {
+    if (fallbackPin) {
+      return fallbackPin;
+    }
+  }
+  return null;
+}
+
+function buildConnectionTarget({
+  host,
+  port,
+  baseUrl,
+  url = null,
+  portExplicit = true,
+  pin = null,
+  hostAlias = null,
+  hostname = null,
+  targetSource,
+  disableAutoStart = !isLoopbackHost(host),
+}) {
+  return {
+    host,
+    port,
+    baseUrl,
+    url,
+    portExplicit,
+    pin,
+    hostAlias,
+    hostname,
+    targetSource,
+    disableAutoStart,
+  };
+}
+
+function buildProfileConnectionTarget({
+  profile,
+  sourceLabel,
+  targetSource,
+  pin,
+  portOverride = null,
+}) {
+  const parts = parseUrlParts(profile.baseUrl, sourceLabel);
+  const hasPortOverride = portOverride !== null && portOverride !== undefined;
+  const port = hasPortOverride ? portOverride : parts.port;
+  const baseUrl = hasPortOverride
+    ? formatBaseUrl(parts.host, port, parts.protocol)
+    : parts.baseUrl;
+  return buildConnectionTarget({
+    host: parts.host,
+    port,
+    baseUrl,
+    url: baseUrl,
+    pin,
+    hostAlias: profile.alias,
+    hostname: profile.hostname || null,
+    targetSource,
+    disableAutoStart: true,
+  });
+}
+
 /**
  * Resolves the effective CLI connection target using deterministic precedence:
  * 1. Explicit CLI flags (--url, --host, -p/--port, --pin)
@@ -201,42 +265,26 @@ function resolveCliConnectionTarget(parsed, options = {}) {
   // 1. Explicit CLI --url or --host
   if (cliFlags.url) {
     const parts = parseUrlParts(cliFlags.url, '--url');
-    return {
+    return buildConnectionTarget({
       host: parts.host,
       port: parts.port,
       baseUrl: parts.baseUrl,
       url: parts.baseUrl,
-      portExplicit: true,
-      pin:
-        cliFlags.pin !== null && cliFlags.pin !== undefined
-          ? cliFlags.pin
-          : envConfig.pin || null,
-      hostAlias: null,
-      hostname: null,
+      pin: selectConnectionPin(cliFlags.pin, envConfig.pin),
       targetSource: 'cli',
-      disableAutoStart: !isLoopbackHost(parts.host),
-    };
+    });
   }
 
   if (cliFlags.host) {
     const port =
       cliFlags.port ?? envConfig.port ?? envConfig.legacyPort ?? 5050;
-    const baseUrl = formatBaseUrl(cliFlags.host, port);
-    return {
+    return buildConnectionTarget({
       host: cliFlags.host,
       port,
-      baseUrl,
-      url: null,
-      portExplicit: true,
-      pin:
-        cliFlags.pin !== null && cliFlags.pin !== undefined
-          ? cliFlags.pin
-          : envConfig.pin || null,
-      hostAlias: null,
-      hostname: null,
+      baseUrl: formatBaseUrl(cliFlags.host, port),
+      pin: selectConnectionPin(cliFlags.pin, envConfig.pin),
       targetSource: 'cli',
-      disableAutoStart: !isLoopbackHost(cliFlags.host),
-    };
+    });
   }
 
   // 2. Explicit --host-alias (optional CLI --port/--pin override)
@@ -247,72 +295,39 @@ function resolveCliConnectionTarget(parsed, options = {}) {
         `Unknown host alias "${cliFlags.hostAlias}". Run "airbridge hosts list" to view saved hosts.`,
       );
     }
-    const parts = parseUrlParts(
-      profile.baseUrl,
-      `host alias "${profile.alias}"`,
-    );
-    const port = cliFlags.port ?? parts.port;
-    const baseUrl =
-      cliFlags.port !== null && cliFlags.port !== undefined
-        ? `${parts.protocol}//${parts.host.includes(':') && !parts.host.startsWith('[') ? `[${parts.host}]` : parts.host}:${port}`
-        : parts.baseUrl;
-    const pin =
-      cliFlags.pin !== null && cliFlags.pin !== undefined
-        ? cliFlags.pin
-        : profile.pin || envConfig.pin || null;
-    return {
-      host: parts.host,
-      port,
-      baseUrl,
-      url: baseUrl,
-      portExplicit: true,
-      pin,
-      hostAlias: profile.alias,
-      hostname: profile.hostname || null,
+    return buildProfileConnectionTarget({
+      profile,
+      sourceLabel: `host alias "${profile.alias}"`,
       targetSource: 'host-alias',
-      disableAutoStart: true,
-    };
+      pin: selectConnectionPin(cliFlags.pin, profile.pin, envConfig.pin),
+      portOverride: cliFlags.port,
+    });
   }
 
   // Explicit CLI --port without --url/--host/--host-alias
   if (cliFlags.port !== null && cliFlags.port !== undefined) {
     const host = envConfig.host || '127.0.0.1';
-    const baseUrl = formatBaseUrl(host, cliFlags.port);
-    return {
+    return buildConnectionTarget({
       host,
       port: cliFlags.port,
-      baseUrl,
-      url: null,
-      portExplicit: true,
-      pin:
-        cliFlags.pin !== null && cliFlags.pin !== undefined
-          ? cliFlags.pin
-          : envConfig.pin || null,
-      hostAlias: null,
-      hostname: null,
+      baseUrl: formatBaseUrl(host, cliFlags.port),
+      pin: selectConnectionPin(cliFlags.pin, envConfig.pin),
       targetSource: 'cli',
-      disableAutoStart: !isLoopbackHost(host),
-    };
+    });
   }
 
   // 3. Environment variables (AIRBRIDGE_URL > AIRBRIDGE_HOST/AIRBRIDGE_PORT > AIRBRIDGE_HOST_ALIAS)
   if (envConfig.url) {
     const parts = parseUrlParts(envConfig.url, 'AIRBRIDGE_URL');
-    return {
+    return buildConnectionTarget({
       host: parts.host,
       port: parts.port,
       baseUrl: parts.baseUrl,
       url: parts.baseUrl,
-      portExplicit: true,
-      pin:
-        cliFlags.pin !== null && cliFlags.pin !== undefined
-          ? cliFlags.pin
-          : envConfig.pin || null,
-      hostAlias: null,
-      hostname: null,
+      pin: selectConnectionPin(cliFlags.pin, envConfig.pin),
       targetSource: 'env',
       disableAutoStart: true,
-    };
+    });
   }
 
   if (
@@ -321,22 +336,13 @@ function resolveCliConnectionTarget(parsed, options = {}) {
   ) {
     const host = envConfig.host || '127.0.0.1';
     const port = envConfig.port ?? envConfig.legacyPort ?? 5050;
-    const baseUrl = formatBaseUrl(host, port);
-    return {
+    return buildConnectionTarget({
       host,
       port,
-      baseUrl,
-      url: null,
-      portExplicit: true,
-      pin:
-        cliFlags.pin !== null && cliFlags.pin !== undefined
-          ? cliFlags.pin
-          : envConfig.pin || null,
-      hostAlias: null,
-      hostname: null,
+      baseUrl: formatBaseUrl(host, port),
+      pin: selectConnectionPin(cliFlags.pin, envConfig.pin),
       targetSource: 'env',
-      disableAutoStart: !isLoopbackHost(host),
-    };
+    });
   }
 
   if (envConfig.hostAlias) {
@@ -346,26 +352,12 @@ function resolveCliConnectionTarget(parsed, options = {}) {
         `Unknown host alias "${envConfig.hostAlias}" from AIRBRIDGE_HOST_ALIAS. Run "airbridge hosts list" to view saved hosts.`,
       );
     }
-    const parts = parseUrlParts(
-      profile.baseUrl,
-      `host alias "${profile.alias}"`,
-    );
-    const pin =
-      cliFlags.pin !== null && cliFlags.pin !== undefined
-        ? cliFlags.pin
-        : envConfig.pin || profile.pin || null;
-    return {
-      host: parts.host,
-      port: parts.port,
-      baseUrl: parts.baseUrl,
-      url: parts.baseUrl,
-      portExplicit: true,
-      pin,
-      hostAlias: profile.alias,
-      hostname: profile.hostname || null,
+    return buildProfileConnectionTarget({
+      profile,
+      sourceLabel: `host alias "${profile.alias}"`,
       targetSource: 'env-host-alias',
-      disableAutoStart: true,
-    };
+      pin: selectConnectionPin(cliFlags.pin, envConfig.pin, profile.pin),
+    });
   }
 
   // 4. Configured default saved host in hosts.json
@@ -376,47 +368,27 @@ function resolveCliConnectionTarget(parsed, options = {}) {
       Object.prototype.hasOwnProperty.call(store.hosts, store.defaultHost)
     ) {
       const profile = store.hosts[store.defaultHost];
-      const parts = parseUrlParts(
-        profile.baseUrl,
-        `default host "${profile.alias}"`,
-      );
-      const pin =
-        cliFlags.pin !== null && cliFlags.pin !== undefined
-          ? cliFlags.pin
-          : envConfig.pin || profile.pin || null;
-      return {
-        host: parts.host,
-        port: parts.port,
-        baseUrl: parts.baseUrl,
-        url: parts.baseUrl,
-        portExplicit: true,
-        pin,
-        hostAlias: profile.alias,
-        hostname: profile.hostname || null,
+      return buildProfileConnectionTarget({
+        profile,
+        sourceLabel: `default host "${profile.alias}"`,
         targetSource: 'default-host',
-        disableAutoStart: true,
-      };
+        pin: selectConnectionPin(cliFlags.pin, envConfig.pin, profile.pin),
+      });
     }
   }
 
   // 5. Local loopback fallback (127.0.0.1:5050 or legacy PORT)
   const host = (parsed && parsed.host) || '127.0.0.1';
   const port = (parsed && parsed.port) || 5050;
-  return {
+  return buildConnectionTarget({
     host,
     port,
     baseUrl: (parsed && parsed.baseUrl) || formatBaseUrl(host, port),
     url: (parsed && parsed.url) || null,
     portExplicit: Boolean(parsed && parsed.portExplicit),
-    pin:
-      cliFlags.pin !== null && cliFlags.pin !== undefined
-        ? cliFlags.pin
-        : envConfig.pin || (parsed && parsed.pin) || null,
-    hostAlias: null,
-    hostname: null,
+    pin: selectConnectionPin(cliFlags.pin, envConfig.pin, parsed && parsed.pin),
     targetSource: 'default-local',
-    disableAutoStart: !isLoopbackHost(host),
-  };
+  });
 }
 
 function resolveTargetServerEndpoint(options = {}) {
