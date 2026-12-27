@@ -160,6 +160,106 @@ sha256_file() {
   fi
 }
 
+parse_release_assets() {
+  local suffix="$1"
+  if command -v jq >/dev/null 2>&1; then
+    local out
+    out="$(jq -r --arg suffix "$suffix" '
+      (if type == "array" then . else [.] end)
+      | map(select((.draft // false) | not))
+      | map(
+          . as $rel
+          | (($rel.assets // []) | map(select((.name // "") | endswith($suffix))) | .[0]) as $match
+          | (($rel.assets // []) | map(select((.name // "") == "SHA256SUMS.txt")) | .[0]) as $sums
+          | select($match != null)
+          | "\($match.browser_download_url) \($sums.browser_download_url // "-") \($match.name)"
+        )
+      | .[0] // empty
+    ')"
+    if [[ -n "$out" ]]; then
+      printf '%s\n' "$out"
+      return 0
+    fi
+    return 1
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c '
+import json, sys
+suffix = sys.argv[1]
+data = json.load(sys.stdin)
+releases = [data] if isinstance(data, dict) else data
+for rel in releases:
+    if rel.get("draft"):
+        continue
+    assets = rel.get("assets") or []
+    match = next((a for a in assets if str(a.get("name", "")).endswith(suffix)), None)
+    sums = next((a for a in assets if a.get("name") == "SHA256SUMS.txt"), None)
+    if match:
+        print(match["browser_download_url"], sums["browser_download_url"] if sums else "-", match["name"])
+        sys.exit(0)
+sys.exit(1)
+' "$suffix"
+  elif command -v awk >/dev/null 2>&1; then
+    awk -v suffix="$suffix" '
+      function ends_with(str, sfx) {
+        return length(str) >= length(sfx) && substr(str, length(str) - length(sfx) + 1) == sfx
+      }
+      function basename(url,   n, parts) {
+        n = split(url, parts, "/")
+        return parts[n]
+      }
+      function flush_release() {
+        if (!is_draft && match_url != "") {
+          print match_url, (sums_url != "" ? sums_url : "-"), match_name
+          found = 1
+          exit 0
+        }
+        is_draft = 0
+        match_url = ""
+        match_name = ""
+        sums_url = ""
+        seen_release_marker = 0
+      }
+      {
+        s = $0
+        while (match(s, /"draft"[[:space:]]*:[[:space:]]*(true|false)|"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]+"/)) {
+          if (RSTART > 1 && substr(s, RSTART - 1, 1) == "\\") {
+            s = substr(s, RSTART + 1)
+            continue
+          }
+          tok = substr(s, RSTART, RLENGTH)
+          s = substr(s, RSTART + RLENGTH)
+          if (substr(tok, 1, 7) == "\"draft\"") {
+            if (seen_release_marker) {
+              flush_release()
+            }
+            seen_release_marker = 1
+            is_draft = (tok ~ /true$/) ? 1 : 0
+          } else {
+            sub(/^"browser_download_url"[[:space:]]*:[[:space:]]*"/, "", tok)
+            sub(/"$/, "", tok)
+            fname = basename(tok)
+            if (ends_with(fname, suffix) && match_url == "") {
+              match_url = tok
+              match_name = fname
+            } else if (fname == "SHA256SUMS.txt" && sums_url == "") {
+              sums_url = tok
+            }
+          }
+        }
+      }
+      END {
+        if (!found) {
+          flush_release()
+          exit 1
+        }
+      }
+    '
+  else
+    echo "error: jq, python3, or awk is required to parse GitHub release metadata" >&2
+    return 1
+  fi
+}
+
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
@@ -180,6 +280,10 @@ else
     echo "error: tar is required to extract AirBridge" >&2
     exit 1
   fi
+  if ! command -v jq >/dev/null 2>&1 && ! command -v python3 >/dev/null 2>&1 && ! command -v awk >/dev/null 2>&1; then
+    echo "error: jq, python3, or awk is required to parse GitHub release metadata" >&2
+    exit 1
+  fi
 
   API_URL="https://api.github.com/repos/$REPO/releases"
   if [[ -n "$RELEASE_TAG" ]]; then
@@ -188,24 +292,8 @@ else
 
   echo "Fetching release metadata from GitHub ($REPO)..."
   REL_JSON="$(curl -fsSL "$API_URL")"
-  read -r ASSET_URL SUMS_URL ASSET_NAME <<EOF
-$(python3 -c '
-import json, sys
-suffix = sys.argv[1]
-data = json.load(sys.stdin)
-releases = [data] if isinstance(data, dict) else data
-for rel in releases:
-    if rel.get("draft"):
-        continue
-    assets = rel.get("assets") or []
-    match = next((a for a in assets if str(a.get("name", "")).endswith(suffix)), None)
-    sums = next((a for a in assets if a.get("name") == "SHA256SUMS.txt"), None)
-    if match:
-        print(match["browser_download_url"], sums["browser_download_url"] if sums else "-", match["name"])
-        sys.exit(0)
-sys.exit(1)
-' "$ASSET_SUFFIX" <<< "$REL_JSON")
-EOF
+  PARSED_ASSETS="$(parse_release_assets "$ASSET_SUFFIX" <<< "$REL_JSON" || true)"
+  read -r ASSET_URL SUMS_URL ASSET_NAME <<< "$PARSED_ASSETS"
 
   if [[ -z "${ASSET_URL:-}" ]]; then
     echo "error: could not find release asset ending in $ASSET_SUFFIX" >&2
@@ -253,14 +341,35 @@ if [[ "$OS_LABEL" == "macos" ]]; then
   ICON_SRC=""
   if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/../AirBridge.app/Contents/Resources/AirBridge.icns" ]]; then
     ICON_SRC="$SCRIPT_DIR/../AirBridge.app/Contents/Resources/AirBridge.icns"
+  else
+    EXTRACTED_ICON="$(find "$TMP_DIR" -maxdepth 3 -type f -name 'AirBridge.icns' 2>/dev/null | head -n 1 || true)"
+    if [[ -n "$EXTRACTED_ICON" && -s "$EXTRACTED_ICON" ]]; then
+      ICON_SRC="$EXTRACTED_ICON"
+    elif command -v curl >/dev/null 2>&1; then
+      ICON_DOWNLOAD="$TMP_DIR/AirBridge.icns"
+      ICON_REF="${RELEASE_TAG:-main}"
+      if [[ -n "${AIRBRIDGE_ICON_URL:-}" ]]; then
+        if curl -fsSL "$AIRBRIDGE_ICON_URL" -o "$ICON_DOWNLOAD" 2>/dev/null && [[ -s "$ICON_DOWNLOAD" ]]; then
+          ICON_SRC="$ICON_DOWNLOAD"
+        fi
+      else
+        if curl -fsSL "https://raw.githubusercontent.com/$REPO/$ICON_REF/AirBridge.app/Contents/Resources/AirBridge.icns" -o "$ICON_DOWNLOAD" 2>/dev/null && [[ -s "$ICON_DOWNLOAD" ]]; then
+          ICON_SRC="$ICON_DOWNLOAD"
+        elif [[ "$ICON_REF" != "main" ]] && curl -fsSL "https://raw.githubusercontent.com/$REPO/main/AirBridge.app/Contents/Resources/AirBridge.icns" -o "$ICON_DOWNLOAD" 2>/dev/null && [[ -s "$ICON_DOWNLOAD" ]]; then
+          ICON_SRC="$ICON_DOWNLOAD"
+        fi
+      fi
+    fi
   fi
 
   APP_BUNDLE="$APP_BASE_DIR/$APP_NAME"
   mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
   cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/airbridge-engine"
   chmod 755 "$APP_BUNDLE/Contents/MacOS/airbridge-engine"
-  if [[ -n "$ICON_SRC" ]]; then
+  ICON_PLIST_ENTRY=""
+  if [[ -n "$ICON_SRC" && -s "$ICON_SRC" ]]; then
     cp "$ICON_SRC" "$APP_BUNDLE/Contents/Resources/AirBridge.icns"
+    ICON_PLIST_ENTRY=$'    <key>CFBundleIconFile</key>\n    <string>AirBridge</string>\n'
   fi
 
   cat <<PLIST > "$APP_BUNDLE/Contents/Info.plist"
@@ -270,9 +379,7 @@ if [[ "$OS_LABEL" == "macos" ]]; then
 <dict>
     <key>CFBundleExecutable</key>
     <string>AirBridge</string>
-    <key>CFBundleIconFile</key>
-    <string>AirBridge</string>
-    <key>CFBundleIdentifier</key>
+${ICON_PLIST_ENTRY}    <key>CFBundleIdentifier</key>
     <string>com.airbridge.go</string>
     <key>CFBundleName</key>
     <string>AirBridge</string>
@@ -377,7 +484,10 @@ AGENT
     launchctl load "$LAUNCH_AGENT"
     echo "Enabled background LaunchAgent: $LAUNCH_AGENT"
   fi
-else
+fi
+
+LINUX_SERVICE_STARTED=0
+if [[ "$OS_LABEL" != "macos" ]]; then
   if [[ "$ENABLE_AUTOSTART" -eq 1 ]]; then
     mkdir -p "$(dirname "$SYSTEMD_UNIT")"
     cat <<UNIT > "$SYSTEMD_UNIT"
@@ -401,10 +511,19 @@ WantedBy=default.target
 UNIT
     if command -v systemctl >/dev/null 2>&1; then
       systemctl --user daemon-reload 2>/dev/null || true
-      systemctl --user enable --now airbridge.service 2>/dev/null || true
-      echo "Enabled systemd user service: airbridge.service"
+      if systemctl --user enable --now airbridge.service 2>/dev/null; then
+        LINUX_SERVICE_STARTED=1
+        echo "Enabled systemd user service: airbridge.service"
+      fi
     fi
   fi
+fi
+
+if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
+  UNINSTALL_CMD="$0 --uninstall"
+else
+  UNINSTALL_REF="${RELEASE_TAG:-main}"
+  UNINSTALL_CMD="curl -fsSL https://raw.githubusercontent.com/$REPO/$UNINSTALL_REF/server-go/install.sh | bash -s -- --uninstall"
 fi
 
 echo ""
@@ -417,13 +536,27 @@ if [[ "$OS_LABEL" == "macos" ]]; then
 fi
 echo "  Host URL:  http://localhost:$PORT"
 echo "  Save Dir:  $UPLOADS_DIR"
-echo "  Uninstall: $0 --uninstall"
+echo "  Uninstall: $UNINSTALL_CMD"
 echo "============================================================"
 
 if [[ "$OPEN_BROWSER" -eq 1 ]]; then
   if [[ "$OS_LABEL" == "macos" ]]; then
     open "$APP_BASE_DIR/$APP_NAME" 2>/dev/null || open "http://localhost:$PORT" 2>/dev/null || true
-  elif command -v xdg-open >/dev/null 2>&1; then
-    xdg-open "http://localhost:$PORT" >/dev/null 2>&1 || true
+  elif command -v xdg-open >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
+    HEALTH_OK=0
+    if [[ "$LINUX_SERVICE_STARTED" -eq 1 ]]; then
+      for _ in {1..12}; do
+        if curl -sf --max-time 1 "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
+          HEALTH_OK=1
+          break
+        fi
+        sleep 0.25
+      done
+    elif curl -sf --max-time 1 "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
+      HEALTH_OK=1
+    fi
+    if [[ "$HEALTH_OK" -eq 1 ]]; then
+      xdg-open "http://localhost:$PORT" >/dev/null 2>&1 || true
+    fi
   fi
 fi

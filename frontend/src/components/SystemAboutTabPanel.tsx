@@ -28,6 +28,9 @@ export interface SystemAboutTabPanelProps {
   lastCheckedLabel: string;
   isUpdateReady: boolean;
   isStandaloneUpdate: boolean;
+  canManageAutostart?: boolean;
+  canManageNetworkSettings?: boolean;
+  canApplyUpdateRestart?: boolean;
   updateCooldownSeconds: number;
   isApplyingUpdateRestart: boolean;
   updateCheckError: string;
@@ -59,6 +62,9 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
   lastCheckedLabel,
   isUpdateReady,
   isStandaloneUpdate,
+  canManageAutostart = true,
+  canManageNetworkSettings = true,
+  canApplyUpdateRestart = true,
   updateCooldownSeconds,
   isApplyingUpdateRestart,
   updateCheckError,
@@ -101,17 +107,21 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
               {t('networkSettings.launchAtStartup')}
             </div>
             <p className="text-xs text-[var(--text-tertiary)] dark:text-zinc-400 mt-0.5 leading-snug">
-              {t('networkSettings.launchAtStartupDesc')}
+              {canManageAutostart
+                ? t('networkSettings.launchAtStartupDesc')
+                : t('networkSettings.autostartUnavailable')}
             </p>
           </div>
-          <AccessibleSwitch
-            checked={autostartEnabled}
-            aria-label={t('networkSettings.toggleAutostart')}
-            disabled={autostartLoading || isTogglingAutostart || !autostartSupported}
-            inactiveColor="bg-black/20 dark:bg-zinc-700"
-            expandTouchTarget
-            onChange={onToggleAutostart}
-          />
+          {canManageAutostart && (
+            <AccessibleSwitch
+              checked={autostartEnabled}
+              aria-label={t('networkSettings.toggleAutostart')}
+              disabled={autostartLoading || isTogglingAutostart || !autostartSupported}
+              inactiveColor="bg-black/20 dark:bg-zinc-700"
+              expandTouchTarget
+              onChange={onToggleAutostart}
+            />
+          )}
         </div>
 
         <div className="border-t border-black/[0.06] dark:border-white/[0.06]" />
@@ -133,40 +143,41 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
                   })}
             </p>
           </div>
-          {confirmingStop ? (
-            <div className="flex items-center gap-1.5 shrink-0">
+          {canManageNetworkSettings &&
+            (confirmingStop ? (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  ref={cancelStopButtonRef}
+                  type="button"
+                  onClick={onCancelStopConfirm}
+                  disabled={isStoppingServer}
+                  className="px-2.5 py-1.5 rounded-full border border-black/[0.1] dark:border-white/[0.12] bg-black/[0.04] hover:bg-black/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.12] text-[#334155] dark:text-zinc-200 text-xs font-medium transition-colors disabled:opacity-50 cursor-pointer"
+                >
+                  {t('networkSettings.cancelStop')}
+                </button>
+                <button
+                  type="button"
+                  onClick={onConfirmStopServer}
+                  disabled={isStoppingServer}
+                  className="px-3 py-1.5 rounded-full bg-red-600 hover:bg-red-700 text-white text-xs font-semibold transition-colors disabled:opacity-60 cursor-pointer"
+                >
+                  {isStoppingServer
+                    ? t('networkSettings.stopping')
+                    : t('networkSettings.confirmStop')}
+                </button>
+              </div>
+            ) : (
               <button
-                ref={cancelStopButtonRef}
+                ref={stopServerButtonRef}
                 type="button"
-                onClick={onCancelStopConfirm}
-                disabled={isStoppingServer}
-                className="px-2.5 py-1.5 rounded-full border border-black/[0.1] dark:border-white/[0.12] bg-black/[0.04] hover:bg-black/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.12] text-[#334155] dark:text-zinc-200 text-xs font-medium transition-colors disabled:opacity-50 cursor-pointer"
+                onClick={onStartStopConfirm}
+                disabled={isStoppingServer || isRestartingServer}
+                className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-red-600/30 bg-red-50 hover:bg-red-100 text-red-700 dark:border-red-500/25 dark:bg-red-500/10 dark:hover:bg-red-500/15 dark:text-red-300 text-xs font-medium transition-colors disabled:opacity-50 cursor-pointer"
               >
-                {t('networkSettings.cancelStop')}
+                <Power className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t('networkSettings.stopServer')}</span>
               </button>
-              <button
-                type="button"
-                onClick={onConfirmStopServer}
-                disabled={isStoppingServer}
-                className="px-3 py-1.5 rounded-full bg-red-600 hover:bg-red-700 text-white text-xs font-semibold transition-colors disabled:opacity-60 cursor-pointer"
-              >
-                {isStoppingServer
-                  ? t('networkSettings.stopping')
-                  : t('networkSettings.confirmStop')}
-              </button>
-            </div>
-          ) : (
-            <button
-              ref={stopServerButtonRef}
-              type="button"
-              onClick={onStartStopConfirm}
-              disabled={isStoppingServer || isRestartingServer}
-              className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-red-600/30 bg-red-50 hover:bg-red-100 text-red-700 dark:border-red-500/25 dark:bg-red-500/10 dark:hover:bg-red-500/15 dark:text-red-300 text-xs font-medium transition-colors disabled:opacity-50 cursor-pointer"
-            >
-              <Power className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>{t('networkSettings.stopServer')}</span>
-            </button>
-          )}
+            ))}
         </div>
       </section>
 
@@ -287,27 +298,35 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
                   </code>{' '}
                   {t('aboutUpdates.readyCalloutBodyAfter')}
                 </p>
-                {isStandaloneUpdate && (
-                  <div className="mt-2.5">
-                    <button
-                      type="button"
-                      data-testid="about-updates-restart-btn"
-                      onClick={onApplyUpdateRestart}
-                      disabled={isApplyingUpdateRestart || isStoppingServer || isRestartingServer}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 min-h-[32px] rounded-full bg-[#92400E] hover:bg-[#78350F] text-white dark:bg-amber-400 dark:hover:bg-amber-300 dark:text-zinc-950 text-xs font-semibold transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+                {isStandaloneUpdate &&
+                  (canApplyUpdateRestart ? (
+                    <div className="mt-2.5">
+                      <button
+                        type="button"
+                        data-testid="about-updates-restart-btn"
+                        onClick={onApplyUpdateRestart}
+                        disabled={isApplyingUpdateRestart || isStoppingServer || isRestartingServer}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 min-h-[32px] rounded-full bg-[#92400E] hover:bg-[#78350F] text-white dark:bg-amber-400 dark:hover:bg-amber-300 dark:text-zinc-950 text-xs font-semibold transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 ${isApplyingUpdateRestart ? 'animate-spin' : ''}`}
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {isApplyingUpdateRestart
+                            ? t('aboutUpdates.restartingToApply')
+                            : t('aboutUpdates.restartToApply')}
+                        </span>
+                      </button>
+                    </div>
+                  ) : (
+                    <p
+                      data-testid="about-updates-manual-restart-note"
+                      className="mt-1.5 font-medium text-[#78350F] dark:text-amber-300"
                     >
-                      <RefreshCw
-                        className={`w-3.5 h-3.5 ${isApplyingUpdateRestart ? 'animate-spin' : ''}`}
-                        aria-hidden="true"
-                      />
-                      <span>
-                        {isApplyingUpdateRestart
-                          ? t('aboutUpdates.restartingToApply')
-                          : t('aboutUpdates.restartToApply')}
-                      </span>
-                    </button>
-                  </div>
-                )}
+                      {t('aboutUpdates.manualRestartGuidance')}
+                    </p>
+                  ))}
               </div>
             </div>
           )}

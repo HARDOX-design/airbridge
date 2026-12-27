@@ -1,5 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useMemo, useEffect, useCallback, useRef, Suspense } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef, useSyncExternalStore, Suspense } from 'react';
 import { m, AnimatePresence } from 'framer-motion';
 import {
   Download,
@@ -23,6 +23,7 @@ import {
   Play,
   SlidersHorizontal,
   Check,
+  X,
 } from 'lucide-react';
 import type { CollisionPolicy, RoomSettings, ServerInfo } from '../hooks/useWebSocket';
 import { useTabList } from '../hooks/useTabList';
@@ -30,6 +31,7 @@ import { useFocusTransition } from '../hooks/useFocusTransition';
 import type { VaultAsyncStatus, VaultFileItem } from '../hooks/useVaultFiles';
 import { AsyncStateNotice } from './AsyncStateNotice';
 import { requestHostAction } from '../utils/hostActions';
+import { isCapabilitySupported } from '../utils/serverCapabilities';
 import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
 import type { OpenedFolderState } from './FolderBrowser';
 import { ConfirmModal } from './ConfirmModal';
@@ -82,8 +84,8 @@ import {
   buildGridThumbnailPath,
   getGridImageKey,
 } from '../utils/thumbnailGuard';
-import { isEncryptedPayloadFilename } from '../utils/e2ee';
-import { buildHttpFastModeUrl } from '../utils/directPrefs';
+import { buildHttpsSwitchUrl, isEncryptedPayloadFilename } from '../utils/e2ee';
+import { getActiveTransferCount, subscribeActiveTransferCount } from '../utils/transferGuard';
 import { useEncryptedFileDecrypt } from '../hooks/useEncryptedFileDecrypt';
 import {
   getMobileSaveHint,
@@ -786,7 +788,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   onToggleAutoReceiveDrops,
   mobileTurboParallel,
   onToggleMobileTurboParallel,
-  encryptEnabled = false,
   showToast,
   decryptTarget: controlledDecryptTarget,
   onDecryptTargetChange,
@@ -933,6 +934,20 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     resetKey: decryptTarget?.path ?? null,
   });
   const [encryptedMenuCloseSignal, setEncryptedMenuCloseSignal] = useState(0);
+  const [showHttpsSwitchConfirm, setShowHttpsSwitchConfirm] = useState(false);
+  const [isHttpsBannerDismissed, setIsHttpsBannerDismissed] = useState(false);
+  const activeTransferCount = useSyncExternalStore(
+    subscribeActiveTransferCount,
+    getActiveTransferCount,
+    () => 0
+  );
+  const hasActiveTransfers = activeTransferCount > 0;
+  const isPlainHttpOrigin =
+    typeof window !== 'undefined' && window.location.protocol === 'http:';
+  const idleHttpsSwitchUrl =
+    isPlainHttpOrigin && serverInfo?.httpsPort
+      ? buildHttpsSwitchUrl(serverInfo.httpsPort)
+      : null;
 
   const openDecryptModal = useCallback(
     (target: { path: string; name: string; size?: number }) => {
@@ -1164,8 +1179,14 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     }
   };
 
+  const canUpdateRoomSettings = isCapabilitySupported(serverInfo?.capabilities, 'roomSettings');
+  const canUpdateVaultDestination = isCapabilitySupported(
+    serverInfo?.capabilities,
+    'vaultDestination'
+  );
   const canRevealInFileManager = Boolean(
-    serverInfo?.isHost && (isMac || isWindows || serverInfo?.isWindows)
+    serverInfo?.isHost && (isMac || isWindows || serverInfo?.isWindows) &&
+      isCapabilitySupported(serverInfo?.capabilities, 'openInFinder')
   );
   const revealTitle =
     isWindows || serverInfo?.isWindows
@@ -1173,6 +1194,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       : t('fileTransfer.revealInFinder');
 
   const handleOpenInFinder = useCallback(async (filename?: string) => {
+    if (!canRevealInFileManager) return;
     const isWin = isWindows || serverInfo?.isWindows || serverInfo?.platform === 'win32';
     const result = await requestHostAction(
       '/api/open-in-finder',
@@ -1181,6 +1203,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         forbiddenError: 'Only the host machine can reveal files in local file manager',
         fallbackError: isWin ? 'Failed to reveal in Explorer' : 'Failed to reveal in Finder',
         networkError: 'Failed to open file manager',
+        unavailableError: t('errors.featureUnavailable'),
       }
     );
     if (result.ok) {
@@ -1188,7 +1211,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     } else {
       showDeferredToast(result.error || 'Failed to open file manager', 'error');
     }
-  }, [isWindows, serverInfo?.isWindows, serverInfo?.platform, showDeferredToast]);
+  }, [canRevealInFileManager, isWindows, serverInfo?.isWindows, serverInfo?.platform, showDeferredToast, t]);
 
   const activeOpenedFolder =
     openedFolder && allFiles.some((f) => f.isDirectory && f.name === openedFolder.name)
@@ -1374,7 +1397,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       hasEncryptedFiles: hasEncrypted,
     };
   }, [allFiles]);
-  const { folderCount, mediaCount, docCount, hasEncryptedFiles } = vaultFileIndex;
+  const { folderCount, mediaCount, docCount } = vaultFileIndex;
 
   const { filteredEntries, filteredFiles } = useMemo(() => {
     const entries = filterIndexedVaultFiles(
@@ -1447,7 +1470,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             {t('fileTransfer.itemsCount', { count: allFiles.length })}
             {allFiles.length > 0 ? ` · ${formatByteCount(totalVaultSize)}` : ''}
           </span>
-          {serverInfo?.isHost && onUpdateVaultDestination ? (
+          {serverInfo?.isHost && onUpdateVaultDestination && canUpdateVaultDestination ? (
             <button
               type="button"
               onClick={openFolderModal}
@@ -1659,7 +1682,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                       )}
                     </button>
 
-                    {serverInfo?.isHost && onUpdateRoomSettings && (
+                    {serverInfo?.isHost && onUpdateRoomSettings && canUpdateRoomSettings && (
                       <label
                         data-testid="collision-policy-control"
                         className="relative flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs cursor-pointer transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
@@ -1715,24 +1738,31 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                       );
                     })()}
 
-                    {(() => {
-                      const httpFastUrl = buildHttpFastModeUrl(serverInfo?.port);
-                      if (!httpFastUrl) return null;
-                      return (
-                        <a
-                          href={httpFastUrl}
-                          lang={/* H58_DEFERRED_EN */ deferredEnLang}
-                          className={VAULT_MENU_BETWEEN_CLASS}
-                          style={{ color: 'var(--accent)' }}
-                          title="Switch to plain HTTP on this LAN to skip TLS overhead for trusted transfers"
-                        >
-                          <span className="inline-flex items-center gap-2.5 min-w-0">
-                            <Zap className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                            <span className="truncate">Fast mode (HTTP)</span>
-                          </span>
-                        </a>
-                      );
-                    })()}
+                    {idleHttpsSwitchUrl && (
+                      <button
+                        type="button"
+                        data-testid="vault-switch-to-https-btn"
+                        lang={/* H58_DEFERRED_EN */ deferredEnLang}
+                        disabled={hasActiveTransfers}
+                        onClick={() => {
+                          if (getActiveTransferCount() > 0) return;
+                          setIsVaultMenuOpen(false);
+                          setShowHttpsSwitchConfirm(true);
+                        }}
+                        className={`${VAULT_MENU_BETWEEN_CLASS} disabled:opacity-50 disabled:cursor-not-allowed`}
+                        style={{ color: 'var(--accent)' }}
+                        title={
+                          hasActiveTransfers
+                            ? 'Finish active transfers before switching to HTTPS'
+                            : 'Switch to HTTPS (reloads your session on the secure origin)'
+                        }
+                      >
+                        <span className="inline-flex items-center gap-2.5 min-w-0">
+                          <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span className="truncate">Switch to HTTPS</span>
+                        </span>
+                      </button>
+                    )}
                   </div>
                 </m.div>
               )}
@@ -1893,40 +1923,44 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       )}
       </AnimatePresence>
 
-      {/* HTTP Speed Tip for Mobile HTTPS (encryption-aware) */}
-      {typeof window !== 'undefined' &&
-        window.location.protocol === 'https:' &&
-        !serverInfo?.isHost &&
-        serverInfo?.primaryIp &&
-        /^\d{1,3}(?:\.\d{1,3}){3}$/.test(serverInfo.primaryIp) &&
-        Number.isInteger(Number(serverInfo.port)) && (
-        encryptEnabled || hasEncryptedFiles ? (
-          <div
-            className="mb-3 px-3 py-2 rounded-xl flex items-center gap-2 text-xs"
-            style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-          >
-            <Lock className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--success)' }} />
+      {/* Dismissible idle HTTPS upgrade banner on plain HTTP */}
+      {idleHttpsSwitchUrl && !hasActiveTransfers && !isHttpsBannerDismissed && (
+        <div
+          data-testid="http-upgrade-https-banner"
+          className="mb-3 px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-xs"
+          style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Lock className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
             <DeferredEnglishText style={{ color: 'var(--text-secondary)' }}>
-              HTTPS stays active for encrypted transfers.
+              Connected over plain HTTP. Switching to HTTPS reloads your session on the secure origin.
             </DeferredEnglishText>
           </div>
-        ) : (
-          <div
-            className="mb-3 px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-xs"
-            style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-          >
-            <DeferredEnglishText style={{ color: 'var(--text-secondary)' }}>
-              Using self-signed HTTPS (slower over LAN & may block phone OS Downloads). Switch to HTTP for full speed.
-            </DeferredEnglishText>
-            <a
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              data-testid="banner-switch-to-https-btn"
               lang={/* H58_DEFERRED_EN */ deferredEnLang}
-              href={`http://${encodeURIComponent(serverInfo.primaryIp)}:${Number(serverInfo.port)}`}
-              className="font-semibold text-ab-accent hover:underline flex-shrink-0"
+              onClick={() => {
+                if (getActiveTransferCount() > 0) return;
+                setShowHttpsSwitchConfirm(true);
+              }}
+              className="font-semibold text-ab-accent hover:underline px-1.5 min-h-6 inline-flex items-center rounded-md"
             >
-              Switch to HTTP
-            </a>
+              Switch to HTTPS
+            </button>
+            <button
+              type="button"
+              data-testid="dismiss-https-banner-btn"
+              aria-label={t('common.dismiss')}
+              onClick={() => setIsHttpsBannerDismissed(true)}
+              className="min-h-6 min-w-6 inline-flex items-center justify-center rounded-md transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+              style={{ color: 'var(--text-tertiary)' }}
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
           </div>
-        )
+        </div>
       )}
 
       {/* Stale-cache error banner when showing cached vault items */}
@@ -2250,6 +2284,20 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         pendingLabel={t('fileTransfer.deleting')}
         onConfirm={executeBulkDelete}
         onClose={() => setShowBulkConfirm(false)}
+      />
+
+      <ConfirmModal
+        isOpen={showHttpsSwitchConfirm && Boolean(idleHttpsSwitchUrl)}
+        title="Switch to HTTPS?"
+        message="Switching to HTTPS reloads your session on the secure origin. Any unsaved state on this HTTP tab will be reset."
+        confirmLabel="Switch to HTTPS"
+        isDestructive={false}
+        onConfirm={() => {
+          if (!idleHttpsSwitchUrl || getActiveTransferCount() > 0) return false;
+          window.location.assign(idleHttpsSwitchUrl);
+          return true;
+        }}
+        onClose={() => setShowHttpsSwitchConfirm(false)}
       />
 
       {decryptTarget && (

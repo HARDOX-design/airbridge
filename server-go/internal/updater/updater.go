@@ -32,9 +32,9 @@ const (
 )
 
 var allowedHosts = map[string]struct{}{
-	"api.github.com":                     {},
-	"github.com":                         {},
-	"objects.githubusercontent.com":      {},
+	"api.github.com":                       {},
+	"github.com":                           {},
+	"objects.githubusercontent.com":        {},
 	"release-assets.githubusercontent.com": {},
 }
 

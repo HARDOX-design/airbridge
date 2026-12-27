@@ -169,7 +169,7 @@ func (m *Manager) WriteChunk(fileID, ownerID, filename string, chunkIndex, total
 		}
 		m.transfers[fileID] = tr
 	} else {
-		if tr.ownerID != "" && tr.ownerID != ownerID {
+		if tr.ownerID != ownerID {
 			m.mu.Unlock()
 			return Status{}, false, ErrForbidden
 		}
@@ -277,7 +277,7 @@ func (m *Manager) GetStatus(fileID, ownerID string) (Status, error) {
 	if !ok {
 		return Status{}, ErrNotFound
 	}
-	if tr.ownerID != "" && tr.ownerID != ownerID {
+	if tr.ownerID != ownerID {
 		return Status{}, ErrForbidden
 	}
 	return tr.snapshot(), nil
@@ -293,7 +293,7 @@ func (m *Manager) Pause(fileID, ownerID string) (Status, error) {
 	if !ok {
 		return Status{}, ErrNotFound
 	}
-	if tr.ownerID != "" && tr.ownerID != ownerID {
+	if tr.ownerID != ownerID {
 		return Status{}, ErrForbidden
 	}
 	if tr.aborted {
@@ -316,7 +316,7 @@ func (m *Manager) Abort(fileID, ownerID string) error {
 	if !ok {
 		return ErrNotFound
 	}
-	if tr.ownerID != "" && tr.ownerID != ownerID {
+	if tr.ownerID != ownerID {
 		return ErrForbidden
 	}
 	tr.aborted = true
