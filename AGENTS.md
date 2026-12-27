@@ -75,6 +75,23 @@ npm run test:cli
 - `npm run check`: Runs `node --check` across all JS source and test files in `server/`.
 - `npm run test:cli`: Runs the CLI receive test suite under `bin/test/` from the repository root (`cd bin && node --test`); requires installed `server/` dependencies (`cd server && npm ci --ignore-scripts`).
 
+### Go Server (`server-go/`)
+
+```bash
+cd server-go
+go test -race ./...
+cd ..
+bash -n server-go/scripts/build.sh
+shellcheck server-go/scripts/build.sh
+npm --prefix frontend run build
+VERSION=2.0.0-beta.2 PUBLIC_SRC="$PWD/server/public" ./server-go/scripts/build.sh
+(cd server-go/dist && sha256sum -c SHA256SUMS.txt)
+```
+
+- `go test -race ./...`: Runs all Go server unit tests with the race detector enabled (matching `.github/workflows/build-go-beta.yml`).
+- `server-go/scripts/build.sh`: Embeds the production React bundle from `PUBLIC_SRC`, cross-compiles all five standalone targets (`macos-arm64`, `macos-x64`, `linux-arm64`, `linux-x64`, `windows-x64`), and writes sorted `SHA256SUMS.txt` entries using `sha256sum` (with `shasum -a 256` fallback on macOS).
+- Manual Go beta releases run via `.github/workflows/build-go-beta.yml` (`workflow_dispatch`), which also smoke-tests the `linux-x64` binary, attests SLSA build provenance, and uploads assets to an existing pre-release tag without modifying `.github/workflows/release.yml`.
+
 ### CLI & Script Checks
 
 ```bash
