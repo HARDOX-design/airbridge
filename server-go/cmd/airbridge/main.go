@@ -161,10 +161,7 @@ func main() {
 			if lnErr != nil {
 				log.Printf("warning: failed to listen on HTTPS %s: %v (HTTPS disabled)", httpsAddr, lnErr)
 			} else {
-				ln := tls.NewListener(&tunedListener{Listener: rawLn}, &tls.Config{
-					Certificates: []tls.Certificate{bundle.Cert},
-					MinVersion:   tls.VersionTLS12,
-				})
+				ln := tls.NewListener(&tunedListener{Listener: rawLn}, newHTTPSConfig(bundle.Cert))
 				tlsBundle = bundle
 				httpsListener = ln
 				if tcpAddr, ok := rawLn.Addr().(*net.TCPAddr); ok {
@@ -248,12 +245,14 @@ func main() {
 		Addr:              addr,
 		Handler:           api.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       300 * time.Second,
 	}
 	var httpsSrv *http.Server
 	if httpsListener != nil {
 		httpsSrv = &http.Server{
 			Handler:           api.Handler(),
 			ReadHeaderTimeout: 10 * time.Second,
+			IdleTimeout:       300 * time.Second,
 			ErrorLog:          log.New(tlsNoiseFilter{out: os.Stderr}, "", log.LstdFlags),
 		}
 	}
@@ -329,6 +328,20 @@ func main() {
 	}
 }
 
+const (
+	tcpKeepAlivePeriod = 60 * time.Second
+	tcpSocketBufBytes  = 2 << 20
+)
+
+func newHTTPSConfig(cert tls.Certificate) *tls.Config {
+	return &tls.Config{
+		Certificates:           []tls.Certificate{cert},
+		MinVersion:             tls.VersionTLS12,
+		MaxVersion:             tls.VersionTLS13,
+		SessionTicketsDisabled: false,
+	}
+}
+
 type tunedListener struct {
 	net.Listener
 }
@@ -340,8 +353,10 @@ func (l *tunedListener) Accept() (net.Conn, error) {
 	}
 	if tcp, ok := conn.(*net.TCPConn); ok {
 		_ = tcp.SetNoDelay(true)
-		_ = tcp.SetReadBuffer(1 << 20)
-		_ = tcp.SetWriteBuffer(1 << 20)
+		_ = tcp.SetKeepAlive(true)
+		_ = tcp.SetKeepAlivePeriod(tcpKeepAlivePeriod)
+		_ = tcp.SetReadBuffer(tcpSocketBufBytes)
+		_ = tcp.SetWriteBuffer(tcpSocketBufBytes)
 	}
 	return conn, nil
 }

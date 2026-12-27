@@ -6,7 +6,6 @@ import { getAuthHeaders } from '../utils/device';
 import { serverUrl } from '../utils/serverUrl';
 import { withTransferGuard } from '../utils/transferGuard';
 import {
-  buildHttpFastModeUrl,
   isAutoAcceptPeer,
   setAutoAcceptPeer,
 } from '../utils/directPrefs';
@@ -146,7 +145,6 @@ function startNativePipeDownload(offer: DirectPipeOffer, downloadToken?: string)
 
 export interface DirectDropManagerProps {
   myDeviceName: string;
-  httpPort?: number | null;
   sendDirectSignal: (targetId: string, signal: Record<string, unknown>) => boolean;
   pendingSend: { peerId: string; peerName: string; files: File[]; nonce: number } | null;
   onClearPendingSend: () => void;
@@ -155,7 +153,6 @@ export interface DirectDropManagerProps {
 
 export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   myDeviceName,
-  httpPort,
   sendDirectSignal,
   pendingSend,
   onClearPendingSend,
@@ -1005,7 +1002,6 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   const speedText = formatSpeed(state.speedBps);
   const etaText = state.mode === 'done' || state.mode === 'error' ? '' : formatEta(state.etaSecs);
   const isIncoming = state.role === 'incoming';
-  const httpFastUrl = buildHttpFastModeUrl(httpPort);
   const batchLabel = state.batchTotal > 1 ? ` · ${state.batchIndex}/${state.batchTotal}` : '';
   const modeLabel = isIncoming
     ? `${state.mode === 'pipe' ? 'Live Relay (no disk)' : 'Direct Drop (no disk)'}${batchLabel}`
@@ -1123,21 +1119,6 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           <ShieldCheck className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
           <span className="truncate">Always accept from {state.peerName}</span>
         </label>
-      )}
-
-      {!isIncoming && httpFastUrl && (state.mode === 'p2p' || state.mode === 'pipe') && (
-        <a
-          href={httpFastUrl}
-          className="apple-press mb-3 w-full h-8 rounded-lg text-[11px] font-semibold border inline-flex items-center justify-center gap-1.5"
-          style={{
-            background: 'var(--accent-soft)',
-            borderColor: 'var(--accent)',
-            color: 'var(--accent)',
-          }}
-        >
-          <Zap className="w-3 h-3" aria-hidden="true" />
-          Switch to HTTP fast mode
-        </a>
       )}
 
       {!isIncoming && state.autoAccepted && state.peerId && (
