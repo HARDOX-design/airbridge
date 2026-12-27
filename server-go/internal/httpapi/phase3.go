@@ -41,6 +41,9 @@ func (s *Server) registerPhase3Routes() {
 }
 
 func (s *Server) handleFilesStat(w http.ResponseWriter, r *http.Request) {
+	if !requireJSONContentType(w, r) {
+		return
+	}
 	var body struct {
 		Paths []string `json:"paths"`
 	}
@@ -84,6 +87,9 @@ func (s *Server) handleFilesStat(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleFileRename(w http.ResponseWriter, r *http.Request) {
+	if !requireJSONContentType(w, r) {
+		return
+	}
 	var body struct {
 		Path     string `json:"path"`
 		Filename string `json:"filename"`
@@ -151,6 +157,9 @@ func (s *Server) handleFileRename(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePostDelete(w http.ResponseWriter, r *http.Request) {
+	if !requireJSONContentType(w, r) {
+		return
+	}
 	var body struct {
 		Filename string `json:"filename"`
 		Path     string `json:"path"`
@@ -195,6 +204,9 @@ func (s *Server) handlePostDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleBulkDelete(w http.ResponseWriter, r *http.Request) {
+	if !requireJSONContentType(w, r) {
+		return
+	}
 	var body struct {
 		Paths     []string `json:"paths"`
 		Filenames []string `json:"filenames"`
@@ -313,6 +325,9 @@ func (s *Server) serveFolderZip(w http.ResponseWriter, r *http.Request, relDir, 
 }
 
 func (s *Server) handleDownloadBatchZip(w http.ResponseWriter, r *http.Request) {
+	if !requireJSONContentType(w, r) {
+		return
+	}
 	var body struct {
 		Paths []string `json:"paths"`
 	}
@@ -560,6 +575,9 @@ func (s *Server) handleUploadParallelPause(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleUploadParallelAbortBody(w http.ResponseWriter, r *http.Request) {
+	if !requireJSONContentType(w, r) {
+		return
+	}
 	var body struct {
 		FileID string `json:"fileId"`
 	}

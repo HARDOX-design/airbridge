@@ -280,8 +280,8 @@ func TestInfoCapabilitiesAndUnmatchedAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectedFlags := map[string]bool{
-		"qrJoinTickets":      false,
-		"pairingEvents":      false,
+		"qrJoinTickets":      true,
+		"pairingEvents":      true,
 		"roomSettings":       true,
 		"vaultDestination":   true,
 		"updateApplyRestart": false,
@@ -310,9 +310,6 @@ func TestInfoCapabilitiesAndUnmatchedAPI(t *testing.T) {
 		path   string
 	}{
 		{http.MethodGet, "/api"},
-		{http.MethodPost, "/api/office/join-ticket"},
-		{http.MethodPost, "/api/office/redeem-ticket"},
-		{http.MethodGet, "/api/office/pairing-events"},
 		{http.MethodPost, "/api/update/apply-restart"},
 	}
 	for _, tc := range unmatchedCases {

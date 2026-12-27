@@ -476,7 +476,7 @@ function normalizeCanonicalRelPath(relPath) {
 function resolveExpiryDuration(expiresIn) {
   if (typeof expiresIn === 'string') {
     const key = expiresIn.trim().toLowerCase();
-    if (Object.prototype.hasOwnProperty.call(EXPIRY_PRESETS_MS, key)) {
+    if (Object.hasOwn(EXPIRY_PRESETS_MS, key)) {
       return { key, ms: EXPIRY_PRESETS_MS[key] };
     }
   }

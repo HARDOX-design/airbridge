@@ -12,6 +12,282 @@ const {
 } = require('./clipboardImages');
 
 const DEFAULT_MAX_BUFFER = 512 * 1024;
+const MAX_CLIPBOARD_TEXT_BYTES = 256 * 1024;
+const LINUX_IMAGE_MIME_TYPES = [
+  { mimeType: 'image/png', ext: 'png' },
+  { mimeType: 'image/jpeg', ext: 'jpg' },
+  { mimeType: 'image/webp', ext: 'webp' },
+  { mimeType: 'image/gif', ext: 'gif' },
+];
+const LINUX_IMAGE_MIME_SET = new Set(
+  LINUX_IMAGE_MIME_TYPES.map((entry) => entry.mimeType),
+);
+
+let cachedDefaultLinuxTools = null;
+
+function findExecutableInPath(binName, env = process.env) {
+  if (typeof binName !== 'string' || !binName) return '';
+  if (path.isAbsolute(binName)) {
+    try {
+      const stat = fs.statSync(binName);
+      if (stat.isFile()) {
+        fs.accessSync(binName, fs.constants.X_OK);
+        return binName;
+      }
+    } catch {}
+    return '';
+  }
+  const rawPath = env && typeof env.PATH === 'string' ? env.PATH : '';
+  if (!rawPath) return '';
+  for (const dir of rawPath.split(path.delimiter)) {
+    if (!dir) continue;
+    const candidate = path.join(dir, binName);
+    try {
+      const stat = fs.statSync(candidate);
+      if (stat.isFile()) {
+        fs.accessSync(candidate, fs.constants.X_OK);
+        return candidate;
+      }
+    } catch {}
+  }
+  return '';
+}
+
+function probeLinuxClipboardTools({ env = process.env, lookPath = null } = {}) {
+  const useDefaultCache = env === process.env && !lookPath;
+  if (useDefaultCache && cachedDefaultLinuxTools) {
+    return cachedDefaultLinuxTools;
+  }
+
+  const resolveBin =
+    typeof lookPath === 'function'
+      ? (name) => {
+          try {
+            const p = lookPath(name);
+            return typeof p === 'string' && p.trim() ? p.trim() : '';
+          } catch {
+            return '';
+          }
+        }
+      : (name) => findExecutableInPath(name, env);
+
+  const hasWayland =
+    Boolean(env) &&
+    typeof env.WAYLAND_DISPLAY === 'string' &&
+    env.WAYLAND_DISPLAY.trim().length > 0;
+  const hasX11 =
+    Boolean(env) &&
+    typeof env.DISPLAY === 'string' &&
+    env.DISPLAY.trim().length > 0;
+
+  let readTool = '';
+  let readPath = '';
+  let writeTool = '';
+  let writePath = '';
+
+  if (hasWayland) {
+    const wlPaste = resolveBin('wl-paste');
+    if (wlPaste) {
+      readTool = 'wl-paste';
+      readPath = wlPaste;
+    }
+    const wlCopy = resolveBin('wl-copy');
+    if (wlCopy) {
+      writeTool = 'wl-copy';
+      writePath = wlCopy;
+    }
+  }
+
+  if (hasX11) {
+    if (!readTool) {
+      const xclip = resolveBin('xclip');
+      if (xclip) {
+        readTool = 'xclip';
+        readPath = xclip;
+      } else {
+        const xsel = resolveBin('xsel');
+        if (xsel) {
+          readTool = 'xsel';
+          readPath = xsel;
+        }
+      }
+    }
+    if (!writeTool) {
+      const xclip = resolveBin('xclip');
+      if (xclip) {
+        writeTool = 'xclip';
+        writePath = xclip;
+      } else {
+        const xsel = resolveBin('xsel');
+        if (xsel) {
+          writeTool = 'xsel';
+          writePath = xsel;
+        }
+      }
+    }
+  }
+
+  const result = {
+    hasWayland,
+    hasX11,
+    readTool,
+    readPath,
+    writeTool,
+    writePath,
+    canRead: readTool !== '',
+    canWrite: writeTool !== '',
+    canReadImage: readTool === 'wl-paste' || readTool === 'xclip',
+    canWriteImage: writeTool === 'wl-copy' || writeTool === 'xclip',
+    canWatch: readTool === 'wl-paste',
+  };
+
+  if (useDefaultCache) {
+    cachedDefaultLinuxTools = result;
+  }
+  return result;
+}
+
+function probeOsClipboardCapabilities({
+  platform = process.platform,
+  env = process.env,
+  lookPath = null,
+} = {}) {
+  if (platform === 'darwin' || platform === 'win32') {
+    return {
+      platform,
+      canRead: true,
+      canWrite: true,
+      canReadImage: true,
+      canWriteImage: true,
+      canWatch: true,
+    };
+  }
+  if (platform === 'linux') {
+    return {
+      platform,
+      ...probeLinuxClipboardTools({ env, lookPath }),
+    };
+  }
+  return {
+    platform,
+    canRead: false,
+    canWrite: false,
+    canReadImage: false,
+    canWriteImage: false,
+    canWatch: false,
+  };
+}
+
+function parseLinuxClipboardTargets(output) {
+  if (typeof output !== 'string' || !output) return null;
+  const offered = new Set();
+  for (const rawLine of output.split(/\r?\n/)) {
+    const cleaned = rawLine.split(';')[0].trim().toLowerCase();
+    if (cleaned) {
+      offered.add(cleaned);
+    }
+  }
+  for (const entry of LINUX_IMAGE_MIME_TYPES) {
+    if (offered.has(entry.mimeType)) {
+      return entry;
+    }
+  }
+  return null;
+}
+
+function parseLinuxImageSignature(signature) {
+  if (typeof signature !== 'string' || !signature) return null;
+  const match = /^LINUX:(image\/(?:png|jpeg|webp|gif)):([a-f0-9]{64})$/i.exec(
+    signature.trim(),
+  );
+  if (!match) return null;
+  const mimeType = match[1].toLowerCase();
+  const entry = LINUX_IMAGE_MIME_TYPES.find((e) => e.mimeType === mimeType);
+  if (!entry) return null;
+  return {
+    mimeType: entry.mimeType,
+    ext: entry.ext,
+    sha256: match[2].toLowerCase(),
+    signature: `LINUX:${entry.mimeType}:${match[2].toLowerCase()}`,
+  };
+}
+
+function spawnBoundedBinaryCommand(
+  spawn,
+  cmd,
+  args,
+  opts,
+  maxBytes = MAX_CLIPBOARD_IMAGE_BYTES,
+  timeoutMs = 4000,
+) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    const chunks = [];
+    let totalBytes = 0;
+
+    const finish = (buf) => {
+      if (settled) return;
+      settled = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      resolve(buf);
+    };
+
+    let proc;
+    try {
+      proc = spawn(cmd, args, {
+        ...opts,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+    } catch {
+      finish(null);
+      return;
+    }
+
+    if (!proc || !proc.stdout) {
+      finish(null);
+      return;
+    }
+
+    const killProc = () => {
+      try {
+        proc.kill?.('SIGTERM');
+      } catch {}
+    };
+
+    if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      timer = setTimeout(() => {
+        killProc();
+        finish(null);
+      }, timeoutMs);
+      timer.unref?.();
+    }
+
+    proc.stdout.on?.('data', (chunk) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      totalBytes += buf.length;
+      if (totalBytes > maxBytes) {
+        killProc();
+        finish(null);
+        return;
+      }
+      chunks.push(buf);
+    });
+
+    proc.on?.('error', () => finish(null));
+    proc.on?.('close', (code, signal) => {
+      if (code !== 0 || signal || totalBytes === 0 || totalBytes > maxBytes) {
+        finish(null);
+        return;
+      }
+      finish(Buffer.concat(chunks, totalBytes));
+    });
+  });
+}
 
 function buildMacUtf8Env(baseEnv = process.env) {
   return {
@@ -34,6 +310,7 @@ function readOsClipboard({
   platform = process.platform,
   env = process.env,
   execFile = defaultExecFile,
+  lookPath = null,
 } = {}) {
   return new Promise((resolve) => {
     if (platform === 'darwin') {
@@ -66,6 +343,45 @@ function readOsClipboard({
         },
         (err, stdout) => {
           resolve(err ? '' : String(stdout || ''));
+        },
+      );
+    } else if (platform === 'linux') {
+      const tools = probeLinuxClipboardTools({ env, lookPath });
+      let cmd = '';
+      let args = [];
+      if (tools.readTool === 'wl-paste') {
+        cmd = tools.readPath || 'wl-paste';
+        args = ['--no-newline'];
+      } else if (tools.readTool === 'xclip') {
+        cmd = tools.readPath || 'xclip';
+        args = ['-selection', 'clipboard', '-o'];
+      } else if (tools.readTool === 'xsel') {
+        cmd = tools.readPath || 'xsel';
+        args = ['--clipboard', '--output'];
+      } else {
+        resolve('');
+        return;
+      }
+      execFile(
+        cmd,
+        args,
+        {
+          timeout: 1500,
+          maxBuffer: MAX_CLIPBOARD_TEXT_BYTES,
+          encoding: 'utf8',
+          env,
+        },
+        (err, stdout) => {
+          if (err) {
+            resolve('');
+            return;
+          }
+          const text = String(stdout || '');
+          if (Buffer.byteLength(text, 'utf8') > MAX_CLIPBOARD_TEXT_BYTES) {
+            resolve('');
+            return;
+          }
+          resolve(text);
         },
       );
     } else {
@@ -128,7 +444,11 @@ function runClipboardCommand(
     proc.on?.('exit', (code, signal) => finish(code === 0 && !signal));
 
     try {
-      proc.stdin.end(text, 'utf8');
+      if (Buffer.isBuffer(text)) {
+        proc.stdin.end(text);
+      } else {
+        proc.stdin.end(text, 'utf8');
+      }
     } catch {
       finish(false);
     }
@@ -141,10 +461,15 @@ function writeOsClipboard(
     platform = process.platform,
     env = process.env,
     spawn = defaultSpawn,
+    lookPath = null,
     timeoutMs = 3000,
   } = {},
 ) {
-  if (typeof text !== 'string' || text.length === 0) {
+  if (
+    typeof text !== 'string' ||
+    text.length === 0 ||
+    Buffer.byteLength(text, 'utf8') > MAX_CLIPBOARD_TEXT_BYTES
+  ) {
     return Promise.resolve(false);
   }
   if (platform === 'darwin') {
@@ -169,6 +494,32 @@ function writeOsClipboard(
       ],
       text,
       { env },
+      timeoutMs,
+      { unref: false },
+    );
+  }
+  if (platform === 'linux') {
+    const tools = probeLinuxClipboardTools({ env, lookPath });
+    let cmd = '';
+    let args = [];
+    if (tools.writeTool === 'wl-copy') {
+      cmd = tools.writePath || 'wl-copy';
+      args = [];
+    } else if (tools.writeTool === 'xclip') {
+      cmd = tools.writePath || 'xclip';
+      args = ['-selection', 'clipboard', '-i'];
+    } else if (tools.writeTool === 'xsel') {
+      cmd = tools.writePath || 'xsel';
+      args = ['--clipboard', '--input'];
+    } else {
+      return Promise.resolve(false);
+    }
+    return runClipboardCommand(
+      spawn,
+      cmd,
+      args,
+      text,
+      { env, stdio: ['pipe', 'ignore', 'ignore'] },
       timeoutMs,
       { unref: false },
     );
@@ -227,10 +578,74 @@ function parseMacClipboardImageClass(infoOutput) {
   return null;
 }
 
+async function listLinuxClipboardImageTarget({ tools, env, execFile }) {
+  let cmd = '';
+  let args = [];
+  if (tools.readTool === 'wl-paste') {
+    cmd = tools.readPath || 'wl-paste';
+    args = ['--list-types'];
+  } else if (tools.readTool === 'xclip') {
+    cmd = tools.readPath || 'xclip';
+    args = ['-selection', 'clipboard', '-o', '-t', 'TARGETS'];
+  } else {
+    return null;
+  }
+  const { stdout } = await execFileAsync(execFile, cmd, args, {
+    timeout: 1500,
+    maxBuffer: 64 * 1024,
+    encoding: 'utf8',
+    env,
+  });
+  return parseLinuxClipboardTargets(String(stdout || ''));
+}
+
+async function readLinuxClipboardImageBytes({
+  tools,
+  mimeType,
+  env,
+  spawn,
+  maxBytes = MAX_CLIPBOARD_IMAGE_BYTES,
+}) {
+  let cmd = '';
+  let args = [];
+  if (tools.readTool === 'wl-paste') {
+    cmd = tools.readPath || 'wl-paste';
+    args = ['--type', mimeType];
+  } else if (tools.readTool === 'xclip') {
+    cmd = tools.readPath || 'xclip';
+    args = ['-selection', 'clipboard', '-o', '-t', mimeType];
+  } else {
+    return null;
+  }
+  const buffer = await spawnBoundedBinaryCommand(
+    spawn,
+    cmd,
+    args,
+    { env },
+    maxBytes,
+    4000,
+  );
+  if (!buffer || buffer.length === 0 || buffer.length > maxBytes) return null;
+  const format = detectImageFormat(buffer);
+  if (!format) return null;
+  const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+  return {
+    buffer,
+    mimeType: format.mimeType,
+    ext: format.ext,
+    size: buffer.length,
+    sha256,
+    signature: `LINUX:${format.mimeType}:${sha256}`,
+  };
+}
+
 async function getOsClipboardImageSignature({
   platform = process.platform,
   env = process.env,
   execFile = defaultExecFile,
+  spawn = defaultSpawn,
+  lookPath = null,
+  maxBytes = MAX_CLIPBOARD_IMAGE_BYTES,
 } = {}) {
   try {
     if (platform === 'darwin') {
@@ -261,6 +676,24 @@ async function getOsClipboardImageSignature({
         { timeout: 1500, maxBuffer: 16 * 1024, encoding: 'utf8', env },
       );
       return String(stdout || '').trim();
+    }
+    if (platform === 'linux') {
+      const tools = probeLinuxClipboardTools({ env, lookPath });
+      if (!tools.canReadImage) return '';
+      const target = await listLinuxClipboardImageTarget({
+        tools,
+        env,
+        execFile,
+      });
+      if (!target) return '';
+      const img = await readLinuxClipboardImageBytes({
+        tools,
+        mimeType: target.mimeType,
+        env,
+        spawn,
+        maxBytes,
+      });
+      return img ? img.signature : '';
     }
   } catch {}
   return '';
@@ -294,10 +727,38 @@ async function readOsClipboardImage({
   platform = process.platform,
   env = process.env,
   execFile = defaultExecFile,
+  spawn = defaultSpawn,
+  lookPath = null,
   maxBytes = MAX_CLIPBOARD_IMAGE_BYTES,
   imageDescriptor = null,
   signature = '',
 } = {}) {
+  if (platform === 'linux') {
+    try {
+      const tools = probeLinuxClipboardTools({ env, lookPath });
+      if (!tools.canReadImage) return null;
+      const parsedSig = parseLinuxImageSignature(signature);
+      let mimeType = parsedSig ? parsedSig.mimeType : '';
+      if (!mimeType) {
+        const target = await listLinuxClipboardImageTarget({
+          tools,
+          env,
+          execFile,
+        });
+        if (!target) return null;
+        mimeType = target.mimeType;
+      }
+      return await readLinuxClipboardImageBytes({
+        tools,
+        mimeType,
+        env,
+        spawn,
+        maxBytes,
+      });
+    } catch {
+      return null;
+    }
+  }
   if (platform !== 'darwin' && platform !== 'win32') return null;
   let tmpDir = null;
 
@@ -428,10 +889,50 @@ async function writeOsClipboardImage(
     platform = process.platform,
     env = process.env,
     execFile = defaultExecFile,
+    spawn = defaultSpawn,
+    lookPath = null,
+    maxBytes = MAX_CLIPBOARD_IMAGE_BYTES,
+    timeoutMs = 4000,
   } = {},
 ) {
   if (!filePath || typeof filePath !== 'string' || !path.isAbsolute(filePath))
     return false;
+  if (platform === 'linux') {
+    const tools = probeLinuxClipboardTools({ env, lookPath });
+    if (!tools.canWriteImage) return false;
+    const normalizedMime =
+      typeof mimeType === 'string' && mimeType.trim()
+        ? mimeType.trim().toLowerCase()
+        : 'image/png';
+    if (!LINUX_IMAGE_MIME_SET.has(normalizedMime)) return false;
+
+    let buffer;
+    try {
+      buffer = await readBoundedTempFile(filePath, maxBytes);
+    } catch {
+      return false;
+    }
+    if (!buffer || buffer.length === 0) return false;
+
+    const cmd =
+      tools.writeTool === 'wl-copy'
+        ? tools.writePath || 'wl-copy'
+        : tools.writePath || 'xclip';
+    const args =
+      tools.writeTool === 'wl-copy'
+        ? ['--type', normalizedMime]
+        : ['-selection', 'clipboard', '-t', normalizedMime, '-i'];
+
+    return runClipboardCommand(
+      spawn,
+      cmd,
+      args,
+      buffer,
+      { env, stdio: ['pipe', 'ignore', 'ignore'] },
+      timeoutMs,
+      { unref: false },
+    );
+  }
   if (platform !== 'darwin' && platform !== 'win32') return false;
   let tmpDir = null;
 
@@ -548,14 +1049,23 @@ function createOsClipboardWatcher({
   platform = process.platform,
   env = process.env,
   spawn = defaultSpawn,
+  lookPath = null,
   pollIntervalMs = 900,
 } = {}) {
-  if (platform !== 'darwin' && platform !== 'win32') {
+  let linuxWatchPath = '';
+  if (platform === 'linux') {
+    const tools = probeLinuxClipboardTools({ env, lookPath });
+    if (!tools.canWatch) {
+      return null;
+    }
+    linuxWatchPath = tools.readPath || 'wl-paste';
+  } else if (platform !== 'darwin' && platform !== 'win32') {
     return null;
   }
 
   let activeChild = null;
   let activeCleanup = null;
+  let linuxSeq = 0;
 
   function stop() {
     if (activeCleanup) {
@@ -568,22 +1078,30 @@ function createOsClipboardWatcher({
   function start({ onChange, onExit, onError } = {}) {
     if (activeChild) return true;
 
-    const cmd = platform === 'darwin' ? 'osascript' : 'powershell';
-    const args =
-      platform === 'darwin'
-        ? [
-            '-l',
-            'JavaScript',
-            '-e',
-            buildMacClipboardWatcherScript(pollIntervalMs),
-          ]
-        : [
-            '-STA',
-            '-NoProfile',
-            '-Command',
-            buildWinClipboardWatcherScript(pollIntervalMs),
-          ];
-    const spawnEnv = platform === 'darwin' ? buildMacUtf8Env(env) : env;
+    let cmd;
+    let args;
+    let spawnEnv = env;
+    if (platform === 'darwin') {
+      cmd = 'osascript';
+      args = [
+        '-l',
+        'JavaScript',
+        '-e',
+        buildMacClipboardWatcherScript(pollIntervalMs),
+      ];
+      spawnEnv = buildMacUtf8Env(env);
+    } else if (platform === 'win32') {
+      cmd = 'powershell';
+      args = [
+        '-STA',
+        '-NoProfile',
+        '-Command',
+        buildWinClipboardWatcherScript(pollIntervalMs),
+      ];
+    } else {
+      cmd = linuxWatchPath;
+      args = ['--watch', 'echo', 'changed'];
+    }
 
     let proc;
     try {
@@ -657,7 +1175,12 @@ function createOsClipboardWatcher({
       for (const line of lines) {
         const seq = line.trim();
         if (seq) {
-          onChange?.(seq);
+          if (platform === 'linux') {
+            linuxSeq += 1;
+            onChange?.(String(linuxSeq));
+          } else {
+            onChange?.(seq);
+          }
         }
       }
     });
@@ -692,7 +1215,13 @@ function createOsClipboardWatcher({
 }
 
 module.exports = {
+  MAX_CLIPBOARD_TEXT_BYTES,
   buildMacUtf8Env,
+  findExecutableInPath,
+  probeLinuxClipboardTools,
+  probeOsClipboardCapabilities,
+  parseLinuxClipboardTargets,
+  parseLinuxImageSignature,
   parseMacClipboardImageClass,
   parseMacClipboardImageSignature,
   readOsClipboard,

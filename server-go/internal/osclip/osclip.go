@@ -17,15 +17,29 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 const (
 	MaxTextBytes       = 256 * 1024
 	MaxImageBytes      = 10 * 1024 * 1024
+	maxTargetsBytes    = 64 * 1024
 	DefaultPollEvery   = 600 * time.Millisecond
 	DefaultWriteTimout = 4 * time.Second
 )
+
+type linuxImageMime struct {
+	mime string
+	ext  string
+}
+
+var linuxImageMimes = []linuxImageMime{
+	{mime: "image/png", ext: "png"},
+	{mime: "image/jpeg", ext: "jpg"},
+	{mime: "image/webp", ext: "webp"},
+	{mime: "image/gif", ext: "gif"},
+}
 
 var (
 	reMacPNG  = regexp.MustCompile(`«class PNGf»,\s*(\d+)`)
@@ -147,6 +161,9 @@ type Watcher struct {
 
 	linuxCopyTool string
 	linuxCopyPath string
+	linuxReadTool string
+	linuxReadPath string
+	linuxWatchSeq atomic.Uint64
 
 	mu              sync.Mutex
 	lastText        string
@@ -160,7 +177,6 @@ type Watcher struct {
 	stopped         bool
 	seedDone        bool
 	checkMu         sync.Mutex
-	notifyChangeCh  chan struct{}
 	fallbackPolling bool
 }
 
@@ -174,8 +190,96 @@ func probeLinuxCopyTool(getenv func(string) string, lookPath func(string) (strin
 		if p, err := lookPath("xclip"); err == nil && p != "" {
 			return "xclip", p
 		}
+		if p, err := lookPath("xsel"); err == nil && p != "" {
+			return "xsel", p
+		}
 	}
 	return "", ""
+}
+
+func probeLinuxReadTool(getenv func(string) string, lookPath func(string) (string, error)) (tool, binPath string) {
+	if strings.TrimSpace(getenv("WAYLAND_DISPLAY")) != "" {
+		if p, err := lookPath("wl-paste"); err == nil && p != "" {
+			return "wl-paste", p
+		}
+	}
+	if strings.TrimSpace(getenv("DISPLAY")) != "" {
+		if p, err := lookPath("xclip"); err == nil && p != "" {
+			return "xclip", p
+		}
+		if p, err := lookPath("xsel"); err == nil && p != "" {
+			return "xsel", p
+		}
+	}
+	return "", ""
+}
+
+func selectLinuxImageMime(targetsOutput string) (mime, ext string, ok bool) {
+	if strings.TrimSpace(targetsOutput) == "" {
+		return "", "", false
+	}
+	offered := make(map[string]struct{})
+	for _, rawLine := range strings.Split(targetsOutput, "\n") {
+		line := strings.TrimSpace(strings.TrimSuffix(rawLine, "\r"))
+		if idx := strings.IndexByte(line, ';'); idx >= 0 {
+			line = strings.TrimSpace(line[:idx])
+		}
+		if line != "" {
+			offered[strings.ToLower(line)] = struct{}{}
+		}
+	}
+	for _, candidate := range linuxImageMimes {
+		if _, found := offered[candidate.mime]; found {
+			return candidate.mime, candidate.ext, true
+		}
+	}
+	return "", "", false
+}
+
+func parseLinuxImageSig(sig string) (mime, ext string, ok bool) {
+	if !strings.HasPrefix(sig, "LINUX:") {
+		return "", "", false
+	}
+	parts := strings.SplitN(sig, ":", 3)
+	if len(parts) != 3 {
+		return "", "", false
+	}
+	target := strings.ToLower(strings.TrimSpace(parts[1]))
+	for _, candidate := range linuxImageMimes {
+		if candidate.mime == target {
+			return candidate.mime, candidate.ext, true
+		}
+	}
+	return "", "", false
+}
+
+func detectImageFormat(data []byte) (mime, ext string, ok bool) {
+	if len(data) < 12 {
+		return "", "", false
+	}
+	if bytes.HasPrefix(data, []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}) {
+		return "image/png", "png", true
+	}
+	if bytes.HasPrefix(data, []byte{0xFF, 0xD8, 0xFF}) {
+		return "image/jpeg", "jpg", true
+	}
+	if bytes.HasPrefix(data, []byte("GIF87a")) || bytes.HasPrefix(data, []byte("GIF89a")) {
+		return "image/gif", "gif", true
+	}
+	if bytes.HasPrefix(data, []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")) {
+		return "image/webp", "webp", true
+	}
+	return "", "", false
+}
+
+func isSupportedLinuxImageMime(mimeType string) bool {
+	mt := strings.ToLower(strings.TrimSpace(mimeType))
+	for _, candidate := range linuxImageMimes {
+		if candidate.mime == mt {
+			return true
+		}
+	}
+	return false
 }
 
 func New(cfg Config) *Watcher {
@@ -192,11 +296,11 @@ func New(cfg Config) *Watcher {
 		cfg.lookPath = exec.LookPath
 	}
 	w := &Watcher{
-		cfg:            cfg,
-		notifyChangeCh: make(chan struct{}, 1),
+		cfg: cfg,
 	}
 	if w.cfg.Platform == "linux" {
 		w.linuxCopyTool, w.linuxCopyPath = probeLinuxCopyTool(w.cfg.getenv, w.cfg.lookPath)
+		w.linuxReadTool, w.linuxReadPath = probeLinuxReadTool(w.cfg.getenv, w.cfg.lookPath)
 	}
 	if w.cfg.readText == nil {
 		w.cfg.readText = w.defaultReadText
@@ -221,7 +325,23 @@ func (w *Watcher) Supported() bool {
 }
 
 func (w *Watcher) watchSupported() bool {
-	return w.cfg.Platform == "darwin" || w.cfg.Platform == "windows"
+	if w.cfg.Platform == "darwin" || w.cfg.Platform == "windows" {
+		return true
+	}
+	if w.cfg.Platform == "linux" {
+		return w.linuxReadTool != ""
+	}
+	return false
+}
+
+func (w *Watcher) hasPersistentWatcher() bool {
+	if w.cfg.Platform == "darwin" || w.cfg.Platform == "windows" {
+		return true
+	}
+	if w.cfg.Platform == "linux" {
+		return w.linuxReadTool == "wl-paste"
+	}
+	return false
 }
 
 func (w *Watcher) SetLastText(text string) {
@@ -327,7 +447,7 @@ func (w *Watcher) NotifyStateChanged() {
 	wCtx, wCancel := context.WithCancel(pCtx)
 	w.watcherCancel = wCancel
 	w.watcherRunning = true
-	useFallback := w.fallbackPolling
+	useFallback := w.fallbackPolling || !w.hasPersistentWatcher()
 	w.mu.Unlock()
 
 	if useFallback {
@@ -375,9 +495,16 @@ func (w *Watcher) runPersistentWatcher(ctx context.Context) {
 
 func (w *Watcher) execWatcherOnce(ctx context.Context) error {
 	var cmd *exec.Cmd
+	isLinuxWayland := false
 	if w.cfg.Platform == "darwin" {
 		cmd = exec.CommandContext(ctx, "osascript", "-l", "JavaScript", "-e", FormatMacWatcherScript(w.cfg.PollEvery))
 		cmd.Env = macUTF8Env()
+	} else if w.cfg.Platform == "linux" {
+		if w.linuxReadTool != "wl-paste" || w.linuxReadPath == "" {
+			return errors.New("wayland clipboard watcher unavailable")
+		}
+		isLinuxWayland = true
+		cmd = exec.CommandContext(ctx, w.linuxReadPath, "--watch", "echo", "changed")
 	} else {
 		cmd = exec.CommandContext(ctx, "powershell", "-STA", "-NoProfile", "-Command", FormatWinWatcherScript(w.cfg.PollEvery))
 	}
@@ -393,6 +520,9 @@ func (w *Watcher) execWatcherOnce(ctx context.Context) error {
 		seq := strings.TrimSpace(scanner.Text())
 		if seq == "" {
 			continue
+		}
+		if isLinuxWayland {
+			seq = strconv.FormatUint(w.linuxWatchSeq.Add(1), 10)
 		}
 		w.mu.Lock()
 		if seq == w.lastSeq {
@@ -502,9 +632,14 @@ func (w *Watcher) WriteText(text string) error {
 			cmd = exec.CommandContext(ctx, w.linuxCopyPath)
 		case "xclip":
 			cmd = exec.CommandContext(ctx, w.linuxCopyPath, "-selection", "clipboard", "-i")
+		case "xsel":
+			cmd = exec.CommandContext(ctx, w.linuxCopyPath, "--clipboard", "--input")
 		default:
 			return nil
 		}
+		// Keep stdout/stderr detached (/dev/null) so wl-copy/xclip background holders never block exit.
+		cmd.Stdout = nil
+		cmd.Stderr = nil
 	} else {
 		cmd = exec.CommandContext(ctx, "powershell", "-NoProfile", "-Command",
 			"[Console]::InputEncoding = [System.Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())")
@@ -556,18 +691,25 @@ func (w *Watcher) WriteImageFile(filePath, mimeType, sha string) error {
 	}
 
 	if w.cfg.Platform == "linux" {
-		if w.linuxCopyTool == "" {
+		if w.linuxCopyTool != "wl-copy" && w.linuxCopyTool != "xclip" {
 			return nil
 		}
-		mt := strings.TrimSpace(mimeType)
+		mt := strings.ToLower(strings.TrimSpace(mimeType))
 		if mt == "" {
 			mt = "image/png"
+		}
+		if !isSupportedLinuxImageMime(mt) {
+			return errors.New("unsupported clipboard image mime type")
 		}
 		f, err := os.Open(filePath)
 		if err != nil {
 			return err
 		}
 		defer f.Close()
+		info, err := f.Stat()
+		if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > MaxImageBytes {
+			return errors.New("clipboard image exceeds size limit or is invalid")
+		}
 		var cmd *exec.Cmd
 		switch w.linuxCopyTool {
 		case "wl-copy":
@@ -578,6 +720,9 @@ func (w *Watcher) WriteImageFile(filePath, mimeType, sha string) error {
 			return nil
 		}
 		cmd.Stdin = f
+		// Keep stdout/stderr detached (/dev/null) so wl-copy/xclip background holders never block exit.
+		cmd.Stdout = nil
+		cmd.Stderr = nil
 		return cmd.Run()
 	}
 
@@ -585,6 +730,66 @@ func (w *Watcher) WriteImageFile(filePath, mimeType, sha string) error {
 		`Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; $img = [System.Drawing.Image]::FromFile($env:AB_CLIP_IN); try { [System.Windows.Forms.Clipboard]::SetImage($img) } finally { $img.Dispose() }`)
 	cmd.Env = append(os.Environ(), "AB_CLIP_IN="+filePath)
 	return cmd.Run()
+}
+
+func runBoundedStdout(ctx context.Context, cancel context.CancelFunc, cmd *exec.Cmd, maxBytes int64) ([]byte, bool) {
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, false
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, false
+	}
+	data, readErr := io.ReadAll(io.LimitReader(stdout, maxBytes+1))
+	if int64(len(data)) > maxBytes {
+		cancel()
+		_ = cmd.Wait()
+		return nil, false
+	}
+	waitErr := cmd.Wait()
+	if readErr != nil || waitErr != nil || ctx.Err() != nil {
+		return nil, false
+	}
+	return data, true
+}
+
+func (w *Watcher) readLinuxTargets(ctx context.Context, cancel context.CancelFunc) (string, bool) {
+	var cmd *exec.Cmd
+	switch w.linuxReadTool {
+	case "wl-paste":
+		cmd = exec.CommandContext(ctx, w.linuxReadPath, "--list-types")
+	case "xclip":
+		cmd = exec.CommandContext(ctx, w.linuxReadPath, "-selection", "clipboard", "-o", "-t", "TARGETS")
+	default:
+		return "", false
+	}
+	data, ok := runBoundedStdout(ctx, cancel, cmd, maxTargetsBytes)
+	if !ok {
+		return "", false
+	}
+	return string(data), true
+}
+
+func (w *Watcher) readLinuxImageBytes(ctx context.Context, cancel context.CancelFunc, mime string) ([]byte, string, bool) {
+	var cmd *exec.Cmd
+	switch w.linuxReadTool {
+	case "wl-paste":
+		cmd = exec.CommandContext(ctx, w.linuxReadPath, "--type", mime)
+	case "xclip":
+		cmd = exec.CommandContext(ctx, w.linuxReadPath, "-selection", "clipboard", "-o", "-t", mime)
+	default:
+		return nil, "", false
+	}
+	data, ok := runBoundedStdout(ctx, cancel, cmd, MaxImageBytes)
+	if !ok || len(data) == 0 || int64(len(data)) > MaxImageBytes {
+		return nil, "", false
+	}
+	detectedMime, ext, valid := detectImageFormat(data)
+	if !valid {
+		return nil, "", false
+	}
+	_ = detectedMime
+	return data, ext, true
 }
 
 func (w *Watcher) defaultReadText() string {
@@ -597,18 +802,25 @@ func (w *Watcher) defaultReadText() string {
 	} else if w.cfg.Platform == "windows" {
 		cmd = exec.CommandContext(ctx, "powershell", "-NoProfile", "-Command",
 			"[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-Clipboard -Raw")
+	} else if w.cfg.Platform == "linux" {
+		switch w.linuxReadTool {
+		case "wl-paste":
+			cmd = exec.CommandContext(ctx, w.linuxReadPath, "--no-newline")
+		case "xclip":
+			cmd = exec.CommandContext(ctx, w.linuxReadPath, "-selection", "clipboard", "-o")
+		case "xsel":
+			cmd = exec.CommandContext(ctx, w.linuxReadPath, "--clipboard", "--output")
+		default:
+			return ""
+		}
 	} else {
 		return ""
 	}
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	if err := cmd.Run(); err != nil {
+	data, ok := runBoundedStdout(ctx, cancel, cmd, MaxTextBytes)
+	if !ok {
 		return ""
 	}
-	if out.Len() > MaxTextBytes {
-		return ""
-	}
-	return out.String()
+	return string(data)
 }
 
 func (w *Watcher) defaultReadImageSig() string {
@@ -636,10 +848,58 @@ func (w *Watcher) defaultReadImageSig() string {
 		}
 		return strings.TrimSpace(string(out))
 	}
+	if w.cfg.Platform == "linux" {
+		if w.linuxReadTool != "wl-paste" && w.linuxReadTool != "xclip" {
+			return ""
+		}
+		targets, ok := w.readLinuxTargets(ctx, cancel)
+		if !ok {
+			return ""
+		}
+		mime, _, ok := selectLinuxImageMime(targets)
+		if !ok {
+			return ""
+		}
+		imgCtx, imgCancel := context.WithTimeout(context.Background(), DefaultWriteTimout)
+		defer imgCancel()
+		data, _, ok := w.readLinuxImageBytes(imgCtx, imgCancel, mime)
+		if !ok {
+			return ""
+		}
+		detectedMime, _, valid := detectImageFormat(data)
+		if !valid {
+			return ""
+		}
+		return fmt.Sprintf("LINUX:%s:%s", detectedMime, sha256Hex(data))
+	}
 	return ""
 }
 
 func (w *Watcher) defaultReadImageData(sig string) ([]byte, string, bool) {
+	if w.cfg.Platform == "linux" {
+		if w.linuxReadTool != "wl-paste" && w.linuxReadTool != "xclip" {
+			return nil, "", false
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), DefaultWriteTimout)
+		defer cancel()
+		mime, _, ok := parseLinuxImageSig(sig)
+		if !ok {
+			targets, tOk := w.readLinuxTargets(ctx, cancel)
+			if !tOk {
+				return nil, "", false
+			}
+			mime, _, ok = selectLinuxImageMime(targets)
+			if !ok {
+				return nil, "", false
+			}
+		}
+		data, ext, ok := w.readLinuxImageBytes(ctx, cancel, mime)
+		if !ok {
+			return nil, "", false
+		}
+		return data, fmt.Sprintf("screenshot_%d.%s", time.Now().UnixMilli(), ext), true
+	}
+
 	tmpDir, err := os.MkdirTemp("", "airbridge-clip-r-*")
 	if err != nil {
 		return nil, "", false

@@ -31,7 +31,7 @@
         }
       } catch (e) {}
     </script>
-    <link rel="stylesheet" href="styles.css?v=full6" />
+    <link rel="stylesheet" href="styles.css?v=full7" />
   </head>
   <body>
     <a href="#main" class="skip-link">Skip to main content</a>
@@ -175,6 +175,28 @@
               <span>GitHub</span>
             </a>
           </div>
+          <section class="mobile-handoff-card" id="mobile-handoff-card" aria-labelledby="mobile-handoff-title" hidden>
+            <span class="mobile-handoff-badge"><i class="live-dot" aria-hidden="true"></i>No phone app needed</span>
+            <h2 class="mobile-handoff-title" id="mobile-handoff-title">Install AirBridge on your computer</h2>
+            <p class="mobile-handoff-copy">
+              Phones connect straight in Chrome or Safari by scanning your computer's QR code. Send this page to your Mac, Windows, or Linux computer to get started.
+            </p>
+            <div class="mobile-handoff-actions">
+              <button type="button" class="app-btn btn-solid apple-press" id="mobile-share-btn">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>
+                <span>Share to Desktop</span>
+              </button>
+              <button type="button" class="app-btn btn-glass apple-press" id="mobile-copy-btn">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+                <span id="mobile-copy-label">Copy Link</span>
+              </button>
+              <a href="#downloads" class="mobile-handoff-link" id="mobile-releases-link">View Desktop Releases</a>
+            </div>
+            <div class="mobile-handoff-fallback" id="mobile-handoff-fallback" hidden>
+              <label class="mobile-handoff-fallback-lbl" for="mobile-handoff-url">Select and copy this link for your desktop browser</label>
+              <input type="text" id="mobile-handoff-url" class="mobile-handoff-url" readonly aria-label="AirBridge desktop download URL" />
+            </div>
+          </section>
         </div>
 
         <!-- FULL INTERACTIVE AIRBRIDGE SANDBOX -->
@@ -697,6 +719,38 @@
       </section>
     </main>
 
+    <!-- Mobile Bottom Navigation Dock (shown below 720px) -->
+    <nav class="mobile-dock" id="mobile-dock" aria-label="Mobile bottom navigation">
+      <div class="mobile-dock-inner">
+        <div class="dock-links">
+          <a href="#demo" class="dock-link is-active" aria-current="location">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg>
+            <span>Demo</span>
+          </a>
+          <a href="#features" class="dock-link">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+            <span>Playground</span>
+          </a>
+          <a href="#downloads" class="dock-link">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
+            <span>Downloads</span>
+          </a>
+          <a href="#quickstart" class="dock-link">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>
+            <span>Quickstart</span>
+          </a>
+          <a href="#faq" class="dock-link">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" x2="12.01" y1="17" y2="17"/></svg>
+            <span>FAQ</span>
+          </a>
+        </div>
+        <button type="button" class="dock-pair-btn apple-press" id="mobile-pair-btn" aria-label="Pair device with QR code">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="3" width="6" height="6" rx="1"/><rect x="3" y="15" width="6" height="6" rx="1"/><path d="M15 15h2v2h-2zM19 15h2v2h-2zM15 19h2v2h-2z"/></svg>
+          <span>Pair</span>
+        </button>
+      </div>
+    </nav>
+
     <footer class="footer container">
       <div class="footer-brand">AirBridge · Apache-2.0 License</div>
       <div class="footer-links">
@@ -709,7 +763,7 @@
     </footer>
 
     <!-- Interactive QR Pair Modal -->
-    <div class="modal-backdrop" id="pair-modal" role="dialog" aria-modal="true" aria-labelledby="pair-title" hidden>
+    <dialog class="modal-backdrop" id="pair-modal" aria-labelledby="pair-title">
       <div class="modal-box">
         <div class="modal-top">
           <div>
@@ -742,11 +796,12 @@
           </div>
         </div>
         <button type="button" class="app-btn btn-solid apple-press pair-copy-btn" id="pair-copy-btn">Copy join link</button>
+        <span class="sr-only" id="pair-copy-status" role="status" aria-live="polite"></span>
       </div>
-    </div>
+    </dialog>
 
     <!-- Interactive File Preview Modal -->
-    <div class="modal-backdrop" id="preview-modal" role="dialog" aria-modal="true" aria-labelledby="pv-title" hidden>
+    <dialog class="modal-backdrop" id="preview-modal" aria-labelledby="pv-title">
       <div class="modal-box">
         <div class="modal-top">
           <div><h2 id="pv-title">File Preview</h2><p id="pv-meta">Local preview</p></div>
@@ -756,15 +811,15 @@
         </div>
         <div class="pv-body" id="pv-body"></div>
       </div>
-    </div>
+    </dialog>
 
     <!-- Toast with optional Undo action -->
-    <div class="toast" id="toast" aria-live="polite">
+    <div class="toast" id="toast" popover="manual" aria-live="polite">
       <i class="live-dot" aria-hidden="true"></i>
       <span id="toast-text"></span>
       <button type="button" class="toast-undo" id="toast-undo" hidden>Undo</button>
     </div>
 
-    <script src="app.js?v=full6" defer></script>
+    <script src="app.js?v=full7" defer></script>
   </body>
 </html>

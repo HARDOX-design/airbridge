@@ -107,7 +107,7 @@ func newDesktopTestEnv(t *testing.T, extraOpts ...func(*Options)) *desktopTestEn
 	}
 }
 
-func doHostJSON(t *testing.T, method, url, hostToken string, body any, extraHeaders map[string]string) (*http.Response, map[string]any) {
+func doDesktopHostJSON(t *testing.T, method, url, hostToken string, body any, extraHeaders map[string]string) (*http.Response, map[string]any) {
 	t.Helper()
 	var reader io.Reader
 	if body != nil {
@@ -144,13 +144,13 @@ func TestRoomSettingsUpdatePersistBroadcastAndEnforce(t *testing.T) {
 	env := newDesktopTestEnv(t)
 
 	// Without host token -> 403.
-	res, _ := doHostJSON(t, http.MethodPost, env.srv.URL+"/api/office/room-settings", "", map[string]any{"roomName": "Denied"}, nil)
+	res, _ := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/office/room-settings", "", map[string]any{"roomName": "Denied"}, nil)
 	if res.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 without host token, got %d", res.StatusCode)
 	}
 
 	// Simulated peer even with host token -> 403.
-	res, _ = doHostJSON(t, http.MethodPost, env.srv.URL+"/api/office/room-settings", env.hostToken, map[string]any{"roomName": "Denied"}, map[string]string{
+	res, _ = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/office/room-settings", env.hostToken, map[string]any{"roomName": "Denied"}, map[string]string{
 		"X-Airbridge-Simulated-Peer": "1",
 	})
 	if res.StatusCode != http.StatusForbidden {
@@ -158,11 +158,11 @@ func TestRoomSettingsUpdatePersistBroadcastAndEnforce(t *testing.T) {
 	}
 
 	// Validation errors -> 400.
-	res, _ = doHostJSON(t, http.MethodPost, env.srv.URL+"/api/office/room-settings", env.hostToken, map[string]any{"maxParticipants": 101}, nil)
+	res, _ = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/office/room-settings", env.hostToken, map[string]any{"maxParticipants": 101}, nil)
 	if res.StatusCode != http.StatusBadRequest {
 		t.Fatalf("expected 400 for maxParticipants=101, got %d", res.StatusCode)
 	}
-	res, _ = doHostJSON(t, http.MethodPost, env.srv.URL+"/api/office/room-settings", env.hostToken, map[string]any{"collisionPolicy": "clobber"}, nil)
+	res, _ = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/office/room-settings", env.hostToken, map[string]any{"collisionPolicy": "clobber"}, nil)
 	if res.StatusCode != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid collisionPolicy, got %d", res.StatusCode)
 	}
@@ -171,7 +171,7 @@ func TestRoomSettingsUpdatePersistBroadcastAndEnforce(t *testing.T) {
 	hostWS := dialTestWS(t, env.srv.URL, "?name=Host")
 	_ = hostWS.readJSON(t) // init
 
-	res, body := doHostJSON(t, http.MethodPost, env.srv.URL+"/api/office/room-settings", env.hostToken, map[string]any{
+	res, body := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/office/room-settings", env.hostToken, map[string]any{
 		"roomName":             "Design Studio",
 		"maxParticipants":      1,
 		"allowUploads":         true,
@@ -252,7 +252,7 @@ func TestVaultDestinationSwitchPersistAndInFlightSafety(t *testing.T) {
 	env := newDesktopTestEnv(t)
 
 	// Non-host rejected with 403.
-	res, _ := doHostJSON(t, http.MethodPost, env.srv.URL+"/api/vault/destination", "", map[string]any{"destination": t.TempDir()}, nil)
+	res, _ := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/vault/destination", "", map[string]any{"destination": t.TempDir()}, nil)
 	if res.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 without host token, got %d", res.StatusCode)
 	}
@@ -260,7 +260,7 @@ func TestVaultDestinationSwitchPersistAndInFlightSafety(t *testing.T) {
 	// Non-directory file rejected with 400.
 	fileTarget := filepath.Join(t.TempDir(), "not-a-dir.txt")
 	_ = os.WriteFile(fileTarget, []byte("x"), 0o644)
-	res, _ = doHostJSON(t, http.MethodPost, env.srv.URL+"/api/vault/destination", env.hostToken, map[string]any{"destination": fileTarget}, nil)
+	res, _ = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/vault/destination", env.hostToken, map[string]any{"destination": fileTarget}, nil)
 	if res.StatusCode != http.StatusBadRequest {
 		t.Fatalf("expected 400 for file target, got %d", res.StatusCode)
 	}
@@ -269,7 +269,7 @@ func TestVaultDestinationSwitchPersistAndInFlightSafety(t *testing.T) {
 	realDir := t.TempDir()
 	linkDir := filepath.Join(t.TempDir(), "sym-dest")
 	if err := os.Symlink(realDir, linkDir); err == nil {
-		res, _ = doHostJSON(t, http.MethodPost, env.srv.URL+"/api/vault/destination", env.hostToken, map[string]any{"destination": linkDir}, nil)
+		res, _ = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/vault/destination", env.hostToken, map[string]any{"destination": linkDir}, nil)
 		if res.StatusCode != http.StatusBadRequest {
 			t.Fatalf("expected 400 for symlink destination, got %d", res.StatusCode)
 		}
@@ -278,7 +278,7 @@ func TestVaultDestinationSwitchPersistAndInFlightSafety(t *testing.T) {
 	// Hold an in-flight lease on the original vault store while switching.
 	oldStore, releaseOld := env.api.acquireStore()
 	newDest := filepath.Join(t.TempDir(), "project-vault")
-	res, body := doHostJSON(t, http.MethodPost, env.srv.URL+"/api/vault/destination", env.hostToken, map[string]any{"destination": newDest}, nil)
+	res, body := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/vault/destination", env.hostToken, map[string]any{"destination": newDest}, nil)
 	if res.StatusCode != http.StatusOK || body["success"] != true {
 		t.Fatalf("expected 200 switching vault destination, got %d: %v", res.StatusCode, body)
 	}
@@ -332,33 +332,33 @@ func TestOpenInFinderSecurityAndReveal(t *testing.T) {
 	_ = os.Symlink(outside, filepath.Join(env.uploads, "escape.txt"))
 
 	// Non-host -> 403.
-	res, _ := doHostJSON(t, http.MethodPost, env.srv.URL+"/api/open-in-finder", "", map[string]any{"filename": "report.pdf"}, nil)
+	res, _ := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/open-in-finder", "", map[string]any{"filename": "report.pdf"}, nil)
 	if res.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 without host token, got %d", res.StatusCode)
 	}
 
 	// Traversal, absolute path, symlink -> 403.
 	for _, bad := range []string{"../secret.txt", "/etc/passwd", "escape.txt"} {
-		res, _ = doHostJSON(t, http.MethodPost, env.srv.URL+"/api/open-in-finder", env.hostToken, map[string]any{"filename": bad}, nil)
+		res, _ = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/open-in-finder", env.hostToken, map[string]any{"filename": bad}, nil)
 		if res.StatusCode != http.StatusForbidden {
 			t.Fatalf("expected 403 for %q, got %d", bad, res.StatusCode)
 		}
 	}
 
 	// Missing file -> 404.
-	res, _ = doHostJSON(t, http.MethodPost, env.srv.URL+"/api/open-in-finder", env.hostToken, map[string]any{"filename": "missing.txt"}, nil)
+	res, _ = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/open-in-finder", env.hostToken, map[string]any{"filename": "missing.txt"}, nil)
 	if res.StatusCode != http.StatusNotFound {
 		t.Fatalf("expected 404 for missing file, got %d", res.StatusCode)
 	}
 
 	// Valid file reveal -> 200.
-	res, body := doHostJSON(t, http.MethodPost, env.srv.URL+"/api/open-in-finder", env.hostToken, map[string]any{"filename": "report.pdf"}, nil)
+	res, body := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/open-in-finder", env.hostToken, map[string]any{"filename": "report.pdf"}, nil)
 	if res.StatusCode != http.StatusOK || body["success"] != true || body["opened"] != "report.pdf" || revealedIsDir {
 		t.Fatalf("unexpected file reveal response: %d %v (path=%q isDir=%v)", res.StatusCode, body, revealedPath, revealedIsDir)
 	}
 
 	// Empty filename reveals vault root dir.
-	res, body = doHostJSON(t, http.MethodPost, env.srv.URL+"/api/open-in-finder", env.hostToken, map[string]any{}, nil)
+	res, body = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/open-in-finder", env.hostToken, map[string]any{}, nil)
 	if res.StatusCode != http.StatusOK || body["success"] != true || !revealedIsDir {
 		t.Fatalf("expected vault root reveal, got %d %v (isDir=%v)", res.StatusCode, body, revealedIsDir)
 	}
@@ -421,21 +421,21 @@ func TestNetworkSettingsAutostartAndDiagnostics(t *testing.T) {
 	})
 
 	// GET /api/network-settings requires host token.
-	res, _ := doHostJSON(t, http.MethodGet, env.srv.URL+"/api/network-settings", "", nil, nil)
+	res, _ := doDesktopHostJSON(t, http.MethodGet, env.srv.URL+"/api/network-settings", "", nil, nil)
 	if res.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 for GET /api/network-settings without token, got %d", res.StatusCode)
 	}
-	res, body := doHostJSON(t, http.MethodGet, env.srv.URL+"/api/network-settings", env.hostToken, nil, nil)
+	res, body := doDesktopHostJSON(t, http.MethodGet, env.srv.URL+"/api/network-settings", env.hostToken, nil, nil)
 	if res.StatusCode != http.StatusOK || body["networkSettings"] == nil || body["preview"] == nil {
 		t.Fatalf("expected 200 network settings payload, got %d: %v", res.StatusCode, body)
 	}
 
 	// POST /api/network-settings validates and persists.
-	res, _ = doHostJSON(t, http.MethodPost, env.srv.URL+"/api/network-settings", env.hostToken, map[string]any{"httpPort": 80}, nil)
+	res, _ = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/network-settings", env.hostToken, map[string]any{"httpPort": 80}, nil)
 	if res.StatusCode != http.StatusBadRequest {
 		t.Fatalf("expected 400 for privileged port, got %d", res.StatusCode)
 	}
-	res, body = doHostJSON(t, http.MethodPost, env.srv.URL+"/api/network-settings", env.hostToken, map[string]any{
+	res, body = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/network-settings", env.hostToken, map[string]any{
 		"httpPort":                     5060,
 		"httpsEnabled":                 false,
 		"httpsPort":                    5444,
@@ -451,13 +451,13 @@ func TestNetworkSettingsAutostartAndDiagnostics(t *testing.T) {
 	}
 
 	// POST /api/network-settings/restart staged success.
-	res, body = doHostJSON(t, http.MethodPost, env.srv.URL+"/api/network-settings/restart", env.hostToken, nil, nil)
+	res, body = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/network-settings/restart", env.hostToken, nil, nil)
 	if res.StatusCode != http.StatusOK || body["staged"] != true || body["bound"] != true {
 		t.Fatalf("expected staged restart 200, got %d: %v", res.StatusCode, body)
 	}
 
 	// POST /api/network-settings/stop invokes lifecycle Stop.
-	res, body = doHostJSON(t, http.MethodPost, env.srv.URL+"/api/network-settings/stop", env.hostToken, nil, nil)
+	res, body = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/network-settings/stop", env.hostToken, nil, nil)
 	if res.StatusCode != http.StatusOK || body["stopping"] != true {
 		t.Fatalf("expected stop 200, got %d: %v", res.StatusCode, body)
 	}
@@ -467,28 +467,28 @@ func TestNetworkSettingsAutostartAndDiagnostics(t *testing.T) {
 	}
 
 	// GET/POST /api/network-settings/autostart.
-	res, body = doHostJSON(t, http.MethodGet, env.srv.URL+"/api/network-settings/autostart", env.hostToken, nil, nil)
+	res, body = doDesktopHostJSON(t, http.MethodGet, env.srv.URL+"/api/network-settings/autostart", env.hostToken, nil, nil)
 	if res.StatusCode != http.StatusOK || body["enabled"] != false {
 		t.Fatalf("expected autostart disabled initially, got %d: %v", res.StatusCode, body)
 	}
-	res, _ = doHostJSON(t, http.MethodPost, env.srv.URL+"/api/network-settings/autostart", env.hostToken, map[string]any{"enabled": "yes"}, nil)
+	res, _ = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/network-settings/autostart", env.hostToken, map[string]any{"enabled": "yes"}, nil)
 	if res.StatusCode != http.StatusBadRequest {
 		t.Fatalf("expected 400 for non-boolean enabled, got %d", res.StatusCode)
 	}
-	res, body = doHostJSON(t, http.MethodPost, env.srv.URL+"/api/network-settings/autostart", env.hostToken, map[string]any{"enabled": true}, nil)
+	res, body = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/network-settings/autostart", env.hostToken, map[string]any{"enabled": true}, nil)
 	if res.StatusCode != http.StatusOK || body["success"] != true || body["enabled"] != true {
 		t.Fatalf("expected autostart enabled, got %d: %v", res.StatusCode, body)
 	}
 
 	// GET /api/diagnostics (office-auth protected) and POST /api/diagnostics/open-firewall.
 	env.sec.ConfigureOffice(true, false, "123456")
-	res, _ = doHostJSON(t, http.MethodGet, env.srv.URL+"/api/diagnostics", "", nil, map[string]string{
+	res, _ = doDesktopHostJSON(t, http.MethodGet, env.srv.URL+"/api/diagnostics", "", nil, map[string]string{
 		"X-Airbridge-Simulated-Peer": "1",
 	})
 	if res.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401 for unauthed peer on /api/diagnostics when office mode enabled, got %d", res.StatusCode)
 	}
-	res, diag := doHostJSON(t, http.MethodGet, env.srv.URL+"/api/diagnostics", "", nil, nil)
+	res, diag := doDesktopHostJSON(t, http.MethodGet, env.srv.URL+"/api/diagnostics", "", nil, nil)
 	if res.StatusCode != http.StatusOK || diag["ok"] != true || diag["firewall"] == nil || diag["tls"] == nil {
 		t.Fatalf("expected 200 diagnostics payload for host, got %d: %v", res.StatusCode, diag)
 	}
@@ -497,11 +497,11 @@ func TestNetworkSettingsAutostartAndDiagnostics(t *testing.T) {
 		t.Fatalf("firewall commands must reference Go binary instead of node: %s", string(fwRaw))
 	}
 
-	res, _ = doHostJSON(t, http.MethodPost, env.srv.URL+"/api/diagnostics/open-firewall", "", nil, nil)
+	res, _ = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/diagnostics/open-firewall", "", nil, nil)
 	if res.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 for open-firewall without host token, got %d", res.StatusCode)
 	}
-	res, fwRes := doHostJSON(t, http.MethodPost, env.srv.URL+"/api/diagnostics/open-firewall", env.hostToken, nil, nil)
+	res, fwRes := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/diagnostics/open-firewall", env.hostToken, nil, nil)
 	if res.StatusCode != http.StatusOK || fwRes["ok"] != true || fwRes["supported"] != false || fwRes["platform"] != "linux" {
 		t.Fatalf("unexpected open-firewall response: %d %v", res.StatusCode, fwRes)
 	}

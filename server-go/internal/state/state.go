@@ -212,6 +212,17 @@ func (s *Store) ClipboardHistory() []ClipboardItem {
 	return cloneClips(s.clipboard)
 }
 
+// ClipboardImageIDs returns the set of non-empty ImageID values present in items.
+func ClipboardImageIDs(items []ClipboardItem) map[string]struct{} {
+	ids := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		if item.ImageID != "" {
+			ids[item.ImageID] = struct{}{}
+		}
+	}
+	return ids
+}
+
 func (s *Store) ClipboardForInit() []ClipboardItem {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

@@ -46,6 +46,7 @@ const {
 } = require('./lib/uploadPaths');
 const { createOsClipboardPoller } = require('./lib/osClipboardPoller');
 const {
+  probeOsClipboardCapabilities,
   readOsClipboard,
   writeOsClipboard,
   getOsClipboardImageSignature,
@@ -124,7 +125,9 @@ const {
 } = require('./routes/chat');
 const { createClipboardRouter } = require('./routes/clipboard');
 const { createFilesRouter } = require('./routes/files');
+const { createDirectPipeRouter } = require('./routes/directPipe');
 const { createHostStageRouter } = require('./routes/hostStage');
+const { createDirectPipeManager } = require('./lib/directPipe');
 const {
   writeHostRuntimeToken,
   removeHostRuntimeToken,
@@ -315,6 +318,7 @@ if (compression) {
           url.includes('/api/files') ||
           url.includes('/api/download') ||
           url.includes('/api/upload') ||
+          url.includes('/api/direct-pipe') ||
           url.includes('/events') ||
           url.includes('/pairing-events') ||
           (req.headers.accept &&
@@ -337,8 +341,25 @@ const apiLimiter = createApiRateLimiter();
 
 app.use('/api', apiLimiter);
 
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+const jsonBodyParser = express.json({ limit: '50mb' });
+const urlencodedBodyParser = express.urlencoded({
+  extended: true,
+  limit: '50mb',
+});
+const DIRECT_PIPE_UPLOAD_PATH_RE = /^\/api\/direct-pipe\/[^/]+\/upload$/;
+
+app.use((req, res, next) => {
+  if (req.method === 'POST' && DIRECT_PIPE_UPLOAD_PATH_RE.test(req.path)) {
+    return next();
+  }
+  return jsonBodyParser(req, res, next);
+});
+app.use((req, res, next) => {
+  if (req.method === 'POST' && DIRECT_PIPE_UPLOAD_PATH_RE.test(req.path)) {
+    return next();
+  }
+  return urlencodedBodyParser(req, res, next);
+});
 
 // Per-request upload collision metadata keyed by req (avoids mutating multer req.file with internal paths)
 const uploadCollisionMeta = new WeakMap();
@@ -2438,6 +2459,44 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           break;
         }
 
+        case 'direct_signal': {
+          const payload =
+            msg.payload &&
+            typeof msg.payload === 'object' &&
+            !Array.isArray(msg.payload)
+              ? msg.payload
+              : null;
+          if (!payload) break;
+          const targetId =
+            typeof payload.targetId === 'string'
+              ? payload.targetId.trim().slice(0, 80)
+              : '';
+          const signal =
+            payload.signal &&
+            typeof payload.signal === 'object' &&
+            !Array.isArray(payload.signal)
+              ? payload.signal
+              : null;
+          if (!targetId || !signal) break;
+          const senderInfo = connectedClients.get(ws) || initialDeviceInfo;
+          const delivered = sendToDevice(targetId, {
+            type: 'direct_signal',
+            fromId: senderInfo.id || clientId,
+            fromName: senderInfo.name || initialDeviceInfo.name,
+            signal,
+          });
+          if (!delivered) {
+            ws.send(
+              JSON.stringify({
+                type: 'direct_signal_error',
+                targetId,
+                reason: 'peer_offline',
+              }),
+            );
+          }
+          break;
+        }
+
         default:
           // Ignore unrecognized or reserved system event types to prevent client message spoofing
           break;
@@ -2500,25 +2559,34 @@ let lastSyncedOsClipImageHash = '';
 
 let osClipboardPoller = null;
 if (process.env.NODE_ENV !== 'test') {
-  osClipboardPoller = createOsClipboardPoller({
-    readOsClipboard,
-    readOsClipboardImage,
-    getOsClipboardImageSignature,
-    clipboardImageStore,
-    clipboardWatcher: createOsClipboardWatcher(),
-    stateStore,
-    connectedClients,
-    broadcast,
-    getLastSyncedOsClip: () => lastSyncedOsClip,
-    setLastSyncedOsClip: (text) => {
-      lastSyncedOsClip = text;
-    },
-    getLastSyncedOsClipImageHash: () => lastSyncedOsClipImageHash,
-    setLastSyncedOsClipImageHash: (hash) => {
-      lastSyncedOsClipImageHash = hash;
-    },
-  });
-  osClipboardPoller.start();
+  const clipboardCapabilities = probeOsClipboardCapabilities();
+  if (clipboardCapabilities.canRead) {
+    const clipboardWatcher = createOsClipboardWatcher();
+    osClipboardPoller = createOsClipboardPoller({
+      readOsClipboard,
+      readOsClipboardImage: clipboardCapabilities.canReadImage
+        ? readOsClipboardImage
+        : null,
+      getOsClipboardImageSignature: clipboardCapabilities.canReadImage
+        ? getOsClipboardImageSignature
+        : null,
+      clipboardImageStore,
+      clipboardWatcher,
+      lazyPolling: !clipboardWatcher,
+      stateStore,
+      connectedClients,
+      broadcast,
+      getLastSyncedOsClip: () => lastSyncedOsClip,
+      setLastSyncedOsClip: (text) => {
+        lastSyncedOsClip = text;
+      },
+      getLastSyncedOsClipImageHash: () => lastSyncedOsClipImageHash,
+      setLastSyncedOsClipImageHash: (hash) => {
+        lastSyncedOsClipImageHash = hash;
+      },
+    });
+    osClipboardPoller.start();
+  }
 }
 
 // Periodic heartbeat
@@ -2563,6 +2631,49 @@ broadcast.broadcastDevicesList = broadcastDevicesList;
 broadcast.resetDevicesBroadcastCache = resetDevicesBroadcastCache;
 broadcast.runHeartbeatSweep = runHeartbeatSweep;
 
+function hasActiveDevice(targetId) {
+  if (typeof targetId !== 'string' || !targetId.trim()) return false;
+  const cleanId = targetId.trim();
+  const isSecEnabled = Boolean(stateStore.getState().officeSecurity?.enabled);
+  for (const clientWs of wss.clients) {
+    if (clientWs.readyState !== WebSocket.OPEN) continue;
+    if (isSecEnabled && !clientWs.isAuthenticated && !clientWs.isHost) continue;
+    const info = connectedClients.get(clientWs);
+    if (info && info.id === cleanId) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sendToDevice(targetId, payload) {
+  if (typeof targetId !== 'string' || !targetId.trim()) return false;
+  const cleanId = targetId.trim();
+  const isSecEnabled = Boolean(stateStore.getState().officeSecurity?.enabled);
+  const serialized = JSON.stringify(payload);
+  let delivered = false;
+  for (const clientWs of wss.clients) {
+    if (clientWs.readyState !== WebSocket.OPEN) continue;
+    if (isSecEnabled && !clientWs.isAuthenticated && !clientWs.isHost) continue;
+    const info = connectedClients.get(clientWs);
+    if (info && info.id === cleanId) {
+      try {
+        clientWs.send(serialized);
+        delivered = true;
+      } catch {}
+    }
+  }
+  return delivered;
+}
+
+const directPipeManager = createDirectPipeManager();
+const directPipePruneInterval = setInterval(() => {
+  directPipeManager.pruneExpired();
+}, 60000);
+if (directPipePruneInterval.unref) {
+  directPipePruneInterval.unref();
+}
+
 const heartbeatInterval = setInterval(() => {
   runHeartbeatSweep();
 }, 20000);
@@ -2572,6 +2683,8 @@ if (heartbeatInterval.unref) {
 
 wss.on('close', () => {
   clearInterval(heartbeatInterval);
+  clearInterval(directPipePruneInterval);
+  directPipeManager.destroyAll();
   if (osClipboardPoller) {
     osClipboardPoller.stop();
   }
@@ -2699,6 +2812,8 @@ const serverLifecycle = createServerLifecycleManager({
         osClipboardPoller.stop();
       } catch {}
     }
+    clearInterval(directPipePruneInterval);
+    directPipeManager.destroyAll();
     try {
       if (typeof filesRouter?.flushDigestCache === 'function') {
         await filesRouter.flushDigestCache();
@@ -2852,6 +2967,16 @@ app.use(
     broadcastFilesUploaded,
     parseTargetedOptions: filesRouter.parseTargetedOptions,
     getDefaultSenderName: () => getSanitizedHostname(),
+  }),
+);
+
+app.use(
+  '/api/direct-pipe',
+  createDirectPipeRouter({
+    directPipeManager,
+    stateStore,
+    hasActiveDevice,
+    sendToDevice,
   }),
 );
 

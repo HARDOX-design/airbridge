@@ -191,7 +191,7 @@ func TestOfficeAuthNeverSignsCallerSuppliedIDAndSessionWinsOverHeaders(t *testin
 	}
 
 	// 2. POST /api/office/redeem-code with unsigned X-Device-Id: victim must also mint a fresh ID.
-	codeRes, _ := http.Post(srv.URL+"/api/office/pairing-code", "application/json", nil)
+	codeRes := doHostJSON(t, http.MethodPost, srv.URL+"/api/office/pairing-code", sec.HostSecret(), "")
 	var codeOut struct {
 		Code string `json:"code"`
 	}

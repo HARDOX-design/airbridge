@@ -46,7 +46,7 @@ import {
   type VaultFilterCategory,
 } from '../utils/fileClassification';
 import type { ShareLinkModalConfig, ShareLinkTarget } from './ShareLinkModal';
-import { countPendingShareRequests } from '../hooks/useShareLinks';
+import { countPendingShareRequests, type ShareLinkRecord } from '../hooks/useShareLinks';
 import { ShareLinksContext, useShareLinksContext } from '../hooks/useShareLinksContext';
 import {
   buildVaultItemInteractiveSurfaceProps,
@@ -815,6 +815,12 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     activeLinkPaths,
     setOpenShareModalLinkId,
   } = shareLinksContext;
+  const wrapWithShareLinksContext = (node: React.ReactNode) =>
+    shareLinksContext.isProvided ? (
+      node
+    ) : (
+      <ShareLinksContext value={shareLinksContext}>{node}</ShareLinksContext>
+    );
   const pendingShareRequestCount = useMemo(
     () => countPendingShareRequests(activeShareLinks),
     [activeShareLinks]
@@ -918,6 +924,38 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     if (selectedItems.length === 0) return;
     setShareModalConfig({ mode: 'send', items: selectedItems });
   };
+
+  const handleCloseShareModal = useCallback(() => {
+    setShareModalConfig(null);
+    setOpenShareModalLinkId(null);
+  }, [setOpenShareModalLinkId]);
+
+  const handleEditShareLink = useCallback((item: ShareLinkRecord) => {
+    setIsActiveLinksOpen(false);
+    if (item.mode === 'receive') {
+      setShareModalConfig({ mode: 'receive', linkId: item.id });
+    } else {
+      const items =
+        Array.isArray(item.items) && item.items.length > 0
+          ? item.items.map((entry) => ({
+              relPath: entry.relPath,
+              name: entry.name,
+              size: entry.size,
+              isDirectory: entry.isDirectory,
+              fileCount: entry.fileCount ?? undefined,
+            }))
+          : [
+              {
+                relPath: item.path,
+                name: item.name,
+                size: item.size,
+                isDirectory: item.isDirectory,
+                fileCount: item.fileCount ?? undefined,
+              },
+            ];
+      setShareModalConfig({ mode: 'send', items });
+    }
+  }, []);
   const {
     passphrase: decryptPassphrase,
     setPassphrase: setDecryptPassphrase,
@@ -2139,35 +2177,17 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           fallback={
             <ModalLoadingShell
               title={shareModalConfig.mode === 'receive' ? t('shareLink.receiveTitle') : t('shareLink.title')}
-              onClose={() => {
-                setShareModalConfig(null);
-                setOpenShareModalLinkId(null);
-              }}
+              onClose={handleCloseShareModal}
             />
           }
         >
-          {shareLinksContext.isProvided ? (
+          {wrapWithShareLinksContext(
             <ShareLinkModal
               config={shareModalConfig}
-              onClose={() => {
-                setShareModalConfig(null);
-                setOpenShareModalLinkId(null);
-              }}
+              onClose={handleCloseShareModal}
               serverInfo={serverInfo}
               showToast={showToast}
             />
-          ) : (
-            <ShareLinksContext value={shareLinksContext}>
-              <ShareLinkModal
-                config={shareModalConfig}
-                onClose={() => {
-                  setShareModalConfig(null);
-                  setOpenShareModalLinkId(null);
-                }}
-                serverInfo={serverInfo}
-                showToast={showToast}
-              />
-            </ShareLinksContext>
           )}
         </Suspense>
       )}
@@ -2182,72 +2202,14 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             />
           }
         >
-          {shareLinksContext.isProvided ? (
+          {wrapWithShareLinksContext(
             <ActiveLinksDrawer
               isOpen={isActiveLinksOpen}
               onClose={() => setIsActiveLinksOpen(false)}
               serverInfo={serverInfo}
-              onEditLink={(item) => {
-                setIsActiveLinksOpen(false);
-                if (item.mode === 'receive') {
-                  setShareModalConfig({ mode: 'receive', linkId: item.id });
-                } else {
-                  const items = Array.isArray(item.items) && item.items.length > 0
-                    ? item.items.map((entry) => ({
-                        relPath: entry.relPath,
-                        name: entry.name,
-                        size: entry.size,
-                        isDirectory: entry.isDirectory,
-                        fileCount: entry.fileCount ?? undefined,
-                      }))
-                    : [
-                        {
-                          relPath: item.path,
-                          name: item.name,
-                          size: item.size,
-                          isDirectory: item.isDirectory,
-                          fileCount: item.fileCount ?? undefined,
-                        },
-                      ];
-                  setShareModalConfig({ mode: 'send', items });
-                }
-              }}
+              onEditLink={handleEditShareLink}
               showToast={showToast}
             />
-          ) : (
-            <ShareLinksContext value={shareLinksContext}>
-              <ActiveLinksDrawer
-                isOpen={isActiveLinksOpen}
-                onClose={() => setIsActiveLinksOpen(false)}
-                serverInfo={serverInfo}
-                onEditLink={(item) => {
-                  setIsActiveLinksOpen(false);
-                  if (item.mode === 'receive') {
-                    setShareModalConfig({ mode: 'receive', linkId: item.id });
-                  } else {
-                    const items = Array.isArray(item.items) && item.items.length > 0
-                      ? item.items.map((entry) => ({
-                          relPath: entry.relPath,
-                          name: entry.name,
-                          size: entry.size,
-                          isDirectory: entry.isDirectory,
-                          fileCount: entry.fileCount ?? undefined,
-                        }))
-                      : [
-                          {
-                            relPath: item.path,
-                            name: item.name,
-                            size: item.size,
-                            isDirectory: item.isDirectory,
-                            fileCount: item.fileCount ?? undefined,
-                          },
-                        ];
-                    setShareModalConfig({ mode: 'send', items });
-                  }
-                }}
-                showToast={showToast}
-              />
-            </ShareLinksContext>
           )}
         </Suspense>
       )}

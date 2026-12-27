@@ -31,6 +31,7 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/security"
 	"github.com/ursishant/airbridge/server-go/internal/share"
 	"github.com/ursishant/airbridge/server-go/internal/state"
+	"github.com/ursishant/airbridge/server-go/internal/thumbnails"
 	"github.com/ursishant/airbridge/server-go/internal/tlscert"
 	"github.com/ursishant/airbridge/server-go/internal/updater"
 	"github.com/ursishant/airbridge/server-go/internal/uploads"
@@ -75,8 +76,10 @@ type Server struct {
 	tlsStatus      string
 	tlsErrMsg      string
 
-	mux    *http.ServeMux
-	pubAbs string
+	thumbs     *thumbnails.Service
+	pairingSSE *pairingSSEBroker
+	mux        *http.ServeMux
+	pubAbs     string
 }
 
 type Options struct {
@@ -210,6 +213,8 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		tlsValidTo:      tlsValidTo,
 		tlsStatus:       tlsStatus,
 		tlsErrMsg:       tlsErrMsg,
+		thumbs:          thumbnails.New(thumbnails.Options{}),
+		pairingSSE:      newPairingSSEBroker(maxPairingSSEClientsTotal, maxPairingSSEClientsPerIP),
 		mux:             http.NewServeMux(),
 		pubAbs:          pubAbs,
 	}
@@ -350,6 +355,21 @@ func (s *Server) Handler() http.Handler {
 			s.handleWSUpgrade(w, r)
 			return
 		}
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			secFetchSite := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
+			if secFetchSite == "cross-site" && !isPublicShareReadRequest(r) {
+				s.sec.LogAudit("sec_fetch_blocked", clientIP(r), fmt.Sprintf("Blocked cross-site %s %s", r.Method, truncateDetail(r.URL.Path, 100)))
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "Cross-site API requests are forbidden"})
+				return
+			}
+			if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+				if !s.isAllowedOrigin(r, origin) {
+					s.sec.LogAudit("origin_rejected", clientIP(r), "Blocked origin: "+truncateDetail(origin, 120))
+					writeJSON(w, http.StatusForbidden, map[string]string{"error": "Origin not allowed"})
+					return
+				}
+			}
+		}
 		if s.requiresAuthPath(r.URL.Path) {
 			authed, pending := s.sec.IsAuthorized(r, isLoopbackRequest(r), s.resolveClientDeviceID(r))
 			if !authed {
@@ -377,6 +397,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/files/", s.handleServeFile("/api/files/"))
 	s.mux.HandleFunc("GET /api/files-ranged/", s.handleServeFile("/api/files-ranged/"))
 	s.mux.HandleFunc("GET /api/files-raw/", s.handleServeFile("/api/files-raw/"))
+	s.mux.HandleFunc("GET /api/thumbnails/", s.handleServeThumbnail)
 	s.mux.HandleFunc("DELETE /api/files/", s.handleDeleteFile)
 
 	s.mux.HandleFunc("GET /api/chat", s.handleChatList)
@@ -409,8 +430,14 @@ func (s *Server) handleAPIUnmatched(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) handleWSUpgrade(w http.ResponseWriter, r *http.Request) {
 	isHost := isLoopbackRequest(r)
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
+		s.sec.LogAudit("sec_fetch_blocked", clientIP(r), "Blocked cross-site WS upgrade")
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Cross-site WebSocket connections are forbidden"})
+		return
+	}
 	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
-		if u, err := url.Parse(origin); err != nil || !strings.EqualFold(u.Host, r.Host) {
+		if !s.isAllowedOrigin(r, origin) {
+			s.sec.LogAudit("origin_rejected", clientIP(r), "Blocked WS origin: "+truncateDetail(origin, 120))
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden origin"})
 			return
 		}
@@ -449,13 +476,13 @@ func (s *Server) handleWSUpgrade(w http.ResponseWriter, r *http.Request) {
 		OS:   sniffOSFromUA(r.UserAgent()),
 		IP:   remoteIP,
 	}
-	serverInfo := s.serverInfoMap(isHost)
+	serverInfo := s.serverInfoMap(isHost, s.canEmitHostToken(r))
 	serverInfo["deviceId"] = devID
 	serverInfo["deviceToken"] = devToken
 	s.hub.ServeConn(conn, initial, isHost, serverInfo)
 }
 
-func (s *Server) serverInfoMap(isHost bool) map[string]any {
+func (s *Server) serverInfoMap(isHost bool, emitHostToken bool) map[string]any {
 	info := s.currentNetInfo()
 	interfaces := info.Interfaces
 	if interfaces == nil {
@@ -495,6 +522,7 @@ func (s *Server) serverInfoMap(isHost bool) map[string]any {
 		"isHost":               isHost,
 		"downloadsDir":         vault.SanitizeDisplayPath(storeDir),
 		"connectedCount":       s.hub.ConnectedCount(),
+		"directDropSupported":  s.direct != nil,
 		"roomSettings":         s.state.RoomSettings(),
 		"officeSecurity":       officeOut,
 		"skipClientUploadHash": true,
@@ -509,7 +537,9 @@ func (s *Server) serverInfoMap(isHost bool) map[string]any {
 		}
 	}
 	if isHost {
-		out["hostToken"] = s.sec.HostSecret()
+		if emitHostToken {
+			out["hostToken"] = s.sec.HostSecret()
+		}
 		if off.Enabled {
 			out["approvedDevices"] = s.sec.ApprovedList()
 			out["pendingApprovalRequests"] = s.sec.PendingList()
@@ -524,8 +554,8 @@ func (s *Server) serverInfoMap(isHost bool) map[string]any {
 
 func (s *Server) serverCapabilities() map[string]bool {
 	return map[string]bool{
-		"qrJoinTickets":      false,
-		"pairingEvents":      false,
+		"qrJoinTickets":      true,
+		"pairingEvents":      true,
 		"roomSettings":       true,
 		"vaultDestination":   true,
 		"updateApplyRestart": false,
@@ -554,7 +584,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	if s.verifiedCookieDeviceID(r) != devID {
 		s.sec.SetCookie(w, security.DeviceCookieName, devToken, s.isSecureCookie(r))
 	}
-	info := s.serverInfoMap(isLoopbackRequest(r))
+	info := s.serverInfoMap(isLoopbackRequest(r), s.canEmitHostToken(r))
 	info["deviceId"] = devID
 	info["deviceToken"] = devToken
 	writeJSON(w, http.StatusOK, info)
@@ -768,6 +798,56 @@ func (s *Server) handleServeFile(prefix string) http.HandlerFunc {
 	}
 }
 
+func (s *Server) handleServeThumbnail(w http.ResponseWriter, r *http.Request) {
+	rawRel, err := decodeRequestSubpath(r, "/api/thumbnails/")
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+		return
+	}
+	normRel, err := vault.NormalizeRelPath(rawRel)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+		return
+	}
+	if !s.isFilePermitted(r, normRel) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+		return
+	}
+	store, release := s.acquireStore()
+	defer release()
+	f, info, _, err := store.OpenFile(normRel)
+	if err != nil {
+		switch {
+		case errors.Is(err, vault.ErrNotFound):
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "File not found"})
+		case errors.Is(err, vault.ErrIsDir):
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Not a file"})
+		default:
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+		}
+		return
+	}
+	defer f.Close()
+
+	width := thumbnails.NormalizeWidth(r.URL.Query().Get("w"))
+	res, ok := s.thumbs.Get(normRel, f, info, width)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if !ok || len(res.Data) == 0 {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	contentType := res.ContentType
+	if contentType == "" {
+		contentType = "image/jpeg"
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Length", strconv.Itoa(len(res.Data)))
+	w.Header().Set("Cache-Control", "private, max-age=86400")
+	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:;")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(res.Data)
+}
+
 var tlsCopyBufPool = sync.Pool{
 	New: func() any {
 		b := make([]byte, 1<<20) // 1 MiB pooled buffer avoids 32 KiB read/4 KiB write TLS overhead
@@ -900,7 +980,7 @@ func (s *Server) handleChatList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleChatClear(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) {
+	if !s.isHostAuthorized(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Only the host machine can clear chat history"})
 		return
 	}
@@ -922,6 +1002,9 @@ func (s *Server) handleClipboardAdd(w http.ResponseWriter, r *http.Request) {
 	isHost := isLoopbackRequest(r)
 	if !isHost && !s.state.RoomSettings().AllowClipboard {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Clipboard sync is disabled by the room host"})
+		return
+	}
+	if !requireJSONContentType(w, r) {
 		return
 	}
 	var body struct {
@@ -1060,7 +1143,7 @@ func (s *Server) handleClipboardImageGet(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleClipboardImageCopyHost(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) {
+	if !s.isHostAuthorized(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Only the host machine can copy images to the host clipboard"})
 		return
 	}
@@ -1090,6 +1173,9 @@ func (s *Server) handleClipboardPin(w http.ResponseWriter, r *http.Request) {
 	isHost := isLoopbackRequest(r)
 	if !isHost && !s.state.RoomSettings().AllowClipboard {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Clipboard sync is disabled by the room host"})
+		return
+	}
+	if !requireJSONContentType(w, r) {
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
@@ -1163,14 +1249,20 @@ func (s *Server) handleClipboardDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleClipboardClear(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) {
+	if !s.isHostAuthorized(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Only the host machine can clear clipboard history"})
+		return
+	}
+	hasBody, ok := requireOptionalJSONContentType(w, r)
+	if !ok {
 		return
 	}
 	var body struct {
 		IncludePinned bool `json:"includePinned"`
 	}
-	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+	if hasBody {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+	}
 	preserved, _ := s.state.ClearClipboard(body.IncludePinned)
 	s.pruneClipImages()
 	s.hub.Broadcast(map[string]any{
@@ -1190,13 +1282,7 @@ func (s *Server) pruneClipImages() {
 	if s.clips == nil {
 		return
 	}
-	keep := make(map[string]struct{})
-	for _, it := range s.state.ClipboardHistory() {
-		if it.ImageID != "" {
-			keep[it.ImageID] = struct{}{}
-		}
-	}
-	s.clips.PruneTo(keep)
+	s.clips.PruneTo(state.ClipboardImageIDs(s.state.ClipboardHistory()))
 }
 
 func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
@@ -1231,15 +1317,20 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		full := filepath.Join(s.pubAbs, filepath.FromSlash(rel))
-		if st, err := os.Stat(full); err == nil && !st.IsDir() {
-			if strings.HasPrefix(rel, "assets/") {
-				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-			} else if isNoCacheFile(rel) {
-				w.Header().Set("Cache-Control", "no-cache")
+		if !strings.Contains(rel, "\\") && fs.ValidPath(rel) {
+			pubRoot, err := os.OpenRoot(s.pubAbs)
+			if err == nil {
+				defer pubRoot.Close()
+				if st, err := pubRoot.Stat(filepath.FromSlash(rel)); err == nil && !st.IsDir() {
+					if strings.HasPrefix(rel, "assets/") {
+						w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+					} else if isNoCacheFile(rel) {
+						w.Header().Set("Cache-Control", "no-cache")
+					}
+					http.ServeFileFS(w, r, pubRoot.FS(), rel)
+					return
+				}
 			}
-			http.ServeFile(w, r, full)
-			return
 		}
 	}
 
@@ -1286,8 +1377,195 @@ func isLoopbackRequest(r *http.Request) bool {
 	if r.Header.Get("X-Airbridge-Simulated-Peer") != "" {
 		return false
 	}
+	if r.URL != nil && r.URL.Query().Get("simulatePeer") == "1" {
+		return false
+	}
 	ip := net.ParseIP(clientIP(r))
 	return ip != nil && ip.IsLoopback()
+}
+
+func (s *Server) isHostAuthorized(r *http.Request) bool {
+	if !isLoopbackRequest(r) {
+		return false
+	}
+	tok := strings.TrimSpace(r.Header.Get("X-AirBridge-Host-Token"))
+	if tok == "" {
+		return false
+	}
+	return s.sec.VerifyHostToken(tok)
+}
+
+func (s *Server) canEmitHostToken(r *http.Request) bool {
+	if !isLoopbackRequest(r) {
+		return false
+	}
+	secFetchSite := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
+	if secFetchSite == "cross-site" {
+		return false
+	}
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin != "" {
+		return s.isAllowedOrigin(r, origin)
+	}
+	if secFetchSite != "" && secFetchSite != "same-origin" && secFetchSite != "none" {
+		return false
+	}
+	return true
+}
+
+func isPublicShareReadRequest(r *http.Request) bool {
+	return (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+		strings.HasPrefix(r.URL.Path, "/api/share/")
+}
+
+func (s *Server) isAllowedOrigin(r *http.Request, rawOrigin string) bool {
+	u, err := url.Parse(rawOrigin)
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	if u.User != nil || u.Host == "" || u.Hostname() == "" {
+		return false
+	}
+	if (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+
+	originNorm := normalizeHostPort(scheme, u.Host)
+	if r.Host != "" && strings.EqualFold(originNorm, normalizeHostPort(requestScheme(r), r.Host)) {
+		return true
+	}
+
+	originHost := strings.ToLower(u.Hostname())
+	if !s.isAllowedLocalHost(originHost) {
+		return false
+	}
+
+	originPort := u.Port()
+	if originPort == "" {
+		if scheme == "https" {
+			originPort = "443"
+		} else {
+			originPort = "80"
+		}
+	}
+
+	if r.Host != "" && scheme == requestScheme(r) {
+		if _, reqPort, ok := splitHostPortWithDefault(requestScheme(r), r.Host); ok && originPort == reqPort {
+			return true
+		}
+	}
+	if scheme == "http" && s.cfg.Port > 0 && originPort == strconv.Itoa(s.cfg.Port) {
+		return true
+	}
+	if scheme == "https" && s.httpsPort > 0 && originPort == strconv.Itoa(s.httpsPort) {
+		return true
+	}
+	return false
+}
+
+func (s *Server) isAllowedLocalHost(host string) bool {
+	if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+		return true
+	}
+	if s.net.PrimaryIP != "" && strings.EqualFold(host, s.net.PrimaryIP) {
+		return true
+	}
+	for _, ip := range s.net.AllIPs {
+		if ip != "" && strings.EqualFold(host, ip) {
+			return true
+		}
+	}
+	if s.net.Hostname != "" && strings.EqualFold(host, s.net.Hostname) {
+		return true
+	}
+	if s.net.LocalHostname != "" && strings.EqualFold(host, s.net.LocalHostname) {
+		return true
+	}
+	if osHost, err := os.Hostname(); err == nil && osHost != "" {
+		clean := strings.TrimSuffix(strings.ToLower(osHost), ".local")
+		if host == strings.ToLower(osHost) || host == clean+".local" {
+			return true
+		}
+	}
+	return false
+}
+
+func requestScheme(r *http.Request) string {
+	if r != nil && r.TLS != nil {
+		return "https"
+	}
+	return "http"
+}
+
+func splitHostPortWithDefault(scheme, hostport string) (string, string, bool) {
+	hostport = strings.TrimSpace(hostport)
+	if hostport == "" {
+		return "", "", false
+	}
+	h, p, err := net.SplitHostPort(hostport)
+	if err != nil {
+		h = strings.TrimPrefix(strings.TrimSuffix(hostport, "]"), "[")
+		if scheme == "https" {
+			p = "443"
+		} else {
+			p = "80"
+		}
+	}
+	if h == "" {
+		return "", "", false
+	}
+	return strings.ToLower(h), p, true
+}
+
+func normalizeHostPort(scheme, hostport string) string {
+	h, p, ok := splitHostPortWithDefault(scheme, hostport)
+	if !ok {
+		return strings.ToLower(strings.TrimSpace(hostport))
+	}
+	return net.JoinHostPort(h, p)
+}
+
+func hasJSONContentType(r *http.Request) bool {
+	ct := strings.TrimSpace(r.Header.Get("Content-Type"))
+	if ct == "" {
+		return false
+	}
+	mediaType, _, err := mime.ParseMediaType(ct)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(mediaType, "application/json")
+}
+
+func requireJSONContentType(w http.ResponseWriter, r *http.Request) bool {
+	if !hasJSONContentType(r) {
+		writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "Content-Type must be application/json"})
+		return false
+	}
+	return true
+}
+
+func requireOptionalJSONContentType(w http.ResponseWriter, r *http.Request) (hasBody bool, ok bool) {
+	ct := strings.TrimSpace(r.Header.Get("Content-Type"))
+	if ct == "" && r.ContentLength == 0 {
+		return false, true
+	}
+	if !hasJSONContentType(r) {
+		writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "Content-Type must be application/json"})
+		return false, false
+	}
+	return true, true
+}
+
+func truncateDetail(s string, maxLen int) string {
+	if len(s) <= maxLen {
+		return s
+	}
+	return s[:maxLen]
 }
 
 func (s *Server) verifiedCookieDeviceID(r *http.Request) string {

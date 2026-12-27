@@ -30,6 +30,9 @@ func (s *Server) handleUploadPreflight(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Uploads are disabled by the room host"})
 		return
 	}
+	if !requireJSONContentType(w, r) {
+		return
+	}
 	var body struct {
 		Sender string `json:"sender"`
 		Files  []struct {
@@ -165,8 +168,11 @@ func (s *Server) handleRoomDirectoryList(w http.ResponseWriter, _ *http.Request)
 }
 
 func (s *Server) handleRoomDirectoryPatch(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) {
+	if !s.isHostAuthorized(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Only the host machine can manage the room directory"})
+		return
+	}
+	if !requireJSONContentType(w, r) {
 		return
 	}
 	deviceID := strings.TrimSpace(r.PathValue("deviceId"))
@@ -210,7 +216,7 @@ func (s *Server) handleRoomDirectoryPatch(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleRoomDirectoryDelete(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) {
+	if !s.isHostAuthorized(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Only the host machine can manage the room directory"})
 		return
 	}
@@ -243,7 +249,7 @@ func (s *Server) handleTLSCert(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) {
+	if !s.isHostAuthorized(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Only the host machine can trigger update checks"})
 		return
 	}

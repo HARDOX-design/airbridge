@@ -28,9 +28,28 @@ type RoomDirectoryEntry struct {
 }
 
 type client struct {
+	initMu sync.RWMutex
 	conn   *ws.Conn
 	isHost bool
 	info   state.DeviceInfo
+}
+
+func (c *client) writeText(b []byte) error {
+	c.initMu.RLock()
+	defer c.initMu.RUnlock()
+	return c.conn.WriteText(b)
+}
+
+func (c *client) writeJSON(v any) error {
+	c.initMu.RLock()
+	defer c.initMu.RUnlock()
+	return c.conn.WriteJSON(v)
+}
+
+func (c *client) writeClose(code uint16, reason string) error {
+	c.initMu.RLock()
+	defer c.initMu.RUnlock()
+	return c.conn.WriteClose(code, reason)
 }
 
 type Hub struct {
@@ -99,22 +118,30 @@ func (h *Hub) CloseAllWithEvent(payload map[string]any, closeCode uint16, reason
 	}
 }
 
-func (h *Hub) Devices() []state.DeviceInfo {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	byID := make(map[string]state.DeviceInfo, len(h.clients))
+func (h *Hub) liveClientsByIDLocked() map[string]state.DeviceInfo {
+	liveByID := make(map[string]state.DeviceInfo, len(h.clients))
 	for c := range h.clients {
-		prev, exists := byID[c.info.ID]
+		prev, exists := liveByID[c.info.ID]
 		if !exists || c.info.LastSeen >= prev.LastSeen {
-			byID[c.info.ID] = c.info
+			liveByID[c.info.ID] = c.info
 		}
 	}
+	return liveByID
+}
+
+func sortedDevices(byID map[string]state.DeviceInfo) []state.DeviceInfo {
 	out := make([]state.DeviceInfo, 0, len(byID))
 	for _, d := range byID {
 		out = append(out, d)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
+}
+
+func (h *Hub) Devices() []state.DeviceInfo {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return sortedDevices(h.liveClientsByIDLocked())
 }
 
 func (h *Hub) recordRoomDirLocked(info state.DeviceInfo) {
@@ -218,11 +245,11 @@ func (h *Hub) BroadcastOfficeSecurity(hostCfg, peerCfg any) {
 	h.mu.RUnlock()
 	for _, c := range targets {
 		if c.isHost {
-			_ = c.conn.WriteText(hostRaw)
+			_ = c.writeText(hostRaw)
 		} else {
-			_ = c.conn.WriteText(peerRaw)
+			_ = c.writeText(peerRaw)
 			if shouldReauth {
-				_ = c.conn.WriteClose(4001, "reauthenticate")
+				_ = c.writeClose(4001, "reauthenticate")
 				_ = c.conn.Close()
 			}
 		}
@@ -244,8 +271,8 @@ func (h *Hub) KickDevice(devID string) {
 	}
 	h.mu.RUnlock()
 	for _, c := range targets {
-		_ = c.conn.WriteText(raw)
-		_ = c.conn.WriteClose(1000, "kicked")
+		_ = c.writeText(raw)
+		_ = c.writeClose(1000, "kicked")
 		_ = c.conn.Close()
 	}
 }
@@ -263,7 +290,7 @@ func (h *Hub) DisconnectNonHostPeers(reason string) {
 	}
 	h.mu.RUnlock()
 	for _, c := range targets {
-		_ = c.conn.WriteClose(4001, reason)
+		_ = c.writeClose(4001, reason)
 		_ = c.conn.Close()
 	}
 }
@@ -294,7 +321,7 @@ func (h *Hub) SendToDevice(targetID string, msg any) bool {
 		return false
 	}
 	for _, c := range targets {
-		_ = c.conn.WriteText(raw)
+		_ = c.writeText(raw)
 	}
 	return true
 }
@@ -306,14 +333,10 @@ func (h *Hub) RoomDirectory() []RoomDirectoryEntry {
 }
 
 func (h *Hub) roomDirectoryLocked() []RoomDirectoryEntry {
-	liveByID := make(map[string]state.DeviceInfo, len(h.clients))
-	for c := range h.clients {
-		prev, exists := liveByID[c.info.ID]
-		if !exists || c.info.LastSeen >= prev.LastSeen {
-			liveByID[c.info.ID] = c.info
-		}
-	}
+	return h.roomDirectoryWithLiveLocked(h.liveClientsByIDLocked())
+}
 
+func (h *Hub) roomDirectoryWithLiveLocked(liveByID map[string]state.DeviceInfo) []RoomDirectoryEntry {
 	merged := make([]RoomDirectoryEntry, 0, len(h.roomDir)+len(liveByID))
 	seen := make(map[string]struct{}, len(h.roomDir)+len(liveByID))
 	for id, entry := range h.roomDir {
@@ -467,25 +490,15 @@ func (h *Hub) Broadcast(msg any) {
 	h.mu.RUnlock()
 
 	for _, c := range targets {
-		_ = c.conn.WriteText(raw)
+		_ = c.writeText(raw)
 	}
 }
 
 func (h *Hub) BroadcastDevices() {
 	h.mu.Lock()
-	byID := make(map[string]state.DeviceInfo, len(h.clients))
-	for c := range h.clients {
-		prev, exists := byID[c.info.ID]
-		if !exists || c.info.LastSeen >= prev.LastSeen {
-			byID[c.info.ID] = c.info
-		}
-	}
-	devs := make([]state.DeviceInfo, 0, len(byID))
-	for _, d := range byID {
-		devs = append(devs, d)
-	}
-	sort.Slice(devs, func(i, j int) bool { return devs[i].ID < devs[j].ID })
-	dir := h.roomDirectoryLocked()
+	liveByID := h.liveClientsByIDLocked()
+	devs := sortedDevices(liveByID)
+	dir := h.roomDirectoryWithLiveLocked(liveByID)
 	raw, err := json.Marshal(map[string]any{
 		"type":          "devices_update",
 		"devices":       devs,
@@ -508,7 +521,7 @@ func (h *Hub) BroadcastDevices() {
 	h.mu.Unlock()
 
 	for _, c := range targets {
-		_ = c.conn.WriteText(raw)
+		_ = c.writeText(raw)
 	}
 }
 
@@ -533,6 +546,7 @@ func (h *Hub) ServeConn(conn *ws.Conn, initial state.DeviceInfo, isHost bool, se
 	}
 
 	// Enforce maxParticipants atomically for new non-host peers (host and already-connected device IDs are exempt).
+	c.initMu.Lock()
 	h.mu.Lock()
 	if !isHost {
 		maxP := h.state.RoomSettings().MaxParticipants
@@ -548,6 +562,7 @@ func (h *Hub) ServeConn(conn *ws.Conn, initial state.DeviceInfo, isHost bool, se
 			currCount := len(uniqueIDs)
 			if !alreadyConnected && currCount >= maxP {
 				h.mu.Unlock()
+				c.initMu.Unlock()
 				if raw, err := json.Marshal(map[string]any{
 					"type":            "room_full",
 					"maxParticipants": maxP,
@@ -568,9 +583,6 @@ func (h *Hub) ServeConn(conn *ws.Conn, initial state.DeviceInfo, isHost bool, se
 	dir := h.roomDirectoryLocked()
 	onClients := h.onClientsChanged
 	h.mu.Unlock()
-	if onClients != nil {
-		onClients()
-	}
 
 	devs := h.Devices()
 	rs := h.state.RoomSettings()
@@ -596,6 +608,10 @@ func (h *Hub) ServeConn(conn *ws.Conn, initial state.DeviceInfo, isHost bool, se
 		"roomSettings":     rs,
 		"officeSecurity":   officeSec,
 	})
+	c.initMu.Unlock()
+	if onClients != nil {
+		onClients()
+	}
 	h.BroadcastDevices()
 
 	defer func() {
@@ -799,7 +815,7 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 			h.state.AddChatMessage(chatMsg)
 			rawOut, _ := json.Marshal(map[string]any{"type": "chat_message", "payload": chatMsg})
 			for _, rc := range recipients {
-				_ = rc.conn.WriteText(rawOut)
+				_ = rc.writeText(rawOut)
 			}
 			return
 		}
@@ -877,13 +893,7 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 		_ = json.Unmarshal(env.Payload, &p)
 		preserved, remaining := h.state.ClearClipboard(p.IncludePinned)
 		if h.clips != nil {
-			keep := make(map[string]struct{}, len(remaining))
-			for _, it := range remaining {
-				if it.ImageID != "" {
-					keep[it.ImageID] = struct{}{}
-				}
-			}
-			h.clips.PruneTo(keep)
+			h.clips.PruneTo(state.ClipboardImageIDs(remaining))
 		}
 		h.Broadcast(map[string]any{
 			"type":            "clipboard_cleared",
@@ -960,7 +970,7 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 			"message": c.info.Name + " pinged the host",
 		}
 		for _, hc := range hosts {
-			_ = hc.conn.WriteJSON(msg)
+			_ = hc.writeJSON(msg)
 		}
 
 	case "direct_signal":

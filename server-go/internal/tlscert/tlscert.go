@@ -23,8 +23,6 @@ type Bundle struct {
 	CertPEM     []byte
 	Fingerprint string
 	ValidTo     string
-	CertPath    string
-	KeyPath     string
 }
 
 // LoadOrCreate loads an existing ECDSA P-256 self-signed cert from <dataDir>/tls/
@@ -46,8 +44,6 @@ func LoadOrCreate(dataDir, hostname string, ips []string) (*Bundle, error) {
 						CertPEM:     certPEM,
 						Fingerprint: formatFingerprint(leaf.Raw),
 						ValidTo:     leaf.NotAfter.UTC().Format(time.RFC3339),
-						CertPath:    certPath,
-						KeyPath:     keyPath,
 					}, nil
 				}
 			}
@@ -123,8 +119,6 @@ func LoadOrCreate(dataDir, hostname string, ips []string) (*Bundle, error) {
 		CertPEM:     certPEM,
 		Fingerprint: formatFingerprint(derBytes),
 		ValidTo:     tmpl.NotAfter.UTC().Format(time.RFC3339),
-		CertPath:    certPath,
-		KeyPath:     keyPath,
 	}, nil
 }
 
