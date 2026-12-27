@@ -196,6 +196,24 @@ func (h *Hub) KickDevice(devID string) {
 	}
 }
 
+// DisconnectNonHostPeers cleanly closes all active non-host peer WebSocket
+// connections (e.g. after Office Security is enabled, approval mode changes,
+// or the Room PIN is rotated), forcing peers to re-authenticate on reconnect.
+func (h *Hub) DisconnectNonHostPeers(reason string) {
+	h.mu.RLock()
+	var targets []*client
+	for c := range h.clients {
+		if !c.isHost {
+			targets = append(targets, c)
+		}
+	}
+	h.mu.RUnlock()
+	for _, c := range targets {
+		_ = c.conn.WriteClose(4001, reason)
+		_ = c.conn.Close()
+	}
+}
+
 // HasActiveID reports whether a device ID currently has a live WebSocket connection.
 func (h *Hub) HasActiveID(id string) bool {
 	return h.hasOnlineID(id)

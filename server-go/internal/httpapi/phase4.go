@@ -85,11 +85,15 @@ func (s *Server) handleOfficeConfigure(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
 		return
 	}
+	prevCfg := s.sec.OfficeStatus()
 	cfg := s.sec.ConfigureOffice(body.Enabled, body.RequireApproval, body.PIN)
 	peerCfg := s.sec.OfficeStatusPublic()
 	s.sec.LogAudit("office_configured", clientIP(r), "Office security updated")
 	s.savePersistentState()
 	s.hub.BroadcastOfficeSecurity(cfg, peerCfg)
+	if cfg.Enabled && cfg.SessionVersion != prevCfg.SessionVersion {
+		s.hub.DisconnectNonHostPeers("office_security_updated")
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "officeSecurity": cfg})
 }
 
