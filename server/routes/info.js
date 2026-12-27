@@ -266,6 +266,7 @@ function createServerInfoBuilder(options) {
       connectedCount: Number.isInteger(connectedCount)
         ? connectedCount
         : getUniqueDevices().length,
+      directDropSupported: true,
       roomSettings: safeState.roomSettings || { ...DEFAULT_ROOM_SETTINGS },
       officeSecurity: {
         enabled: isSecEnabled,

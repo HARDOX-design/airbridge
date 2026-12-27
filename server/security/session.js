@@ -418,6 +418,47 @@ function verifyDownloadToken(token, clientIp = null) {
 }
 
 /**
+ * Issues a short-lived signed token authorizing a specific Live Relay pipe download.
+ */
+function issueDirectPipeToken(pipeId, targetId, ttlMs = 5 * 60 * 1000) {
+  const cleanPipeId = typeof pipeId === 'string' ? pipeId.trim() : '';
+  const cleanTargetId = typeof targetId === 'string' ? targetId.trim() : '';
+  if (!cleanPipeId || !cleanTargetId) return null;
+  const safeTtl = Math.max(
+    1000,
+    Math.min(30 * 60 * 1000, Number(ttlMs) || 5 * 60 * 1000),
+  );
+  const iat = getIssuedAtForDevice(cleanTargetId);
+  const payload = {
+    sub: 'direct_pipe_download',
+    pipeId: cleanPipeId,
+    deviceId: cleanTargetId,
+    targetId: cleanTargetId,
+    authVersion,
+    iat,
+    exp: iat + safeTtl,
+  };
+  return signSessionToken(payload);
+}
+
+/**
+ * Verifies a signed Live Relay pipe download token bound to pipeId and current session state.
+ */
+function verifyDirectPipeToken(token, expectedPipeId) {
+  const cleanExpected =
+    typeof expectedPipeId === 'string' ? expectedPipeId.trim() : '';
+  if (!cleanExpected) return null;
+  const payload = verifySessionToken(token);
+  if (!payload || payload.sub !== 'direct_pipe_download') return null;
+  if (payload.pipeId !== cleanExpected) return null;
+  if (typeof payload.targetId !== 'string' || !payload.targetId.trim()) {
+    return null;
+  }
+  if (!isCurrentSession(payload)) return null;
+  return payload;
+}
+
+/**
  * Issues a single-use short-lived QR join ticket (default 5 minutes)
  * so scanning a QR code does not expose the reusable Room PIN in URL history.
  */
@@ -674,6 +715,8 @@ module.exports = {
   issueSession,
   issueDownloadToken,
   verifyDownloadToken,
+  issueDirectPipeToken,
+  verifyDirectPipeToken,
   isDownloadTokenAllowedRoute,
   issueJoinTicket,
   consumeJoinTicket,

@@ -33,6 +33,9 @@ func (s *Server) handleDirectPipeOffer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many direct transfer offers. Try again shortly."})
 		return
 	}
+	if !requireJSONContentType(w, r) {
+		return
+	}
 	var body struct {
 		TargetID    string `json:"targetId"`
 		Filename    string `json:"filename"`

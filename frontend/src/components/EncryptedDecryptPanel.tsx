@@ -8,6 +8,7 @@ import { formatByteCount } from '../utils/formatDuration';
 import { useTranslation } from '../i18n';
 
 export type EncryptedDecryptSurfaceToken = 'var(--surface-alt)' | 'var(--surface)';
+export type EncryptedDecryptLayout = 'stacked' | 'compact';
 
 export interface EncryptedDecryptPanelProps {
   webCryptoReady: boolean;
@@ -21,6 +22,14 @@ export interface EncryptedDecryptPanelProps {
   errorLang?: string;
   onSubmit: (e: React.SubmitEvent<HTMLFormElement>) => void;
   testIdPrefix: string;
+  layout?: EncryptedDecryptLayout;
+  formTestId?: string;
+  progressBarTestId?: string;
+  errorTestId?: string;
+  inputTestId?: string;
+  inputPlaceholder?: string;
+  decryptingStageLabel?: string;
+  downloadingStageLabel?: string;
   inputSize?: 'md' | 'lg';
   inputId?: string;
   inputLabel?: string;
@@ -30,7 +39,7 @@ export interface EncryptedDecryptPanelProps {
   fallbackContainerClassName?: string;
   fallbackCardClassName?: string;
   formClassName?: string;
-  fallbackActions: React.ReactNode;
+  fallbackActions?: React.ReactNode;
   formActions: React.ReactNode;
   formFooter?: React.ReactNode;
 }
@@ -47,6 +56,14 @@ export const EncryptedDecryptPanel: React.FC<EncryptedDecryptPanelProps> = ({
   errorLang,
   onSubmit,
   testIdPrefix,
+  layout = 'stacked',
+  formTestId,
+  progressBarTestId,
+  errorTestId,
+  inputTestId,
+  inputPlaceholder,
+  decryptingStageLabel,
+  downloadingStageLabel,
   inputSize = 'md',
   inputId,
   inputLabel,
@@ -61,6 +78,7 @@ export const EncryptedDecryptPanel: React.FC<EncryptedDecryptPanelProps> = ({
   formFooter,
 }) => {
   const { t } = useTranslation();
+  const isCompact = layout === 'compact';
 
   if (!webCryptoReady) {
     return (
@@ -90,18 +108,28 @@ export const EncryptedDecryptPanel: React.FC<EncryptedDecryptPanelProps> = ({
     <PassphraseInput
       id={inputId}
       size={inputSize}
+      containerClassName={isCompact ? 'flex-1' : undefined}
       value={passphrase}
       onChange={(e) => onPassphraseChange(e.target.value)}
-      placeholder={t('shareDownload.passphrasePlaceholder')}
+      placeholder={inputPlaceholder ?? t('shareDownload.passphrasePlaceholder')}
       aria-label={inputAriaLabel}
       autoFocus
       disabled={inputDisabled ?? isDecrypting}
+      data-testid={inputTestId}
     />
   );
 
+  const resolvedDecryptingStageLabel = decryptingStageLabel ?? t('vaultDecrypt.decryptingFile');
+  const resolvedDownloadingStageLabel = downloadingStageLabel ?? t('vaultDecrypt.downloading');
+
   return (
-    <form onSubmit={onSubmit} className={formClassName}>
-      {inputLabel ? (
+    <form onSubmit={onSubmit} className={formClassName} data-testid={formTestId}>
+      {isCompact ? (
+        <div className="flex items-center gap-2">
+          {passphraseInput}
+          {formActions}
+        </div>
+      ) : inputLabel ? (
         <div className="flex flex-col gap-1.5">
           <label
             htmlFor={inputId}
@@ -130,7 +158,7 @@ export const EncryptedDecryptPanel: React.FC<EncryptedDecryptPanelProps> = ({
       </LiveStatusRegion>
 
       {isDecrypting && (
-        <div className="space-y-1.5">
+        <div className={isCompact ? 'space-y-1' : 'space-y-1.5'}>
           <div
             className="flex items-center justify-between text-[11px] font-mono tabular-nums"
             style={{ color: 'var(--text-secondary)' }}
@@ -141,10 +169,10 @@ export const EncryptedDecryptPanel: React.FC<EncryptedDecryptPanelProps> = ({
                   ? t('vaultDecrypt.decryptingAndSavingPercent', { percent: decryptProgress.percent })
                   : t('vaultDecrypt.decryptingAndSaving')
                 : decryptStage === 'decrypting'
-                  ? t('vaultDecrypt.decryptingFile')
+                  ? resolvedDecryptingStageLabel
                   : decryptProgress && decryptProgress.percent !== null
                     ? t('vaultDecrypt.downloadingPercent', { percent: decryptProgress.percent })
-                    : t('vaultDecrypt.downloading')}
+                    : resolvedDownloadingStageLabel}
             </span>
             {(decryptStage === 'downloading' || decryptStage === 'streaming_decrypt') &&
               decryptProgress && (
@@ -175,7 +203,7 @@ export const EncryptedDecryptPanel: React.FC<EncryptedDecryptPanelProps> = ({
             }
             trackStyle={{ background: surfaceBackground }}
             fillStyle={{ background: 'var(--success)' }}
-            data-testid={`${testIdPrefix}-progressbar`}
+            data-testid={progressBarTestId ?? `${testIdPrefix}-progressbar`}
           />
         </div>
       )}
@@ -184,14 +212,14 @@ export const EncryptedDecryptPanel: React.FC<EncryptedDecryptPanelProps> = ({
         politeness="assertive"
         active={Boolean(errorMessage)}
         lang={errorLang}
-        data-testid={`${testIdPrefix}-error`}
+        data-testid={errorTestId ?? `${testIdPrefix}-error`}
         className="text-xs font-medium"
         style={{ color: 'var(--status-danger-text)' }}
       >
         {errorMessage}
       </LiveStatusRegion>
 
-      {formActions}
+      {!isCompact && formActions}
       {formFooter}
     </form>
   );

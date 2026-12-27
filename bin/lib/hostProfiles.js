@@ -176,7 +176,7 @@ function loadHostProfiles(options = {}) {
   if (
     parsed &&
     typeof parsed.defaultHost === 'string' &&
-    Object.prototype.hasOwnProperty.call(store.hosts, parsed.defaultHost)
+    Object.hasOwn(store.hosts, parsed.defaultHost)
   ) {
     store.defaultHost = parsed.defaultHost;
   }
@@ -276,7 +276,7 @@ function redactHostProfile(profile, defaultHost = null) {
 function getHostProfile(alias, options = {}) {
   const normalized = normalizeHostAlias(alias);
   const store = loadHostProfiles(options);
-  if (!Object.prototype.hasOwnProperty.call(store.hosts, normalized)) {
+  if (!Object.hasOwn(store.hosts, normalized)) {
     return null;
   }
   return store.hosts[normalized];
@@ -286,7 +286,7 @@ function upsertHostProfile(input, options = {}) {
   const alias = normalizeHostAlias(input.alias);
   const baseUrl = normalizeHostBaseUrl(input.baseUrl);
   const store = loadHostProfiles(options);
-  const existing = Object.prototype.hasOwnProperty.call(store.hosts, alias)
+  const existing = Object.hasOwn(store.hosts, alias)
     ? store.hosts[alias]
     : null;
 
@@ -334,7 +334,7 @@ function upsertHostProfile(input, options = {}) {
 function removeHostProfile(alias, options = {}) {
   const normalized = normalizeHostAlias(alias);
   const store = loadHostProfiles(options);
-  if (!Object.prototype.hasOwnProperty.call(store.hosts, normalized)) {
+  if (!Object.hasOwn(store.hosts, normalized)) {
     return {
       removed: false,
       alias: normalized,
@@ -372,7 +372,7 @@ function setDefaultHostProfile(aliasOrNull, options = {}) {
   }
 
   const normalized = normalizeHostAlias(aliasOrNull);
-  if (!Object.prototype.hasOwnProperty.call(store.hosts, normalized)) {
+  if (!Object.hasOwn(store.hosts, normalized)) {
     throw new Error(
       `Host profile "${normalized}" not found. Save it first with "airbridge hosts add ${normalized} --url <url>".`,
     );

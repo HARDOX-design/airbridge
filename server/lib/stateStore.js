@@ -35,12 +35,12 @@ function sanitizeRoomAlias(value) {
 
 function mergeRoomDirectoryMetadata(payload, existing) {
   return {
-    roomAlias: Object.prototype.hasOwnProperty.call(payload, 'roomAlias')
+    roomAlias: Object.hasOwn(payload, 'roomAlias')
       ? sanitizeRoomAlias(payload.roomAlias)
       : existing
         ? sanitizeRoomAlias(existing.roomAlias)
         : null,
-    isPinned: Object.prototype.hasOwnProperty.call(payload, 'isPinned')
+    isPinned: Object.hasOwn(payload, 'isPinned')
       ? Boolean(payload.isPinned)
       : Boolean(existing?.isPinned),
   };
@@ -1266,10 +1266,10 @@ class StateStore {
     if (!isSafeDeviceKey(deviceId)) return Promise.resolve();
     const cleanId = deviceId.trim();
     const payload = { deviceId: cleanId };
-    if (Object.prototype.hasOwnProperty.call(updates, 'roomAlias')) {
+    if (Object.hasOwn(updates, 'roomAlias')) {
       payload.roomAlias = sanitizeRoomAlias(updates.roomAlias);
     }
-    if (Object.prototype.hasOwnProperty.call(updates, 'isPinned')) {
+    if (Object.hasOwn(updates, 'isPinned')) {
       payload.isPinned = Boolean(updates.isPinned);
     }
     if (

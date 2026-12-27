@@ -330,6 +330,7 @@ export interface TransferTransportHandle {
   pc: PeerConnectionLike | null;
   dc: DataChannelLike | null;
   xhr: XMLHttpRequest | null;
+  inviteTimer: ReturnType<typeof setTimeout> | null;
   fallbackTimer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -362,10 +363,18 @@ export class DirectDropTransportRegistry {
       pc: null,
       dc: null,
       xhr: null,
+      inviteTimer: null,
       fallbackTimer: null,
     };
     this.handles.set(transferId, handle);
     return handle;
+  }
+
+  clearInviteTimer(transferId: string): void {
+    const handle = this.handles.get(transferId);
+    if (!handle || handle.inviteTimer === null) return;
+    clearTimeout(handle.inviteTimer);
+    handle.inviteTimer = null;
   }
 
   clearFallbackTimer(transferId: string): void {
@@ -414,6 +423,10 @@ export class DirectDropTransportRegistry {
     this.handles.delete(transferId);
     if (!handle.controller.signal.aborted) {
       handle.controller.abort();
+    }
+    if (handle.inviteTimer !== null) {
+      clearTimeout(handle.inviteTimer);
+      handle.inviteTimer = null;
     }
     if (handle.fallbackTimer !== null) {
       clearTimeout(handle.fallbackTimer);

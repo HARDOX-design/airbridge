@@ -272,14 +272,6 @@ func (c *Conn) WriteJSON(v any) error {
 	return c.WriteText(b)
 }
 
-// WritePing sends a ping control frame.
-func (c *Conn) WritePing(payload []byte) error {
-	if len(payload) > 125 {
-		payload = payload[:125]
-	}
-	return c.writeFrame(opcodePing, payload)
-}
-
 // WriteClose sends a close control frame with status code and optional reason.
 func (c *Conn) WriteClose(code uint16, reason string) error {
 	reasonBytes := []byte(reason)

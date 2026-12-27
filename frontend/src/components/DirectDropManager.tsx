@@ -36,6 +36,7 @@ interface SendQueueState {
   batchId: string;
 }
 
+const INVITE_ACCEPT_TIMEOUT_MS = 30000;
 const RTC_CONNECT_TIMEOUT_MS = 5000;
 const PIPE_DIRECT_MIN_BYTES = 32 * 1024 * 1024;
 const QUEUE_ADVANCE_DELAY_MS = 250;
@@ -96,6 +97,7 @@ function startNativePipeDownload(offer: DirectPipeOffer, downloadToken?: string)
 
 export interface DirectDropManagerProps {
   myDeviceName: string;
+  inviteTimeoutMs?: number;
   sendDirectSignal: (targetId: string, signal: Record<string, unknown>) => boolean;
   pendingSend: { peerId: string; peerName: string; files: File[]; nonce: number } | null;
   onClearPendingSend: () => void;
@@ -104,6 +106,7 @@ export interface DirectDropManagerProps {
 
 export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   myDeviceName,
+  inviteTimeoutMs = INVITE_ACCEPT_TIMEOUT_MS,
   sendDirectSignal,
   pendingSend,
   onClearPendingSend,
@@ -187,6 +190,29 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         queueRef.current = null;
         return false;
       }
+      const registry = getTransportRegistry();
+      const handle = registry.getOrCreate(transferId);
+      registry.clearInviteTimer(transferId);
+      const timeoutMs =
+        Number.isFinite(inviteTimeoutMs) && inviteTimeoutMs > 0
+          ? inviteTimeoutMs
+          : INVITE_ACCEPT_TIMEOUT_MS;
+      handle.inviteTimer = setTimeout(() => {
+        handle.inviteTimer = null;
+        if (handle.signal.aborted) return;
+        const cur = stateRef.current;
+        if (cur.phase !== 'negotiating' || cur.role !== 'sending' || cur.transferId !== transferId) {
+          return;
+        }
+        clearQueueTimer();
+        sendFileRef.current = null;
+        queueRef.current = null;
+        dispatch({
+          type: 'TRANSPORT_ERROR',
+          transferId,
+          error: `${q.peerName} did not respond in time. Make sure they are online and try again.`,
+        });
+      }, timeoutMs);
       dispatch({
         type: 'START_SEND',
         transferId,
@@ -202,7 +228,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       });
       return true;
     },
-    [sendDirectSignal, showToast]
+    [clearQueueTimer, getTransportRegistry, inviteTimeoutMs, sendDirectSignal, showToast]
   );
 
   const advanceSendQueue = useCallback(() => {
@@ -510,6 +536,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
 
       if (type === 'direct_signal_error') {
         clearQueueTimer();
+        sendFileRef.current = null;
         queueRef.current = null;
         if (cur.phase !== 'idle' && isActiveTransferPhase(cur.phase)) {
           dispatch({ type: 'TRANSPORT_ERROR', transferId: cur.transferId, error: 'Peer is offline' });
@@ -695,6 +722,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       }
 
       if (kind === 'accept' && cur.phase === 'negotiating' && cur.role === 'sending' && sendFileRef.current) {
+        getTransportRegistry().clearInviteTimer(cur.transferId);
         const file = sendFileRef.current;
         const receiverIsMobile = Boolean(sig.mobile);
         if (receiverIsMobile || file.size >= PIPE_DIRECT_MIN_BYTES) {

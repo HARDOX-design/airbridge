@@ -222,7 +222,7 @@ async function run() {
             failures.push(`[reflow][${label}] #open-pair-modal must be visible and >= ${MIN_TARGET_PX}x${MIN_TARGET_PX}px at 320px, got ${JSON.stringify(pairRect)}`);
           } else {
             await page.click('#open-pair-modal');
-            const modalVisible = await page.evaluate(() => !document.getElementById('pair-modal')?.hidden);
+            const modalVisible = await page.evaluate(() => Boolean(document.getElementById('pair-modal')?.open));
             if (!modalVisible) {
               failures.push(`[reflow][${label}] Clicking #open-pair-modal did not open #pair-modal`);
             }

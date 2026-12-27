@@ -1365,7 +1365,7 @@ function parseArgs(argv, env = process.env) {
         delete: 'remove',
         default: 'default',
       };
-      if (!Object.prototype.hasOwnProperty.call(actionMap, normalized)) {
+      if (!Object.hasOwn(actionMap, normalized)) {
         throw new Error(
           `Invalid hosts action "${arg}". Expected one of: list, add, remove, default.`,
         );
