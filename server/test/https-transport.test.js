@@ -87,7 +87,8 @@ describe('HTTPS transport tuning (TLS 1.3, session resumption, keep-alive)', () 
           {
             host: '127.0.0.1',
             port,
-            rejectUnauthorized: false,
+            ca: creds.cert,
+            rejectUnauthorized: true,
             minVersion: 'TLSv1.2',
             maxVersion: 'TLSv1.3',
           },
@@ -124,7 +125,8 @@ describe('HTTPS transport tuning (TLS 1.3, session resumption, keep-alive)', () 
           {
             host: '127.0.0.1',
             port,
-            rejectUnauthorized: false,
+            ca: creds.cert,
+            rejectUnauthorized: true,
             session: firstHandshake.session,
           },
           () => {
