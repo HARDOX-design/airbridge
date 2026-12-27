@@ -42,10 +42,10 @@ import { useMenuButton } from '../hooks/useMenuButton';
 import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
 import { getFocusableElements } from '../utils/focusManagement';
 import {
-  DIRECT_TRUST_CHANGED_EVENT,
-  loadTrustedDirectPeers,
-  setTrustedDirectPeer,
-} from '../utils/directTrust';
+  DIRECT_PREFS_CHANGED_EVENT,
+  loadAutoAcceptPeers,
+  setAutoAcceptPeer,
+} from '../utils/directPrefs';
 
 const PeerRenamePopover = LazyPeerRenamePopover.Component;
 
@@ -190,15 +190,15 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   const [aliasError, setAliasError] = useState<string | null>(null);
   const [busyDeviceId, setBusyDeviceId] = useState<string | null>(null);
   const [trustedDirectIds, setTrustedDirectIds] = useState<Set<string>>(
-    () => new Set(Object.keys(loadTrustedDirectPeers()))
+    () => new Set(Object.keys(loadAutoAcceptPeers()))
   );
 
   useEffect(() => {
     const syncTrusted = () => {
-      setTrustedDirectIds(new Set(Object.keys(loadTrustedDirectPeers())));
+      setTrustedDirectIds(new Set(Object.keys(loadAutoAcceptPeers())));
     };
-    window.addEventListener(DIRECT_TRUST_CHANGED_EVENT, syncTrusted);
-    return () => window.removeEventListener(DIRECT_TRUST_CHANGED_EVENT, syncTrusted);
+    window.addEventListener(DIRECT_PREFS_CHANGED_EVENT, syncTrusted);
+    return () => window.removeEventListener(DIRECT_PREFS_CHANGED_EVENT, syncTrusted);
   }, []);
   const [prevPendingRemovalIds, setPrevPendingRemovalIds] = useState<string[]>(() =>
     pendingRemovals.map((entry) => entry.deviceId)
@@ -779,7 +779,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
                         aria-checked={isDirectTrusted}
                         onClick={() => {
                           const next = !isDirectTrusted;
-                          setTrustedDirectPeer(entry.deviceId, resolvedName, next);
+                          setAutoAcceptPeer(entry.deviceId, resolvedName, next);
                           setOpenMenuDeviceId(null);
                           restoreTriggerFocus(entry.deviceId);
                           showToast?.(

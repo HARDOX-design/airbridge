@@ -7,9 +7,9 @@ import { serverUrl } from '../utils/serverUrl';
 import { withTransferGuard } from '../utils/transferGuard';
 import {
   buildHttpFastModeUrl,
-  isTrustedDirectPeer,
-  setTrustedDirectPeer,
-} from '../utils/directTrust';
+  isAutoAcceptPeer,
+  setAutoAcceptPeer,
+} from '../utils/directPrefs';
 
 export interface DirectPipeOffer {
   pipeId: string;
@@ -114,6 +114,13 @@ function formatEta(secs: number): string {
 function calcEta(total: number, transferred: number, speedBps: number): number {
   if (speedBps <= 0 || total <= transferred) return 0;
   return (total - transferred) / speedBps;
+}
+
+function makeOpaqueId(prefix: string): string {
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${prefix}_${Date.now()}_${hex}`;
 }
 
 function triggerDownload(blob: Blob, filename: string): void {
@@ -242,7 +249,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         queueRef.current = null;
         return false;
       }
-      const sessionId = `dd_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const sessionId = makeOpaqueId('dd');
       sendFileRef.current = file;
       activeSessionRef.current = sessionId;
       activePipeIdRef.current = '';
@@ -666,7 +673,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       peerName: pendingSend.peerName,
       files,
       index: 0,
-      batchId: `batch_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      batchId: makeOpaqueId('batch'),
     };
     queueRef.current = q;
     window.queueMicrotask(() => {
@@ -741,7 +748,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         if (!offer?.pipeId) return;
         activePipeIdRef.current = offer.pipeId;
         const batchMatches = Boolean(offer.batchId && offer.batchId === acceptedBatchIdRef.current);
-        const trusted = isTrustedDirectPeer(offer.senderId);
+        const trusted = isAutoAcceptPeer(offer.senderId);
         // Auto-start native download if receiver already accepted this sender's invite, batch, or trusted this peer.
         if (
           (activePeerRef.current === offer.senderId && roleRef.current === 'receiving') ||
@@ -823,7 +830,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         const filename = String(sig.name || 'transfer.bin');
         const size = Number(sig.size) || 0;
         const mime = String(sig.mime || 'application/octet-stream');
-        const trusted = isTrustedDirectPeer(fromId);
+        const trusted = isAutoAcceptPeer(fromId);
         const batchMatches = Boolean(batchId && batchId === acceptedBatchIdRef.current);
 
         if (trusted || batchMatches) {
@@ -939,7 +946,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
 
   const handleAcceptIncoming = useCallback(() => {
     if (alwaysAcceptChecked && state.peerId) {
-      setTrustedDirectPeer(state.peerId, state.peerName, true);
+      setAutoAcceptPeer(state.peerId, state.peerName, true);
       showToast(`Always accepting Direct Drops from ${state.peerName}`, 'success');
     }
     if (state.batchId) {
@@ -986,7 +993,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
 
   const handleDisableTrust = useCallback(() => {
     if (!state.peerId) return;
-    setTrustedDirectPeer(state.peerId, state.peerName, false);
+    setAutoAcceptPeer(state.peerId, state.peerName, false);
     setState((prev) => ({ ...prev, autoAccepted: false }));
     showToast(`Auto-accept turned off for ${state.peerName}`, 'info');
   }, [showToast, state.peerId, state.peerName]);

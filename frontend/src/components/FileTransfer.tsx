@@ -83,7 +83,7 @@ import {
   getGridImageKey,
 } from '../utils/thumbnailGuard';
 import { isEncryptedPayloadFilename } from '../utils/e2ee';
-import { buildHttpFastModeUrl } from '../utils/directTrust';
+import { buildHttpFastModeUrl } from '../utils/directPrefs';
 import { useEncryptedFileDecrypt } from '../hooks/useEncryptedFileDecrypt';
 import {
   getMobileSaveHint,
