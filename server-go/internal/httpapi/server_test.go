@@ -282,14 +282,14 @@ func TestInfoCapabilitiesAndUnmatchedAPI(t *testing.T) {
 	expectedFlags := map[string]bool{
 		"qrJoinTickets":      true,
 		"pairingEvents":      true,
-		"roomSettings":       false,
-		"vaultDestination":   false,
+		"roomSettings":       true,
+		"vaultDestination":   true,
 		"updateApplyRestart": false,
-		"networkSettings":    false,
-		"autostart":          false,
-		"hostDiagnostics":    false,
-		"openFirewall":       false,
-		"openInFinder":       false,
+		"networkSettings":    true,
+		"autostart":          true,
+		"hostDiagnostics":    true,
+		"openFirewall":       true,
+		"openInFinder":       true,
 	}
 	if len(info.Capabilities) != len(expectedFlags) {
 		t.Fatalf("expected %d capability flags, got %d: %#v", len(expectedFlags), len(info.Capabilities), info.Capabilities)
@@ -310,14 +310,7 @@ func TestInfoCapabilitiesAndUnmatchedAPI(t *testing.T) {
 		path   string
 	}{
 		{http.MethodGet, "/api"},
-		{http.MethodGet, "/api/diagnostics"},
-		{http.MethodGet, "/api/network-settings"},
-		{http.MethodGet, "/api/network-settings/autostart"},
-		{http.MethodPost, "/api/office/room-settings"},
-		{http.MethodPost, "/api/vault/destination"},
 		{http.MethodPost, "/api/update/apply-restart"},
-		{http.MethodPost, "/api/diagnostics/open-firewall"},
-		{http.MethodPost, "/api/open-in-finder"},
 	}
 	for _, tc := range unmatchedCases {
 		req, err := http.NewRequest(tc.method, srv.URL+tc.path, nil)

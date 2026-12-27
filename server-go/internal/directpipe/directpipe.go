@@ -1,6 +1,7 @@
 package directpipe
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -40,6 +41,7 @@ var (
 	ErrNotFound     = errors.New("direct pipe not found")
 	ErrForbidden    = errors.New("not authorized for this direct pipe")
 	ErrDeclined     = errors.New("receiver declined direct transfer")
+	ErrCanceled     = errors.New("direct transfer canceled")
 	ErrTimeout      = errors.New("receiver did not accept in time")
 	ErrBusy         = errors.New("direct pipe stream already started")
 	ErrTooManyPipes = errors.New("too many active direct pipes")
@@ -71,8 +73,25 @@ type Pipe struct {
 	uploadStarted bool
 	dlStarted     bool
 	declined      bool
+	cancelErr     error
 	done          bool
 	createdAt     time.Time
+}
+
+func (p *Pipe) getCancelErr() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.cancelErr != nil {
+		return p.cancelErr
+	}
+	return ErrDeclined
+}
+
+// DownloadStarted reports whether the receiver has opened the download stream.
+func (p *Pipe) DownloadStarted() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.dlStarted
 }
 
 // Manager coordinates zero-disk in-memory live pass-through streams between two peers.
@@ -164,7 +183,8 @@ func (m *Manager) Get(pipeID string) (*Pipe, bool) {
 	return p, ok
 }
 
-func (m *Manager) Decline(pipeID, callerID string) (Offer, error) {
+// Cancel tears down a direct pipe on behalf of the sender or target, closing both pipe ends.
+func (m *Manager) Cancel(pipeID, callerID, reason string) (Offer, error) {
 	m.mu.Lock()
 	p, ok := m.pipes[pipeID]
 	if !ok {
@@ -178,13 +198,25 @@ func (m *Manager) Decline(pipeID, callerID string) (Offer, error) {
 	delete(m.pipes, pipeID)
 	m.mu.Unlock()
 
+	closeErr := ErrCanceled
+	if reason == "declined" {
+		closeErr = ErrDeclined
+	}
+
 	p.mu.Lock()
 	p.declined = true
+	if p.cancelErr == nil {
+		p.cancelErr = closeErr
+	}
 	p.mu.Unlock()
 	p.cancelOnce.Do(func() { close(p.cancelCh) })
-	_ = p.pr.CloseWithError(ErrDeclined)
-	_ = p.pw.CloseWithError(ErrDeclined)
+	_ = p.pr.CloseWithError(closeErr)
+	_ = p.pw.CloseWithError(closeErr)
 	return p.Offer, nil
+}
+
+func (m *Manager) Decline(pipeID, callerID string) (Offer, error) {
+	return m.Cancel(pipeID, callerID, "declined")
 }
 
 // BeginDownload registers the authorized target as the stream reader and unblocks the sender.
@@ -195,8 +227,12 @@ func (m *Manager) BeginDownload(pipeID, callerID string) (Offer, io.ReadCloser, 
 	}
 	p.mu.Lock()
 	if p.declined {
+		err := p.cancelErr
+		if err == nil {
+			err = ErrDeclined
+		}
 		p.mu.Unlock()
-		return Offer{}, nil, ErrDeclined
+		return Offer{}, nil, err
 	}
 	if p.TargetID == "" || callerID == "" || callerID != p.TargetID {
 		p.mu.Unlock()
@@ -213,15 +249,23 @@ func (m *Manager) BeginDownload(pipeID, callerID string) (Offer, io.ReadCloser, 
 }
 
 // StreamUpload waits for the receiver to accept/open download and copies src straight into the pipe.
-func (m *Manager) StreamUpload(pipeID, callerID string, src io.Reader) (int64, error) {
+// Canceling ctx tears down the pipe immediately and closes both ends without waiting for ConnectWait.
+func (m *Manager) StreamUpload(ctx context.Context, pipeID, callerID string, src io.Reader) (int64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	p, ok := m.Get(pipeID)
 	if !ok {
 		return 0, ErrNotFound
 	}
 	p.mu.Lock()
 	if p.declined {
+		err := p.cancelErr
+		if err == nil {
+			err = ErrDeclined
+		}
 		p.mu.Unlock()
-		return 0, ErrDeclined
+		return 0, err
 	}
 	if p.SenderID == "" || callerID == "" || callerID != p.SenderID {
 		p.mu.Unlock()
@@ -239,19 +283,40 @@ func (m *Manager) StreamUpload(pipeID, callerID string, src io.Reader) (int64, e
 	select {
 	case <-p.receiverReady:
 	case <-p.cancelCh:
-		return 0, ErrDeclined
+		return 0, p.getCancelErr()
+	case <-ctx.Done():
+		_, _ = m.Cancel(pipeID, callerID, "sender_canceled")
+		return 0, ctx.Err()
 	case <-timer.C:
 		m.remove(pipeID)
+		p.mu.Lock()
+		p.declined = true
+		if p.cancelErr == nil {
+			p.cancelErr = ErrTimeout
+		}
+		p.mu.Unlock()
+		p.cancelOnce.Do(func() { close(p.cancelCh) })
 		_ = p.pw.CloseWithError(ErrTimeout)
 		_ = p.pr.CloseWithError(ErrTimeout)
 		return 0, ErrTimeout
 	}
 
+	stopAfter := context.AfterFunc(ctx, func() {
+		_, _ = m.Cancel(pipeID, callerID, "sender_canceled")
+		_ = p.pw.CloseWithError(ctx.Err())
+		_ = p.pr.CloseWithError(ctx.Err())
+	})
+	defer stopAfter()
+
 	bufPtr := GetStreamBuf()
 	n, err := io.CopyBuffer(p.pw, src, *bufPtr)
 	PutStreamBuf(bufPtr)
 	if err != nil {
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
 		_ = p.pw.CloseWithError(err)
+		_ = p.pr.CloseWithError(err)
 	} else {
 		_ = p.pw.Close()
 	}

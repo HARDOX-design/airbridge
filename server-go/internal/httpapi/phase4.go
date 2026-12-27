@@ -75,13 +75,18 @@ func (s *Server) savePersistentState() {
 	if s.cfg.DataDir == "" {
 		return
 	}
+	rs := s.state.RoomSettings()
+	ns := s.state.NetworkSettings()
 	_ = persist.Save(s.cfg.DataDir, persist.Snapshot{
-		OfficeSecurity:  s.sec.OfficeStatus(),
-		ApprovedDevices: s.sec.ApprovedList(),
-		TargetedFiles:   s.sec.TargetedSnapshot(),
-		Clipboard:       s.state.ClipboardHistory(),
-		Chat:            s.state.AllChatHistory(),
-		ShareLinks:      s.shares.Snapshot(),
+		OfficeSecurity:   s.sec.OfficeStatus(),
+		ApprovedDevices:  s.sec.ApprovedList(),
+		TargetedFiles:    s.sec.TargetedSnapshot(),
+		Clipboard:        s.state.ClipboardHistory(),
+		Chat:             s.state.AllChatHistory(),
+		ShareLinks:       s.shares.Snapshot(),
+		RoomSettings:     &rs,
+		NetworkSettings:  &ns,
+		VaultDestination: s.state.VaultDestination(),
 	})
 }
 
@@ -830,7 +835,10 @@ func (s *Server) handleShareCreate(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		if err := s.store.EnsureDir(link.DropFolder); err != nil {
+		store, release := s.acquireStore()
+		err = store.EnsureDir(link.DropFolder)
+		release()
+		if err != nil {
 			_, _ = s.shares.Delete(link.ID)
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to create drop folder"})
 			return
@@ -869,10 +877,13 @@ func (s *Server) handleShareCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	store, release := s.acquireStore()
+	defer release()
+
 	items := make([]share.LinkItem, 0, len(rawPaths))
 	seen := make(map[string]struct{}, len(rawPaths))
 	for _, targetPath := range rawPaths {
-		st, err := s.store.StatEntry(targetPath)
+		st, err := store.StatEntry(targetPath)
 		if err != nil {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
 			return
@@ -1547,7 +1558,9 @@ func (s *Server) handleShareEncryptedHeader(w http.ResponseWriter, r *http.Reque
 		target = items[*itemIdx]
 	}
 
-	prefix, err := share.ReadABENC2HeaderPrefixForPath(s.store, target.RelPath, target.Name, target.IsDirectory)
+	store, release := s.acquireStore()
+	defer release()
+	prefix, err := share.ReadABENC2HeaderPrefixForPath(store, target.RelPath, target.Name, target.IsDirectory)
 	if err != nil {
 		switch {
 		case errors.Is(err, share.ErrIsDir), errors.Is(err, share.ErrCorruptHdr):
@@ -1623,7 +1636,9 @@ func (s *Server) handleSharePreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	f, info, baseName, err := s.store.OpenFile(target.RelPath)
+	store, release := s.acquireStore()
+	defer release()
+	f, info, baseName, err := store.OpenFile(target.RelPath)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "The shared item is no longer available"})
 		return
@@ -1671,18 +1686,21 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	store, release := s.acquireStore()
+	defer release()
+
 	// Full bundle download (multi-item ZIP)
 	if itemIdx == nil && link.IsBundle && len(items) > 1 {
 		rawPaths := make([]string, 0, len(items))
 		for _, it := range items {
 			rawPaths = append(rawPaths, it.RelPath)
 		}
-		validated, err := s.store.ValidateBatchPaths(rawPaths)
+		validated, err := store.ValidateBatchPaths(rawPaths)
 		if err != nil {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "The shared item is no longer available"})
 			return
 		}
-		plan, err := s.store.PlanBatchZip(validated)
+		plan, err := store.PlanBatchZip(validated)
 		if err != nil || len(plan.Entries) == 0 {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "No files available in shared bundle"})
 			return
@@ -1711,7 +1729,7 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", strconv.FormatInt(plan.TotalSize, 10))
 		w.Header().Set("Content-Disposition", `attachment; filename="AirBridge_Share_`+strings.ReplaceAll(consumed.ID, `"`, "_")+`.zip"`)
 		w.Header().Set("Cache-Control", "no-store")
-		_ = s.store.StreamPlannedZip(w, plan)
+		_ = store.StreamPlannedZip(s.rateLimiter.WrapWriter(r.Context(), w), plan)
 		return
 	}
 
@@ -1725,7 +1743,7 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if target.IsDirectory {
-		plan, err := s.store.PlanFolderZip(target.RelPath)
+		plan, err := store.PlanFolderZip(target.RelPath)
 		if err != nil {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "The shared item is no longer available"})
 			return
@@ -1754,11 +1772,11 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", strconv.FormatInt(plan.TotalSize, 10))
 		w.Header().Set("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(target.Name, `"`, "_")+`.zip"`)
 		w.Header().Set("Cache-Control", "no-store")
-		_ = s.store.StreamPlannedZip(w, plan)
+		_ = store.StreamPlannedZip(s.rateLimiter.WrapWriter(r.Context(), w), plan)
 		return
 	}
 
-	f, info, baseName, err := s.store.OpenFile(target.RelPath)
+	f, info, baseName, err := store.OpenFile(target.RelPath)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "The shared item is no longer available"})
 		return
@@ -1834,11 +1852,14 @@ func (s *Server) handleShareUpload(w http.ResponseWriter, r *http.Request) {
 		RelativePath string `json:"relativePath"`
 		Size         int64  `json:"size"`
 	}
+	store, release := s.acquireStore()
+	defer release()
+
 	savedFiles := make([]uploadedFileResp, 0)
 	writtenRels := make([]string, 0)
 	cleanupWritten := func() {
 		for _, rel := range writtenRels {
-			_ = s.store.Delete(rel)
+			_ = store.Delete(rel)
 		}
 	}
 
@@ -1895,7 +1916,7 @@ func (s *Server) handleShareUpload(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		savedRel, written, saveErr := s.store.SaveStreamInSubdir(link.DropFolder, relCandidate, part)
+		savedRel, written, saveErr := store.SaveStreamInSubdir(link.DropFolder, relCandidate, s.rateLimiter.WrapReader(r.Context(), part))
 		_ = part.Close()
 		if saveErr != nil {
 			cleanupWritten()
