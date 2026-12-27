@@ -2525,7 +2525,7 @@ const RoomDashboardContent: React.FC = () => {
         }}
       />
 
-      <Suspense fallback={null}>
+      <Suspense fallback={<div aria-hidden="true" className="hidden" />}>
         <DirectDropManager
           myDeviceName={deviceName}
           httpPort={serverInfo?.port}
