@@ -341,7 +341,7 @@ async function runTests() {
     await portal.waitFor({ state: 'visible', timeout: 5000 });
     await dispatchFileDrag(page, 'window', 'drop', { fileName: 'brand-deck.pdf' });
     await portal.waitFor({ state: 'detached', timeout: 5000 });
-    await page.getByText('brand-deck.pdf').waitFor({ state: 'visible', timeout: 5000 });
+    await page.getByText('brand-deck.pdf').first().waitFor({ state: 'visible', timeout: 5000 });
 
     // 4. Switch to Chat tab and verify DragDropPortal hides while Chat's z-20 overlay is active
     await page.locator('header').getByRole('button', { name: /^Chat$/i }).first().click();
