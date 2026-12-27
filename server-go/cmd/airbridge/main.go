@@ -261,13 +261,17 @@ func main() {
 	if httpLnErr != nil {
 		log.Fatalf("failed to listen on %s: %v", addr, httpLnErr)
 	}
+	listenPort := cfg.Port
+	if tcpAddr, ok := httpLn.Addr().(*net.TCPAddr); ok {
+		listenPort = tcpAddr.Port
+	}
 	tunedHTTPLn := &tunedListener{Listener: httpLn}
 
 	fmt.Println("============================================================")
 	fmt.Printf("   AirBridge (Go engine v%s) - Phase 5 Side-by-Side\n", cfg.Version)
 	fmt.Println("============================================================")
-	fmt.Printf("  Default (LAN IP):  http://%s:%d\n", info.PrimaryIP, cfg.Port)
-	fmt.Printf("  Localhost:         http://localhost:%d\n", cfg.Port)
+	fmt.Printf("  Default (LAN IP):  http://%s:%d\n", info.PrimaryIP, listenPort)
+	fmt.Printf("  Localhost:         http://localhost:%d\n", listenPort)
 	if httpsPort > 0 && tlsBundle != nil {
 		fmt.Printf("  HTTPS (LAN IP):    https://%s:%d\n", info.PrimaryIP, httpsPort)
 		fmt.Printf("  TLS Fingerprint:   %s\n", tlsBundle.Fingerprint)
@@ -291,6 +295,15 @@ func main() {
 		go func() {
 			if err := httpsSrv.Serve(httpsListener); err != nil && err != http.ErrServerClosed {
 				log.Printf("HTTPS server error: %v", err)
+			}
+		}()
+	}
+
+	if cfg.AutoOpen {
+		openURL := fmt.Sprintf("http://localhost:%d", listenPort)
+		go func() {
+			if err := openBrowser(openURL); err != nil {
+				log.Printf("warning: failed to open browser for %s: %v", openURL, err)
 			}
 		}()
 	}
