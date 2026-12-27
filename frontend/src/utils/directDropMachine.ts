@@ -42,6 +42,7 @@ export interface DirectDropTransferMeta {
   batchTotal: number;
   autoAccepted: boolean;
   serverProgressSeen: boolean;
+  errorLang?: 'en';
   pipeOffer?: DirectPipeOffer;
   downloadToken?: string;
 }
@@ -140,11 +141,13 @@ export type DirectDropAction =
       type: 'TRANSPORT_ERROR';
       transferId: string;
       error: string;
+      errorLang?: 'en';
     }
   | {
       type: 'TRANSPORT_CLOSED';
       transferId: string;
       error: string;
+      errorLang?: 'en';
     }
   | {
       type: 'USER_CANCEL';
@@ -426,6 +429,7 @@ export function directDropReducer(state: DirectDropState, action: DirectDropActi
         phase: 'failed',
         ...extractMeta(state as Exclude<DirectDropState, { phase: 'idle' }>),
         error: action.error,
+        errorLang: action.errorLang,
         etaSecs: 0,
       };
     }

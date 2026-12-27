@@ -53,13 +53,14 @@ export function calcEta(total: number, transferred: number, speedBps: number): n
 export function waitForDataChannelDrain(
   dc: Pick<DataChannelLike, 'readyState' | 'bufferedAmount' | 'addEventListener' | 'removeEventListener'>,
   highWaterBytes: number = HIGH_WATER_BYTES,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  channelClosedMessage: string = 'P2P channel closed during transfer'
 ): Promise<void> {
   if (signal?.aborted) {
     return Promise.reject(createAbortError('P2P transfer aborted'));
   }
   if (dc.readyState !== 'open') {
-    return Promise.reject(new Error('P2P channel closed during transfer'));
+    return Promise.reject(new Error(channelClosedMessage));
   }
   if (dc.bufferedAmount <= highWaterBytes) {
     return Promise.resolve();
@@ -78,7 +79,7 @@ export function waitForDataChannelDrain(
     };
     const onClose = () => {
       cleanup();
-      reject(new Error('P2P channel closed during transfer'));
+      reject(new Error(channelClosedMessage));
     };
     const onError = () => {
       cleanup();
@@ -103,6 +104,7 @@ export interface StreamFileOptions {
   signal: AbortSignal;
   highWaterBytes?: number;
   lowWaterBytes?: number;
+  channelClosedMessage?: string;
   onProgress?: (progress: { transferred: number; speedBps: number; etaSecs: number }) => void;
   now?: () => number;
 }
@@ -114,6 +116,7 @@ export async function streamFileOverDataChannel({
   signal,
   highWaterBytes = HIGH_WATER_BYTES,
   lowWaterBytes = LOW_WATER_BYTES,
+  channelClosedMessage = 'P2P channel closed during transfer',
   onProgress,
   now = () => performance.now(),
 }: StreamFileOptions): Promise<{ speedBps: number }> {
@@ -121,7 +124,7 @@ export async function streamFileOverDataChannel({
     throw createAbortError('P2P transfer aborted');
   }
   if (dc.readyState !== 'open') {
-    throw new Error('P2P channel closed during transfer');
+    throw new Error(channelClosedMessage);
   }
 
   const sctpMax = pc.sctp?.maxMessageSize ?? DEFAULT_CHUNK_BYTES;
@@ -151,16 +154,16 @@ export async function streamFileOverDataChannel({
         throw createAbortError('P2P transfer aborted');
       }
       if (dc.readyState !== 'open') {
-        throw new Error('P2P channel closed during transfer');
+        throw new Error(channelClosedMessage);
       }
       if (dc.bufferedAmount > highWaterBytes) {
-        await waitForDataChannelDrain(dc, highWaterBytes, signal);
+        await waitForDataChannelDrain(dc, highWaterBytes, signal, channelClosedMessage);
       }
       if (signal.aborted) {
         throw createAbortError('P2P transfer aborted');
       }
       if (dc.readyState !== 'open') {
-        throw new Error('P2P channel closed during transfer');
+        throw new Error(channelClosedMessage);
       }
       const sliceEnd = Math.min(slab.byteLength, pos + chunkBytes);
       dc.send(slab.subarray(pos, sliceEnd));
@@ -184,7 +187,7 @@ export async function streamFileOverDataChannel({
     throw createAbortError('P2P transfer aborted');
   }
   if (dc.readyState !== 'open') {
-    throw new Error('P2P channel closed during transfer');
+    throw new Error(channelClosedMessage);
   }
 
   dc.send(JSON.stringify({ kind: 'eof' }));
