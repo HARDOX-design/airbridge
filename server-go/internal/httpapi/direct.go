@@ -14,6 +14,8 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/directpipe"
 )
 
+const directPipeOfferRateLimit = 30
+
 func (s *Server) registerDirectRoutes() {
 	s.mux.HandleFunc("POST /api/direct-pipe/offer", s.handleDirectPipeOffer)
 	s.mux.HandleFunc("POST /api/direct-pipe/{pipeId}/upload", s.handleDirectPipeUpload)
@@ -24,6 +26,10 @@ func (s *Server) registerDirectRoutes() {
 func (s *Server) handleDirectPipeOffer(w http.ResponseWriter, r *http.Request) {
 	if s.direct == nil {
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Direct pipe not configured"})
+		return
+	}
+	if !isLoopbackRequest(r) && !s.sec.AllowRate("direct_pipe_offer", clientIP(r), directPipeOfferRateLimit, time.Minute) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many direct transfer offers. Try again shortly."})
 		return
 	}
 	var body struct {
@@ -66,7 +72,11 @@ func (s *Server) handleDirectPipeOffer(w http.ResponseWriter, r *http.Request) {
 			Total: body.BatchTotal,
 		}}
 	}
-	offer := s.direct.Create(senderID, senderName, targetID, filename, strings.TrimSpace(body.ContentType), body.Size, batch...)
+	offer, err := s.direct.Create(senderID, senderName, targetID, filename, strings.TrimSpace(body.ContentType), body.Size, batch...)
+	if err != nil {
+		writeDirectPipeErr(w, err)
+		return
+	}
 	dlTok := s.sec.SignToken("dpipe:"+offer.PipeID, targetID, 1)
 	s.hub.SendToDevice(targetID, map[string]any{
 		"type":          "direct_pipe_offer",
@@ -237,6 +247,8 @@ func writeDirectPipeErr(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusGone, map[string]string{"error": err.Error()})
 	case errors.Is(err, directpipe.ErrBusy):
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+	case errors.Is(err, directpipe.ErrTooManyPipes):
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": err.Error()})
 	default:
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Direct pipe error"})
 	}
