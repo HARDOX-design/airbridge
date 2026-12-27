@@ -260,3 +260,92 @@ func TestDotCachePublicDirServesSpaAndBlocksDotfiles(t *testing.T) {
 		t.Fatalf("expected 404 for /.env inside publicDir, got %d", envRes.StatusCode)
 	}
 }
+
+func TestInfoCapabilitiesAndUnmatchedAPI(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+
+	// Verify /api/info exposes explicit boolean capability flags matching Go server routes.
+	infoRes, err := http.Get(srv.URL + "/api/info")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer infoRes.Body.Close()
+	if infoRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 from /api/info, got %d", infoRes.StatusCode)
+	}
+	var info struct {
+		Capabilities map[string]bool `json:"capabilities"`
+	}
+	if err := json.NewDecoder(infoRes.Body).Decode(&info); err != nil {
+		t.Fatal(err)
+	}
+	expectedFlags := []string{
+		"qrJoinTickets",
+		"pairingEvents",
+		"roomSettings",
+		"vaultDestination",
+		"updateApplyRestart",
+		"networkSettings",
+		"autostart",
+		"hostDiagnostics",
+		"openFirewall",
+		"openInFinder",
+	}
+	if len(info.Capabilities) != len(expectedFlags) {
+		t.Fatalf("expected %d capability flags, got %d: %#v", len(expectedFlags), len(info.Capabilities), info.Capabilities)
+	}
+	for _, flag := range expectedFlags {
+		val, ok := info.Capabilities[flag]
+		if !ok {
+			t.Fatalf("missing capability flag %q in /api/info: %#v", flag, info.Capabilities)
+		}
+		if val {
+			t.Fatalf("expected capability flag %q to be false on Go server, got true", flag)
+		}
+	}
+
+	// Verify unmatched /api/* endpoints (including exact /api via handleStatic) return HTTP 501 with FEATURE_UNAVAILABLE.
+	unmatchedCases := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api"},
+		{http.MethodGet, "/api/diagnostics"},
+		{http.MethodGet, "/api/network-settings"},
+		{http.MethodGet, "/api/network-settings/autostart"},
+		{http.MethodPost, "/api/office/join-ticket"},
+		{http.MethodPost, "/api/office/redeem-ticket"},
+		{http.MethodGet, "/api/office/pairing-events"},
+		{http.MethodPost, "/api/office/room-settings"},
+		{http.MethodPost, "/api/vault/destination"},
+		{http.MethodPost, "/api/update/apply-restart"},
+		{http.MethodPost, "/api/diagnostics/open-firewall"},
+		{http.MethodPost, "/api/open-in-finder"},
+	}
+	for _, tc := range unmatchedCases {
+		req, err := http.NewRequest(tc.method, srv.URL+tc.path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var payload map[string]string
+		decodeErr := json.NewDecoder(res.Body).Decode(&payload)
+		res.Body.Close()
+		if res.StatusCode != http.StatusNotImplemented {
+			t.Fatalf("%s %s: expected 501, got %d", tc.method, tc.path, res.StatusCode)
+		}
+		if decodeErr != nil {
+			t.Fatalf("%s %s: expected JSON body, got error: %v", tc.method, tc.path, decodeErr)
+		}
+		if payload["code"] != "FEATURE_UNAVAILABLE" {
+			t.Fatalf("%s %s: expected code FEATURE_UNAVAILABLE, got %#v", tc.method, tc.path, payload)
+		}
+		if payload["error"] != "This action is not available on this server." {
+			t.Fatalf("%s %s: unexpected error message: %#v", tc.method, tc.path, payload)
+		}
+	}
+}
+

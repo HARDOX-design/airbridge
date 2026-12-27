@@ -1301,5 +1301,9 @@
   "filePreview.statusPipExited": "Imagen en imagen desactivada",
   "filePreview.statusFullscreenEntered": "Pantalla completa activada",
   "filePreview.statusFullscreenExited": "Pantalla completa desactivada",
-  "roomDirectory.directDropAria": "Send directly to {name}"
+  "roomDirectory.directDropAria": "Send directly to {name}",
+  "errors.featureUnavailable": "Esta acción no está disponible en este servidor.",
+  "aboutUpdates.manualRestartGuidance": "El reinicio automático no está disponible en esta compilación. Reinicia AirBridge manualmente para aplicar la actualización.",
+  "networkSettings.autostartUnavailable": "El inicio automático no está disponible en este servidor.",
+  "header.roomSettingsUnavailable": "La configuración de la sala no se puede editar en este servidor."
 }

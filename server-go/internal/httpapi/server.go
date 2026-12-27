@@ -207,7 +207,10 @@ func (s *Server) routes() {
 }
 
 func (s *Server) handleAPIUnmatched(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusNotFound, map[string]string{"error": "Not implemented yet in Go server"})
+	writeJSON(w, http.StatusNotImplemented, map[string]string{
+		"code":  "FEATURE_UNAVAILABLE",
+		"error": "This action is not available on this server.",
+	})
 }
 
 func (s *Server) handleWSUpgrade(w http.ResponseWriter, r *http.Request) {
@@ -294,6 +297,7 @@ func (s *Server) serverInfoMap(isHost bool) map[string]any {
 		"roomSettings":         s.state.RoomSettings(),
 		"officeSecurity":       officeOut,
 		"skipClientUploadHash": true,
+		"capabilities":         s.serverCapabilities(),
 	}
 	if s.httpsPort > 0 {
 		out["httpsPort"] = s.httpsPort
@@ -315,6 +319,21 @@ func (s *Server) serverInfoMap(isHost bool) map[string]any {
 		out["availableUploadBytes"] = sp.AvailableBytes
 	}
 	return out
+}
+
+func (s *Server) serverCapabilities() map[string]bool {
+	return map[string]bool{
+		"qrJoinTickets":      false,
+		"pairingEvents":      false,
+		"roomSettings":       false,
+		"vaultDestination":   false,
+		"updateApplyRestart": false,
+		"networkSettings":    false,
+		"autostart":          false,
+		"hostDiagnostics":    false,
+		"openFirewall":       false,
+		"openInFinder":       false,
+	}
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
@@ -891,7 +910,7 @@ func (s *Server) pruneClipImages() {
 
 func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api" {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Not implemented yet in Go server"})
+		s.handleAPIUnmatched(w, r)
 		return
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
