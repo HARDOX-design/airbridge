@@ -122,6 +122,7 @@ import {
   partitionHiddenFiles,
   type TraversedFile,
 } from './utils/folderUpload';
+import type { DirectBatchComposerItem, DirectBatchComposerRequest } from './utils/directBatch';
 import { TransferManagerProvider } from './contexts/TransferManagerContext';
 import { useTransferManager } from './hooks/useTransferManager';
 import type { TransferEncryptedSource } from './utils/transferManager';
@@ -450,20 +451,32 @@ const RoomDashboardContent: React.FC = () => {
   const [pairingStageDismissed, setPairingStageDismissed] = useState(false);
   const [isQrOpen, setIsQrOpen] = useState(false);
   const [isCameraSnapOpen, setIsCameraSnapOpen] = useState(false);
-  const directDropInputRef = useRef<HTMLInputElement | null>(null);
-  const directDropTargetRef = useRef<{ peerId: string; peerName: string } | null>(null);
   const [pendingDirectSend, setPendingDirectSend] = useState<{
     peerId: string;
     peerName: string;
     files: File[];
     nonce: number;
   } | null>(null);
+  const [directComposerRequest, setDirectComposerRequest] = useState<DirectBatchComposerRequest | null>(null);
   const handleDirectDropPick = useCallback((peerId: string, peerName: string) => {
-    directDropTargetRef.current = { peerId, peerName };
-    directDropInputRef.current?.click();
+    setDirectComposerRequest({ peerId, peerName, items: [], nonce: Date.now() });
   }, []);
+  const handlePeerDropFiles = useCallback(
+    (peerId: string, peerName: string, items: TraversedFile[]) => {
+      setDirectComposerRequest({
+        peerId,
+        peerName,
+        items,
+        nonce: Date.now(),
+      });
+    },
+    []
+  );
   const handleClearPendingDirectSend = useCallback(() => {
     setPendingDirectSend(null);
+  }, []);
+  const handleClearDirectComposer = useCallback(() => {
+    setDirectComposerRequest(null);
   }, []);
   const [isDiagnosticsOpen, setIsDiagnosticsOpen] = useState(false);
   const [isOfficeSecurityOpen, setIsOfficeSecurityOpen] = useState(false);
@@ -2000,6 +2013,7 @@ const RoomDashboardContent: React.FC = () => {
                 onClearTargetDevices={() => setSelectedTargetIds([])}
                 onMessagePeer={handleMessagePeer}
                 onDirectDrop={handleDirectDropPick}
+                onPeerDropFiles={handlePeerDropFiles}
                 offlineDmDeviceIds={offlineDmDeviceIds}
                 onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
                 onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}
@@ -2505,34 +2519,17 @@ const RoomDashboardContent: React.FC = () => {
         </Suspense>
       )}
 
-      <input
-        ref={directDropInputRef}
-        type="file"
-        multiple
-        className="hidden"
-        aria-hidden="true"
-        tabIndex={-1}
-        onChange={(e) => {
-          const files = e.target.files ? Array.from(e.target.files) : [];
-          const target = directDropTargetRef.current;
-          e.target.value = '';
-          if (files.length > 0 && target) {
-            setPendingDirectSend({
-              peerId: target.peerId,
-              peerName: target.peerName,
-              files,
-              nonce: Date.now(),
-            });
-          }
-        }}
-      />
-
       <Suspense fallback={<div aria-hidden="true" className="hidden" />}>
         <DirectDropManager
           myDeviceName={deviceName}
           sendDirectSignal={sendDirectSignal}
           pendingSend={pendingDirectSend}
           onClearPendingSend={handleClearPendingDirectSend}
+          composerRequest={directComposerRequest}
+          onClearComposerRequest={handleClearDirectComposer}
+          onFallbackToVault={(items: DirectBatchComposerItem[], targetPeerId: string) => {
+            handleGlobalUpload(items, false, [targetPeerId]);
+          }}
           showToast={showToast}
         />
       </Suspense>

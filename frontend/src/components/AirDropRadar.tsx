@@ -48,6 +48,7 @@ interface AirDropRadarProps {
   onClearTargetDevices?: () => void;
   onMessagePeer?: (deviceId: string) => void;
   onDirectDrop?: (deviceId: string, displayName: string) => void;
+  onPeerDropFiles?: (deviceId: string, displayName: string, files: TraversedFile[]) => void;
   offlineDmDeviceIds?: ReadonlySet<string>;
   onUpdateRoomDirectoryEntry?: (
     deviceId: string,
@@ -101,6 +102,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   onClearTargetDevices,
   onMessagePeer,
   onDirectDrop,
+  onPeerDropFiles,
   offlineDmDeviceIds,
   onUpdateRoomDirectoryEntry,
   onRemoveRoomDirectoryEntry,
@@ -191,14 +193,25 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
     setIsDraggingStage(false);
     if (targetDeviceId) setHoveredTargetPeerId(null);
     const targetIds = targetDeviceId ? [targetDeviceId] : undefined;
+    const dispatchDropped = (items: TraversedFile[]) => {
+      if (targetDeviceId && onPeerDropFiles) {
+        const entry = effectiveDirectory.find((d) => d.deviceId === targetDeviceId);
+        const peerName = entry
+          ? resolvePeerLabel(entry, peerPreferences[targetDeviceId]).displayName
+          : targetDeviceId;
+        onPeerDropFiles(targetDeviceId, peerName, items);
+        return;
+      }
+      onDropFiles(items, false, targetIds);
+    };
     try {
       const scanned = await scanDataTransferItems(e.dataTransfer.items);
       if (scanned.length > 0) {
-        onDropFiles(scanned, false, targetIds);
+        dispatchDropped(scanned);
         return;
       }
       if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-        onDropFiles(extractFilesFromList(e.dataTransfer.files), false, targetIds);
+        dispatchDropped(extractFilesFromList(e.dataTransfer.files));
       }
     } catch (error) {
       showToast(

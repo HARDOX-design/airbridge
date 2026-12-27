@@ -14,7 +14,51 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/directpipe"
 )
 
-const directPipeOfferRateLimit = 30
+const (
+	directPipeOfferRateLimit      = 30
+	directPipeBatchOfferRateLimit = 300
+)
+
+func sanitizeDirectToken(raw string, maxLen int) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if len(s) > maxLen {
+		s = s[:maxLen]
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if ch < 0x20 || ch == 0x7f {
+			continue
+		}
+		b.WriteByte(ch)
+	}
+	return b.String()
+}
+
+func sanitizeRelativeDisplayPath(raw string) string {
+	normalized := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+	if normalized == "" {
+		return ""
+	}
+	parts := strings.Split(normalized, "/")
+	clean := make([]string, 0, len(parts))
+	for _, seg := range parts {
+		seg = sanitizeDirectToken(seg, 128)
+		if seg == "" || seg == "." || seg == ".." {
+			continue
+		}
+		clean = append(clean, seg)
+	}
+	joined := strings.Join(clean, "/")
+	if len(joined) > 512 {
+		joined = joined[:512]
+	}
+	return joined
+}
 
 func (s *Server) registerDirectRoutes() {
 	s.mux.HandleFunc("POST /api/direct-pipe/offer", s.handleDirectPipeOffer)
@@ -28,23 +72,39 @@ func (s *Server) handleDirectPipeOffer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Direct pipe not configured"})
 		return
 	}
-	if !isLoopbackRequest(r) && !s.sec.AllowRate("direct_pipe_offer", clientIP(r), directPipeOfferRateLimit, time.Minute) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many direct transfer offers. Try again shortly."})
-		return
-	}
 	var body struct {
-		TargetID    string `json:"targetId"`
-		Filename    string `json:"filename"`
-		Size        int64  `json:"size"`
-		ContentType string `json:"contentType"`
-		SenderName  string `json:"senderName"`
-		BatchID     string `json:"batchId"`
-		BatchIndex  int    `json:"batchIndex"`
-		BatchTotal  int    `json:"batchTotal"`
+		TargetID     string `json:"targetId"`
+		Filename     string `json:"filename"`
+		RelativePath string `json:"relativePath"`
+		Size         int64  `json:"size"`
+		ContentType  string `json:"contentType"`
+		SenderName   string `json:"senderName"`
+		BatchID      string `json:"batchId"`
+		FileID       string `json:"fileId"`
+		BatchIndex   int    `json:"batchIndex"`
+		BatchTotal   int    `json:"batchTotal"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&body); err != nil {
+		if !isLoopbackRequest(r) && !s.sec.AllowRate("direct_pipe_offer", clientIP(r), directPipeOfferRateLimit, time.Minute) {
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many direct transfer offers. Try again shortly."})
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
 		return
+	}
+	bid := sanitizeDirectToken(body.BatchID, 80)
+	isBatchOffer := bid != "" && body.BatchTotal > 1
+	if !isLoopbackRequest(r) {
+		rateBucket := "direct_pipe_offer"
+		rateLimit := directPipeOfferRateLimit
+		if isBatchOffer {
+			rateBucket = "direct_pipe_batch_offer"
+			rateLimit = directPipeBatchOfferRateLimit
+		}
+		if !s.sec.AllowRate(rateBucket, clientIP(r), rateLimit, time.Minute) {
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many direct transfer offers. Try again shortly."})
+			return
+		}
 	}
 	targetID := strings.TrimSpace(body.TargetID)
 	if targetID == "" {
@@ -68,13 +128,20 @@ func (s *Server) handleDirectPipeOffer(w http.ResponseWriter, r *http.Request) {
 	if filename == "" || filename == "." || filename == ".." {
 		filename = "transfer.bin"
 	}
+	relPath := sanitizeRelativeDisplayPath(body.RelativePath)
+	fileID := sanitizeDirectToken(body.FileID, 80)
 	var batch []directpipe.BatchMeta
-	if bid := strings.TrimSpace(body.BatchID); bid != "" && len(bid) <= 80 && body.BatchTotal > 1 {
-		batch = []directpipe.BatchMeta{{
-			ID:    bid,
-			Index: body.BatchIndex,
-			Total: body.BatchTotal,
-		}}
+	if isBatchOffer || fileID != "" || relPath != "" {
+		meta := directpipe.BatchMeta{
+			FileID:       fileID,
+			RelativePath: relPath,
+		}
+		if isBatchOffer {
+			meta.ID = bid
+			meta.Index = body.BatchIndex
+			meta.Total = body.BatchTotal
+		}
+		batch = []directpipe.BatchMeta{meta}
 	}
 	offer, err := s.direct.Create(senderID, senderName, targetID, filename, strings.TrimSpace(body.ContentType), body.Size, batch...)
 	if err != nil {
@@ -134,6 +201,15 @@ func (s *Server) handleDirectPipeDownload(w http.ResponseWriter, r *http.Request
 	w.Header().Set("Content-Type", offer.ContentType)
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, safeName))
 	w.Header().Set("Cache-Control", "no-store")
+	if offer.RelativePath != "" {
+		w.Header().Set("X-AirBridge-Relative-Path", offer.RelativePath)
+	}
+	if offer.BatchID != "" {
+		w.Header().Set("X-AirBridge-Batch-Id", offer.BatchID)
+	}
+	if offer.FileID != "" {
+		w.Header().Set("X-AirBridge-File-Id", offer.FileID)
+	}
 	if offer.Size > 0 {
 		w.Header().Set("Content-Length", strconv.FormatInt(offer.Size, 10))
 	}
@@ -142,6 +218,12 @@ func (s *Server) handleDirectPipeDownload(w http.ResponseWriter, r *http.Request
 	lastEmit := startedAt
 	var transferred int64
 	emitParticipants := func(msg map[string]any) {
+		if offer.BatchID != "" {
+			msg["batchId"] = offer.BatchID
+		}
+		if offer.FileID != "" {
+			msg["fileId"] = offer.FileID
+		}
 		if offer.SenderID != "" {
 			s.hub.SendToDevice(offer.SenderID, msg)
 		}
@@ -233,10 +315,17 @@ func (s *Server) handleDirectPipeDecline(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if offer.SenderID != "" {
-		s.hub.SendToDevice(offer.SenderID, map[string]any{
+		declinedMsg := map[string]any{
 			"type":   "direct_pipe_declined",
 			"pipeId": offer.PipeID,
-		})
+		}
+		if offer.BatchID != "" {
+			declinedMsg["batchId"] = offer.BatchID
+		}
+		if offer.FileID != "" {
+			declinedMsg["fileId"] = offer.FileID
+		}
+		s.hub.SendToDevice(offer.SenderID, declinedMsg)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "pipeId": offer.PipeID})
 }
