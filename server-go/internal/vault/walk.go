@@ -23,6 +23,13 @@ type Manifest struct {
 
 // List returns non-hidden files and directories sorted newest-first.
 func (s *Store) List() ([]Entry, error) {
+	return s.ListFiltered(nil)
+}
+
+// ListFiltered returns non-hidden files and directories sorted newest-first,
+// omitting files for which permit(relPath) returns false and directories that
+// contain only unpermitted files.
+func (s *Store) ListFiltered(permit func(relPath string) bool) ([]Entry, error) {
 	dirEntries, err := os.ReadDir(s.dir)
 	if err != nil {
 		return nil, err
@@ -40,7 +47,10 @@ func (s *Store) List() ([]Entry, error) {
 		}
 		modMs := info.ModTime().UnixMilli()
 		if info.IsDir() {
-			count, total := s.dirStats(name)
+			count, total, excluded := s.dirStatsFiltered(name, permit)
+			if excluded > 0 && count == 0 {
+				continue
+			}
 			items = append(items, Entry{
 				Name:        name,
 				IsDirectory: true,
@@ -52,6 +62,9 @@ func (s *Store) List() ([]Entry, error) {
 			continue
 		}
 		if info.Mode().IsRegular() {
+			if permit != nil && !permit(name) {
+				continue
+			}
 			items = append(items, Entry{
 				Name:        name,
 				IsDirectory: false,
@@ -69,18 +82,34 @@ func (s *Store) List() ([]Entry, error) {
 }
 
 func (s *Store) dirStats(dirName string) (int, int64) {
+	count, total, _ := s.dirStatsFiltered(dirName, nil)
+	return count, total
+}
+
+func (s *Store) dirStatsFiltered(dirName string, permit func(relPath string) bool) (int, int64, int) {
 	var count int
 	var total int64
-	_ = s.walkRegularFiles(dirName, func(_ string, info fs.FileInfo) error {
+	var excluded int
+	_ = s.walkRegularFiles(dirName, func(p string, info fs.FileInfo) error {
+		if permit != nil && !permit(p) {
+			excluded++
+			return nil
+		}
 		count++
 		total += info.Size()
 		return nil
 	})
-	return count, total
+	return count, total, excluded
 }
 
 // FolderManifest enumerates all non-hidden regular files under relDir (or vault root if empty).
 func (s *Store) FolderManifest(relDir string) (Manifest, error) {
+	return s.FolderManifestFiltered(relDir, nil)
+}
+
+// FolderManifestFiltered enumerates non-hidden regular files under relDir (or
+// vault root if empty) for which permit(vaultRel) returns true.
+func (s *Store) FolderManifestFiltered(relDir string, permit func(relPath string) bool) (Manifest, error) {
 	walkRoot := "."
 	folderName := "AirBridge_Files"
 	prefixStrip := ""
@@ -101,6 +130,9 @@ func (s *Store) FolderManifest(relDir string) (Manifest, error) {
 	files := make([]ManifestFile, 0)
 	var totalBytes int64
 	_ = s.walkRegularFiles(walkRoot, func(p string, info fs.FileInfo) error {
+		if permit != nil && !permit(p) {
+			return nil
+		}
 		rel := strings.TrimPrefix(p, prefixStrip)
 		segs := strings.Split(p, "/")
 		for i, seg := range segs {

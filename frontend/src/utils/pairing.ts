@@ -2,6 +2,12 @@ import { translate } from '../i18n/locale.ts';
 import type { SupportedLocale } from '../i18n/types.ts';
 import { isAbortError } from './abortError.ts';
 import { getAuthHeaders } from './device.ts';
+import {
+  DEFAULT_FEATURE_UNAVAILABLE_MESSAGE,
+  formatApiError,
+  isCapabilitySupported,
+  type ServerCapabilities,
+} from './serverCapabilities.ts';
 import { serverOrigin, serverUrl } from './serverUrl.ts';
 
 export type PairingProtocol = 'http' | 'https';
@@ -135,10 +141,11 @@ async function requestPairingMint(
         : null;
 
     if (!res.ok) {
-      const serverError =
-        typeof data?.error === 'string' && data.error.trim().length > 0
-          ? data.error.trim()
-          : `HTTP ${res.status}`;
+      const serverError = formatApiError({
+        status: res.status,
+        data,
+        fallback: `HTTP ${res.status}`,
+      });
       return {
         ok: false,
         expiresInMs: 0,
@@ -198,8 +205,18 @@ async function requestPairingMint(
 
 export async function mintJoinTicket(
   signal?: AbortSignal,
-  now: number = Date.now()
+  now: number = Date.now(),
+  capabilities?: ServerCapabilities | null
 ): Promise<MintJoinTicketResult> {
+  if (!isCapabilitySupported(capabilities, 'qrJoinTickets')) {
+    return {
+      ok: false,
+      ticket: '',
+      expiresInMs: 0,
+      expiresAt: null,
+      error: DEFAULT_FEATURE_UNAVAILABLE_MESSAGE,
+    };
+  }
   const result = await requestPairingMint({
     path: '/api/office/join-ticket',
     signal,

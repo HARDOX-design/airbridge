@@ -241,6 +241,9 @@ function createServerLifecycleManager(deps) {
     const nextHttps = httpsModule.createServer(
       {
         ...creds,
+        minVersion: 'TLSv1.2',
+        maxVersion: 'TLSv1.3',
+        sessionTimeout: 300,
         highWaterMark: 2 * 1024 * 1024,
         noDelay: true,
         keepAlive: true,

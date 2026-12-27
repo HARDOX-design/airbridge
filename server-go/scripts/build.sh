@@ -52,5 +52,9 @@ for entry in "${TARGETS[@]}"; do
   echo "  raw=${raw_bytes}B  compressed=${comp_bytes}B  archive=$archive"
 done
 
-(cd "$OUT_DIR" && shasum -a 256 AirBridge-v* > SHA256SUMS.txt)
+if command -v sha256sum >/dev/null 2>&1; then
+  (cd "$OUT_DIR" && sha256sum AirBridge-v* | LC_ALL=C sort -k2 > SHA256SUMS.txt)
+else
+  (cd "$OUT_DIR" && shasum -a 256 AirBridge-v* | LC_ALL=C sort -k2 > SHA256SUMS.txt)
+fi
 echo "Done. Artifacts written to $OUT_DIR"

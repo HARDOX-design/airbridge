@@ -27,11 +27,16 @@ import (
 )
 
 type testWSClient struct {
-	conn net.Conn
-	br   *bufio.Reader
+	conn    net.Conn
+	br      *bufio.Reader
+	cookies []*http.Cookie
 }
 
 func dialTestWS(t *testing.T, serverURL, query string) *testWSClient {
+	return dialTestWSWithCookies(t, serverURL, query, nil)
+}
+
+func dialTestWSWithCookies(t *testing.T, serverURL, query string, cookies []*http.Cookie) *testWSClient {
 	t.Helper()
 	u, err := url.Parse(serverURL)
 	if err != nil {
@@ -45,7 +50,16 @@ func dialTestWS(t *testing.T, serverURL, query string) *testWSClient {
 	_, _ = rand.Read(keyBytes)
 	key := base64.StdEncoding.EncodeToString(keyBytes)
 
-	req := fmt.Sprintf("GET /%s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n", query, u.Host, key)
+	cookieHdr := ""
+	if len(cookies) > 0 {
+		parts := make([]string, 0, len(cookies))
+		for _, c := range cookies {
+			parts = append(parts, c.Name+"="+c.Value)
+		}
+		cookieHdr = "Cookie: " + strings.Join(parts, "; ") + "\r\n"
+	}
+
+	req := fmt.Sprintf("GET /%s HTTP/1.1\r\nHost: %s\r\n%sUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n", query, u.Host, cookieHdr, key)
 	if _, err := conn.Write([]byte(req)); err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +78,7 @@ func dialTestWS(t *testing.T, serverURL, query string) *testWSClient {
 		t.Fatalf("bad accept header: got %q want %q", got, wantAccept)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	return &testWSClient{conn: conn, br: br}
+	return &testWSClient{conn: conn, br: br, cookies: resp.Cookies()}
 }
 
 func (c *testWSClient) writeJSON(t *testing.T, v any) {
@@ -178,15 +192,23 @@ func TestWebSocketPresencePrivateChatAndRing(t *testing.T) {
 
 	alice := dialTestWS(t, srv.URL, "?deviceId=dev_alice&name=Alice")
 	initA := alice.waitForType(t, "init")
-	if initA["clientId"] != "dev_alice" {
-		t.Fatalf("unexpected clientId: %#v", initA["clientId"])
+	aliceID, _ := initA["clientId"].(string)
+	if aliceID == "" || aliceID == "dev_alice" {
+		t.Fatalf("expected fresh server-assigned clientId (ignoring unsigned query param), got %#v", initA["clientId"])
+	}
+	if len(alice.cookies) == 0 {
+		t.Fatalf("expected signed airbridge_device cookie on WS upgrade")
 	}
 
-	bob := dialTestWS(t, srv.URL, "?deviceId=dev_bob&name=Bob")
-	bob.waitForType(t, "init")
+	bob := dialTestWS(t, srv.URL, "?name=Bob")
+	initB := bob.waitForType(t, "init")
+	bobID, _ := initB["clientId"].(string)
+	if bobID == "" {
+		t.Fatalf("expected bob clientId, got %#v", initB["clientId"])
+	}
 	alice.waitForType(t, "devices_update")
 
-	carol := dialTestWS(t, srv.URL, "?deviceId=dev_carol&name=Carol")
+	carol := dialTestWS(t, srv.URL, "?name=Carol")
 	carol.waitForType(t, "init")
 
 	// Alice updates name via identify.
@@ -207,18 +229,20 @@ func TestWebSocketPresencePrivateChatAndRing(t *testing.T) {
 	// Private 1:1 message from Alice to Bob (Carol must NOT see it in /api/chat).
 	alice.writeJSON(t, map[string]any{
 		"type":    "send_message",
-		"payload": map[string]any{"id": "pm1", "text": "secret hi", "targetId": "dev_bob"},
+		"payload": map[string]any{"id": "pm1", "text": "secret hi", "targetId": bobID},
 	})
 	pm := bob.waitForType(t, "chat_message")
 	pMap := pm["payload"].(map[string]any)
-	if pMap["text"] != "secret hi" || pMap["targetId"] != "dev_bob" {
+	if pMap["text"] != "secret hi" || pMap["targetId"] != bobID {
 		t.Fatalf("unexpected private message: %#v", pm)
 	}
 
-	// Verify /api/chat isolates private messages per device.
-	getChat := func(devID string) string {
+	// Verify /api/chat isolates private messages per verified device cookie.
+	getChat := func(cookies []*http.Cookie) string {
 		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/chat", nil)
-		req.Header.Set("X-Device-Id", devID)
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
 		res, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -227,10 +251,10 @@ func TestWebSocketPresencePrivateChatAndRing(t *testing.T) {
 		b, _ := io.ReadAll(res.Body)
 		return string(b)
 	}
-	if !strings.Contains(getChat("dev_bob"), "secret hi") {
-		t.Fatal("bob should see private message")
+	if !strings.Contains(getChat(bob.cookies), "secret hi") {
+		t.Fatal("bob should see private message with verified cookie")
 	}
-	if strings.Contains(getChat("dev_carol"), "secret hi") {
+	if strings.Contains(getChat(carol.cookies), "secret hi") {
 		t.Fatal("carol must NOT see alice->bob private message")
 	}
 
@@ -245,9 +269,9 @@ func TestWebSocketPresencePrivateChatAndRing(t *testing.T) {
 	}
 
 	// Ring device broadcast.
-	alice.writeJSON(t, map[string]any{"type": "ring_device", "deviceId": "dev_bob"})
+	alice.writeJSON(t, map[string]any{"type": "ring_device", "deviceId": bobID})
 	ring := bob.waitForType(t, "ring_device")
-	if ring["deviceId"] != "dev_bob" {
+	if ring["deviceId"] != bobID {
 		t.Fatalf("unexpected ring payload: %#v", ring)
 	}
 
@@ -271,7 +295,7 @@ func TestWebSocketPresencePrivateChatAndRing(t *testing.T) {
 	if hostClearRes.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 for host chat clear, got %d", hostClearRes.StatusCode)
 	}
-	bobChat := getChat("dev_bob")
+	bobChat := getChat(bob.cookies)
 	if strings.Contains(bobChat, "public hello") || !strings.Contains(bobChat, "secret hi") {
 		t.Fatalf("expected broadcast cleared and private kept, got %s", bobChat)
 	}

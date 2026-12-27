@@ -9,6 +9,16 @@ import (
 	"strings"
 )
 
+// NormalizeRelPath validates and normalizes a vault-relative path using forward
+// slashes and no leading slash. Rejects traversal, backslashes, and hidden segments.
+func NormalizeRelPath(raw string) (string, error) {
+	clean, err := normalizeRelPath(raw)
+	if err != nil {
+		return "", err
+	}
+	return filepath.ToSlash(clean), nil
+}
+
 func normalizeRelPath(raw string) (string, error) {
 	if raw == "" || strings.ContainsRune(raw, '\x00') || strings.ContainsRune(raw, '\\') {
 		return "", ErrForbidden
@@ -58,6 +68,49 @@ func (s *Store) resolveSafeEntry(rawRel string) (string, os.FileInfo, error) {
 		return "", nil, err
 	}
 	return clean, info, nil
+}
+
+// validateStrictUploadRelPath validates and sanitizes a relative upload path for drop-box uploads,
+// rejecting traversal, absolute paths, drive letters, NUL bytes, and hidden dot-prefixed segments.
+func validateStrictUploadRelPath(raw string) (string, error) {
+	if strings.ContainsRune(raw, '\x00') {
+		return "", ErrForbidden
+	}
+	trimmed := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+	if trimmed == "" || strings.HasPrefix(trimmed, "/") {
+		return "", ErrForbidden
+	}
+	if len(trimmed) >= 2 && trimmed[1] == ':' && ((trimmed[0] >= 'a' && trimmed[0] <= 'z') || (trimmed[0] >= 'A' && trimmed[0] <= 'Z')) {
+		return "", ErrForbidden
+	}
+	parts := strings.Split(trimmed, "/")
+	clean := make([]string, 0, len(parts))
+	for i, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" || part == "." {
+			continue
+		}
+		if part == ".." || strings.HasPrefix(part, ".") {
+			return "", ErrForbidden
+		}
+		// Strip ASCII control characters.
+		part = strings.Map(func(r rune) rune {
+			if r < 0x20 || r == 0x7f {
+				return -1
+			}
+			return r
+		}, part)
+		part = strings.TrimSpace(part)
+		if part == "" || part == "." || part == ".." || strings.HasPrefix(part, ".") {
+			return "", ErrForbidden
+		}
+		part = truncateSegment(part, i == len(parts)-1)
+		clean = append(clean, part)
+	}
+	if len(clean) == 0 {
+		return "", ErrForbidden
+	}
+	return strings.Join(clean, "/"), nil
 }
 
 func sanitizeUploadRelPath(raw string) (string, error) {

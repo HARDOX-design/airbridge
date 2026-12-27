@@ -30,6 +30,7 @@ type StatResult struct {
 	Exists      bool   `json:"exists"`
 	IsDirectory bool   `json:"isDirectory"`
 	Size        int64  `json:"size"`
+	FileCount   int    `json:"fileCount,omitempty"`
 	ModifiedAt  int64  `json:"modifiedAt,omitempty"`
 }
 
@@ -112,6 +113,12 @@ func (s *Store) Exists(rawRel string) bool {
 
 // StatEntry inspects a relative vault path strictly inside os.Root.
 func (s *Store) StatEntry(rawRel string) (StatResult, error) {
+	return s.StatEntryFiltered(rawRel, nil)
+}
+
+// StatEntryFiltered inspects a relative vault path strictly inside os.Root,
+// filtering directory size calculations with permit when non-nil.
+func (s *Store) StatEntryFiltered(rawRel string, permit func(relPath string) bool) (StatResult, error) {
 	clean, info, err := s.resolveSafeEntry(rawRel)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
@@ -120,14 +127,21 @@ func (s *Store) StatEntry(rawRel string) (StatResult, error) {
 		return StatResult{}, err
 	}
 	size := info.Size()
+	fileCount := 0
 	if info.IsDir() {
-		_, size = s.dirStats(filepath.ToSlash(clean))
+		count, total, excluded := s.dirStatsFiltered(filepath.ToSlash(clean), permit)
+		if excluded > 0 && count == 0 {
+			return StatResult{}, ErrForbidden
+		}
+		fileCount = count
+		size = total
 	}
 	return StatResult{
-		Path:        rawRel,
+		Path:        filepath.ToSlash(clean),
 		Exists:      true,
 		IsDirectory: info.IsDir(),
 		Size:        size,
+		FileCount:   fileCount,
 		ModifiedAt:  info.ModTime().UnixMilli(),
 	}, nil
 }

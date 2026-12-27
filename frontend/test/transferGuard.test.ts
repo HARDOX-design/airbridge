@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { getActiveTransferCount, withTransferGuard } from '../src/utils/transferGuard.ts';
+import {
+  getActiveTransferCount,
+  subscribeActiveTransferCount,
+  withTransferGuard,
+} from '../src/utils/transferGuard.ts';
 
 type Listener = (event: any) => void;
 
@@ -298,5 +302,28 @@ describe('transferGuard', () => {
     assert.equal(result, 'ok-after-reject');
     assert.equal(getActiveTransferCount(), 0);
     assert.equal(windowListeners.get('beforeunload')?.size, 0);
+  });
+
+  it('notifies subscribeActiveTransferCount listeners on transfer start and finish', async () => {
+    const observedCounts: number[] = [];
+    const unsubscribe = subscribeActiveTransferCount(() => {
+      observedCounts.push(getActiveTransferCount());
+    });
+
+    const first = createDeferred<void>();
+    const second = createDeferred<void>();
+
+    const p1 = withTransferGuard(() => first.promise);
+    const p2 = withTransferGuard(() => second.promise);
+    first.resolve();
+    await p1;
+    second.resolve();
+    await p2;
+
+    unsubscribe();
+
+    await withTransferGuard(async () => {});
+
+    assert.deepEqual(observedCounts, [1, 2, 1, 0]);
   });
 });

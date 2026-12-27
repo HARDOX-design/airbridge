@@ -10,6 +10,51 @@ import (
 	"strings"
 )
 
+// EnsureDir creates a safe non-hidden relative directory strictly inside the vault root.
+func (s *Store) EnsureDir(rawRel string) error {
+	clean, err := normalizeRelPath(rawRel)
+	if err != nil {
+		return err
+	}
+	return s.mkdirAllRoot(filepath.ToSlash(clean))
+}
+
+// SaveStreamInSubdir writes an uploaded file strictly inside subdirRel under the vault root.
+// It rejects path traversal (".."), absolute paths, drive prefixes, NUL bytes, and hidden
+// dot-prefixed path segments, and auto-suffixes colliding filenames.
+func (s *Store) SaveStreamInSubdir(subdirRel, rawRel string, r io.Reader) (string, int64, error) {
+	cleanSubdir, err := normalizeRelPath(subdirRel)
+	if err != nil {
+		return "", 0, ErrForbidden
+	}
+	subdirPosix := filepath.ToSlash(cleanSubdir)
+	if err := s.mkdirAllRoot(subdirPosix); err != nil {
+		return "", 0, err
+	}
+
+	relPosix, err := validateStrictUploadRelPath(rawRel)
+	if err != nil {
+		return "", 0, err
+	}
+
+	fullRelPosix := subdirPosix + "/" + relPosix
+	dirPosix := path.Dir(fullRelPosix)
+	base := path.Base(fullRelPosix)
+	if err := s.mkdirAllRoot(dirPosix); err != nil {
+		return "", 0, err
+	}
+
+	f, targetPosix, err := s.createUniqueFile(dirPosix, base)
+	if err != nil {
+		return "", 0, err
+	}
+	written, err := s.writeStreamToFile(f, filepath.FromSlash(targetPosix), r, true)
+	if err != nil {
+		return "", 0, err
+	}
+	return targetPosix, written, nil
+}
+
 // SaveStreamRel writes an uploaded file preserving safe nested relative directories.
 // Supported policies: "auto_suffix" (default), "overwrite", and "skip".
 // Returns (savedRelPosix, writtenBytes, skipped, err).
