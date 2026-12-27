@@ -1337,6 +1337,7 @@
   "directDrop.sentFileP2p": "{filename} direkt per LAN-P2P gesendet",
   "directDrop.receivedFileP2p": "{filename} direkt per LAN-P2P empfangen",
   "directDrop.peerOffline": "Gerät ist offline",
+  "directDrop.inviteTimeout": "{peerName} hat nicht rechtzeitig geantwortet. Stelle sicher, dass das Gerät online ist, und versuche es erneut.",
   "directDrop.transferInterrupted": "Übertragung unterbrochen",
   "directDrop.autoAcceptingToast": "{filename} von {peerName} wird automatisch angenommen",
   "directDrop.downloadingToDevice": "{filename} wird direkt auf das Gerät geladen",

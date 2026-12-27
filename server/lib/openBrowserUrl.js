@@ -24,10 +24,7 @@ function openBrowserUrl(
   url,
   { platform = process.platform, execFile = defaultExecFile, onComplete } = {},
 ) {
-  const launcher = Object.prototype.hasOwnProperty.call(
-    PLATFORM_LAUNCHERS,
-    platform,
-  )
+  const launcher = Object.hasOwn(PLATFORM_LAUNCHERS, platform)
     ? PLATFORM_LAUNCHERS[platform]
     : null;
   if (!launcher) {

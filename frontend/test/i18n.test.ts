@@ -904,6 +904,7 @@ describe('i18n core locale resolution & typed catalogs', () => {
       'directDrop.sentFileP2p',
       'directDrop.receivedFileP2p',
       'directDrop.peerOffline',
+      'directDrop.inviteTimeout',
       'directDrop.transferInterrupted',
       'directDrop.autoAcceptingToast',
       'directDrop.downloadingToDevice',

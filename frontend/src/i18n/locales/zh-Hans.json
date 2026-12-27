@@ -1337,6 +1337,7 @@
   "directDrop.sentFileP2p": "已通过局域网 P2P 直连发送 {filename}",
   "directDrop.receivedFileP2p": "已通过局域网 P2P 直连接收 {filename}",
   "directDrop.peerOffline": "对方设备已离线",
+  "directDrop.inviteTimeout": "{peerName}未及时响应。请确保对方在线后重试。",
   "directDrop.transferInterrupted": "传输已中断",
   "directDrop.autoAcceptingToast": "正在自动接受来自 {peerName} 的 {filename}",
   "directDrop.downloadingToDevice": "正在将 {filename} 直接下载到设备",

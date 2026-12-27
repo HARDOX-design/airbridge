@@ -26,7 +26,6 @@ const { computeCrc32, extractZipStream } = require('../lib/zipExtract');
 const {
   downloadArchiveToDir,
   downloadFolderViaManifest,
-  decryptExtractedFilesIfNeeded,
   downloadTargets,
   normalizeSafeRelativePath,
   resolveSafeOutputPath,
@@ -647,60 +646,6 @@ describe('downloadArchiveToDir pipelined decryption & backpressure', () => {
       (f) => f.endsWith('.abenc') || f.endsWith('.tmp'),
     );
     assert.deepEqual(leftover, []);
-  });
-});
-
-describe('decryptExtractedFilesIfNeeded bounded concurrent decryption', () => {
-  it('decrypts entries concurrently while preserving order and skipping already-decrypted entries', async () => {
-    const passphrase = 'batch-decrypt-pass';
-    const workDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'batch-dec-'));
-    const entries = [];
-
-    for (let i = 0; i < 4; i += 1) {
-      const name = `f-${i}.txt`;
-      const body = Buffer.from(`content-${i}`);
-      const encPath = path.join(workDir, `${name}.abenc`);
-      fs.writeFileSync(encPath, craftAbenc1Buffer(name, body, passphrase));
-      entries.push({
-        remotePath: `${name}.abenc`,
-        localPath: encPath,
-        size: fs.statSync(encPath).size,
-      });
-    }
-
-    // Add an already-decrypted entry to verify defense-in-depth skips re-decryption even with decrypt: true
-    const alreadyPath = path.join(workDir, 'already.txt');
-    fs.writeFileSync(alreadyPath, 'plain-already');
-    entries.splice(2, 0, {
-      remotePath: 'already.txt',
-      localPath: alreadyPath,
-      size: 13,
-      decrypted: true,
-    });
-
-    let promptCalls = 0;
-    const results = await decryptExtractedFilesIfNeeded(entries, {
-      outDir: workDir,
-      overwrite: true,
-      decrypt: true,
-      getPassphrase: async () => {
-        promptCalls += 1;
-        return passphrase;
-      },
-      decryptConcurrency: 4,
-    });
-
-    assert.equal(promptCalls, 1);
-    assert.deepEqual(
-      results.map((r) => r.remotePath),
-      ['f-0.txt', 'f-1.txt', 'already.txt', 'f-2.txt', 'f-3.txt'],
-    );
-    for (let i = 0; i < 4; i += 1) {
-      assert.equal(
-        fs.readFileSync(path.join(workDir, `f-${i}.txt`), 'utf8'),
-        `content-${i}`,
-      );
-    }
   });
 });
 

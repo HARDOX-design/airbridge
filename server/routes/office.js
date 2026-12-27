@@ -1307,8 +1307,8 @@ function createOfficeRouter(options) {
     if (!rawDeviceId) return;
 
     const body = req.body && typeof req.body === 'object' ? req.body : {};
-    const hasAlias = Object.prototype.hasOwnProperty.call(body, 'roomAlias');
-    const hasPinned = Object.prototype.hasOwnProperty.call(body, 'isPinned');
+    const hasAlias = Object.hasOwn(body, 'roomAlias');
+    const hasPinned = Object.hasOwn(body, 'isPinned');
     if (!hasAlias && !hasPinned) {
       return res
         .status(400)

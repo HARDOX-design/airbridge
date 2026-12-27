@@ -2068,7 +2068,7 @@ async function runCli(argv, io = {}) {
           qrSingleUse: parsed.qrSingleUse,
           fetchImpl: effectiveFetchImpl,
         };
-        if (Object.prototype.hasOwnProperty.call(io, 'qrModule')) {
+        if (Object.hasOwn(io, 'qrModule')) {
           qrOptions.qrModule = io.qrModule;
         }
         shareLink = await createShareLinkForUpload(qrOptions);

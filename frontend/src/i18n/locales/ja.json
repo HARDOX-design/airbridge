@@ -1337,6 +1337,7 @@
   "directDrop.sentFileP2p": "LAN P2Pで {filename} を直接送信しました",
   "directDrop.receivedFileP2p": "LAN P2Pで {filename} を直接受信しました",
   "directDrop.peerOffline": "相手デバイスはオフラインです",
+  "directDrop.inviteTimeout": "{peerName}から時間内に応答がありませんでした。オンラインであることを確認して再試行してください。",
   "directDrop.transferInterrupted": "転送が中断されました",
   "directDrop.autoAcceptingToast": "{peerName} からの {filename} を自動承認しています",
   "directDrop.downloadingToDevice": "{filename} をデバイスに直接ダウンロード中",

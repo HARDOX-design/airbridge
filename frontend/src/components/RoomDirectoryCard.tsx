@@ -481,7 +481,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     const canEditLocalNickname = Boolean(isRemotePeer && onSetPeerNickname);
     const canRemoveLocalFavorite = Boolean(isRemotePeer && isFavorite && onToggleFavoritePeer);
     const isDirectTrusted = isRemotePeer && trustedDirectIds.has(entry.deviceId);
-    const canToggleDirectTrust = Boolean(isRemotePeer && (onDirectDrop || isDirectTrusted));
+    const canToggleDirectTrust = Boolean(isRemotePeer && onDirectDrop);
     const hasLocalMenuGroup = canEditLocalNickname || canRemoveLocalFavorite || canToggleDirectTrust;
 
     const canHostManage = Boolean(isHost && isServerBacked && onUpdateEntry);
