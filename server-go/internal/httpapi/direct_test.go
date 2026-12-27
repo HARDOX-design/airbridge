@@ -59,6 +59,17 @@ func newDirectTestServer(t *testing.T) (*httptest.Server, string) {
 func TestDirectSignalPrivateRelayAndOfflineError(t *testing.T) {
 	srv, _ := newDirectTestServer(t)
 
+	infoRes, err := http.Get(srv.URL + "/api/info")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var infoBody map[string]any
+	_ = json.NewDecoder(infoRes.Body).Decode(&infoBody)
+	infoRes.Body.Close()
+	if infoBody["directDropSupported"] != true {
+		t.Fatalf("expected directDropSupported=true in /api/info, got %v", infoBody["directDropSupported"])
+	}
+
 	alice := dialTestWS(t, srv.URL, "?id=alice&name=Alice")
 	bob := dialTestWS(t, srv.URL, "?id=bob&name=Bob")
 	_ = alice.readJSON(t) // init

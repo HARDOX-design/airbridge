@@ -81,6 +81,7 @@ const MAX_CHUNK_BYTES = 128 * 1024;
 const HIGH_WATER_BYTES = 4 * 1024 * 1024;
 const LOW_WATER_BYTES = 1024 * 1024;
 const PROGRESS_THROTTLE_MS = 100;
+const INVITE_ACCEPT_TIMEOUT_MS = 30000;
 const RTC_CONNECT_TIMEOUT_MS = 5000;
 const PIPE_DIRECT_MIN_BYTES = 32 * 1024 * 1024;
 const QUEUE_ADVANCE_DELAY_MS = 250;
@@ -147,6 +148,7 @@ function startNativePipeDownload(offer: DirectPipeOffer, downloadToken?: string)
 export interface DirectDropManagerProps {
   myDeviceName: string;
   httpPort?: number | null;
+  inviteTimeoutMs?: number;
   sendDirectSignal: (targetId: string, signal: Record<string, unknown>) => boolean;
   pendingSend: { peerId: string; peerName: string; files: File[]; nonce: number } | null;
   onClearPendingSend: () => void;
@@ -156,6 +158,7 @@ export interface DirectDropManagerProps {
 export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   myDeviceName,
   httpPort,
+  inviteTimeoutMs = INVITE_ACCEPT_TIMEOUT_MS,
   sendDirectSignal,
   pendingSend,
   onClearPendingSend,
@@ -185,6 +188,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
     size: 0,
     mime: 'application/octet-stream',
   });
+  const inviteTimerRef = useRef<number | null>(null);
   const fallbackTimerRef = useRef<number | null>(null);
   const queueTimerRef = useRef<number | null>(null);
   const fallbackTriggeredRef = useRef<boolean>(false);
@@ -193,6 +197,10 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   const lastHandledNonceRef = useRef<number>(0);
 
   const cleanupTransport = useCallback(() => {
+    if (inviteTimerRef.current !== null) {
+      window.clearTimeout(inviteTimerRef.current);
+      inviteTimerRef.current = null;
+    }
     if (fallbackTimerRef.current !== null) {
       window.clearTimeout(fallbackTimerRef.current);
       fallbackTimerRef.current = null;
@@ -272,6 +280,31 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         queueRef.current = null;
         return false;
       }
+      if (inviteTimerRef.current !== null) {
+        window.clearTimeout(inviteTimerRef.current);
+        inviteTimerRef.current = null;
+      }
+      const timeoutMs =
+        Number.isFinite(inviteTimeoutMs) && inviteTimeoutMs > 0
+          ? inviteTimeoutMs
+          : INVITE_ACCEPT_TIMEOUT_MS;
+      inviteTimerRef.current = window.setTimeout(() => {
+        inviteTimerRef.current = null;
+        if (activeSessionRef.current !== sessionId) return;
+        cleanupTransport();
+        sendFileRef.current = null;
+        queueRef.current = null;
+        activeSessionRef.current = '';
+        setState((prev) =>
+          prev.role === 'sending' && prev.mode === 'negotiating' && prev.sessionId === sessionId
+            ? {
+                ...prev,
+                mode: 'error',
+                error: `${q.peerName} did not respond in time. Make sure they are online and try again.`,
+              }
+            : prev
+        );
+      }, timeoutMs);
       setState({
         role: 'sending',
         mode: 'negotiating',
@@ -291,7 +324,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       });
       return true;
     },
-    [sendDirectSignal, showToast]
+    [cleanupTransport, inviteTimeoutMs, sendDirectSignal, showToast]
   );
 
   const advanceSendQueue = useCallback(() => {
@@ -689,7 +722,10 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       const type = String(data.type || '');
 
       if (type === 'direct_signal_error') {
+        cleanupTransport();
+        sendFileRef.current = null;
         queueRef.current = null;
+        activeSessionRef.current = '';
         setState((prev) => (prev.role === 'idle' ? prev : { ...prev, mode: 'error', error: 'Peer is offline' }));
         return;
       }
@@ -891,6 +927,10 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       }
 
       if (kind === 'accept' && sessionId === activeSessionRef.current && sendFileRef.current) {
+        if (inviteTimerRef.current !== null) {
+          window.clearTimeout(inviteTimerRef.current);
+          inviteTimerRef.current = null;
+        }
         const file = sendFileRef.current;
         const receiverIsMobile = Boolean(sig.mobile);
         if (receiverIsMobile || file.size >= PIPE_DIRECT_MIN_BYTES) {

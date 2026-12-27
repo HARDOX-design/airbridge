@@ -286,6 +286,7 @@ func (s *Server) serverInfoMap(isHost bool) map[string]any {
 		"isHost":               isHost,
 		"downloadsDir":         s.store.Dir(),
 		"connectedCount":       s.hub.ConnectedCount(),
+		"directDropSupported":  s.direct != nil,
 		"roomSettings":         s.state.RoomSettings(),
 		"officeSecurity":       officeOut,
 		"skipClientUploadHash": true,
