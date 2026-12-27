@@ -371,10 +371,7 @@ function resolveCliConnectionTarget(parsed, options = {}) {
   // 4. Configured default saved host in hosts.json
   if (allowDefaultHost) {
     const store = loadHostProfiles(profileOptions);
-    if (
-      store.defaultHost &&
-      Object.prototype.hasOwnProperty.call(store.hosts, store.defaultHost)
-    ) {
+    if (store.defaultHost && Object.hasOwn(store.hosts, store.defaultHost)) {
       const profile = store.hosts[store.defaultHost];
       const parts = parseUrlParts(
         profile.baseUrl,

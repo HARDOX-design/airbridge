@@ -246,10 +246,7 @@ describe('CLI send flags, progress reporter, exclude matcher, and QR unit tests'
     });
     assert.equal(sentBodies[0].expiresIn, '7d');
     assert.equal(sentBodies[0].maxDownloads, 5);
-    assert.equal(
-      Object.prototype.hasOwnProperty.call(sentBodies[0], 'singleUse'),
-      false,
-    );
+    assert.equal(Object.hasOwn(sentBodies[0], 'singleUse'), false);
     assert.equal(capped.expiresIn, '7d');
     assert.equal(capped.maxDownloads, 5);
     assert.equal(capped.singleUse, false);
@@ -264,10 +261,7 @@ describe('CLI send flags, progress reporter, exclude matcher, and QR unit tests'
     });
     assert.equal(sentBodies[1].expiresIn, '3d');
     assert.equal(sentBodies[1].singleUse, true);
-    assert.equal(
-      Object.prototype.hasOwnProperty.call(sentBodies[1], 'maxDownloads'),
-      false,
-    );
+    assert.equal(Object.hasOwn(sentBodies[1], 'maxDownloads'), false);
     assert.equal(single.expiresIn, '3d');
     assert.equal(single.maxDownloads, 1);
     assert.equal(single.singleUse, true);
@@ -278,14 +272,8 @@ describe('CLI send flags, progress reporter, exclude matcher, and QR unit tests'
       fetchImpl: mockFetch,
       qrModule: null,
     });
-    assert.equal(
-      Object.prototype.hasOwnProperty.call(sentBodies[2], 'maxDownloads'),
-      false,
-    );
-    assert.equal(
-      Object.prototype.hasOwnProperty.call(sentBodies[2], 'singleUse'),
-      false,
-    );
+    assert.equal(Object.hasOwn(sentBodies[2], 'maxDownloads'), false);
+    assert.equal(Object.hasOwn(sentBodies[2], 'singleUse'), false);
     assert.equal(uncapped.maxDownloads, null);
     assert.equal(uncapped.singleUse, false);
   });
