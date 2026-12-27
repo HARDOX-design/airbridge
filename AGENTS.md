@@ -127,14 +127,31 @@ node ./tools/standalone/node_modules/postject/dist/cli.js --help >/dev/null
 ### Shell Scripts
 
 ```bash
-for script in AirBridge.app/Contents/MacOS/AirBridge install-service.sh start.sh uninstall-service.sh; do
-  bash -n "$script"
+set -euo pipefail
+sh_scripts=()
+while IFS= read -r -d '' script; do
+  sh_scripts+=("$script")
+done < <(git ls-files -z '*.sh')
+if [ "${#sh_scripts[@]}" -eq 0 ]; then
+  echo "error: no tracked *.sh scripts found" >&2
+  exit 1
+fi
+scripts=(.githooks/pre-commit "${sh_scripts[@]}")
+for script in "${scripts[@]}"; do
+  shebang=$(head -n 1 "$script")
+  case "$shebang" in
+    *bash*)
+      bash -n "$script"
+      ;;
+    *)
+      sh -n "$script"
+      ;;
+  esac
 done
-sh -n .githooks/pre-commit
-shellcheck .githooks/pre-commit AirBridge.app/Contents/MacOS/AirBridge install-service.sh start.sh uninstall-service.sh
+shellcheck "${scripts[@]}"
 ```
 
-- Runs in the `workflow-lint` CI job to verify syntax (`bash -n` for Bash scripts, `sh -n` for `.githooks/pre-commit`) and static analysis (`shellcheck`) across all tracked shell scripts.
+- Runs in the `workflow-lint` CI job to verify syntax (`bash -n` for Bash scripts, `sh -n` for POSIX scripts) and static analysis (`shellcheck`) across all tracked `*.sh` scripts and `.githooks/pre-commit`.
 
 ### Docker
 
