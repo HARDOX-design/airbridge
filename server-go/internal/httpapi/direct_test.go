@@ -287,8 +287,8 @@ func TestDirectPipeUploadAbortCancelsImmediatelyAndNotifiesTarget(t *testing.T) 
 
 	alice := dialTestWS(t, srv.URL, "?name=Alice")
 	bob := dialTestWS(t, srv.URL, "?name=Bob")
-	initA := alice.readJSON(t) // init
-	initB := bob.readJSON(t)   // init
+	initA := alice.waitForType(t, "init")
+	initB := bob.waitForType(t, "init")
 	_ = initA
 	bobID, _ := initB["clientId"].(string)
 
@@ -383,8 +383,8 @@ func TestDirectPipeDeclineNotifiesBothSenderAndReceiver(t *testing.T) {
 
 	alice := dialTestWS(t, srv.URL, "?name=Alice")
 	bob := dialTestWS(t, srv.URL, "?name=Bob")
-	_ = alice.readJSON(t) // init
-	initB := bob.readJSON(t)
+	_ = alice.waitForType(t, "init")
+	initB := bob.waitForType(t, "init")
 	bobID, _ := initB["clientId"].(string)
 
 	offerReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/direct-pipe/offer", strings.NewReader(

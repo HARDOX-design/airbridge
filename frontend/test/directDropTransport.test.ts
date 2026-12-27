@@ -204,9 +204,13 @@ describe('directDropTransport backpressure and teardown', () => {
     const dc = createMockDataChannel();
     const pc = createMockPeerConnection();
     let xhrAborted = false;
+    let inviteTimerFired = false;
 
     handle.dc = dc;
     handle.pc = pc;
+    handle.inviteTimer = setTimeout(() => {
+      inviteTimerFired = true;
+    }, 50);
     handle.xhr = {
       abort() {
         xhrAborted = true;
@@ -216,10 +220,29 @@ describe('directDropTransport backpressure and teardown', () => {
     registry.teardown('tx_99');
 
     assert.equal(handle.signal.aborted, true);
+    assert.equal(handle.inviteTimer, null);
+    assert.equal(inviteTimerFired, false);
     assert.equal(dc.closed, true);
     assert.equal(pc.closed, true);
     assert.equal(xhrAborted, true);
     assert.equal(chunksRef.current.length, 0);
     assert.equal(registry.get('tx_99'), undefined);
+  });
+
+  it('clears inviteTimer via clearInviteTimer without aborting the transfer', () => {
+    const chunksRef = { current: [] as ArrayBuffer[] };
+    const registry = new DirectDropTransportRegistry(chunksRef);
+    const handle = registry.getOrCreate('tx_100');
+    let fired = false;
+    handle.inviteTimer = setTimeout(() => {
+      fired = true;
+    }, 50);
+
+    registry.clearInviteTimer('tx_100');
+
+    assert.equal(handle.inviteTimer, null);
+    assert.equal(handle.signal.aborted, false);
+    assert.equal(fired, false);
+    registry.teardown('tx_100');
   });
 });
