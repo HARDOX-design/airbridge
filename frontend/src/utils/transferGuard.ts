@@ -13,6 +13,17 @@
 let activeTransferCount = 0;
 let wakeLockSentinel: WakeLockSentinel | null = null;
 let wakeLockRequestInFlight = false;
+const activeTransferListeners = new Set<() => void>();
+
+function notifyActiveTransferListeners(): void {
+  for (const listener of activeTransferListeners) {
+    try {
+      listener();
+    } catch {
+      // Ignore subscriber errors so transfer guards always complete cleanly.
+    }
+  }
+}
 
 function handleBeforeUnload(event: BeforeUnloadEvent): void {
   event.preventDefault();
@@ -81,6 +92,7 @@ function releaseWakeLock(): void {
 
 function beginTransferGuard(): void {
   activeTransferCount += 1;
+  notifyActiveTransferListeners();
   if (activeTransferCount !== 1) return;
 
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -95,6 +107,7 @@ function beginTransferGuard(): void {
 function endTransferGuard(): void {
   if (activeTransferCount <= 0) return;
   activeTransferCount -= 1;
+  notifyActiveTransferListeners();
   if (activeTransferCount !== 0) return;
 
   if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
@@ -108,6 +121,13 @@ function endTransferGuard(): void {
 
 export function getActiveTransferCount(): number {
   return activeTransferCount;
+}
+
+export function subscribeActiveTransferCount(listener: () => void): () => void {
+  activeTransferListeners.add(listener);
+  return () => {
+    activeTransferListeners.delete(listener);
+  };
 }
 
 export async function withTransferGuard<T>(task: () => Promise<T>): Promise<T> {

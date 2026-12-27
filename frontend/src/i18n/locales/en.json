@@ -1301,5 +1301,9 @@
   "filePreview.statusPipExited": "Picture in picture disabled",
   "filePreview.statusFullscreenEntered": "Entered fullscreen",
   "filePreview.statusFullscreenExited": "Exited fullscreen",
-  "roomDirectory.directDropAria": "Send directly to {name}"
+  "roomDirectory.directDropAria": "Send directly to {name}",
+  "errors.featureUnavailable": "This action is not available on this server.",
+  "aboutUpdates.manualRestartGuidance": "Automatic restart is unavailable in this build. Restart AirBridge manually to apply the update.",
+  "networkSettings.autostartUnavailable": "Launch at startup is not available on this server.",
+  "header.roomSettingsUnavailable": "Room settings cannot be edited on this server."
 }

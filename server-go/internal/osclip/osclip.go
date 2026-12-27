@@ -136,12 +136,17 @@ type Config struct {
 	readText      func() string
 	readImageSig  func() string
 	readImageData func(sig string) ([]byte, string, bool)
+	getenv        func(string) string
+	lookPath      func(string) (string, error)
 }
 
 // Watcher monitors the host OS clipboard for text and image changes (including screenshots)
 // and supports echo-suppressed writes back to the host OS clipboard.
 type Watcher struct {
 	cfg Config
+
+	linuxCopyTool string
+	linuxCopyPath string
 
 	mu              sync.Mutex
 	lastText        string
@@ -159,6 +164,20 @@ type Watcher struct {
 	fallbackPolling bool
 }
 
+func probeLinuxCopyTool(getenv func(string) string, lookPath func(string) (string, error)) (tool, binPath string) {
+	if strings.TrimSpace(getenv("WAYLAND_DISPLAY")) != "" {
+		if p, err := lookPath("wl-copy"); err == nil && p != "" {
+			return "wl-copy", p
+		}
+	}
+	if strings.TrimSpace(getenv("DISPLAY")) != "" {
+		if p, err := lookPath("xclip"); err == nil && p != "" {
+			return "xclip", p
+		}
+	}
+	return "", ""
+}
+
 func New(cfg Config) *Watcher {
 	if cfg.Platform == "" {
 		cfg.Platform = runtime.GOOS
@@ -166,9 +185,18 @@ func New(cfg Config) *Watcher {
 	if cfg.PollEvery <= 0 {
 		cfg.PollEvery = DefaultPollEvery
 	}
+	if cfg.getenv == nil {
+		cfg.getenv = os.Getenv
+	}
+	if cfg.lookPath == nil {
+		cfg.lookPath = exec.LookPath
+	}
 	w := &Watcher{
 		cfg:            cfg,
 		notifyChangeCh: make(chan struct{}, 1),
+	}
+	if w.cfg.Platform == "linux" {
+		w.linuxCopyTool, w.linuxCopyPath = probeLinuxCopyTool(w.cfg.getenv, w.cfg.lookPath)
 	}
 	if w.cfg.readText == nil {
 		w.cfg.readText = w.defaultReadText
@@ -183,6 +211,16 @@ func New(cfg Config) *Watcher {
 }
 
 func (w *Watcher) Supported() bool {
+	if w.cfg.Platform == "darwin" || w.cfg.Platform == "windows" {
+		return true
+	}
+	if w.cfg.Platform == "linux" {
+		return w.linuxCopyTool != ""
+	}
+	return false
+}
+
+func (w *Watcher) watchSupported() bool {
 	return w.cfg.Platform == "darwin" || w.cfg.Platform == "windows"
 }
 
@@ -207,7 +245,7 @@ func (w *Watcher) canSync() bool {
 
 // Start seeds current clipboard state (if enabled) and begins watching lazily.
 func (w *Watcher) Start(ctx context.Context) {
-	if !w.Supported() {
+	if !w.watchSupported() {
 		return
 	}
 	pCtx, pCancel := context.WithCancel(ctx)
@@ -222,7 +260,7 @@ func (w *Watcher) Start(ctx context.Context) {
 	w.mu.Unlock()
 
 	go func() {
-		if w.cfg.SeedOnStart && w.canSync() {
+		if w.cfg.SeedOnStart {
 			if txt := w.cfg.readText(); txt != "" {
 				w.SetLastText(txt)
 			}
@@ -261,7 +299,7 @@ func (w *Watcher) Stop() {
 
 // NotifyStateChanged starts or stops the persistent watcher based on connected clients and room settings.
 func (w *Watcher) NotifyStateChanged() {
-	if !w.Supported() {
+	if !w.watchSupported() {
 		return
 	}
 	w.mu.Lock()
@@ -458,6 +496,15 @@ func (w *Watcher) WriteText(text string) error {
 	if w.cfg.Platform == "darwin" {
 		cmd = exec.CommandContext(ctx, "pbcopy")
 		cmd.Env = macUTF8Env()
+	} else if w.cfg.Platform == "linux" {
+		switch w.linuxCopyTool {
+		case "wl-copy":
+			cmd = exec.CommandContext(ctx, w.linuxCopyPath)
+		case "xclip":
+			cmd = exec.CommandContext(ctx, w.linuxCopyPath, "-selection", "clipboard", "-i")
+		default:
+			return nil
+		}
 	} else {
 		cmd = exec.CommandContext(ctx, "powershell", "-NoProfile", "-Command",
 			"[Console]::InputEncoding = [System.Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())")
@@ -505,6 +552,32 @@ func (w *Watcher) WriteImageFile(filePath, mimeType, sha string) error {
 		}, "\n")
 		cmd := exec.CommandContext(ctx, "osascript", "-e", script, "--", srcPath)
 		cmd.Env = macUTF8Env()
+		return cmd.Run()
+	}
+
+	if w.cfg.Platform == "linux" {
+		if w.linuxCopyTool == "" {
+			return nil
+		}
+		mt := strings.TrimSpace(mimeType)
+		if mt == "" {
+			mt = "image/png"
+		}
+		f, err := os.Open(filePath)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		var cmd *exec.Cmd
+		switch w.linuxCopyTool {
+		case "wl-copy":
+			cmd = exec.CommandContext(ctx, w.linuxCopyPath, "--type", mt)
+		case "xclip":
+			cmd = exec.CommandContext(ctx, w.linuxCopyPath, "-selection", "clipboard", "-t", mt, "-i")
+		default:
+			return nil
+		}
+		cmd.Stdin = f
 		return cmd.Run()
 	}
 
