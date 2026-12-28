@@ -10,10 +10,6 @@ APP_NAME="${AIRBRIDGE_APP_NAME:-AirBridge.app}"
 BIN_PATH="$INSTALL_DIR/airbridge"
 DATA_DIR="${AIRBRIDGE_DATA_DIR:-$HOME/.airbridge}"
 UPLOADS_DIR="${AIRBRIDGE_UPLOADS_DIR:-$HOME/Downloads/AirBridge}"
-LOG_DIR="$HOME/Library/Logs/AirBridge"
-LAUNCH_AGENT="$HOME/Library/LaunchAgents/com.airbridge.server.plist"
-SYSTEMD_UNIT="$HOME/.config/systemd/user/airbridge.service"
-AUTOSTART_DESKTOP="$HOME/.config/autostart/airbridge.desktop"
 
 FROM_BIN=""
 RELEASE_TAG=""
@@ -125,24 +121,20 @@ esac
 ASSET_SUFFIX="${OS_LABEL}-${ARCH_LABEL}.tar.xz"
 
 uninstall_airbridge() {
-  echo "Uninstalling AirBridge..."
-  if [[ "$OS_LABEL" == "macos" ]]; then
-    if [[ -f "$LAUNCH_AGENT" ]]; then
-      launchctl unload "$LAUNCH_AGENT" 2>/dev/null || true
-      rm -f "$LAUNCH_AGENT"
+  if [[ -x "$BIN_PATH" ]]; then
+    local uninstall_args=(
+      uninstall
+      --bin-path "$BIN_PATH"
+      --data-dir "$DATA_DIR"
+      --uploads-dir "$UPLOADS_DIR"
+    )
+    if [[ "$OS_LABEL" == "macos" ]]; then
+      uninstall_args+=(--app-dir "$APP_BASE_DIR" --app-name "$APP_NAME")
     fi
-    rm -rf "${APP_BASE_DIR:?}/${APP_NAME:?}"
+    "$BIN_PATH" "${uninstall_args[@]}"
   else
-    if command -v systemctl >/dev/null 2>&1; then
-      systemctl --user disable --now airbridge.service 2>/dev/null || true
-    fi
-    rm -f "$SYSTEMD_UNIT" "$AUTOSTART_DESKTOP"
-    if command -v systemctl >/dev/null 2>&1; then
-      systemctl --user daemon-reload 2>/dev/null || true
-    fi
+    echo "AirBridge binary not found at $BIN_PATH (already uninstalled). Saved files in $UPLOADS_DIR were kept."
   fi
-  rm -f "$BIN_PATH"
-  echo "Removed binary and app bundle. Saved files in $UPLOADS_DIR were kept."
 }
 
 if [[ "$DO_UNINSTALL" -eq 1 ]]; then
@@ -293,7 +285,14 @@ sys.exit(1)
 }
 
 TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+STAGED_BIN=""
+cleanup() {
+  if [[ -n "$STAGED_BIN" && -e "$STAGED_BIN" ]]; then
+    rm -f "$STAGED_BIN"
+  fi
+  rm -rf "$TMP_DIR"
+}
+trap cleanup EXIT
 
 SOURCE_BIN=""
 if [[ -n "$FROM_BIN" ]]; then
@@ -371,10 +370,15 @@ else
   fi
 fi
 
+# Atomically stage and replace the binary so active Linux services never hit ETXTBSY.
 mkdir -p "$INSTALL_DIR" "$DATA_DIR" "$UPLOADS_DIR"
-cp "$SOURCE_BIN" "$BIN_PATH"
-chmod 755 "$BIN_PATH"
+STAGED_BIN="$(mktemp "$INSTALL_DIR/.airbridge.XXXXXX")"
+cp "$SOURCE_BIN" "$STAGED_BIN"
+chmod 755 "$STAGED_BIN"
+mv -f "$STAGED_BIN" "$BIN_PATH"
+STAGED_BIN=""
 
+ICON_SRC=""
 if [[ "$OS_LABEL" == "macos" ]]; then
   xattr -d com.apple.quarantine "$BIN_PATH" 2>/dev/null || true
   if command -v codesign >/dev/null 2>&1; then
@@ -385,7 +389,6 @@ if [[ "$OS_LABEL" == "macos" ]]; then
   if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
     SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   fi
-  ICON_SRC=""
   if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/../AirBridge.app/Contents/Resources/AirBridge.icns" ]]; then
     ICON_SRC="$SCRIPT_DIR/../AirBridge.app/Contents/Resources/AirBridge.icns"
   else
@@ -408,162 +411,6 @@ if [[ "$OS_LABEL" == "macos" ]]; then
       fi
     fi
   fi
-
-  APP_BUNDLE="$APP_BASE_DIR/$APP_NAME"
-  mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
-  cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/airbridge-engine"
-  chmod 755 "$APP_BUNDLE/Contents/MacOS/airbridge-engine"
-  ICON_PLIST_ENTRY=""
-  if [[ -n "$ICON_SRC" && -s "$ICON_SRC" ]]; then
-    cp "$ICON_SRC" "$APP_BUNDLE/Contents/Resources/AirBridge.icns"
-    ICON_PLIST_ENTRY=$'    <key>CFBundleIconFile</key>\n    <string>AirBridge</string>\n'
-  fi
-
-  cat <<PLIST > "$APP_BUNDLE/Contents/Info.plist"
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>CFBundleExecutable</key>
-    <string>AirBridge</string>
-${ICON_PLIST_ENTRY}    <key>CFBundleIdentifier</key>
-    <string>com.airbridge.go</string>
-    <key>CFBundleName</key>
-    <string>AirBridge</string>
-    <key>CFBundleDisplayName</key>
-    <string>AirBridge</string>
-    <key>CFBundlePackageType</key>
-    <string>APPL</string>
-    <key>CFBundleShortVersionString</key>
-    <string>2.0.0</string>
-    <key>CFBundleVersion</key>
-    <string>1</string>
-    <key>LSMinimumSystemVersion</key>
-    <string>12.0</string>
-    <key>NSHighResolutionCapable</key>
-    <true/>
-</dict>
-</plist>
-PLIST
-
-  cat <<LAUNCHER > "$APP_BUNDLE/Contents/MacOS/AirBridge"
-#!/usr/bin/env bash
-set -euo pipefail
-SELF_DIR="\$(cd "\$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
-ENGINE="\$SELF_DIR/airbridge-engine"
-PORT="\${PORT:-$PORT}"
-HTTPS_PORT="\${HTTPS_PORT:-$HTTPS_PORT}"
-LOG_DIR="\$HOME/Library/Logs/AirBridge"
-mkdir -p "\$LOG_DIR" "$DATA_DIR" "$UPLOADS_DIR"
-chmod 700 "\$LOG_DIR"
-
-if ! curl -sf "http://127.0.0.1:\${PORT}/api/health" >/dev/null 2>&1; then
-  PORT="\$PORT" HTTPS_PORT="\$HTTPS_PORT" \\
-    AIRBRIDGE_UPLOADS_DIR="$UPLOADS_DIR" \\
-    AIRBRIDGE_DATA_DIR="$DATA_DIR" \\
-    AUTO_OPEN=false \\
-    nohup "\$ENGINE" >> "\$LOG_DIR/airbridge-go.log" 2>&1 &
-  for _ in {1..24}; do
-    if curl -sf "http://127.0.0.1:\${PORT}/api/health" >/dev/null 2>&1; then
-      break
-    fi
-    sleep 0.25
-  done
-fi
-
-URL="http://localhost:\${PORT}"
-if [ -d "/Applications/Google Chrome.app" ]; then
-  open -na "/Applications/Google Chrome.app" --args --app="\$URL" --window-size=1150,820
-elif [ -d "/Applications/Brave Browser.app" ]; then
-  open -na "/Applications/Brave Browser.app" --args --app="\$URL" --window-size=1150,820
-elif [ -d "/Applications/Microsoft Edge.app" ]; then
-  open -na "/Applications/Microsoft Edge.app" --args --app="\$URL" --window-size=1150,820
-else
-  open "\$URL"
-fi
-LAUNCHER
-  chmod 755 "$APP_BUNDLE/Contents/MacOS/AirBridge"
-  xattr -dr com.apple.quarantine "$APP_BUNDLE" 2>/dev/null || true
-  if command -v codesign >/dev/null 2>&1; then
-    codesign --force --deep --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
-  fi
-  echo "Created macOS app bundle: $APP_BUNDLE"
-
-  if [[ "$ENABLE_AUTOSTART" -eq 1 ]]; then
-    mkdir -p "$(dirname "$LAUNCH_AGENT")" "$LOG_DIR"
-    chmod 700 "$LOG_DIR"
-    cat <<AGENT > "$LAUNCH_AGENT"
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>com.airbridge.server</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>$BIN_PATH</string>
-    </array>
-    <key>EnvironmentVariables</key>
-    <dict>
-        <key>PORT</key>
-        <string>$PORT</string>
-        <key>HTTPS_PORT</key>
-        <string>$HTTPS_PORT</string>
-        <key>AIRBRIDGE_UPLOADS_DIR</key>
-        <string>$UPLOADS_DIR</string>
-        <key>AIRBRIDGE_DATA_DIR</key>
-        <string>$DATA_DIR</string>
-        <key>AUTO_OPEN</key>
-        <string>false</string>
-    </dict>
-    <key>RunAtLoad</key>
-    <true/>
-    <key>KeepAlive</key>
-    <true/>
-    <key>StandardOutPath</key>
-    <string>$LOG_DIR/airbridge-go.log</string>
-    <key>StandardErrorPath</key>
-    <string>$LOG_DIR/airbridge-go.log</string>
-</dict>
-</plist>
-AGENT
-    launchctl unload "$LAUNCH_AGENT" 2>/dev/null || true
-    launchctl load "$LAUNCH_AGENT"
-    echo "Enabled background LaunchAgent: $LAUNCH_AGENT"
-  fi
-fi
-
-LINUX_SERVICE_STARTED=0
-if [[ "$OS_LABEL" != "macos" ]]; then
-  if [[ "$ENABLE_AUTOSTART" -eq 1 ]]; then
-    mkdir -p "$(dirname "$SYSTEMD_UNIT")"
-    cat <<UNIT > "$SYSTEMD_UNIT"
-[Unit]
-Description=AirBridge Local File Transfer Server
-After=network-online.target
-
-[Service]
-Type=simple
-ExecStart=$BIN_PATH
-Environment=PORT=$PORT
-Environment=HTTPS_PORT=$HTTPS_PORT
-Environment=AIRBRIDGE_UPLOADS_DIR=$UPLOADS_DIR
-Environment=AIRBRIDGE_DATA_DIR=$DATA_DIR
-Environment=AUTO_OPEN=false
-Restart=on-failure
-RestartSec=3
-
-[Install]
-WantedBy=default.target
-UNIT
-    if command -v systemctl >/dev/null 2>&1; then
-      systemctl --user daemon-reload 2>/dev/null || true
-      if systemctl --user enable --now airbridge.service 2>/dev/null; then
-        LINUX_SERVICE_STARTED=1
-        echo "Enabled systemd user service: airbridge.service"
-      fi
-    fi
-  fi
 fi
 
 if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
@@ -573,37 +420,26 @@ else
   UNINSTALL_CMD="curl -fsSL https://raw.githubusercontent.com/$REPO/$UNINSTALL_REF/server-go/install.sh | bash -s -- --uninstall"
 fi
 
-echo ""
-echo "============================================================"
-echo "   AirBridge installed successfully (no Node.js required)"
-echo "============================================================"
-echo "  Binary:    $BIN_PATH"
+INSTALL_ARGS=(
+  install
+  --port "$PORT"
+  --https-port "$HTTPS_PORT"
+  --data-dir "$DATA_DIR"
+  --uploads-dir "$UPLOADS_DIR"
+  --bin-path "$BIN_PATH"
+  --uninstall-cmd "$UNINSTALL_CMD"
+)
 if [[ "$OS_LABEL" == "macos" ]]; then
-  echo "  App:       $APP_BASE_DIR/$APP_NAME"
-fi
-echo "  Host URL:  http://localhost:$PORT"
-echo "  Save Dir:  $UPLOADS_DIR"
-echo "  Uninstall: $UNINSTALL_CMD"
-echo "============================================================"
-
-if [[ "$OPEN_BROWSER" -eq 1 ]]; then
-  if [[ "$OS_LABEL" == "macos" ]]; then
-    open "$APP_BASE_DIR/$APP_NAME" 2>/dev/null || open "http://localhost:$PORT" 2>/dev/null || true
-  elif command -v xdg-open >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
-    HEALTH_OK=0
-    if [[ "$LINUX_SERVICE_STARTED" -eq 1 ]]; then
-      for _ in {1..12}; do
-        if curl -sf --max-time 1 "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
-          HEALTH_OK=1
-          break
-        fi
-        sleep 0.25
-      done
-    elif curl -sf --max-time 1 "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
-      HEALTH_OK=1
-    fi
-    if [[ "$HEALTH_OK" -eq 1 ]]; then
-      xdg-open "http://localhost:$PORT" >/dev/null 2>&1 || true
-    fi
+  INSTALL_ARGS+=(--app-dir "$APP_BASE_DIR" --app-name "$APP_NAME")
+  if [[ -n "$ICON_SRC" && -s "$ICON_SRC" ]]; then
+    INSTALL_ARGS+=(--icon "$ICON_SRC")
   fi
 fi
+if [[ "$ENABLE_AUTOSTART" -eq 0 ]]; then
+  INSTALL_ARGS+=(--no-autostart)
+fi
+if [[ "$OPEN_BROWSER" -eq 0 ]]; then
+  INSTALL_ARGS+=(--no-open)
+fi
+
+"$BIN_PATH" "${INSTALL_ARGS[@]}"

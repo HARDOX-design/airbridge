@@ -79,7 +79,7 @@ function createUnixFixture(options = {}) {
   }
 
   const dummyBinPath = path.join(stageDir, UNIX_BIN_NAME);
-  writeExecutable(dummyBinPath, '#!/bin/sh\necho "airbridge-stub"\n');
+  writeExecutable(dummyBinPath, '#!/bin/sh\necho "airbridge-stub $*"\n');
 
   const archivePath = path.join(fixtureDir, UNIX_ASSET_NAME);
   const tarResult = spawnSync(
@@ -121,6 +121,7 @@ function createUnixFixture(options = {}) {
     'rm',
     'mkdir',
     'cp',
+    'mv',
     'chmod',
     'find',
     'head',
@@ -440,6 +441,75 @@ test('install.sh supports piped curl | bash execution with unset BASH_SOURCE', (
   }
 });
 
+test('install.sh and install.ps1 contain no inline autostart templates', () => {
+  const shContent = fs.readFileSync(INSTALL_SH, 'utf8');
+  const psContent = fs.readFileSync(INSTALL_PS1, 'utf8');
+
+  assert.doesNotMatch(shContent, /<key>KeepAlive<\/key>/);
+  assert.doesNotMatch(shContent, /\[Unit\]/);
+  assert.doesNotMatch(shContent, /airbridge-engine/);
+  assert.doesNotMatch(psContent, /CreateShortcut/);
+  assert.doesNotMatch(psContent, /AirBridge\.lnk/);
+});
+
+test('install.sh delegates install and uninstall subcommands to the installed binary', () => {
+  const fixture = createUnixFixture({
+    hashTool: null,
+    includeDownloadTools: false,
+  });
+  try {
+    const installRes = runUnixInstall(fixture, [
+      '--from',
+      fixture.dummyBinPath,
+      '--port',
+      '6161',
+      '--https-port',
+      '6543',
+    ]);
+    assert.equal(installRes.status, 0, installRes.stderr || installRes.stdout);
+    assert.match(
+      installRes.stdout,
+      /airbridge-stub install .*--port 6161 --https-port 6543/,
+    );
+    assert.match(installRes.stdout, /--no-autostart/);
+    assert.match(installRes.stdout, /--no-open/);
+
+    const uninstallRes = runUnixInstall(fixture, ['--uninstall']);
+    assert.equal(
+      uninstallRes.status,
+      0,
+      uninstallRes.stderr || uninstallRes.stdout,
+    );
+    assert.match(uninstallRes.stdout, /airbridge-stub uninstall /);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('install.sh replaces an existing binary atomically without ETXTBSY', () => {
+  const fixture = createUnixFixture({
+    hashTool: null,
+    includeDownloadTools: false,
+  });
+  try {
+    const first = runUnixInstall(fixture, ['--from', fixture.dummyBinPath]);
+    assert.equal(first.status, 0, first.stderr || first.stdout);
+    const firstInode = fs.statSync(fixture.installedBinPath).ino;
+
+    const second = runUnixInstall(fixture, ['--from', fixture.dummyBinPath]);
+    assert.equal(second.status, 0, second.stderr || second.stdout);
+    const secondInode = fs.statSync(fixture.installedBinPath).ino;
+
+    assert.notEqual(
+      secondInode,
+      firstInode,
+      'Expected atomic rename to replace the binary inode',
+    );
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
 function createPsFixture(options = {}) {
   const {
     includeSumsAsset = true,
@@ -569,6 +639,13 @@ function New-Object {
     return $shell
   }
   Microsoft.PowerShell.Utility\\New-Object @PSBoundParameters
+}
+function Invoke-AirBridgeCli {
+  param(
+    [string]$Executable,
+    [string[]]$Arguments
+  )
+  Write-Host ("airbridge-cli-stub " + ($Arguments -join " "))
 }
 ${hashOverride}
 if ($FromPath -ne '') {

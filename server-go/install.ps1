@@ -15,9 +15,19 @@ $InstallDir = Join-Path $env:LOCALAPPDATA "AirBridge"
 $BinPath = Join-Path $InstallDir "AirBridge.exe"
 $DataDir = Join-Path $env:LOCALAPPDATA "AirBridge\data"
 $UploadsDir = Join-Path $HOME "Downloads\AirBridge"
-$StartMenuShortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\AirBridge.lnk"
-$DesktopShortcut = Join-Path $HOME "Desktop\AirBridge.lnk"
-$StartupShortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Startup\AirBridge.lnk"
+
+if (-not (Get-Command Invoke-AirBridgeCli -ErrorAction SilentlyContinue)) {
+  function Invoke-AirBridgeCli {
+    param(
+      [string]$Executable,
+      [string[]]$Arguments
+    )
+    & $Executable @Arguments
+    if ($LASTEXITCODE -ne 0) {
+      throw "AirBridge exited with code $LASTEXITCODE."
+    }
+  }
+}
 
 function Stop-AirBridgeProcess {
   $Procs = @(Get-Process -Name "AirBridge" -ErrorAction SilentlyContinue)
@@ -43,10 +53,18 @@ function Stop-AirBridgeProcess {
 
 if ($Uninstall) {
   Stop-AirBridgeProcess
-  foreach ($p in @($StartMenuShortcut, $DesktopShortcut, $StartupShortcut, $BinPath)) {
-    if (Test-Path $p) { Remove-Item -Force $p }
+  if (Test-Path $BinPath) {
+    Invoke-AirBridgeCli -Executable $BinPath -Arguments @(
+      "uninstall",
+      "--bin-path", $BinPath,
+      "--data-dir", $DataDir,
+      "--uploads-dir", $UploadsDir,
+      "--keep-binary"
+    )
+    Remove-Item -Force $BinPath
+  } else {
+    Write-Host "AirBridge binary not found at $BinPath (already uninstalled). Saved files in $UploadsDir were kept."
   }
-  Write-Host "Removed AirBridge executable and shortcuts. Saved files in $UploadsDir were kept."
   exit 0
 }
 
@@ -148,42 +166,20 @@ if ($From -ne "") {
   }
 }
 
-$ConfigPath = Join-Path $DataDir "config.json"
-$ConfigObj = [ordered]@{
-  port       = $Port
-  httpsPort  = $HttpsPort
-  uploadsDir = $UploadsDir
+$InstallArgs = @(
+  "install",
+  "--port", "$Port",
+  "--https-port", "$HttpsPort",
+  "--data-dir", $DataDir,
+  "--uploads-dir", $UploadsDir,
+  "--bin-path", $BinPath,
+  "--uninstall-cmd", ".\install.ps1 -Uninstall"
+)
+if ($NoAutoStart) {
+  $InstallArgs += "--no-autostart"
 }
-$ConfigJson = ($ConfigObj | ConvertTo-Json -Depth 2) + "`n"
-[System.IO.File]::WriteAllText($ConfigPath, $ConfigJson, [System.Text.UTF8Encoding]::new($false))
-
-$Shell = New-Object -ComObject WScript.Shell
-foreach ($ShortcutPath in @($StartMenuShortcut, $DesktopShortcut)) {
-  $Shortcut = $Shell.CreateShortcut($ShortcutPath)
-  $Shortcut.TargetPath = $BinPath
-  $Shortcut.WorkingDirectory = $InstallDir
-  $Shortcut.Description = "AirBridge Local File Transfer"
-  $Shortcut.Save()
+if ($NoOpen) {
+  $InstallArgs += "--no-open"
 }
 
-if (-not $NoAutoStart) {
-  $AutoShortcut = $Shell.CreateShortcut($StartupShortcut)
-  $AutoShortcut.TargetPath = $env:ComSpec
-  $AutoShortcut.Arguments = "/c set `"AUTO_OPEN=false`" && start `"`" /min `"$BinPath`""
-  $AutoShortcut.WorkingDirectory = $InstallDir
-  $AutoShortcut.IconLocation = "$BinPath,0"
-  $AutoShortcut.WindowStyle = 7
-  $AutoShortcut.Description = "AirBridge Local File Transfer (Background)"
-  $AutoShortcut.Save()
-}
-
-Write-Host ""
-Write-Host "AirBridge installed to $BinPath"
-Write-Host "Config:   $ConfigPath"
-Write-Host "Host URL: http://localhost:$Port"
-Write-Host "Save Dir: $UploadsDir"
-Write-Host "Uninstall: .\install.ps1 -Uninstall"
-
-if (-not $NoOpen) {
-  Start-Process -FilePath $BinPath -WindowStyle Minimized
-}
+Invoke-AirBridgeCli -Executable $BinPath -Arguments $InstallArgs

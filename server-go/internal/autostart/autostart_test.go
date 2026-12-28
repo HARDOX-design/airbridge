@@ -96,6 +96,60 @@ func TestWindowsAutostartLifecycle(t *testing.T) {
 	}
 }
 
+func TestWindowsLegacyStartupShortcutCleanup(t *testing.T) {
+	home := t.TempDir()
+	appData := filepath.Join(home, "AppData", "Roaming")
+	startupDir := filepath.Join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup")
+	if err := os.MkdirAll(startupDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacyPath := filepath.Join(startupDir, WindowsLegacyStartupShortcutName)
+	if err := os.WriteFile(legacyPath, []byte("legacy-lnk"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	opts := Options{
+		Platform:   "win32",
+		HomeDir:    home,
+		AppDataDir: appData,
+		ExecPath:   `C:\Users\Test\AppData\Local\AirBridge\AirBridge.exe`,
+		WorkDir:    `C:\Users\Test\AppData\Local\AirBridge`,
+	}
+
+	// GetStatus detects legacy AirBridge.lnk so the UI toggle reports On.
+	st, err := GetStatus(opts)
+	if err != nil || !st.Enabled {
+		t.Fatalf("expected legacy shortcut to report enabled, got %+v, err=%v", st, err)
+	}
+
+	// Enable writes AirBridge.vbs and removes legacy AirBridge.lnk.
+	en, err := Enable(opts)
+	if err != nil || !en.Enabled {
+		t.Fatalf("unexpected enable result: %+v, err=%v", en, err)
+	}
+	if _, err := os.Stat(legacyPath); !os.IsNotExist(err) {
+		t.Fatalf("expected legacy AirBridge.lnk to be removed on Enable")
+	}
+	if _, err := os.Stat(filepath.Join(startupDir, WindowsStartupScriptName)); err != nil {
+		t.Fatalf("expected AirBridge.vbs to exist after Enable: %v", err)
+	}
+
+	// Recreate legacy AirBridge.lnk and verify Disable removes both.
+	if err := os.WriteFile(legacyPath, []byte("legacy-lnk"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dis, err := Disable(opts)
+	if err != nil || dis.Enabled || dis.Removed == nil || !*dis.Removed {
+		t.Fatalf("unexpected disable result: %+v, err=%v", dis, err)
+	}
+	if _, err := os.Stat(legacyPath); !os.IsNotExist(err) {
+		t.Fatalf("expected legacy AirBridge.lnk to be removed on Disable")
+	}
+	if _, err := os.Stat(filepath.Join(startupDir, WindowsStartupScriptName)); !os.IsNotExist(err) {
+		t.Fatalf("expected AirBridge.vbs to be removed on Disable")
+	}
+}
+
 func TestLinuxSystemdAndXDGFallback(t *testing.T) {
 	home := t.TempDir()
 
