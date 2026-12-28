@@ -735,6 +735,84 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+const (
+	vaultSandboxCSP = "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline';"
+	vaultPDFCSP     = "default-src 'none'; img-src 'self' data:; object-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'self';"
+)
+
+var unsafeInlineExts = map[string]struct{}{
+	".html":  {},
+	".htm":   {},
+	".xhtml": {},
+	".svg":   {},
+	".xml":   {},
+	".js":    {},
+	".mjs":   {},
+}
+
+func formatContentDisposition(disposition, filename string) string {
+	cleaned := strings.NewReplacer("\r", "", "\n", "").Replace(filename)
+	if cleaned == "" {
+		cleaned = "download"
+	}
+	var asciiFallback strings.Builder
+	asciiFallback.Grow(len(cleaned))
+	for i := 0; i < len(cleaned); i++ {
+		b := cleaned[i]
+		if b < 0x20 || b >= 0x7f || b == '"' || b == '\\' {
+			asciiFallback.WriteByte('_')
+		} else {
+			asciiFallback.WriteByte(b)
+		}
+	}
+	return fmt.Sprintf(`%s; filename="%s"; filename*=UTF-8''%s`, disposition, asciiFallback.String(), encodeRFC5987(cleaned))
+}
+
+func encodeRFC5987(s string) string {
+	const hexDigits = "0123456789ABCDEF"
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isAttrChar := (c >= 'a' && c <= 'z') ||
+			(c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') ||
+			c == '!' || c == '#' || c == '$' || c == '&' ||
+			c == '+' || c == '-' || c == '.' || c == '^' ||
+			c == '_' || c == '`' || c == '|' || c == '~'
+		if isAttrChar {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('%')
+			b.WriteByte(hexDigits[c>>4])
+			b.WriteByte(hexDigits[c&0x0f])
+		}
+	}
+	return b.String()
+}
+
+func applyVaultFileHeaders(w http.ResponseWriter, r *http.Request, prefix, baseName string) {
+	inlineSafe := prefix == "/api/files-raw/" && r.URL.Query().Get("download") != "1"
+	if inlineSafe {
+		ext := strings.ToLower(filepath.Ext(baseName))
+		if _, unsafe := unsafeInlineExts[ext]; unsafe {
+			w.Header().Set("Content-Security-Policy", vaultSandboxCSP)
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Disposition", formatContentDisposition("attachment", baseName))
+		} else if ext == ".pdf" {
+			// Built-in browser PDF viewers fail inside an opaque sandbox origin.
+			w.Header().Set("Content-Security-Policy", vaultPDFCSP)
+			w.Header().Set("Content-Type", "application/pdf")
+			w.Header().Set("Content-Disposition", formatContentDisposition("inline", baseName))
+		} else {
+			w.Header().Set("Content-Security-Policy", vaultSandboxCSP)
+		}
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", formatContentDisposition("attachment", baseName))
+}
+
 func (s *Server) handleServeFile(prefix string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		rawRel, err := decodeRequestSubpath(r, prefix)
@@ -778,9 +856,7 @@ func (s *Server) handleServeFile(prefix string) http.HandlerFunc {
 			}
 		}
 
-		if r.URL.Query().Get("download") == "1" {
-			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, strings.ReplaceAll(baseName, `"`, "_")))
-		}
+		applyVaultFileHeaders(w, r, prefix, baseName)
 		if s.rateLimiter != nil && s.rateLimiter.Rate() > 0 && r.Method == http.MethodGet {
 			if serveFilePaced(w, r, f, baseName, info, s.rateLimiter) {
 				return
@@ -914,10 +990,12 @@ func serveFileStreamed(w http.ResponseWriter, r *http.Request, f *os.File, baseN
 	if size == 0 {
 		contentLen = 0
 	}
-	if ct := mime.TypeByExtension(filepath.Ext(baseName)); ct != "" {
-		w.Header().Set("Content-Type", ct)
-	} else {
-		w.Header().Set("Content-Type", "application/octet-stream")
+	if w.Header().Get("Content-Type") == "" {
+		if ct := mime.TypeByExtension(filepath.Ext(baseName)); ct != "" {
+			w.Header().Set("Content-Type", ct)
+		} else {
+			w.Header().Set("Content-Type", "application/octet-stream")
+		}
 	}
 	w.Header().Set("Accept-Ranges", "bytes")
 	w.Header().Set("Last-Modified", info.ModTime().UTC().Format(http.TimeFormat))
