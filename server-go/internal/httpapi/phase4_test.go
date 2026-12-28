@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -155,7 +156,7 @@ func TestOfficePINApprovalPairingCodeAndPersistence(t *testing.T) {
 	if perm := fi.Mode().Perm(); perm != 0o600 {
 		t.Fatalf("expected config.json permissions 0600, got %04o", perm)
 	}
-	if _, err := os.Stat(persist.HistoryPath(dataDir)); !os.IsNotExist(err) {
+	if _, err := os.Stat(persist.HistoryPath(dataDir)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected history.json not to be written by office security updates")
 	}
 	snap, ok, err := persist.Load(dataDir)

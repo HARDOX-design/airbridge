@@ -1,6 +1,7 @@
 package security
 
 import (
+	"encoding/json"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -146,5 +147,30 @@ func TestRenameAndDeleteTargeted(t *testing.T) {
 	}
 	if len(m.TargetedSnapshot()) != 0 {
 		t.Fatalf("expected empty targeted map, got %#v", m.TargetedSnapshot())
+	}
+}
+
+func TestAuditLogNonNilEmptyJSON(t *testing.T) {
+	m := New()
+	empty := m.AuditLog()
+	if empty == nil {
+		t.Fatalf("AuditLog() returned nil on fresh Manager, want non-nil empty slice")
+	}
+	raw, err := json.Marshal(empty)
+	if err != nil {
+		t.Fatalf("json.Marshal failed: %v", err)
+	}
+	if string(raw) != "[]" {
+		t.Fatalf("json.Marshal(AuditLog()) = %s, want []", string(raw))
+	}
+
+	m.LogAudit("pin_ok", "127.0.0.1", "verified")
+	copied := m.AuditLog()
+	if len(copied) != 1 || copied[0].Action != "pin_ok" {
+		t.Fatalf("unexpected AuditLog: %+v", copied)
+	}
+	copied[0].Action = "mutated"
+	if again := m.AuditLog(); again[0].Action != "pin_ok" {
+		t.Fatalf("expected AuditLog to return an independent copy, got %+v", again)
 	}
 }

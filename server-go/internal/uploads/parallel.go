@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -363,7 +363,7 @@ func (t *transfer) snapshot() Status {
 	for idx := range t.received {
 		chunks = append(chunks, idx)
 	}
-	sort.Ints(chunks)
+	slices.Sort(chunks)
 	status := "uploading"
 	if t.aborted {
 		status = "aborted"

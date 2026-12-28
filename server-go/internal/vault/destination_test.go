@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -60,7 +61,7 @@ func TestValidateWritableDestinationRejectsSymlinkEscape(t *testing.T) {
 	if _, status, errMsg := ValidateWritableDestination(escapedSub, allowed); status != http.StatusBadRequest || errMsg == "" {
 		t.Fatalf("expected 400 for intermediate symlink escape, got status=%d err=%q", status, errMsg)
 	}
-	if _, err := os.Stat(filepath.Join(outside, "should-not-exist")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(outside, "should-not-exist")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected escaped subdirectory not to be created outside allowed root, stat err=%v", err)
 	}
 }
