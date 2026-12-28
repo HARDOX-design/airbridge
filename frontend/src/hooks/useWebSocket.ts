@@ -1508,8 +1508,14 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 isHostRef.current = data.isHost;
               }
               setIsAuthenticated(true);
-              if (data.isHost && data.hostToken) {
-                setHostToken(data.hostToken);
+              const initHostToken =
+                typeof data.hostToken === 'string' && data.hostToken
+                  ? data.hostToken
+                  : typeof data.serverInfo?.hostToken === 'string' && data.serverInfo.hostToken
+                    ? data.serverInfo.hostToken
+                    : '';
+              if (data.isHost && initHostToken) {
+                setHostToken(initHostToken);
               }
               if (data.officeSecurity) {
                 if (data.officeSecurity.pin) {

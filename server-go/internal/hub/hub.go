@@ -604,7 +604,7 @@ func (h *Hub) ServeConn(conn *ws.Conn, initial state.DeviceInfo, isHost bool, se
 			"isPendingApproval": false,
 		}
 	}
-	_ = conn.WriteJSON(map[string]any{
+	initMsg := map[string]any{
 		"type":             "init",
 		"clientId":         c.info.ID,
 		"deviceInfo":       c.info,
@@ -616,7 +616,13 @@ func (h *Hub) ServeConn(conn *ws.Conn, initial state.DeviceInfo, isHost bool, se
 		"isHost":           isHost,
 		"roomSettings":     rs,
 		"officeSecurity":   officeSec,
-	})
+	}
+	if isHost {
+		if tok, ok := serverInfo["hostToken"].(string); ok && tok != "" {
+			initMsg["hostToken"] = tok
+		}
+	}
+	_ = conn.WriteJSON(initMsg)
 	c.initMu.Unlock()
 	if onClients != nil {
 		onClients()
