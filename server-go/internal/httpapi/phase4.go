@@ -514,22 +514,8 @@ func (b *pairingSSEBroker) emitApprovalResolved(deviceID string, approved bool) 
 	}
 }
 
-func (s *Server) isPairingHostRequest(r *http.Request) bool {
-	if tok := strings.TrimSpace(r.Header.Get("x-airbridge-host-token")); tok != "" {
-		if s.sec.VerifyHostToken(tok) {
-			return true
-		}
-	}
-	if tok := strings.TrimSpace(r.URL.Query().Get("hostToken")); tok != "" {
-		if s.sec.VerifyHostToken(tok) {
-			return true
-		}
-	}
-	return isLoopbackRequest(r)
-}
-
 func (s *Server) handleOfficeJoinTicket(w http.ResponseWriter, r *http.Request) {
-	if !s.isPairingHostRequest(r) {
+	if !s.isHostAuthorized(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Only the host machine can generate QR join tickets"})
 		return
 	}
@@ -660,7 +646,7 @@ func (s *Server) handleOfficeRedeemTicket(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleOfficePairingEvents(w http.ResponseWriter, r *http.Request) {
-	isHost := s.isPairingHostRequest(r)
+	isHost := s.isVerifiedHostRequest(r)
 	devID := ""
 	if !isHost {
 		devID = s.resolveClientDeviceID(r)
