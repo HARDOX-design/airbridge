@@ -51,9 +51,11 @@ import {
   getNextUndoWarningTimeoutMs,
   isActiveUndoExpiringSoon,
   markExpiringUndoToasts,
+  pauseStandardToast,
   pauseUndoToasts,
   pruneExpiredToasts,
   pushToastEntry,
+  resumeStandardToast,
   resumeUndoToasts,
   setUndoToastsPinned,
   type ToastQueueState,
@@ -587,6 +589,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   const toastTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toastIdRef = useRef(0);
   const toastQueueRef = useRef<ToastQueueState>(createEmptyToastQueue());
+  const lastAnnouncedStandardToastIdRef = useRef<number | null>(null);
   const undoTimersPausedRef = useRef(false);
   const undoTimersPinnedRef = useRef(false);
 
@@ -890,6 +893,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       toastQueueRef.current = markedQueue;
       const standardTop = getActiveStandardToastEntry(markedQueue);
       setActiveToast(standardTop ? standardTop.toast : null);
+      if (standardTop && standardTop.id !== lastAnnouncedStandardToastIdRef.current) {
+        lastAnnouncedStandardToastIdRef.current = standardTop.id;
+        onToastRef.current?.(standardTop.toast);
+      } else if (!standardTop) {
+        lastAnnouncedStandardToastIdRef.current = null;
+      }
       setUndoToasts(markedQueue.undo.map((entry) => entry.toast));
 
       if (markedQueue.undo.length === 0) {
@@ -929,6 +938,18 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
     applyQueue(nextQueue);
   }, []);
+
+  const pauseStandardToastTimer = useCallback(() => {
+    if (!toastQueueRef.current.standard) return;
+    const pausedQueue = pauseStandardToast(toastQueueRef.current, Date.now());
+    syncToastQueue(pausedQueue);
+  }, [syncToastQueue]);
+
+  const resumeStandardToastTimer = useCallback(() => {
+    if (!toastQueueRef.current.standard) return;
+    const resumedQueue = resumeStandardToast(toastQueueRef.current, Date.now());
+    syncToastQueue(resumedQueue);
+  }, [syncToastQueue]);
 
   const pauseUndoTimers = useCallback(() => {
     if (toastQueueRef.current.undo.length === 0) return;
@@ -992,17 +1013,17 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         ...(options?.actionLabel ? { actionLabel: options.actionLabel } : {}),
         ...(options?.restoreFocusTarget ? { restoreFocusTarget: options.restoreFocusTarget } : {}),
         ...(options?.dismissFocusTarget ? { dismissFocusTarget: options.dismissFocusTarget } : {}),
+        onDismiss: () => {
+          const remaining = dismissToastEntry(toastQueueRef.current, toastId, Date.now());
+          syncToastQueue(remaining);
+          options?.onDismiss?.();
+        },
         ...(options?.onAction
           ? {
               onAction: () => {
                 const remaining = dismissToastEntry(toastQueueRef.current, toastId, Date.now());
                 syncToastQueue(remaining);
                 options.onAction?.();
-              },
-              onDismiss: () => {
-                const remaining = dismissToastEntry(toastQueueRef.current, toastId, Date.now());
-                syncToastQueue(remaining);
-                options.onDismiss?.();
               },
             }
           : {}),
@@ -1023,7 +1044,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         now
       );
       syncToastQueue(nextQueue);
-      onToastRef.current?.(toastObj);
+      if (isUndoable) {
+        onToastRef.current?.(toastObj);
+      }
     },
     [syncToastQueue]
   );
@@ -3593,6 +3616,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     isUndoPaused,
     isUndoPinned,
     isUndoExpiringSoon,
+    pauseStandardToastTimer,
+    resumeStandardToastTimer,
     pauseUndoTimers,
     resumeUndoTimers,
     setUndoPinned,
