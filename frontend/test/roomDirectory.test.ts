@@ -245,6 +245,83 @@ describe('roomDirectory frontend utilities', () => {
     ]);
   });
 
+  it('pauses, resumes, pins, commits immediately, and flushes pinned entries without timer drift', async () => {
+    const now = 1_700_000_000_000;
+    const entryA: RoomDirectoryEntry = {
+      deviceId: 'dev_pause_a',
+      roomAlias: 'iPad Air',
+      isPinned: false,
+      lastKnownName: 'iPad Air',
+      os: 'iOS',
+      lastSeenAt: now,
+      isOnline: false,
+    };
+    const entryB: RoomDirectoryEntry = {
+      deviceId: 'dev_pause_b',
+      roomAlias: 'Pixel 9',
+      isPinned: false,
+      lastKnownName: 'Pixel 9',
+      os: 'Android',
+      lastSeenAt: now,
+      isOnline: false,
+    };
+
+    const committed: string[] = [];
+    const flushed: string[] = [];
+    const queue = createDeferredRemovalQueue({
+      delayMs: 80,
+      onCommit: (deviceId) => {
+        committed.push(deviceId);
+      },
+      onFlush: (deviceId) => {
+        flushed.push(deviceId);
+      },
+    });
+
+    assert.equal(queue.schedule(entryA), true);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    // Pause prevents commit even after waiting longer than the original delayMs
+    queue.pauseAll();
+    assert.equal(queue.isPaused(), true);
+    const remainingWhenPaused = queue.getRemainingMs('dev_pause_a');
+    assert.ok(remainingWhenPaused !== null && remainingWhenPaused > 0 && remainingWhenPaused <= 80);
+
+    await new Promise((resolve) => setTimeout(resolve, 110));
+    assert.deepEqual(committed, []);
+    assert.equal(queue.has('dev_pause_a'), true);
+
+    // Pinning keeps entry from committing even after resumeAll
+    queue.setPinned(true);
+    assert.equal(queue.isPinned(), true);
+    queue.resumeAll();
+    assert.equal(queue.isPaused(), false);
+    await new Promise((resolve) => setTimeout(resolve, 110));
+    assert.deepEqual(committed, []);
+    assert.equal(queue.has('dev_pause_a'), true);
+
+    // Unpinning while unpaused resumes the remaining timer and commits
+    queue.setPinned(false);
+    assert.equal(queue.isPinned(), false);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.deepEqual(committed, ['dev_pause_a']);
+    assert.equal(queue.has('dev_pause_a'), false);
+
+    // commitNow immediately commits a pinned entry
+    assert.equal(queue.schedule(entryA), true);
+    queue.setPinned(true);
+    assert.equal(queue.commitNow('dev_pause_a'), true);
+    assert.deepEqual(committed, ['dev_pause_a', 'dev_pause_a']);
+    assert.equal(queue.has('dev_pause_a'), false);
+
+    // flushAll flushes pinned entries on page unload
+    assert.equal(queue.schedule(entryB), true);
+    queue.setPinned(true);
+    assert.equal(queue.flushAll(), 1);
+    assert.deepEqual(flushed, ['dev_pause_b']);
+    assert.equal(queue.isPinned(), false);
+  });
+
   it('partitions pinned and other devices with online peers first and offline sorted by lastSeenAt', () => {
     const now = 1_700_000_000_000;
     const entries: RoomDirectoryEntry[] = [

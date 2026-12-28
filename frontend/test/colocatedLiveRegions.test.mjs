@@ -47,6 +47,9 @@ import { LiveAnnouncerProvider } from '/src/components/LiveAnnouncer.tsx';
 import { RoomDirectoryCard } from '/src/components/RoomDirectoryCard.tsx';
 import { PeerChat } from '/src/components/PeerChat.tsx';
 import { MediaPreviewSurface } from '/src/components/MediaPreviewSurface.tsx';
+import { PassphraseInput } from '/src/components/PassphraseInput.tsx';
+import { UploadEncryptionPanel } from '/src/components/UploadEncryptionControls.tsx';
+import { VaultDecryptModal } from '/src/components/VaultDecryptModal.tsx';
 import { TransferManagerContext } from '/src/hooks/useTransferManager.ts';
 
 const MOCK_TRANSFER_MANAGER = {
@@ -535,6 +538,95 @@ function MediaPreviewHarness() {
   );
 }
 
+function UnlockPrimitivesHarness() {
+  const [vaultOpen, setVaultOpen] = React.useState(false);
+  const [vaultPassphrase, setVaultPassphrase] = React.useState('');
+  const [vaultError, setVaultError] = React.useState(null);
+  const [standalonePassphrase, setStandalonePassphrase] = React.useState('');
+  const [standaloneError, setStandaloneError] = React.useState(null);
+  const [uploadPassphrase, setUploadPassphrase] = React.useState('');
+
+  return React.createElement(
+    'main',
+    { className: 'min-h-screen p-6 max-w-2xl mx-auto space-y-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+    React.createElement('h1', { className: 'text-base font-semibold' }, 'Unlock Primitives Harness'),
+    React.createElement(
+      'section',
+      { className: 'space-y-2', 'data-testid': 'standalone-passphrase-section' },
+      React.createElement('label', { htmlFor: 'standalone-passphrase', className: 'text-xs font-semibold block' }, 'Standalone passphrase'),
+      React.createElement(PassphraseInput, {
+        id: 'standalone-passphrase',
+        value: standalonePassphrase,
+        onChange: (e) => {
+          setStandalonePassphrase(e.target.value);
+          if (standaloneError) setStandaloneError(null);
+        },
+        'aria-describedby': 'standalone-passphrase-hint',
+        errorMessage: standaloneError,
+        errorTestId: 'standalone-passphrase-error',
+        placeholder: 'Enter passphrase',
+      }),
+      React.createElement('p', { id: 'standalone-passphrase-hint', className: 'text-xs', style: { color: 'var(--text-secondary)' } }, 'Use at least 8 characters.'),
+      React.createElement(
+        'button',
+        {
+          type: 'button',
+          'data-testid': 'trigger-standalone-error',
+          className: 'ab-btn ab-btn-ghost h-8 px-3 text-xs',
+          onClick: () => setStandaloneError('Incorrect passphrase'),
+        },
+        'Trigger Standalone Error'
+      )
+    ),
+    React.createElement(
+      'section',
+      { className: 'space-y-2', 'data-testid': 'upload-controls-section' },
+      React.createElement(UploadEncryptionPanel, {
+        encryptEnabled: true,
+        webCryptoReady: true,
+        encryptPassphrase: uploadPassphrase,
+        onChangeEncryptPassphrase: setUploadPassphrase,
+        variant: 'staging',
+      })
+    ),
+    React.createElement(
+      'button',
+      {
+        type: 'button',
+        'data-testid': 'open-vault-decrypt',
+        className: 'ab-btn ab-btn-primary h-8 px-3 text-xs',
+        onClick: () => setVaultOpen(true),
+      },
+      'Open Vault Decrypt Modal'
+    ),
+    vaultOpen
+      ? React.createElement(VaultDecryptModal, {
+          decryptTarget: {
+            name: 'secrets.abenc',
+            path: '/uploads/secrets.abenc',
+            size: 1024,
+          },
+          webCryptoReady: true,
+          httpsSwitchUrl: null,
+          decryptPassphrase: vaultPassphrase,
+          onPassphraseChange: (val) => {
+            setVaultPassphrase(val);
+            if (vaultError) setVaultError(null);
+          },
+          isDecrypting: false,
+          decryptStage: 'idle',
+          decryptProgress: null,
+          decryptError: vaultError,
+          onSubmit: (e) => {
+            e.preventDefault();
+            setVaultError('Wrong passphrase or corrupted file');
+          },
+          onClose: () => setVaultOpen(false),
+        })
+      : null
+  );
+}
+
 function ColocatedLiveRegionsHarness() {
   const params = new URLSearchParams(window.location.search);
   const flow = params.get('flow') || 'diagnostics';
@@ -799,6 +891,10 @@ function ColocatedLiveRegionsHarness() {
         }),
       })
     );
+  }
+
+  if (flow === 'unlock-primitives') {
+    return React.createElement(UnlockPrimitivesHarness);
   }
 
   if (flow === 'lazy-boundary') {
@@ -1071,6 +1167,15 @@ async function testShareDownloadPage(browser, baseUrl) {
     });
 
     await page.route('**/api/share/tok-pin/verify', async (route) => {
+      const payload = route.request().postDataJSON();
+      if (payload?.pin !== '4281') {
+        await route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'Incorrect PIN' }),
+        });
+        return;
+      }
       await verifyGate;
       await route.fulfill({
         status: 200,
@@ -1111,14 +1216,34 @@ async function testShareDownloadPage(browser, baseUrl) {
 
     const pinInput = page.getByLabel('4-digit share PIN');
     await pinInput.waitFor({ state: 'visible' });
+    const pinErrorRegion = page.locator('[data-testid="share-pin-error"]');
+    assert.equal(await pinInput.getAttribute('aria-invalid'), 'false');
+    assert.equal(await pinInput.getAttribute('aria-describedby'), null);
+
+    // Invalid PIN sets aria-invalid="true" and links aria-describedby to the assertive error region
+    await pinInput.fill('0000');
+    await page.getByRole('button', { name: 'Unlock' }).click();
+    await waitForActiveLiveRegion(pinErrorRegion);
+    const pinErrorId = await pinErrorRegion.getAttribute('id');
+    assert.ok(pinErrorId && pinErrorId.length > 0, 'Expected share-pin-error LiveStatusRegion to have a non-empty id');
+    assert.equal(await pinInput.getAttribute('aria-invalid'), 'true');
+    assert.equal(await pinInput.getAttribute('aria-describedby'), pinErrorId);
+    await maybeScreenshot(page, 'a11y-share-download-pin-error.png');
+    await runAxeAudit(page, 'ShareDownloadPage (PIN error)');
+
+    // Typing a new PIN clears error association
     await pinInput.fill('4281');
+    assert.equal(await pinInput.getAttribute('aria-invalid'), 'false');
+    assert.equal(await pinInput.getAttribute('aria-describedby'), null);
 
     const unlockButton = page.getByRole('button', { name: 'Unlock' });
     await unlockButton.click();
 
-    // PIN submit button retains accessible name and aria-busy="true" while verifying
+    // PIN submit button retains accessible name and aria-busy="true" while verifying; input error attrs remain cleared
     const verifyingButton = page.getByRole('button', { name: 'Verifying PIN' });
     await verifyingButton.waitFor({ state: 'visible' });
+    assert.equal(await pinInput.getAttribute('aria-invalid'), 'false');
+    assert.equal(await pinInput.getAttribute('aria-describedby'), null);
     assert.equal(await verifyingButton.getAttribute('aria-busy'), 'true');
     assert.equal(await verifyingButton.locator('svg').getAttribute('aria-hidden'), 'true');
     await maybeScreenshot(page, 'a11y-share-download-verifying-pin.png');
@@ -3260,11 +3385,13 @@ async function testDecryptionProgressBar(browser, baseUrl) {
     const passphraseInput = page.locator('#share-passphrase');
     await passphraseInput.waitFor({ state: 'visible' });
 
-    // Pre-mounted empty live regions before decryption begins
+    // Pre-mounted empty live regions before decryption begins; input is not invalid
     assert.equal(await page.locator(stageSelector).count(), 1);
     assert.equal(((await page.locator(stageSelector).textContent()) || '').trim(), '');
     assert.equal(await page.locator(errorSelector).count(), 1);
     assert.equal(await page.locator(errorSelector).evaluate((el) => el.classList.contains('sr-only')), true);
+    assert.equal(await passphraseInput.getAttribute('aria-invalid'), 'false');
+    assert.equal(await passphraseInput.getAttribute('aria-describedby'), null);
 
     await passphraseInput.fill('wrong-passphrase');
     await page.locator('form button[type="submit"]').click();
@@ -3272,6 +3399,8 @@ async function testDecryptionProgressBar(browser, baseUrl) {
     // Progressbar exposes standard ARIA attributes while stage LiveStatusRegion omits percentage spam
     const progressBar = page.locator('[data-testid="share-decrypt-progressbar"][role="progressbar"]');
     await progressBar.waitFor({ state: 'visible' });
+    assert.equal(await passphraseInput.getAttribute('aria-invalid'), 'false');
+    assert.equal(await passphraseInput.getAttribute('aria-describedby'), null);
     await page.waitForFunction(() => {
       const bar = document.querySelector('[data-testid="share-decrypt-progressbar"]');
       return bar?.getAttribute('aria-valuenow') === '50';
@@ -3289,11 +3418,21 @@ async function testDecryptionProgressBar(browser, baseUrl) {
     await maybeScreenshot(page, 'a11y-decryption-progressbar.png');
     await runAxeAudit(page, 'ShareDownloadPage (decryption progressbar)');
 
-    // Finish stream -> invalid ciphertext triggers persistent alert error
+    // Finish stream -> invalid ciphertext triggers persistent alert error and binds aria-invalid + aria-describedby
     await page.evaluate(() => window.__finishEncryptedStream?.());
     await waitForActiveLiveRegion(page.locator(errorSelector));
     assert.equal(await page.locator(errorSelector).evaluate((el) => el.classList.contains('sr-only')), false);
+    const decryptErrorId = await page.locator(errorSelector).getAttribute('id');
+    assert.ok(decryptErrorId && decryptErrorId.length > 0, 'Expected share-decrypt-error LiveStatusRegion to have a non-empty id');
+    assert.equal(await passphraseInput.getAttribute('aria-invalid'), 'true');
+    assert.equal(await passphraseInput.getAttribute('aria-describedby'), decryptErrorId);
+    await maybeScreenshot(page, 'a11y-decryption-error.png');
     await runAxeAudit(page, 'ShareDownloadPage (decryption error)');
+
+    // Typing a new passphrase clears error association
+    await passphraseInput.fill('retry-passphrase');
+    assert.equal(await passphraseInput.getAttribute('aria-invalid'), 'false');
+    assert.equal(await passphraseInput.getAttribute('aria-describedby'), null);
 
     console.log('  [PASS] Decryption ProgressBar & stage-only LiveStatusRegion');
   } finally {
@@ -3708,6 +3847,69 @@ async function testPeerChatUploadLiveRegionsStandalone(browser, baseUrl) {
   }
 }
 
+async function testUnlockInputPrimitivesErrorAssociation(browser, baseUrl) {
+  console.log('Testing PassphraseInput, VaultDecryptModal, and UploadEncryptionControls error association...');
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  try {
+    const page = await context.newPage();
+    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=unlock-primitives`, { waitUntil: 'domcontentloaded' });
+
+    // 1. UploadEncryptionControls (no error props) renders without aria-invalid="true" or empty aria-describedby
+    const uploadPassphraseInput = page.locator('[data-testid="upload-encrypt-passphrase-panel"] input');
+    await uploadPassphraseInput.waitFor({ state: 'attached' });
+    assert.equal(await uploadPassphraseInput.getAttribute('aria-invalid'), null);
+    assert.equal(await uploadPassphraseInput.getAttribute('aria-describedby'), null);
+
+    // 2. Standalone PassphraseInput preserves caller aria-describedby and merges built-in LiveStatusRegion error id
+    const standaloneInput = page.locator('#standalone-passphrase');
+    const standaloneError = page.locator('[data-testid="standalone-passphrase-error"]');
+    const standaloneErrorId = await standaloneError.getAttribute('id');
+    assert.ok(standaloneErrorId && standaloneErrorId.length > 0, 'Expected built-in PassphraseInput LiveStatusRegion to generate an id');
+    assert.equal(await standaloneInput.getAttribute('aria-invalid'), 'false');
+    assert.equal(await standaloneInput.getAttribute('aria-describedby'), 'standalone-passphrase-hint');
+
+    await page.locator('[data-testid="trigger-standalone-error"]').click();
+    await waitForActiveLiveRegion(standaloneError);
+    assert.equal(await standaloneInput.getAttribute('aria-invalid'), 'true');
+    assert.equal(
+      await standaloneInput.getAttribute('aria-describedby'),
+      `standalone-passphrase-hint ${standaloneErrorId}`
+    );
+    await runAxeAudit(page, 'PassphraseInput (standalone built-in error)');
+
+    await standaloneInput.fill('new-secret');
+    assert.equal(await standaloneInput.getAttribute('aria-invalid'), 'false');
+    assert.equal(await standaloneInput.getAttribute('aria-describedby'), 'standalone-passphrase-hint');
+
+    // 3. VaultDecryptModal inherits EncryptedDecryptPanel error association
+    await page.locator('[data-testid="open-vault-decrypt"]').click();
+    const dialog = page.getByRole('dialog');
+    const vaultInput = dialog.locator('input');
+    const vaultError = dialog.locator('[data-testid="vault-decrypt-error"]');
+    await vaultInput.waitFor({ state: 'visible' });
+    assert.equal(await vaultInput.getAttribute('aria-invalid'), 'false');
+    assert.equal(await vaultInput.getAttribute('aria-describedby'), null);
+
+    await vaultInput.fill('bad-pass');
+    await dialog.locator('button[type="submit"]').click();
+    await waitForActiveLiveRegion(vaultError);
+    const vaultErrorId = await vaultError.getAttribute('id');
+    assert.ok(vaultErrorId && vaultErrorId.length > 0, 'Expected vault-decrypt-error LiveStatusRegion to have an id');
+    assert.equal(await vaultInput.getAttribute('aria-invalid'), 'true');
+    assert.equal(await vaultInput.getAttribute('aria-describedby'), vaultErrorId);
+    await runAxeAudit(page, 'VaultDecryptModal (decryption error)');
+
+    // Typing a new passphrase in VaultDecryptModal clears error association
+    await vaultInput.fill('better-pass');
+    assert.equal(await vaultInput.getAttribute('aria-invalid'), 'false');
+    assert.equal(await vaultInput.getAttribute('aria-describedby'), null);
+
+    console.log('  [PASS] Unlock input primitives error association (PassphraseInput, VaultDecryptModal, UploadEncryptionControls)');
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   const server = await createServer({
     root: frontendRoot,
@@ -3773,6 +3975,7 @@ async function main() {
     await testPairingQrLiveRegions(browser, baseUrl);
     await testIncomingTransferModalError(browser, baseUrl);
     await testDecryptionProgressBar(browser, baseUrl);
+    await testUnlockInputPrimitivesErrorAssociation(browser, baseUrl);
     await testLazyBoundary(browser, baseUrl);
     await testLiveAnnouncerMigratedFlows(browser, baseUrl);
     await testRoomDirectoryPendingRemovalsStandalone(browser, baseUrl);
@@ -3782,7 +3985,7 @@ async function main() {
     await server.close();
   }
 
-  console.log('\nAll 21 colocated live region and LiveAnnouncerProvider flows passed.');
+  console.log('\nAll 22 colocated live region and LiveAnnouncerProvider flows passed.');
 }
 
 main().catch((err) => {

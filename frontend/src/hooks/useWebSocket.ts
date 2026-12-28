@@ -48,8 +48,14 @@ import {
   dismissToastEntry,
   getActiveStandardToastEntry,
   getNextToastTimeoutMs,
+  getNextUndoWarningTimeoutMs,
+  isActiveUndoExpiringSoon,
+  markExpiringUndoToasts,
+  pauseUndoToasts,
   pruneExpiredToasts,
   pushToastEntry,
+  resumeUndoToasts,
+  setUndoToastsPinned,
   type ToastQueueState,
 } from '../utils/toastQueue';
 import {
@@ -62,6 +68,8 @@ import {
 import {
   ROOM_DIRECTORY_UNDO_WINDOW_MS,
   createDeferredRemovalQueue,
+  findFallbackRoomDirectoryFocusTarget,
+  findRoomDirectoryRowFocusTarget,
   getResolvedDeviceName,
   markRoomDirectoryOffline,
   restoreRemovedRoomDirectoryEntry,
@@ -112,12 +120,18 @@ export interface ToastInfo {
   lang?: string;
   actionLabel?: string;
   onAction?: () => void;
+  onDismiss?: () => void;
+  restoreFocusTarget?: () => HTMLElement | null;
+  dismissFocusTarget?: () => HTMLElement | null;
 }
 
 export interface ShowToastOptions {
   lang?: string;
   actionLabel?: string;
   onAction?: () => void;
+  onDismiss?: () => void;
+  restoreFocusTarget?: () => HTMLElement | null;
+  dismissFocusTarget?: () => HTMLElement | null;
   durationMs?: number;
 }
 
@@ -202,6 +216,11 @@ export interface RoomSettings {
   requireReceiveReview?: boolean;
 }
 
+export interface HostClipboardSyncPolicy {
+  paused: boolean;
+  excludePasswords: boolean;
+}
+
 export interface ServerInfo {
   primaryIp: string;
   allIps: Array<{
@@ -236,6 +255,7 @@ export interface ServerInfo {
   directDropSupported?: boolean;
   skipClientUploadHash?: boolean;
   roomSettings?: RoomSettings;
+  hostClipboardSync?: HostClipboardSyncPolicy;
   officeSecurity?: {
     enabled: boolean;
     requiresAuth: boolean;
@@ -567,6 +587,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   const toastTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toastIdRef = useRef(0);
   const toastQueueRef = useRef<ToastQueueState>(createEmptyToastQueue());
+  const undoTimersPausedRef = useRef(false);
+  const undoTimersPinnedRef = useRef(false);
 
   const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null);
   const serverInfoRef = useRef<ServerInfo | null>(null);
@@ -603,6 +625,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   const [pendingTransferReviews, setPendingTransferReviews] = useState<IncomingTransferReview[]>([]);
   const [activeToast, setActiveToast] = useState<ToastInfo | string | null>(null);
   const [undoToasts, setUndoToasts] = useState<ToastInfo[]>([]);
+  const [isUndoPaused, setIsUndoPaused] = useState(false);
+  const [isUndoPinned, setIsUndoPinned] = useState(false);
+  const [isUndoExpiringSoon, setIsUndoExpiringSoon] = useState(false);
   const [serverRestartInfo, setServerRestartInfo] = useState<ServerRestartInfo | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
@@ -861,12 +886,39 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       }
       const now = Date.now();
       const pruned = pruneExpiredToasts(candidate, now);
-      toastQueueRef.current = pruned;
-      const standardTop = getActiveStandardToastEntry(pruned);
+      const { state: markedQueue } = markExpiringUndoToasts(pruned, now);
+      toastQueueRef.current = markedQueue;
+      const standardTop = getActiveStandardToastEntry(markedQueue);
       setActiveToast(standardTop ? standardTop.toast : null);
-      setUndoToasts(pruned.undo.map((entry) => entry.toast));
+      setUndoToasts(markedQueue.undo.map((entry) => entry.toast));
 
-      const nextDelay = getNextToastTimeoutMs(pruned, now);
+      if (markedQueue.undo.length === 0) {
+        if (undoTimersPausedRef.current) {
+          undoTimersPausedRef.current = false;
+          setIsUndoPaused(false);
+        }
+        if (undoTimersPinnedRef.current) {
+          undoTimersPinnedRef.current = false;
+          setIsUndoPinned(false);
+        }
+        setIsUndoExpiringSoon(false);
+        if (deferredRemovalQueueRef.current && deferredRemovalQueueRef.current.getPendingEntries().length === 0) {
+          deferredRemovalQueueRef.current.setPinned(false);
+          deferredRemovalQueueRef.current.resumeAll();
+        }
+      } else {
+        setIsUndoExpiringSoon(isActiveUndoExpiringSoon(markedQueue, now));
+      }
+
+      const nextExpiryDelay = getNextToastTimeoutMs(markedQueue, now);
+      const nextWarningDelay = getNextUndoWarningTimeoutMs(markedQueue, now);
+      let nextDelay: number | null = null;
+      if (nextExpiryDelay !== null && nextWarningDelay !== null) {
+        nextDelay = Math.min(nextExpiryDelay, nextWarningDelay);
+      } else {
+        nextDelay = nextExpiryDelay ?? nextWarningDelay;
+      }
+
       if (nextDelay !== null) {
         toastTimeoutRef.current = setTimeout(() => {
           toastTimeoutRef.current = null;
@@ -877,6 +929,40 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
     applyQueue(nextQueue);
   }, []);
+
+  const pauseUndoTimers = useCallback(() => {
+    if (toastQueueRef.current.undo.length === 0) return;
+    undoTimersPausedRef.current = true;
+    setIsUndoPaused(true);
+    setIsUndoExpiringSoon(false);
+    deferredRemovalQueueRef.current?.pauseAll();
+    const pausedQueue = pauseUndoToasts(toastQueueRef.current, Date.now());
+    syncToastQueue(pausedQueue);
+  }, [syncToastQueue]);
+
+  const resumeUndoTimers = useCallback(() => {
+    undoTimersPausedRef.current = false;
+    setIsUndoPaused(false);
+    deferredRemovalQueueRef.current?.resumeAll();
+    if (toastQueueRef.current.undo.length === 0) return;
+    const resumedQueue = resumeUndoToasts(toastQueueRef.current, Date.now());
+    syncToastQueue(resumedQueue);
+  }, [syncToastQueue]);
+
+  const setUndoPinned = useCallback(
+    (pinned: boolean) => {
+      undoTimersPinnedRef.current = pinned;
+      setIsUndoPinned(pinned);
+      if (pinned) {
+        setIsUndoExpiringSoon(false);
+      }
+      deferredRemovalQueueRef.current?.setPinned(pinned);
+      if (toastQueueRef.current.undo.length === 0) return;
+      const updatedQueue = setUndoToastsPinned(toastQueueRef.current, pinned, Date.now());
+      syncToastQueue(updatedQueue);
+    },
+    [syncToastQueue]
+  );
 
   const showToast = useCallback(
     (
@@ -904,12 +990,19 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         id: toastId,
         ...(options?.lang ? { lang: options.lang } : {}),
         ...(options?.actionLabel ? { actionLabel: options.actionLabel } : {}),
+        ...(options?.restoreFocusTarget ? { restoreFocusTarget: options.restoreFocusTarget } : {}),
+        ...(options?.dismissFocusTarget ? { dismissFocusTarget: options.dismissFocusTarget } : {}),
         ...(options?.onAction
           ? {
               onAction: () => {
                 const remaining = dismissToastEntry(toastQueueRef.current, toastId, Date.now());
                 syncToastQueue(remaining);
                 options.onAction?.();
+              },
+              onDismiss: () => {
+                const remaining = dismissToastEntry(toastQueueRef.current, toastId, Date.now());
+                syncToastQueue(remaining);
+                options.onDismiss?.();
               },
             }
           : {}),
@@ -921,6 +1014,10 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           id: toastId,
           toast: toastObj,
           expiresAt: now + durationMs,
+          durationMs,
+          remainingMs: durationMs,
+          paused: isUndoable ? undoTimersPausedRef.current : false,
+          pinned: isUndoable ? undoTimersPinnedRef.current : false,
           isUndoable,
         },
         now
@@ -3344,6 +3441,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         return true;
       }
 
+      const orderedBeforeRemoval = roomDirectoryRef.current.map((item) => item.deviceId);
+      const removedIndex = orderedBeforeRemoval.indexOf(deviceId);
+      const preferredSurvivingIds = [
+        ...orderedBeforeRemoval.slice(removedIndex + 1),
+        ...orderedBeforeRemoval.slice(0, Math.max(0, removedIndex)).reverse(),
+      ];
+
       setRoomDirectory((prev) => {
         const next = prev.filter((item) => item.deviceId !== deviceId);
         roomDirectoryRef.current = next;
@@ -3360,6 +3464,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           onAction: () => {
             undoRoomDirectoryRemoval(deviceId);
           },
+          onDismiss: () => {
+            deferredRemovalQueueRef.current?.commitNow(deviceId);
+          },
+          restoreFocusTarget: () => findRoomDirectoryRowFocusTarget(deviceId),
+          dismissFocusTarget: () => findFallbackRoomDirectoryFocusTarget(preferredSurvivingIds),
         }
       );
 
@@ -3481,6 +3590,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     respondToTransferReview,
     activeToast,
     undoToasts,
+    isUndoPaused,
+    isUndoPinned,
+    isUndoExpiringSoon,
+    pauseUndoTimers,
+    resumeUndoTimers,
+    setUndoPinned,
     sendClipboard,
     sendClipboardImage,
     toggleClipboardPin,

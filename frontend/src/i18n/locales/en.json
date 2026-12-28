@@ -1358,5 +1358,10 @@
   "roomDirectory.autoAcceptDisabledToast": "Auto-accept disabled for {peerName}",
   "directDrop.progressLabel": "Transfer progress for {filename}",
   "directDrop.defaultFile": "file",
-  "directDrop.progressComplete": "Complete, 100%"
+  "directDrop.progressComplete": "Complete, 100%",
+  "undoPill.keepOpen": "Keep open",
+  "undoPill.paused": "Paused",
+  "undoPill.expiringSoon": "Expiring soon",
+  "undoPill.expiringSoonAnnouncement": "Undo expiring soon. Press Keep open to turn off the timer.",
+  "undoPill.removalCompleted": "Removal completed."
 }

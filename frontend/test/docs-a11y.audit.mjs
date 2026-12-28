@@ -314,6 +314,163 @@ async function run() {
     }
 
     await context.close();
+
+    // 8. All 7 toggle groups (24 buttons): role="group", aria-label, non-default hydration, and click aria-pressed sync
+    const toggleContext = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' });
+    const togglePage = await toggleContext.newPage();
+    await togglePage.route('https://api.github.com/**', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ stargazers_count: 128 }) }),
+    );
+    await togglePage.addInitScript(() => {
+      window.localStorage.setItem(
+        'airbridge_site_prefs_v1',
+        JSON.stringify({ theme: 'dark', accent: 'rose', surface: 'crisp', radius: 'rounded' }),
+      );
+    });
+    await togglePage.goto(url, { waitUntil: 'domcontentloaded' });
+    await togglePage.waitForSelector('#island-shell');
+
+    const groupAudit = await togglePage.evaluate(() => {
+      const specs = [
+        { name: 'drawer-accent', container: '.swatch-group', buttons: '.swatch-group .swatch', expectedCount: 8, expectedActiveAttr: ['accent', 'rose'] },
+        { name: 'drawer-surface', container: '#island-drawer .cust-row:nth-of-type(2) .seg-group', buttons: 'button[data-surface]', expectedCount: 3, expectedActiveAttr: ['surface', 'crisp'] },
+        { name: 'drawer-radius', container: '#island-drawer .cust-row:nth-of-type(3) .seg-group', buttons: 'button[data-radius]', expectedCount: 3, expectedActiveAttr: ['radius', 'rounded'] },
+        { name: 'demo-accent', container: '.demo-swatches', buttons: '.demo-swatches .swatch', expectedCount: 4, expectedActiveAttr: ['accent', 'rose'] },
+        { name: 'pair-mode', container: '.pair-mode-tabs', buttons: '[data-pair-mode]', expectedCount: 2, expectedActiveAttr: ['pairMode', 'qr'] },
+        { name: 'pair-proto', container: '.pair-toggles .seg-group:nth-of-type(1)', buttons: '[data-pair-proto]', expectedCount: 2, expectedActiveAttr: ['pairProto', 'http'] },
+        { name: 'pair-host', container: '.pair-toggles .seg-group:nth-of-type(2)', buttons: '[data-pair-host]', expectedCount: 2, expectedActiveAttr: ['pairHost', 'ip'] },
+      ];
+      return specs.map((s) => {
+        const container = document.querySelector(s.container);
+        const buttons = Array.from(document.querySelectorAll(s.buttons));
+        const [attrKey, expectedVal] = s.expectedActiveAttr;
+        return {
+          name: s.name,
+          expectedCount: s.expectedCount,
+          role: container?.getAttribute('role') || null,
+          ariaLabel: (container?.getAttribute('aria-label') || '').trim(),
+          buttons: buttons.map((b) => ({
+            val: b.dataset[attrKey],
+            active: b.classList.contains('is-active'),
+            pressed: b.getAttribute('aria-pressed'),
+            expected: b.dataset[attrKey] === expectedVal,
+          })),
+        };
+      });
+    });
+
+    let totalToggleButtons = 0;
+    for (const grp of groupAudit) {
+      totalToggleButtons += grp.buttons.length;
+      if (grp.role !== 'group' || !grp.ariaLabel) {
+        failures.push(`[aria-group] Group "${grp.name}" missing role="group" or aria-label: role=${grp.role}, aria-label="${grp.ariaLabel}"`);
+      }
+      if (grp.buttons.length !== grp.expectedCount) {
+        failures.push(`[aria-pressed] Group "${grp.name}" expected ${grp.expectedCount} buttons, found ${grp.buttons.length}`);
+      }
+      for (const b of grp.buttons) {
+        if (b.active !== b.expected || b.pressed !== String(b.expected)) {
+          failures.push(`[aria-pressed][hydrate] Group "${grp.name}" button "${b.val}" mismatch: ${JSON.stringify(b)}`);
+        }
+      }
+    }
+    if (totalToggleButtons !== 24) {
+      failures.push(`[aria-pressed] Expected 24 toggle buttons across 7 groups, found ${totalToggleButtons}`);
+    }
+
+    async function assertGroupSynced(selector, attrKey, expectedVal, stepLabel) {
+      const states = await togglePage.evaluate(
+        ({ sel, key }) =>
+          Array.from(document.querySelectorAll(sel)).map((b) => ({
+            val: b.dataset[key],
+            active: b.classList.contains('is-active'),
+            pressed: b.getAttribute('aria-pressed'),
+          })),
+        { sel: selector, key: attrKey },
+      );
+      for (const st of states) {
+        const shouldBeActive = st.val === expectedVal;
+        if (st.active !== shouldBeActive || st.pressed !== String(shouldBeActive)) {
+          failures.push(`[aria-pressed][click][${stepLabel}] Out of sync: ${JSON.stringify(st)} (expected ${expectedVal})`);
+        }
+      }
+    }
+
+    // Drawer toggle clicks (accent, surface, radius)
+    await togglePage.click('#island-expand');
+    await togglePage.click('.swatch-group .swatch[data-accent="emerald"]');
+    await assertGroupSynced('.swatch', 'accent', 'emerald', 'drawer-accent');
+    await togglePage.click('button[data-surface="soft"]');
+    await assertGroupSynced('button[data-surface]', 'surface', 'soft', 'drawer-surface');
+    await togglePage.click('button[data-radius="sharp"]');
+    await assertGroupSynced('button[data-radius]', 'radius', 'sharp', 'drawer-radius');
+    await togglePage.click('#island-expand');
+
+    // Demo quick accent swatch click
+    await togglePage.click('.demo-tab[data-demo="tools"]');
+    await togglePage.click('.demo-swatches .swatch[data-accent="violet"]');
+    await assertGroupSynced('.swatch', 'accent', 'violet', 'demo-accent');
+
+    // Pair modal clicks (mode, proto, host)
+    await togglePage.click('#open-pair-modal');
+    await togglePage.click('[data-pair-mode="code"]');
+    await assertGroupSynced('[data-pair-mode]', 'pairMode', 'code', 'pair-mode');
+    await togglePage.click('[data-pair-proto="https"]');
+    await assertGroupSynced('[data-pair-proto]', 'pairProto', 'https', 'pair-proto');
+    await togglePage.click('[data-pair-host="local"]');
+    await assertGroupSynced('[data-pair-host]', 'pairHost', 'local', 'pair-host');
+    await togglePage.click('#close-pair-modal');
+    await toggleContext.close();
+
+    // 9. Label in Name on #mobile-handoff-url when revealed via clipboard failure on mobile
+    const handoffContext = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      reducedMotion: 'reduce',
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+    });
+    const handoffPage = await handoffContext.newPage();
+    await handoffPage.route('https://api.github.com/**', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ stargazers_count: 128 }) }),
+    );
+    await handoffPage.addInitScript(() => {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: () => Promise.reject(new Error('Clipboard blocked in test')),
+        },
+      });
+    });
+    await handoffPage.goto(url, { waitUntil: 'domcontentloaded' });
+    await handoffPage.waitForSelector('#mobile-handoff-card:not([hidden])');
+    await handoffPage.click('#mobile-copy-btn');
+    await handoffPage.waitForSelector('#mobile-handoff-fallback:not([hidden])');
+
+    const handoffInfo = await handoffPage.evaluate(() => {
+      const input = document.getElementById('mobile-handoff-url');
+      const label = document.querySelector('label[for="mobile-handoff-url"]');
+      return {
+        hasAriaLabel: input?.hasAttribute('aria-label'),
+        ariaLabel: input?.getAttribute('aria-label'),
+        labelText: (label?.textContent || '').trim(),
+        associatedLabelText: (input?.labels?.[0]?.textContent || '').trim(),
+        isFocused: document.activeElement === input,
+      };
+    });
+    if (
+      handoffInfo.hasAriaLabel ||
+      !handoffInfo.labelText ||
+      handoffInfo.associatedLabelText !== handoffInfo.labelText ||
+      !handoffInfo.isFocused
+    ) {
+      failures.push(`[label-in-name] #mobile-handoff-url accessible name mismatch: ${JSON.stringify(handoffInfo)}`);
+    }
+    const byVisibleLabelCount = await handoffPage.getByRole('textbox', { name: handoffInfo.labelText }).count();
+    if (byVisibleLabelCount !== 1) {
+      failures.push(`[label-in-name] Expected getByRole('textbox', { name: "${handoffInfo.labelText}" }) to match #mobile-handoff-url, got count=${byVisibleLabelCount}`);
+    }
+    await runAxe(handoffPage, 'mobile-handoff-fallback', failures);
+    await handoffContext.close();
   } finally {
     await browser.close();
     await new Promise((resolve) => server.close(resolve));

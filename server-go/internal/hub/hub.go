@@ -53,26 +53,35 @@ func (c *client) writeClose(code uint16, reason string) error {
 }
 
 type Hub struct {
-	mu                 sync.RWMutex
-	clients            map[*client]struct{}
-	roomDir            map[string]RoomDirectoryEntry
-	lastDevices        string
-	state              *state.Store
-	clips              *clipimg.Store
-	onClientsChanged   func()
-	onPeerClipboard    func(text string)
-	onHostClipboard    func(text string)
-	onClipboardMutated func()
+	mu               sync.RWMutex
+	clients          map[*client]struct{}
+	roomDir          map[string]RoomDirectoryEntry
+	lastDevices      string
+	state            *state.Store
+	clips            *clipimg.Store
+	onClientsChanged func()
+	onPeerClipboard  func(text string)
+	onHostClipboard  func(text string)
+	onHistoryMutated func()
 }
 
-// SetClipboardHooks attaches optional OS clipboard sync and persistence hooks.
+// SetClipboardHooks attaches optional OS clipboard sync and history persistence hooks.
 func (h *Hub) SetClipboardHooks(onClientsChanged func(), onPeerClipboard func(text string), onHostClipboard func(text string), onMutated func()) {
 	h.mu.Lock()
 	h.onClientsChanged = onClientsChanged
 	h.onPeerClipboard = onPeerClipboard
 	h.onHostClipboard = onHostClipboard
-	h.onClipboardMutated = onMutated
+	h.onHistoryMutated = onMutated
 	h.mu.Unlock()
+}
+
+func (h *Hub) notifyHistoryMutated() {
+	h.mu.RLock()
+	onMutated := h.onHistoryMutated
+	h.mu.RUnlock()
+	if onMutated != nil {
+		onMutated()
+	}
 }
 
 func New(st *state.Store, cs *clipimg.Store) *Hub {
@@ -721,7 +730,7 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 		h.mu.RLock()
 		onPeer := h.onPeerClipboard
 		onHost := h.onHostClipboard
-		onMutated := h.onClipboardMutated
+		onMutated := h.onHistoryMutated
 		h.mu.RUnlock()
 		if !c.isHost && onPeer != nil && strings.TrimSpace(p.Text) != "" {
 			onPeer(p.Text)
@@ -813,6 +822,7 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 				Attachments: attachments,
 			}
 			h.state.AddChatMessage(chatMsg)
+			h.notifyHistoryMutated()
 			rawOut, _ := json.Marshal(map[string]any{"type": "chat_message", "payload": chatMsg})
 			for _, rc := range recipients {
 				_ = rc.writeText(rawOut)
@@ -829,6 +839,7 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 			Attachments: attachments,
 		}
 		h.state.AddChatMessage(chatMsg)
+		h.notifyHistoryMutated()
 		h.Broadcast(map[string]any{
 			"type":    "chat_message",
 			"payload": chatMsg,
@@ -843,6 +854,7 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 			return
 		}
 		h.state.ClearBroadcastChat()
+		h.notifyHistoryMutated()
 		h.Broadcast(map[string]any{
 			"type":  "chat_cleared",
 			"scope": "broadcast",
@@ -872,12 +884,7 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 			"type": "clipboard_delete",
 			"id":   removed.ID,
 		})
-		h.mu.RLock()
-		onMutated := h.onClipboardMutated
-		h.mu.RUnlock()
-		if onMutated != nil {
-			onMutated()
-		}
+		h.notifyHistoryMutated()
 
 	case "clear_clipboard":
 		if !c.isHost {
@@ -899,12 +906,7 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 			"type":            "clipboard_cleared",
 			"preservedPinned": preserved,
 		})
-		h.mu.RLock()
-		onMutated := h.onClipboardMutated
-		h.mu.RUnlock()
-		if onMutated != nil {
-			onMutated()
-		}
+		h.notifyHistoryMutated()
 
 	case "ring_device":
 		var p struct {
