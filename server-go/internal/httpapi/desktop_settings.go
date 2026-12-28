@@ -884,7 +884,7 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 		},
 		"firewall": map[string]any{
 			"hostOs":   hostOS,
-			"commands": buildFirewallCommands(rt.HTTPPort, httpsPortInt),
+			"commands": buildFirewallCommands(rt.HTTPPort, httpsPortInt, isHost),
 		},
 	})
 }
@@ -943,7 +943,7 @@ func defaultOpenFirewall() (supported bool, platform string, err error) {
 	}
 }
 
-func buildFirewallCommands(httpPort, httpsPort int) map[string][]map[string]string {
+func buildFirewallCommands(httpPort, httpsPort int, includeHostPaths bool) map[string][]map[string]string {
 	safeHTTP := httpPort
 	if safeHTTP <= 0 || safeHTTP > 65535 {
 		safeHTTP = netinfo.DefaultHTTPPort
@@ -953,12 +953,14 @@ func buildFirewallCommands(httpPort, httpsPort int) map[string][]map[string]stri
 		safeHTTPS = httpsPort
 	}
 
-	exePath := "airbridge"
-	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
-		if resolved, symErr := filepath.EvalSymlinks(exe); symErr == nil && resolved != "" {
-			exePath = resolved
-		} else {
-			exePath = exe
+	exePath := "$(which airbridge)"
+	if includeHostPaths {
+		if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
+			if resolved, symErr := filepath.EvalSymlinks(exe); symErr == nil && resolved != "" {
+				exePath = resolved
+			} else {
+				exePath = exe
+			}
 		}
 	}
 
