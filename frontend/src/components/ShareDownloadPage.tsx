@@ -48,6 +48,7 @@ import { CompactButton } from './CompactButton';
 import { MediaPreviewSurface } from './MediaPreviewSurface';
 import { EncryptedDecryptPanel } from './EncryptedDecryptPanel';
 import { LiveStatusRegion } from './LiveStatusRegion';
+import { PinCodeInput } from './PinCodeInput';
 import { ProgressBar } from './ProgressBar';
 import { isAbortError } from '../utils/abortError';
 import { serverUrl } from '../utils/serverUrl';
@@ -175,6 +176,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   useTheme();
   const { t, locale } = useTranslation();
   const previewTitleId = useId();
+  const sharePinErrorId = useId();
 
   const [meta, setMeta] = useState<ShareMeta | null>(null);
   const [loading, setLoading] = useState(true);
@@ -1884,21 +1886,20 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                   </div>
 
                   <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      pattern="[0-9]*"
+                    <PinCodeInput
+                      mode="single"
                       maxLength={4}
-                      autoComplete="one-time-code"
                       autoFocus
                       value={pinInput}
-                      onChange={(e) => {
-                        setPinInput(e.target.value.replace(/[^0-9]/g, '').slice(0, 4));
+                      onValueChange={(nextValue) => {
+                        setPinInput(nextValue);
                         if (pinError) setPinError('');
                       }}
                       placeholder="••••"
                       aria-label={t('shareDownload.pinAriaLabel')}
-                      className="ab-input text-center font-mono text-base tracking-[0.35em] font-semibold"
+                      isError={Boolean(pinError)}
+                      errorId={sharePinErrorId}
+                      renderErrorRegion={false}
                     />
                     <button
                       type="submit"
@@ -1919,6 +1920,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                   </div>
 
                   <LiveStatusRegion
+                    id={sharePinErrorId}
                     politeness="assertive"
                     active={Boolean(pinError)}
                     lang={getFallbackLang(locale, pinErrorIsFallback)}

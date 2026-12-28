@@ -1,6 +1,8 @@
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import { useTranslation } from '../i18n';
+import { mergeAriaDescribedBy } from '../utils/aria';
+import { LiveStatusRegion } from './LiveStatusRegion';
 
 export type PassphraseInputSize = 'sm' | 'md' | 'lg';
 
@@ -35,6 +37,11 @@ export interface PassphraseInputProps
   containerClassName?: string;
   visible?: boolean;
   onVisibleChange?: (visible: boolean) => void;
+  errorMessage?: string | null;
+  errorId?: string;
+  errorLang?: string;
+  errorTestId?: string;
+  renderErrorRegion?: boolean;
 }
 
 export const PassphraseInput: React.FC<PassphraseInputProps> = ({
@@ -43,13 +50,33 @@ export const PassphraseInput: React.FC<PassphraseInputProps> = ({
   containerClassName = '',
   visible,
   onVisibleChange,
+  errorMessage,
+  errorId,
+  errorLang,
+  errorTestId,
+  renderErrorRegion,
+  'aria-describedby': ariaDescribedBy,
+  'aria-invalid': ariaInvalid,
   ...inputProps
 }) => {
   const { t } = useTranslation();
+  const generatedErrorId = useId();
   const [uncontrolledVisible, setUncontrolledVisible] = useState(false);
   const isControlled = visible !== undefined;
   const showPassphrase = isControlled ? visible : uncontrolledVisible;
   const variant = SIZE_VARIANT_CLASSES[size];
+
+  const hasErrorWiring =
+    errorMessage !== undefined || errorId !== undefined || Boolean(renderErrorRegion);
+  const hasError = Boolean(errorMessage?.trim());
+  const resolvedErrorId = errorId ?? generatedErrorId;
+  const resolvedAriaInvalid = hasErrorWiring ? hasError : ariaInvalid;
+  const resolvedAriaDescribedBy = mergeAriaDescribedBy(
+    ariaDescribedBy,
+    hasError ? resolvedErrorId : undefined
+  );
+  const shouldRenderErrorRegion =
+    renderErrorRegion ?? (errorMessage !== undefined && errorId === undefined);
 
   const handleToggleVisibility = () => {
     const nextVisible = !showPassphrase;
@@ -59,11 +86,13 @@ export const PassphraseInput: React.FC<PassphraseInputProps> = ({
     onVisibleChange?.(nextVisible);
   };
 
-  return (
+  const inputRow = (
     <div className={`relative flex items-center ${containerClassName}`.trim()}>
       <input
         {...inputProps}
         type={showPassphrase ? 'text' : 'password'}
+        aria-invalid={resolvedAriaInvalid}
+        aria-describedby={resolvedAriaDescribedBy}
         className={`ab-input ${variant.input} w-full ${className}`.trim()}
       />
       <button
@@ -79,6 +108,27 @@ export const PassphraseInput: React.FC<PassphraseInputProps> = ({
           <Eye className={variant.icon} aria-hidden="true" />
         )}
       </button>
+    </div>
+  );
+
+  if (!shouldRenderErrorRegion) {
+    return inputRow;
+  }
+
+  return (
+    <div className="space-y-1.5">
+      {inputRow}
+      <LiveStatusRegion
+        id={resolvedErrorId}
+        politeness="assertive"
+        active={hasError}
+        lang={errorLang}
+        data-testid={errorTestId}
+        className="text-xs font-medium"
+        style={{ color: 'var(--status-danger-text)' }}
+      >
+        {errorMessage}
+      </LiveStatusRegion>
     </div>
   );
 };
