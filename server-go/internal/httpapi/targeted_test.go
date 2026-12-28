@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -369,5 +370,280 @@ func TestTargetedDownloadLimitAndMetadataSync(t *testing.T) {
 	}
 	if _, ok := sec.GetTargetedFile("moved.txt"); ok {
 		t.Fatalf("expected targeted metadata removed after delete")
+	}
+}
+
+func doMultipartPeerUpload(
+	t *testing.T,
+	sec *security.Manager,
+	url string,
+	devID string,
+	fields map[string]string,
+	fileField string,
+	fileName string,
+	fileContent string,
+) *http.Response {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	for k, v := range fields {
+		if err := mw.WriteField(k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fw, err := mw.CreateFormFile(fileField, fileName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fw.Write([]byte(fileContent)); err != nil {
+		t.Fatal(err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, url, &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	if devID != "" {
+		req.Header.Set("X-Airbridge-Simulated-Peer", "1")
+		req.AddCookie(&http.Cookie{Name: security.DeviceCookieName, Value: sec.SignDeviceToken(devID)})
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+func TestUploadCollisionPolicyAndTargetedFileACLs(t *testing.T) {
+	base := t.TempDir()
+	upDir := filepath.Join(base, "uploads")
+	dataDir := filepath.Join(base, "data")
+	store, err := vault.Open(upDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	cs, err := clipimg.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	mgr, err := uploads.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	st := state.New()
+	hb := hub.New(st, cs)
+	sec := security.New()
+	cfg := config.Config{Host: "127.0.0.1", Port: 5050, UploadsDir: upDir, DataDir: dataDir, Version: "1.2.0"}
+	info := netinfo.Info{PrimaryIP: "192.168.1.10", AllIPs: []string{"192.168.1.10"}, Hostname: "host-mac", LocalHostname: "host-mac.local", OSDisplay: "macOS", IsMac: true}
+	srv := httptest.NewServer(New(cfg, store, info, Options{
+		State:    st,
+		Clips:    cs,
+		Hub:      hb,
+		Uploads:  mgr,
+		Security: sec,
+	}).Handler())
+	t.Cleanup(srv.Close)
+
+	mustWrite := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(upDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustRead := func(rel string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(upDir, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		return string(b)
+	}
+
+	mustWrite("host-doc.txt", "host-original")
+	mustWrite("targeted-upload.txt", "secret-upload")
+	mustWrite("targeted-parallel.txt", "secret-parallel")
+	mustWrite("mixed/private.txt", "secret-nested")
+
+	sec.SetTargetedFile("targeted-upload.txt", security.TargetedMeta{RecipientIDs: []string{"dev_other_recipient"}})
+	sec.SetTargetedFile("targeted-parallel.txt", security.TargetedMeta{RecipientIDs: []string{"dev_other_recipient"}})
+	sec.SetTargetedFile("mixed/private.txt", security.TargetedMeta{RecipientIDs: []string{"dev_other_recipient"}})
+
+	// 1. Non-host POST /api/upload?collisionPolicy=overwrite on host-doc.txt under auto_suffix must auto-suffix, not overwrite.
+	res := doMultipartPeerUpload(t, sec, srv.URL+"/api/upload?collisionPolicy=overwrite", "dev_attacker", nil, "files", "host-doc.txt", "peer-overwrite")
+	var upOut struct {
+		Files []struct {
+			RelativePath string `json:"relativePath"`
+		} `json:"files"`
+	}
+	_ = json.NewDecoder(res.Body).Decode(&upOut)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 auto-suffixed upload, got %d", res.StatusCode)
+	}
+	if len(upOut.Files) != 1 || upOut.Files[0].RelativePath == "host-doc.txt" {
+		t.Fatalf("expected host-doc.txt to be auto-suffixed, got %#v", upOut.Files)
+	}
+	if got := mustRead("host-doc.txt"); got != "host-original" {
+		t.Fatalf("host-doc.txt was overwritten: got %q", got)
+	}
+
+	// 2. Non-host POST /api/upload?collisionPolicy=overwrite on unauthorized targeted file returns 403 and preserves file.
+	res = doMultipartPeerUpload(t, sec, srv.URL+"/api/upload?collisionPolicy=overwrite", "dev_attacker", nil, "files", "targeted-upload.txt", "pwned")
+	res.Body.Close()
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for targeted-upload.txt overwrite, got %d", res.StatusCode)
+	}
+	if got := mustRead("targeted-upload.txt"); got != "secret-upload" {
+		t.Fatalf("targeted-upload.txt was modified: got %q", got)
+	}
+
+	// 3. Non-host POST /api/upload with form collisionPolicy=overwrite and nested path variant mixed//private.txt returns 403.
+	res = doMultipartPeerUpload(t, sec, srv.URL+"/api/upload", "dev_attacker", map[string]string{
+		"collisionPolicy": "overwrite",
+		"paths":           `["mixed//private.txt"]`,
+	}, "files", "private.txt", "pwned-nested")
+	res.Body.Close()
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for nested path variant overwrite, got %d", res.StatusCode)
+	}
+	if got := mustRead("mixed/private.txt"); got != "secret-nested" {
+		t.Fatalf("mixed/private.txt was modified: got %q", got)
+	}
+
+	// 4. Non-host POST /api/upload-parallel with collisionPolicy=overwrite on host-doc.txt under auto_suffix auto-suffixes.
+	res = doMultipartPeerUpload(t, sec, srv.URL+"/api/upload-parallel", "dev_attacker", map[string]string{
+		"fileId":          "pf_host_doc_1",
+		"filename":        "host-doc.txt",
+		"chunkIndex":      "0",
+		"totalChunks":     "1",
+		"collisionPolicy": "overwrite",
+	}, "chunk", "host-doc.txt", "peer-parallel-overwrite")
+	var pOut struct {
+		SavedName string `json:"savedName"`
+	}
+	_ = json.NewDecoder(res.Body).Decode(&pOut)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 auto-suffixed parallel upload, got %d", res.StatusCode)
+	}
+	if pOut.SavedName == "host-doc.txt" || pOut.SavedName == "" {
+		t.Fatalf("expected auto-suffixed savedName for host-doc.txt, got %q", pOut.SavedName)
+	}
+	if got := mustRead("host-doc.txt"); got != "host-original" {
+		t.Fatalf("host-doc.txt was overwritten by parallel upload: got %q", got)
+	}
+
+	// 5. Non-host POST /api/upload-parallel with collisionPolicy=overwrite on unauthorized targeted file returns 403.
+	res = doMultipartPeerUpload(t, sec, srv.URL+"/api/upload-parallel", "dev_attacker", map[string]string{
+		"fileId":          "pf_overwrite_test_1",
+		"filename":        "targeted-parallel.txt",
+		"chunkIndex":      "0",
+		"totalChunks":     "1",
+		"collisionPolicy": "overwrite",
+	}, "chunk", "targeted-parallel.txt", "pwned-parallel")
+	res.Body.Close()
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for targeted-parallel.txt overwrite, got %d", res.StatusCode)
+	}
+	if got := mustRead("targeted-parallel.txt"); got != "secret-parallel" {
+		t.Fatalf("targeted-parallel.txt was modified: got %q", got)
+	}
+
+	// 6. Even when room policy is explicitly "overwrite", non-host peers get 403 on targeted files across upload, snap, and multi-chunk parallel.
+	rs := st.RoomSettings()
+	rs.CollisionPolicy = "overwrite"
+	st.SetRoomSettings(rs)
+
+	res = doMultipartPeerUpload(t, sec, srv.URL+"/api/upload", "dev_attacker", nil, "files", "targeted-upload.txt", "pwned-room-overwrite")
+	res.Body.Close()
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on /api/upload under room overwrite policy, got %d", res.StatusCode)
+	}
+	if got := mustRead("targeted-upload.txt"); got != "secret-upload" {
+		t.Fatalf("targeted-upload.txt was modified under room overwrite policy: got %q", got)
+	}
+
+	res = doMultipartPeerUpload(t, sec, srv.URL+"/api/upload-snap", "dev_attacker", nil, "file", "targeted-upload.txt", "pwned-snap")
+	res.Body.Close()
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on /api/upload-snap under room overwrite policy, got %d", res.StatusCode)
+	}
+	if got := mustRead("targeted-upload.txt"); got != "secret-upload" {
+		t.Fatalf("targeted-upload.txt was modified by /api/upload-snap: got %q", got)
+	}
+
+	// Cross-chunk bypass attempt: chunk 0 uses auto_suffix with targeted filename; chunk 1 switches filename and uses room overwrite policy.
+	res = doMultipartPeerUpload(t, sec, srv.URL+"/api/upload-parallel", "dev_attacker", map[string]string{
+		"fileId":          "pf_cross_chunk_1",
+		"filename":        "targeted-parallel.txt",
+		"chunkIndex":      "0",
+		"totalChunks":     "2",
+		"collisionPolicy": "auto_suffix",
+	}, "chunk", "targeted-parallel.txt", "part0-")
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("expected chunk 0 to be accepted, got %d", res.StatusCode)
+	}
+	res = doMultipartPeerUpload(t, sec, srv.URL+"/api/upload-parallel", "dev_attacker", map[string]string{
+		"fileId":      "pf_cross_chunk_1",
+		"filename":    "innocent.txt",
+		"chunkIndex":  "1",
+		"totalChunks": "2",
+	}, "chunk", "innocent.txt", "part1")
+	res.Body.Close()
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on final merge of cross-chunk targeted overwrite, got %d", res.StatusCode)
+	}
+	if got := mustRead("targeted-parallel.txt"); got != "secret-parallel" {
+		t.Fatalf("targeted-parallel.txt was modified by cross-chunk parallel upload: got %q", got)
+	}
+
+	// 7. Positive test: host (loopback) overwrites with collisionPolicy=overwrite still succeed even when room policy is auto_suffix.
+	rs.CollisionPolicy = "auto_suffix"
+	st.SetRoomSettings(rs)
+
+	res = doMultipartPeerUpload(t, sec, srv.URL+"/api/upload?collisionPolicy=overwrite", "", nil, "files", "host-doc.txt", "host-updated")
+	var hostUpOut struct {
+		Files []struct {
+			RelativePath string `json:"relativePath"`
+		} `json:"files"`
+	}
+	_ = json.NewDecoder(res.Body).Decode(&hostUpOut)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || len(hostUpOut.Files) != 1 || hostUpOut.Files[0].RelativePath != "host-doc.txt" {
+		t.Fatalf("expected host overwrite 200 on host-doc.txt, got %d %#v", res.StatusCode, hostUpOut.Files)
+	}
+	if got := mustRead("host-doc.txt"); got != "host-updated" {
+		t.Fatalf("expected host-doc.txt to be updated, got %q", got)
+	}
+
+	res = doMultipartPeerUpload(t, sec, srv.URL+"/api/upload-parallel", "", map[string]string{
+		"fileId":          "pf_host_overwrite_1",
+		"filename":        "targeted-parallel.txt",
+		"chunkIndex":      "0",
+		"totalChunks":     "1",
+		"collisionPolicy": "overwrite",
+	}, "chunk", "targeted-parallel.txt", "host-parallel-updated")
+	var hostPOut struct {
+		SavedName string `json:"savedName"`
+	}
+	_ = json.NewDecoder(res.Body).Decode(&hostPOut)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || hostPOut.SavedName != "targeted-parallel.txt" {
+		t.Fatalf("expected host parallel overwrite 200 on targeted-parallel.txt, got %d %q", res.StatusCode, hostPOut.SavedName)
+	}
+	if got := mustRead("targeted-parallel.txt"); got != "host-parallel-updated" {
+		t.Fatalf("expected targeted-parallel.txt to be updated by host, got %q", got)
 	}
 }

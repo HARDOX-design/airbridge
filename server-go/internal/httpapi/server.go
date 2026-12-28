@@ -641,6 +641,34 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"files": files})
 }
 
+const errOverwriteTargetedForbidden = "Forbidden: cannot overwrite another recipient's targeted file"
+
+// resolveUploadCollisionPolicy returns the effective collision policy for an upload.
+// Non-host peers cannot escalate to "overwrite" when the room policy does not allow it.
+func (s *Server) resolveUploadCollisionPolicy(r *http.Request, requested string) string {
+	roomPolicy := state.NormalizeCollisionPolicy(s.state.RoomSettings().CollisionPolicy)
+	trimmed := strings.TrimSpace(requested)
+	if trimmed == "" {
+		return roomPolicy
+	}
+	reqPolicy := state.NormalizeCollisionPolicy(trimmed)
+	if !isLoopbackRequest(r) && reqPolicy == "overwrite" {
+		return roomPolicy
+	}
+	return reqPolicy
+}
+
+func (s *Server) checkUploadOverwriteAllowed(r *http.Request, store *vault.Store, rawRel string) (int, string) {
+	normRel, err := vault.SanitizeUploadRelPath(rawRel)
+	if err != nil {
+		return http.StatusForbidden, "Forbidden"
+	}
+	if store.Exists(normRel) && !s.isFilePermitted(r, normRel) {
+		return http.StatusForbidden, errOverwriteTargetedForbidden
+	}
+	return 0, ""
+}
+
 func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	isHost := isLoopbackRequest(r)
 	if !isHost && !s.state.RoomSettings().AllowUploads {
@@ -668,10 +696,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	saved := make([]uploadedItem, 0)
 	skipped := make([]skippedItem, 0)
 	var pathsList []string
-	policy := strings.TrimSpace(r.URL.Query().Get("collisionPolicy"))
-	if policy == "" {
-		policy = s.state.RoomSettings().CollisionPolicy
-	}
+	requestedPolicy := strings.TrimSpace(r.URL.Query().Get("collisionPolicy"))
 	fileIdx := 0
 
 	for {
@@ -692,7 +717,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 				_ = json.Unmarshal(val, &pathsList)
 			case "collisionPolicy":
 				if p := strings.TrimSpace(string(val)); p != "" {
-					policy = p
+					requestedPolicy = p
 				}
 			}
 			continue
@@ -702,8 +727,17 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 			relCandidate = pathsList[fileIdx]
 		}
 		fileIdx++
+		effectivePolicy := s.resolveUploadCollisionPolicy(r, requestedPolicy)
+		requestedOverwrite := strings.EqualFold(strings.TrimSpace(requestedPolicy), "overwrite")
+		if effectivePolicy == "overwrite" || requestedOverwrite {
+			if status, msg := s.checkUploadOverwriteAllowed(r, store, relCandidate); status != 0 {
+				_ = part.Close()
+				writeJSON(w, status, map[string]string{"error": msg})
+				return
+			}
+		}
 		reader := s.rateLimiter.WrapReader(r.Context(), part)
-		savedRel, written, wasSkipped, saveErr := store.SaveStreamRel(relCandidate, policy, reader)
+		savedRel, written, wasSkipped, saveErr := store.SaveStreamRel(relCandidate, effectivePolicy, reader)
 		_ = part.Close()
 		if saveErr != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to save uploaded file"})
