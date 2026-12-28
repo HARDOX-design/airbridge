@@ -4,10 +4,12 @@ export interface DirectPipeOffer {
   senderName: string;
   targetId: string;
   filename: string;
+  relativePath?: string;
   size: number;
   contentType: string;
   expiresAt: number;
   batchId?: string;
+  fileId?: string;
   batchIndex?: number;
   batchTotal?: number;
 }

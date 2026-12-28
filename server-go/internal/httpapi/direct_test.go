@@ -637,6 +637,169 @@ func TestDirectPipeBatchTransferWithinLimits(t *testing.T) {
 	}
 }
 
+func TestDirectSignalBatchOfferAndAcceptRelay(t *testing.T) {
+	srv, _ := newDirectTestServer(t)
+
+	alice := dialTestWS(t, srv.URL, "?name=Alice")
+	bob := dialTestWS(t, srv.URL, "?name=Bob")
+	initA := alice.waitForType(t, "init")
+	initB := bob.waitForType(t, "init")
+	aliceID, _ := initA["clientId"].(string)
+	bobID, _ := initB["clientId"].(string)
+
+	// Alice sends batch_offer with full file manifest to Bob.
+	alice.writeJSON(t, map[string]any{
+		"type": "direct_signal",
+		"payload": map[string]any{
+			"targetId": bobID,
+			"signal": map[string]any{
+				"kind":       "batch_offer",
+				"batchId":    "batch_demo_1",
+				"sessionId":  "sess_demo_1",
+				"folderName": "design-kit",
+				"totalSize":  1024,
+				"files": []map[string]any{
+					{
+						"fileId":       "f1",
+						"name":         "hero.png",
+						"relativePath": "design-kit/hero.png",
+						"size":         512,
+						"mime":         "image/png",
+					},
+					{
+						"fileId":       "f2",
+						"name":         "clip.mp4",
+						"relativePath": "design-kit/video/clip.mp4",
+						"size":         512,
+						"mime":         "video/mp4",
+					},
+				},
+			},
+		},
+	})
+
+	var gotOffer map[string]any
+	for i := 0; i < 6; i++ {
+		msg := bob.readJSON(t)
+		if msg["type"] == "direct_signal" {
+			gotOffer = msg
+			break
+		}
+	}
+	if gotOffer == nil || gotOffer["fromId"] != aliceID {
+		t.Fatalf("expected batch_offer direct_signal from %s, got %v", aliceID, gotOffer)
+	}
+	offerSig, _ := gotOffer["signal"].(map[string]any)
+	if offerSig["kind"] != "batch_offer" || offerSig["batchId"] != "batch_demo_1" {
+		t.Fatalf("unexpected batch_offer payload: %v", offerSig)
+	}
+	files, _ := offerSig["files"].([]any)
+	if len(files) != 2 {
+		t.Fatalf("expected 2 manifest files, got %d", len(files))
+	}
+
+	// Bob replies with batch_accept selecting only f1.
+	bob.writeJSON(t, map[string]any{
+		"type": "direct_signal",
+		"payload": map[string]any{
+			"targetId": aliceID,
+			"signal": map[string]any{
+				"kind":            "batch_accept",
+				"batchId":         "batch_demo_1",
+				"sessionId":       "sess_demo_1",
+				"acceptedFileIds": []string{"f1"},
+				"mobile":          false,
+			},
+		},
+	})
+
+	var gotAccept map[string]any
+	for i := 0; i < 6; i++ {
+		msg := alice.readJSON(t)
+		if msg["type"] == "direct_signal" {
+			gotAccept = msg
+			break
+		}
+	}
+	if gotAccept == nil || gotAccept["fromId"] != bobID {
+		t.Fatalf("expected batch_accept direct_signal from %s, got %v", bobID, gotAccept)
+	}
+	acceptSig, _ := gotAccept["signal"].(map[string]any)
+	acceptedIDs, _ := acceptSig["acceptedFileIds"].([]any)
+	if acceptSig["kind"] != "batch_accept" || len(acceptedIDs) != 1 || acceptedIDs[0] != "f1" {
+		t.Fatalf("unexpected batch_accept payload: %v", acceptSig)
+	}
+}
+
+func TestDirectPipeBatchExceeding30FilesAndDisplayHeaders(t *testing.T) {
+	srv, upDir, sec := newDirectTestServerWithSec(t)
+	bob := dialTestWS(t, srv.URL, "?id=bob&name=Bob")
+	initB := bob.waitForType(t, "init")
+	bobID, _ := initB["clientId"].(string)
+
+	// 35 files in a single batch from a non-loopback simulated peer must not hit the 30/min non-batch limit.
+	const batchTotal = 35
+	for i := 0; i < batchTotal; i++ {
+		payload := []byte(fmt.Sprintf("folder-file-%02d", i))
+		fileID := fmt.Sprintf("file-%02d", i)
+		rawRelPath := fmt.Sprintf("../design-kit/sub/item-%02d.txt", i)
+		extra := fmt.Sprintf(
+			`,"batchId":"batch-big-1","fileId":%q,"relativePath":%q,"batchIndex":%d,"batchTotal":%d`,
+			fileID, rawRelPath, i+1, batchTotal,
+		)
+		status, offer := postDirectOffer(t, sec, srv.URL, "alice", bobID, fmt.Sprintf("item-%02d.txt", i), len(payload), true, extra)
+		if status != http.StatusCreated || offer.PipeID == "" {
+			t.Fatalf("batch offer %d expected 201 (no 429), got %d", i, status)
+		}
+		wantRelPath := fmt.Sprintf("design-kit/sub/item-%02d.txt", i)
+		if offer.RelativePath != wantRelPath || offer.FileID != fileID {
+			t.Fatalf("expected sanitized relativePath=%q and fileId=%q, got %+v", wantRelPath, fileID, offer)
+		}
+
+		// Verify download headers on first item and stream all items to release active pipe capacity.
+		if i == 0 {
+			var wg sync.WaitGroup
+			var gotRelHdr, gotBatchHdr, gotFileHdr string
+			var gotBody []byte
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				uReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/direct-pipe/"+offer.PipeID+"/upload", bytes.NewReader(payload))
+				uReq.AddCookie(&http.Cookie{Name: security.DeviceCookieName, Value: sec.SignDeviceToken("alice")})
+				uRes, err := http.DefaultClient.Do(uReq)
+				if err == nil {
+					uRes.Body.Close()
+				}
+			}()
+			go func() {
+				defer wg.Done()
+				time.Sleep(15 * time.Millisecond)
+				dReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/direct-pipe/"+offer.PipeID+"/download", nil)
+				dReq.AddCookie(&http.Cookie{Name: security.DeviceCookieName, Value: sec.SignDeviceToken(bobID)})
+				dRes, err := http.DefaultClient.Do(dReq)
+				if err == nil {
+					defer dRes.Body.Close()
+					gotRelHdr = dRes.Header.Get("X-AirBridge-Relative-Path")
+					gotBatchHdr = dRes.Header.Get("X-AirBridge-Batch-Id")
+					gotFileHdr = dRes.Header.Get("X-AirBridge-File-Id")
+					gotBody, _ = io.ReadAll(dRes.Body)
+				}
+			}()
+			wg.Wait()
+			if gotRelHdr != wantRelPath || gotBatchHdr != "batch-big-1" || gotFileHdr != fileID || !bytes.Equal(gotBody, payload) {
+				t.Fatalf("unexpected download headers/body: rel=%q batch=%q file=%q body=%q", gotRelHdr, gotBatchHdr, gotFileHdr, string(gotBody))
+			}
+		} else {
+			completeDirectPipeTransfer(t, sec, srv.URL, offer.PipeID, "alice", bobID, payload)
+		}
+	}
+
+	entries, _ := os.ReadDir(upDir)
+	if len(entries) != 0 {
+		t.Fatalf("expected 0 host disk files written during batch relay, got %d", len(entries))
+	}
+}
+
 func TestDirectPipeDoneScopedToTargetAndUploadReturnsErrorOnReceiverDisconnect(t *testing.T) {
 	srv, _, sec := newDirectTestServerWithSec(t)
 	alice := dialTestWS(t, srv.URL, "?name=Alice")

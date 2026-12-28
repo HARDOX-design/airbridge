@@ -58,17 +58,19 @@ type DownloadResult struct {
 }
 
 type Offer struct {
-	PipeID      string `json:"pipeId"`
-	SenderID    string `json:"senderId"`
-	SenderName  string `json:"senderName"`
-	TargetID    string `json:"targetId"`
-	Filename    string `json:"filename"`
-	Size        int64  `json:"size"`
-	ContentType string `json:"contentType"`
-	ExpiresAt   int64  `json:"expiresAt"`
-	BatchID     string `json:"batchId,omitempty"`
-	BatchIndex  int    `json:"batchIndex,omitempty"`
-	BatchTotal  int    `json:"batchTotal,omitempty"`
+	PipeID       string `json:"pipeId"`
+	SenderID     string `json:"senderId"`
+	SenderName   string `json:"senderName"`
+	TargetID     string `json:"targetId"`
+	Filename     string `json:"filename"`
+	RelativePath string `json:"relativePath,omitempty"`
+	Size         int64  `json:"size"`
+	ContentType  string `json:"contentType"`
+	ExpiresAt    int64  `json:"expiresAt"`
+	BatchID      string `json:"batchId,omitempty"`
+	FileID       string `json:"fileId,omitempty"`
+	BatchIndex   int    `json:"batchIndex,omitempty"`
+	BatchTotal   int    `json:"batchTotal,omitempty"`
 }
 
 type Pipe struct {
@@ -192,6 +194,8 @@ func (m *Manager) Create(senderID, senderName, targetID, filename, contentType s
 	}
 	if len(batch) > 0 {
 		offer.BatchID = batch[0].ID
+		offer.FileID = batch[0].FileID
+		offer.RelativePath = batch[0].RelativePath
 		offer.BatchIndex = batch[0].Index
 		offer.BatchTotal = batch[0].Total
 	}
@@ -222,9 +226,11 @@ func (m *Manager) countSenderLocked(senderID string) int {
 
 // BatchMeta links multiple sequential Direct Drop live relay files into one batch.
 type BatchMeta struct {
-	ID    string
-	Index int
-	Total int
+	ID           string
+	FileID       string
+	RelativePath string
+	Index        int
+	Total        int
 }
 
 func (m *Manager) Get(pipeID string) (*Pipe, bool) {

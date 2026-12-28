@@ -102,6 +102,8 @@ export interface StreamFileOptions {
   dc: DataChannelLike;
   file: FileLike;
   signal: AbortSignal;
+  fileId?: string;
+  relativePath?: string;
   highWaterBytes?: number;
   lowWaterBytes?: number;
   channelClosedMessage?: string;
@@ -114,6 +116,8 @@ export async function streamFileOverDataChannel({
   dc,
   file,
   signal,
+  fileId,
+  relativePath,
   highWaterBytes = HIGH_WATER_BYTES,
   lowWaterBytes = LOW_WATER_BYTES,
   channelClosedMessage = 'P2P channel closed during transfer',
@@ -137,6 +141,8 @@ export async function streamFileOverDataChannel({
     JSON.stringify({
       kind: 'meta',
       name: file.name,
+      ...(relativePath ? { relativePath } : {}),
+      ...(fileId ? { fileId } : {}),
       size: file.size,
       mime: file.type || 'application/octet-stream',
     })
@@ -190,7 +196,7 @@ export async function streamFileOverDataChannel({
     throw new Error(channelClosedMessage);
   }
 
-  dc.send(JSON.stringify({ kind: 'eof' }));
+  dc.send(JSON.stringify(fileId ? { kind: 'eof', fileId } : { kind: 'eof' }));
   const totalSec = Math.max(0.001, (now() - startedAt) / 1000);
   return { speedBps: file.size / totalSec };
 }
@@ -199,6 +205,8 @@ export interface ReceiverMeta {
   name: string;
   size: number;
   mime: string;
+  fileId?: string;
+  relativePath?: string;
 }
 
 export interface AttachReceiverChannelOptions {
@@ -281,6 +289,8 @@ export function attachReceiverChannelHandlers({
           name?: string;
           size?: number;
           mime?: string;
+          fileId?: string;
+          relativePath?: string;
         };
         if (msg.kind === 'meta') {
           recvStart = now();
@@ -288,6 +298,8 @@ export function attachReceiverChannelHandlers({
             name: msg.name || 'download.bin',
             size: msg.size || 0,
             mime: msg.mime || 'application/octet-stream',
+            fileId: msg.fileId,
+            relativePath: msg.relativePath,
           };
           onMeta(meta);
         } else if (msg.kind === 'eof') {
@@ -296,9 +308,10 @@ export function attachReceiverChannelHandlers({
           const chunks = recvChunksRef.current;
           recvChunksRef.current = [];
           recvBytes = 0;
+          const completedMeta = msg.fileId ? { ...meta, fileId: msg.fileId } : meta;
           onComplete({
             chunks,
-            meta,
+            meta: completedMeta,
             speedBps: meta.size / totalSec,
           });
         }

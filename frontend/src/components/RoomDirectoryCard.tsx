@@ -790,6 +790,21 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
                         <span>{t('roomDirectory.menuEditPersonalNickname')}</span>
                       </button>
                     )}
+                    {onDirectDrop && entry.isOnline && entry.deviceId !== myDeviceId && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setOpenMenuDeviceId(null);
+                          onDirectDrop(entry.deviceId, resolvedName);
+                        }}
+                        className={`w-full text-start px-3 py-1.5 min-h-[32px] text-xs font-medium flex items-center gap-2.5 transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                        style={{ color: 'var(--accent)' }}
+                      >
+                        <Zap className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>{t('roomDir.sendDirectDropMenu')}</span>
+                      </button>
+                    )}
                     {canToggleDirectTrust && (
                       <button
                         type="button"
