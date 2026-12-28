@@ -491,18 +491,53 @@ func (s *Server) handlePostNetworkSettings(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func (s *Server) handleNetworkSettingsRestart(w http.ResponseWriter, r *http.Request) {
+const delayedLifecycleActionDelay = 25 * time.Millisecond
+
+type restartEndpoints struct {
+	redirectURL      string
+	primaryURL       string
+	httpsRedirectURL any
+	httpsLog         string
+}
+
+func formatRestartEndpoints(primaryIP string, rt netinfo.RuntimePorts) restartEndpoints {
+	ep := restartEndpoints{
+		redirectURL: fmt.Sprintf("http://localhost:%d", rt.HTTPPort),
+		primaryURL:  fmt.Sprintf("http://%s:%d", primaryIP, rt.HTTPPort),
+		httpsLog:    " (HTTPS off)",
+	}
+	if rt.HTTPSEnabled && rt.HTTPSPort != nil && *rt.HTTPSPort > 0 {
+		ep.httpsRedirectURL = fmt.Sprintf("https://localhost:%d", *rt.HTTPSPort)
+		ep.httpsLog = fmt.Sprintf(" / HTTPS %d", *rt.HTTPSPort)
+	}
+	return ep
+}
+
+func flushAndRunAfterDelay(w http.ResponseWriter, fn func()) {
+	if fl, ok := w.(http.Flusher); ok {
+		fl.Flush()
+	}
+	if fn == nil {
+		return
+	}
+	go func() {
+		time.Sleep(delayedLifecycleActionDelay)
+		fn()
+	}()
+}
+
+func (s *Server) preflightLifecycleAction(w http.ResponseWriter, r *http.Request, forbiddenMsg string) (netinfo.RuntimePorts, bool) {
 	if !s.isVerifiedHostRequest(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{
-			"error": "Only the host machine can restart the server",
+			"error": forbiddenMsg,
 		})
-		return
+		return netinfo.RuntimePorts{}, false
 	}
 	if s.lifecycle == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 			"error": "Server lifecycle manager is unavailable",
 		})
-		return
+		return netinfo.RuntimePorts{}, false
 	}
 	activeRuntime := s.activeRuntimePorts()
 	if s.lifecycle.IsRebinding() || s.lifecycle.IsStopping() {
@@ -510,6 +545,14 @@ func (s *Server) handleNetworkSettingsRestart(w http.ResponseWriter, r *http.Req
 			"error":         "Server is already restarting or stopping",
 			"activeRuntime": activeRuntime,
 		})
+		return netinfo.RuntimePorts{}, false
+	}
+	return activeRuntime, true
+}
+
+func (s *Server) handleNetworkSettingsRestart(w http.ResponseWriter, r *http.Request) {
+	activeRuntime, ok := s.preflightLifecycleAction(w, r, "Only the host machine can restart the server")
+	if !ok {
 		return
 	}
 
@@ -547,19 +590,12 @@ func (s *Server) handleNetworkSettingsRestart(w http.ResponseWriter, r *http.Req
 		}
 
 		confirmed := res.ActiveRuntime
-		redirectURL := fmt.Sprintf("http://localhost:%d", confirmed.HTTPPort)
-		primaryURL := fmt.Sprintf("http://%s:%d", info.PrimaryIP, confirmed.HTTPPort)
-		var httpsRedirectURL any = nil
-		httpsLog := " (HTTPS off)"
-		if confirmed.HTTPSEnabled && confirmed.HTTPSPort != nil && *confirmed.HTTPSPort > 0 {
-			httpsRedirectURL = fmt.Sprintf("https://localhost:%d", *confirmed.HTTPSPort)
-			httpsLog = fmt.Sprintf(" / HTTPS %d", *confirmed.HTTPSPort)
-		}
+		endpoints := formatRestartEndpoints(info.PrimaryIP, confirmed)
 
 		s.sec.LogAudit(
 			"server_restarted",
 			remoteIP,
-			fmt.Sprintf("Rebound from HTTP %d to HTTP %d%s", activeRuntime.HTTPPort, confirmed.HTTPPort, httpsLog),
+			fmt.Sprintf("Rebound from HTTP %d to HTTP %d%s", activeRuntime.HTTPPort, confirmed.HTTPPort, endpoints.httpsLog),
 		)
 
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -569,19 +605,11 @@ func (s *Server) handleNetworkSettingsRestart(w http.ResponseWriter, r *http.Req
 			"bound":            true,
 			"activeRuntime":    confirmed,
 			"targetRuntime":    confirmed,
-			"redirectUrl":      redirectURL,
-			"primaryUrl":       primaryURL,
-			"httpsRedirectUrl": httpsRedirectURL,
+			"redirectUrl":      endpoints.redirectURL,
+			"primaryUrl":       endpoints.primaryURL,
+			"httpsRedirectUrl": endpoints.httpsRedirectURL,
 		})
-		if fl, ok := w.(http.Flusher); ok {
-			fl.Flush()
-		}
-		if res.Teardown != nil {
-			go func() {
-				time.Sleep(25 * time.Millisecond)
-				res.Teardown()
-			}()
-		}
+		flushAndRunAfterDelay(w, res.Teardown)
 		return
 	}
 
@@ -601,24 +629,21 @@ func (s *Server) handleNetworkSettingsRestart(w http.ResponseWriter, r *http.Req
 	}
 
 	var targetHTTPSPtr *int
-	var httpsRedirectURL any = nil
-	httpsLog := " (HTTPS off)"
 	if settings.HTTPSEnabled {
 		p := settings.HTTPSPort
 		targetHTTPSPtr = &p
-		httpsRedirectURL = fmt.Sprintf("https://localhost:%d", settings.HTTPSPort)
-		httpsLog = fmt.Sprintf(" / HTTPS %d", settings.HTTPSPort)
 	}
 	targetRuntime := netinfo.RuntimePorts{
 		HTTPPort:     settings.HTTPPort,
 		HTTPSPort:    targetHTTPSPtr,
 		HTTPSEnabled: settings.HTTPSEnabled,
 	}
+	endpoints := formatRestartEndpoints(info.PrimaryIP, targetRuntime)
 
 	s.sec.LogAudit(
 		"server_restarted",
 		remoteIP,
-		fmt.Sprintf("Rebinding from HTTP %d to HTTP %d%s", activeRuntime.HTTPPort, settings.HTTPPort, httpsLog),
+		fmt.Sprintf("Rebinding from HTTP %d to HTTP %d%s", activeRuntime.HTTPPort, targetRuntime.HTTPPort, endpoints.httpsLog),
 	)
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -628,38 +653,18 @@ func (s *Server) handleNetworkSettingsRestart(w http.ResponseWriter, r *http.Req
 		"bound":            false,
 		"activeRuntime":    activeRuntime,
 		"targetRuntime":    targetRuntime,
-		"redirectUrl":      fmt.Sprintf("http://localhost:%d", settings.HTTPPort),
-		"primaryUrl":       fmt.Sprintf("http://%s:%d", info.PrimaryIP, settings.HTTPPort),
-		"httpsRedirectUrl": httpsRedirectURL,
+		"redirectUrl":      endpoints.redirectURL,
+		"primaryUrl":       endpoints.primaryURL,
+		"httpsRedirectUrl": endpoints.httpsRedirectURL,
 	})
-	if fl, ok := w.(http.Flusher); ok {
-		fl.Flush()
-	}
-	go func() {
-		time.Sleep(25 * time.Millisecond)
+	flushAndRunAfterDelay(w, func() {
 		_ = s.lifecycle.Rebind(settings, false)
-	}()
+	})
 }
 
 func (s *Server) handleNetworkSettingsStop(w http.ResponseWriter, r *http.Request) {
-	if !s.isVerifiedHostRequest(r) {
-		writeJSON(w, http.StatusForbidden, map[string]string{
-			"error": "Only the host machine can stop the server",
-		})
-		return
-	}
-	if s.lifecycle == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-			"error": "Server lifecycle manager is unavailable",
-		})
-		return
-	}
-	activeRuntime := s.activeRuntimePorts()
-	if s.lifecycle.IsRebinding() || s.lifecycle.IsStopping() {
-		writeJSON(w, http.StatusConflict, map[string]any{
-			"error":         "Server is already restarting or stopping",
-			"activeRuntime": activeRuntime,
-		})
+	activeRuntime, ok := s.preflightLifecycleAction(w, r, "Only the host machine can stop the server")
+	if !ok {
 		return
 	}
 
@@ -674,13 +679,9 @@ func (s *Server) handleNetworkSettingsStop(w http.ResponseWriter, r *http.Reques
 		"stopping":      true,
 		"activeRuntime": activeRuntime,
 	})
-	if fl, ok := w.(http.Flusher); ok {
-		fl.Flush()
-	}
-	go func() {
-		time.Sleep(25 * time.Millisecond)
+	flushAndRunAfterDelay(w, func() {
 		_ = s.lifecycle.Stop()
-	}()
+	})
 }
 
 func (s *Server) autostartOptions() autostart.Options {

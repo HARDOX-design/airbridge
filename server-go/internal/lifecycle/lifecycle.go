@@ -99,16 +99,7 @@ func (m *Manager) AttachInitial(httpSrv *http.Server, httpLn net.Listener, httpP
 func (m *Manager) ActiveRuntime() netinfo.RuntimePorts {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var httpsPtr *int
-	if m.httpsPort > 0 {
-		p := m.httpsPort
-		httpsPtr = &p
-	}
-	return netinfo.RuntimePorts{
-		HTTPPort:     m.httpPort,
-		HTTPSPort:    httpsPtr,
-		HTTPSEnabled: m.httpsPort > 0,
-	}
+	return m.activeRuntimeLocked()
 }
 
 func (m *Manager) IsRebinding() bool {
@@ -317,31 +308,17 @@ func (m *Manager) Rebind(target netinfo.NetworkSettings, deferTeardown bool) Reb
 		}
 
 		// Start serving on the new listeners immediately.
-		go func() {
-			if err := nextHTTPSrv.Serve(nextHTTPLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				log.Printf("rebound HTTP server error: %v", err)
-			}
-		}()
-		if nextHTTPSSrv != nil && nextHTTPSLn != nil {
-			go func() {
-				if err := nextHTTPSSrv.Serve(nextHTTPSLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
-					log.Printf("rebound HTTPS server error: %v", err)
-				}
-			}()
-		}
-
-		m.mu.Lock()
-		m.httpSrv = nextHTTPSrv
-		m.httpLn = nextHTTPLn
-		m.httpPort = boundHTTP
-		m.httpsSrv = nextHTTPSSrv
-		m.httpsLn = nextHTTPSLn
-		m.httpsPort = boundHTTPS
-		m.tlsBundle = bundle
-		newRuntime := m.activeRuntimeLocked()
-		m.mu.Unlock()
-
-		m.notifyRuntimeUpdated(boundHTTP, boundHTTPS, bundle)
+		newRuntime := m.activateListeners(
+			"rebound",
+			nextHTTPSrv,
+			nextHTTPLn,
+			boundHTTP,
+			nextHTTPSSrv,
+			nextHTTPSLn,
+			boundHTTPS,
+			bundle,
+			nil,
+		)
 
 		teardown := func() {
 			defer func() {
@@ -406,33 +383,17 @@ func (m *Manager) Rebind(target netinfo.NetworkSettings, deferTeardown bool) Reb
 		rolledBack := false
 		if rbErr == "" {
 			rolledBack = true
-			go func() {
-				if err := rbHTTPSrv.Serve(rbHTTPLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
-					log.Printf("rollback HTTP server error: %v", err)
-				}
-			}()
-			if rbHTTPSSrv != nil && rbHTTPSLn != nil {
-				go func() {
-					if err := rbHTTPSSrv.Serve(rbHTTPSLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
-						log.Printf("rollback HTTPS server error: %v", err)
-					}
-				}()
-			}
-			m.mu.Lock()
-			m.httpSrv = rbHTTPSrv
-			m.httpLn = rbHTTPLn
-			m.httpPort = rbHTTPPort
-			m.httpsSrv = rbHTTPSSrv
-			m.httpsLn = rbHTTPSLn
-			m.httpsPort = rbHTTPSPort
-			if rbBundle != nil {
-				m.tlsBundle = rbBundle
-			} else {
-				m.tlsBundle = prevBundle
-			}
-			cur := m.activeRuntimeLocked()
-			m.mu.Unlock()
-			m.notifyRuntimeUpdated(rbHTTPPort, rbHTTPSPort, rbBundle)
+			cur := m.activateListeners(
+				"rollback",
+				rbHTTPSrv,
+				rbHTTPLn,
+				rbHTTPPort,
+				rbHTTPSSrv,
+				rbHTTPSLn,
+				rbHTTPSPort,
+				rbBundle,
+				prevBundle,
+			)
 			return RebindResult{
 				OK:            false,
 				StatusCode:    stCode,
@@ -455,31 +416,17 @@ func (m *Manager) Rebind(target netinfo.NetworkSettings, deferTeardown bool) Reb
 		}
 	}
 
-	go func() {
-		if err := nextHTTPSrv.Serve(nextHTTPLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Printf("rebound HTTP server error: %v", err)
-		}
-	}()
-	if nextHTTPSSrv != nil && nextHTTPSLn != nil {
-		go func() {
-			if err := nextHTTPSSrv.Serve(nextHTTPSLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				log.Printf("rebound HTTPS server error: %v", err)
-			}
-		}()
-	}
-
-	m.mu.Lock()
-	m.httpSrv = nextHTTPSrv
-	m.httpLn = nextHTTPLn
-	m.httpPort = boundHTTP
-	m.httpsSrv = nextHTTPSSrv
-	m.httpsLn = nextHTTPSLn
-	m.httpsPort = boundHTTPS
-	m.tlsBundle = bundle
-	newRuntime := m.activeRuntimeLocked()
-	m.mu.Unlock()
-
-	m.notifyRuntimeUpdated(boundHTTP, boundHTTPS, bundle)
+	newRuntime := m.activateListeners(
+		"rebound",
+		nextHTTPSrv,
+		nextHTTPLn,
+		boundHTTP,
+		nextHTTPSSrv,
+		nextHTTPSLn,
+		boundHTTPS,
+		bundle,
+		nil,
+	)
 	return RebindResult{
 		OK:            true,
 		StatusCode:    http.StatusOK,
@@ -515,6 +462,49 @@ func (m *Manager) Stop() error {
 		close(m.stopCh)
 	})
 	return nil
+}
+
+func (m *Manager) activateListeners(
+	label string,
+	httpSrv *http.Server,
+	httpLn net.Listener,
+	httpPort int,
+	httpsSrv *http.Server,
+	httpsLn net.Listener,
+	httpsPort int,
+	bundle *tlscert.Bundle,
+	fallbackBundle *tlscert.Bundle,
+) netinfo.RuntimePorts {
+	go func() {
+		if err := httpSrv.Serve(httpLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("%s HTTP server error: %v", label, err)
+		}
+	}()
+	if httpsSrv != nil && httpsLn != nil {
+		go func() {
+			if err := httpsSrv.Serve(httpsLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Printf("%s HTTPS server error: %v", label, err)
+			}
+		}()
+	}
+
+	m.mu.Lock()
+	m.httpSrv = httpSrv
+	m.httpLn = httpLn
+	m.httpPort = httpPort
+	m.httpsSrv = httpsSrv
+	m.httpsLn = httpsLn
+	m.httpsPort = httpsPort
+	if bundle != nil {
+		m.tlsBundle = bundle
+	} else {
+		m.tlsBundle = fallbackBundle
+	}
+	rt := m.activeRuntimeLocked()
+	m.mu.Unlock()
+
+	m.notifyRuntimeUpdated(httpPort, httpsPort, bundle)
+	return rt
 }
 
 func (m *Manager) activeRuntimeLocked() netinfo.RuntimePorts {
