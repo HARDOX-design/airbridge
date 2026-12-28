@@ -186,6 +186,16 @@ async function resolveCssColor(page, varName) {
 async function readFocusMetrics(locator) {
   return locator.evaluate(async (el) => {
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    void getComputedStyle(el).borderTopColor;
+    if (typeof el.getAnimations === 'function') {
+      await Promise.all(
+        el
+          .getAnimations()
+          .filter((anim) => anim.effect?.getTiming?.().iterations !== Infinity)
+          .map((anim) => anim.finished.catch(() => {}))
+      );
+    }
+    await new Promise((r) => requestAnimationFrame(r));
     const cs = getComputedStyle(el);
     const rect = el.getBoundingClientRect();
     const ringPad = 4; // 2px outline + 2px outline-offset
