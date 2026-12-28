@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
+	"github.com/ursishant/airbridge/server-go/internal/security"
 	"github.com/ursishant/airbridge/server-go/internal/tlscert"
 )
 
@@ -38,6 +39,7 @@ type RebindResult struct {
 type Config struct {
 	Host             string
 	DataDir          string
+	HostToken        string
 	Handler          http.Handler
 	GetHostname      func() string
 	GetIPs           func() []string
@@ -54,18 +56,19 @@ type Config struct {
 type Manager struct {
 	cfg Config
 
-	mu        sync.Mutex
-	httpSrv   *http.Server
-	httpLn    net.Listener
-	httpPort  int
-	httpsSrv  *http.Server
-	httpsLn   net.Listener
-	httpsPort int
-	tlsBundle *tlscert.Bundle
-	rebinding bool
-	stopping  bool
-	stopCh    chan struct{}
-	stopOnce  sync.Once
+	mu               sync.Mutex
+	httpSrv          *http.Server
+	httpLn           net.Listener
+	httpPort         int
+	httpsSrv         *http.Server
+	httpsLn          net.Listener
+	httpsPort        int
+	tlsBundle        *tlscert.Bundle
+	writtenTokenPort int
+	rebinding        bool
+	stopping         bool
+	stopCh           chan struct{}
+	stopOnce         sync.Once
 }
 
 func New(cfg Config) *Manager {
@@ -94,6 +97,8 @@ func (m *Manager) AttachInitial(httpSrv *http.Server, httpLn net.Listener, httpP
 	m.httpsPort = httpsPort
 	m.tlsBundle = bundle
 	m.mu.Unlock()
+
+	m.rotateRuntimeToken(0, httpPort)
 }
 
 func (m *Manager) ActiveRuntime() netinfo.RuntimePorts {
@@ -283,6 +288,10 @@ func (m *Manager) Rebind(target netinfo.NetworkSettings, deferTeardown bool) Reb
 	prevHTTPSrv := m.httpSrv
 	prevHTTPLn := m.httpLn
 	prevHTTPPort := m.httpPort
+	prevTokenPort := m.writtenTokenPort
+	if prevTokenPort <= 0 {
+		prevTokenPort = prevHTTPPort
+	}
 	prevHTTPSSrv := m.httpsSrv
 	prevHTTPSLn := m.httpsLn
 	prevHTTPSPort := m.httpsPort
@@ -318,6 +327,7 @@ func (m *Manager) Rebind(target netinfo.NetworkSettings, deferTeardown bool) Reb
 			boundHTTPS,
 			bundle,
 			nil,
+			prevTokenPort,
 		)
 
 		teardown := func() {
@@ -393,6 +403,7 @@ func (m *Manager) Rebind(target netinfo.NetworkSettings, deferTeardown bool) Reb
 				rbHTTPSPort,
 				rbBundle,
 				prevBundle,
+				prevTokenPort,
 			)
 			return RebindResult{
 				OK:            false,
@@ -403,6 +414,7 @@ func (m *Manager) Rebind(target netinfo.NetworkSettings, deferTeardown bool) Reb
 				ActiveRuntime: cur,
 			}
 		}
+		m.cleanupRuntimeToken(prevTokenPort)
 		m.mu.Lock()
 		cur := m.activeRuntimeLocked()
 		m.mu.Unlock()
@@ -426,6 +438,7 @@ func (m *Manager) Rebind(target netinfo.NetworkSettings, deferTeardown bool) Reb
 		boundHTTPS,
 		bundle,
 		nil,
+		prevTokenPort,
 	)
 	return RebindResult{
 		OK:            true,
@@ -446,6 +459,10 @@ func (m *Manager) Stop() error {
 	httpLn := m.httpLn
 	httpsSrv := m.httpsSrv
 	httpsLn := m.httpsLn
+	tokenPort := m.writtenTokenPort
+	if tokenPort <= 0 {
+		tokenPort = m.httpPort
+	}
 	m.mu.Unlock()
 
 	if m.cfg.OnDrainWS != nil {
@@ -458,6 +475,7 @@ func (m *Manager) Stop() error {
 	}
 	shutdownServer(httpsSrv, httpsLn)
 	shutdownServer(httpSrv, httpLn)
+	m.cleanupRuntimeToken(tokenPort)
 	m.stopOnce.Do(func() {
 		close(m.stopCh)
 	})
@@ -474,6 +492,7 @@ func (m *Manager) activateListeners(
 	httpsPort int,
 	bundle *tlscert.Bundle,
 	fallbackBundle *tlscert.Bundle,
+	prevTokenPort int,
 ) netinfo.RuntimePorts {
 	go func() {
 		if err := httpSrv.Serve(httpLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -503,8 +522,40 @@ func (m *Manager) activateListeners(
 	rt := m.activeRuntimeLocked()
 	m.mu.Unlock()
 
+	m.rotateRuntimeToken(prevTokenPort, httpPort)
 	m.notifyRuntimeUpdated(httpPort, httpsPort, bundle)
 	return rt
+}
+
+func (m *Manager) rotateRuntimeToken(oldPort, newPort int) {
+	if strings.TrimSpace(m.cfg.HostToken) == "" || strings.TrimSpace(m.cfg.DataDir) == "" {
+		return
+	}
+	pid := os.Getpid()
+	if newPort > 0 {
+		if _, err := security.WriteHostRuntimeToken(m.cfg.DataDir, newPort, m.cfg.HostToken, pid); err != nil {
+			log.Printf("warning: failed to write host runtime token for port %d: %v", newPort, err)
+		} else {
+			m.mu.Lock()
+			m.writtenTokenPort = newPort
+			m.mu.Unlock()
+		}
+	}
+	if oldPort > 0 && oldPort != newPort {
+		_ = security.RemoveHostRuntimeToken(m.cfg.DataDir, oldPort, pid)
+	}
+}
+
+func (m *Manager) cleanupRuntimeToken(port int) {
+	if strings.TrimSpace(m.cfg.DataDir) == "" || port <= 0 {
+		return
+	}
+	_ = security.RemoveHostRuntimeToken(m.cfg.DataDir, port, os.Getpid())
+	m.mu.Lock()
+	if m.writtenTokenPort == port {
+		m.writtenTokenPort = 0
+	}
+	m.mu.Unlock()
 }
 
 func (m *Manager) activeRuntimeLocked() netinfo.RuntimePorts {

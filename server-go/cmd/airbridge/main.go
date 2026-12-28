@@ -364,9 +364,10 @@ func main() {
 	tunedHTTPLn := &tunedListener{Listener: httpLn}
 
 	lc := lifecycle.New(lifecycle.Config{
-		Host:    cfg.Host,
-		DataDir: cfg.DataDir,
-		Handler: api.Handler(),
+		Host:      cfg.Host,
+		DataDir:   cfg.DataDir,
+		HostToken: sec.HostSecret(),
+		Handler:   api.Handler(),
 		GetHostname: func() string {
 			return info.Hostname
 		},
@@ -442,6 +443,7 @@ func main() {
 	select {
 	case err := <-errCh:
 		if err != nil {
+			_ = lc.Stop()
 			log.Fatalf("server error: %v", err)
 		}
 	case <-lc.StopChan():
