@@ -8,9 +8,11 @@ import {
   getNextUndoWarningTimeoutMs,
   isActiveUndoExpiringSoon,
   markExpiringUndoToasts,
+  pauseStandardToast,
   pauseUndoToasts,
   pruneExpiredToasts,
   pushToastEntry,
+  resumeStandardToast,
   resumeUndoToasts,
   setUndoToastsPinned,
   type QueuedToastEntry,
@@ -21,7 +23,8 @@ function makeEntry(
   id: number,
   message: string,
   expiresAt: number,
-  isUndoable: boolean
+  isUndoable: boolean,
+  type: 'info' | 'success' | 'error' | 'warning' = 'info'
 ): QueuedToastEntry {
   return {
     id,
@@ -30,7 +33,7 @@ function makeEntry(
     toast: {
       id,
       message,
-      type: 'info',
+      type,
       ...(isUndoable ? { actionLabel: 'Undo', onAction: () => {} } : {}),
     },
   };
@@ -178,5 +181,78 @@ describe('toastQueue two-lane behavior', () => {
     // Expires at t0 + 53_500
     queue = pruneExpiredToasts(marked.state, t0 + 53_500);
     assert.equal(queue.undo.length, 0);
+  });
+
+  it('pauses and resumes standard toasts on hover/focus without expiring while paused', () => {
+    const t0 = 60_000;
+    let queue: ToastQueueState = createEmptyToastQueue();
+
+    queue = pushToastEntry(
+      queue,
+      makeEntry(1, 'Use Download on HTTP or open HTTPS to copy images', t0 + 4500, false, 'warning'),
+      t0
+    );
+    assert.equal(getNextToastTimeoutMs(queue, t0), 4500);
+
+    // Pause at t0 + 1500 (3000ms remaining)
+    queue = pauseStandardToast(queue, t0 + 1500);
+    assert.equal(queue.standard?.paused, true);
+    assert.equal(queue.standard?.remainingMs, 3000);
+    assert.equal(getNextToastTimeoutMs(queue, t0 + 1500), null);
+
+    // Does not expire while paused even well past original expiresAt
+    queue = pruneExpiredToasts(queue, t0 + 20_000);
+    assert.equal(getActiveStandardToastEntry(queue)?.id, 1);
+
+    // Resume at t0 + 20_000 -> expires at t0 + 23_000
+    queue = resumeStandardToast(queue, t0 + 20_000);
+    assert.equal(queue.standard?.paused, false);
+    assert.equal(getNextToastTimeoutMs(queue, t0 + 20_000), 3000);
+
+    queue = pruneExpiredToasts(queue, t0 + 23_000);
+    assert.equal(getActiveStandardToastEntry(queue), null);
+  });
+
+  it('queues rapid standard toasts behind active warning/error toasts and promotes on dismiss or expiry', () => {
+    const t0 = 70_000;
+    let queue: ToastQueueState = createEmptyToastQueue();
+
+    queue = pushToastEntry(
+      queue,
+      makeEntry(1, 'Failed to copy image', t0 + 4500, false, 'error'),
+      t0
+    );
+    queue = pushToastEntry(
+      queue,
+      makeEntry(2, 'Peer connected: Pixel 9 Pro', t0 + 5000, false, 'info'),
+      t0 + 500
+    );
+    queue = pushToastEntry(
+      queue,
+      makeEntry(3, 'Desktop alerts blocked', t0 + 5500, false, 'warning'),
+      t0 + 1000
+    );
+
+    // Error stays visible; subsequent toasts are queued rather than overwriting it
+    assert.equal(getActiveStandardToastEntry(queue)?.id, 1);
+    assert.deepEqual(
+      (queue.standardQueue ?? []).map((e) => e.id),
+      [2, 3]
+    );
+
+    // Dismissing error promotes toast #2 with a fresh duration
+    queue = dismissToastEntry(queue, 1, t0 + 1200);
+    assert.equal(getActiveStandardToastEntry(queue)?.id, 2);
+    assert.equal(getNextToastTimeoutMs(queue, t0 + 1200), 4500);
+
+    // Expiring toast #2 promotes toast #3 with a fresh duration
+    queue = pruneExpiredToasts(queue, t0 + 5700);
+    assert.equal(getActiveStandardToastEntry(queue)?.id, 3);
+    assert.equal(getNextToastTimeoutMs(queue, t0 + 5700), 4500);
+
+    // Expiring toast #3 empties the lane
+    queue = pruneExpiredToasts(queue, t0 + 10_200);
+    assert.equal(getActiveStandardToastEntry(queue), null);
+    assert.equal(getNextToastTimeoutMs(queue, t0 + 10_200), null);
   });
 });

@@ -399,6 +399,8 @@ const RoomDashboardContent: React.FC = () => {
     isUndoPaused,
     isUndoPinned,
     isUndoExpiringSoon,
+    pauseStandardToastTimer,
+    resumeStandardToastTimer,
     pauseUndoTimers,
     resumeUndoTimers,
     setUndoPinned,
@@ -1718,6 +1720,8 @@ const RoomDashboardContent: React.FC = () => {
         isUndoPaused={isUndoPaused}
         isUndoPinned={isUndoPinned}
         isUndoExpiringSoon={isUndoExpiringSoon}
+        onPauseStandardToast={pauseStandardToastTimer}
+        onResumeStandardToast={resumeStandardToastTimer}
         onPauseUndoTimers={pauseUndoTimers}
         onResumeUndoTimers={resumeUndoTimers}
         onSetUndoPinned={setUndoPinned}

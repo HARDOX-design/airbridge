@@ -830,10 +830,12 @@ describe('i18n core locale resolution & typed catalogs', () => {
     assert.ok(liveAnnouncerSrc.includes('lang={assertiveEntry.lang}'));
 
     const headerSrc = readSrc('../src/components/Header.tsx');
-    assert.ok(headerSrc.includes('lang={toast.lang}'));
     assert.ok(headerSrc.includes("t('header.sendingFiles')"));
     assert.ok(headerSrc.includes("t('header.loadingPairingQr')"));
     assert.ok(headerSrc.includes('H58_DEFERRED_EN'));
+
+    const dockedToastPillSrc = readSrc('../src/components/DockedToastPill.tsx');
+    assert.ok(dockedToastPillSrc.includes('lang={toast.lang}'));
 
     const deferredHelperSrc = readSrc('../src/components/DeferredEnglishText.tsx');
     assert.ok(deferredHelperSrc.includes('getDeferredEnglishLang(locale)'));
