@@ -32,8 +32,10 @@ import {
   buildShareQrUrl,
   countEncryptedShareTargets,
   createShareLinkSyncController,
+  didShareLinkMaxDownloadsApply,
   mergeShareLinkRecord,
   parseCustomDownloadLimit,
+  resolveShareLinkMaxDownloads,
   shouldWarnEncryptedBundleDownloadLimit,
 } from '../utils/shareLinkSync';
 
@@ -123,10 +125,7 @@ function isExpiryOption(value: unknown): value is ExpiryOption {
 }
 
 function resolveRecordMaxDownloads(record: ShareLinkRecord): number | null {
-  if (typeof record.maxDownloads === 'number' && Number.isInteger(record.maxDownloads) && record.maxDownloads >= 1) {
-    return record.maxDownloads;
-  }
-  return record.singleUse ? 1 : null;
+  return resolveShareLinkMaxDownloads(record);
 }
 
 function buildConfigKey(cfg: ShareLinkModalConfig | null): string | null {
@@ -586,6 +585,9 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
           locale,
           'shareLink.updateError'
         );
+        if (!didShareLinkMaxDownloadsApply(next.maxDownloads, updated)) {
+          throw new Error(t('shareLink.updateError'));
+        }
         const preserveCustomLimitDraft = next.maxDownloads === previous.maxDownloads;
         syncFromLink(updated, { preserveCustomLimitDraft });
         if (next.requirePin && updated.pin) {

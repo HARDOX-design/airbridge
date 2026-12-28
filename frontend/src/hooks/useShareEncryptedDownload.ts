@@ -128,6 +128,16 @@ export interface UseShareEncryptedDownloadOptions {
   onDecryptSuccess: (decryptedName: string, itemIndex: number | null) => void;
 }
 
+export type ShareHttpsRecoveryMode = 'none' | 'switch' | 'manual';
+
+export function resolveShareHttpsRecoveryMode(
+  webCryptoReady: boolean,
+  httpsSwitchUrl: string | null
+): ShareHttpsRecoveryMode {
+  if (webCryptoReady) return 'none';
+  return httpsSwitchUrl ? 'switch' : 'manual';
+}
+
 export interface UseShareEncryptedDownloadResult {
   passphrase: string;
   setPassphrase: (value: string) => void;
@@ -137,6 +147,7 @@ export interface UseShareEncryptedDownloadResult {
   setDecryptError: (value: string) => void;
   webCryptoReady: boolean;
   httpsSwitchUrl: string | null;
+  httpsRecoveryMode: ShareHttpsRecoveryMode;
   hasCachedCiphertext: (cacheKey: string) => boolean;
   cancelDecrypt: () => void;
   decryptingItemIndex: number | null;
@@ -177,6 +188,7 @@ export function useShareEncryptedDownload({
     httpsPort: meta?.httpsPort,
     resetKey: token,
   });
+  const httpsRecoveryMode = resolveShareHttpsRecoveryMode(webCryptoReady, httpsSwitchUrl);
 
   const [decryptingItemIndex, setDecryptingItemIndex] = useState<number | null>(null);
   const [prevToken, setPrevToken] = useState(token);
@@ -309,6 +321,7 @@ export function useShareEncryptedDownload({
     setDecryptError,
     webCryptoReady,
     httpsSwitchUrl,
+    httpsRecoveryMode,
     hasCachedCiphertext,
     cancelDecrypt,
     decryptingItemIndex,

@@ -193,6 +193,7 @@
   "shareDownload.downloadingEncrypted": "Verschlüsselte Datei wird geladen...",
   "shareDownload.webCryptoRequired": "Für die Entschlüsselung in diesem Browser ist HTTPS erforderlich.",
   "shareDownload.switchToHttps": "Zu HTTPS wechseln",
+  "shareDownload.httpsManualGuidance": "Öffnen Sie diesen Freigabelink erneut über HTTPS (oder bitten Sie den Host, HTTPS zu aktivieren), oder laden Sie die verschlüsselte Datei unten herunter, um sie später zu entschlüsseln.",
   "shareDownload.waitingApproval": "Warte auf Host-Genehmigung...",
   "shareDownload.approvalReadyTitle": "Host hat Ihre Anfrage genehmigt",
   "shareDownload.approvalReadyDesc": "Bereit zum Speichern von {target}",

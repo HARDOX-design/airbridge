@@ -193,6 +193,7 @@
   "shareDownload.downloadingEncrypted": "Downloading encrypted file...",
   "shareDownload.webCryptoRequired": "HTTPS is required to decrypt files in this browser.",
   "shareDownload.switchToHttps": "Switch to HTTPS",
+  "shareDownload.httpsManualGuidance": "Reopen this share link over HTTPS (or ask the host to enable HTTPS), or download the encrypted file below to decrypt it later.",
   "shareDownload.waitingApproval": "Waiting for host approval...",
   "shareDownload.approvalReadyTitle": "Host approved your request",
   "shareDownload.approvalReadyDesc": "Ready to save {target}",

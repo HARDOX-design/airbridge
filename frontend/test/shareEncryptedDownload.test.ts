@@ -189,4 +189,17 @@ describe('useShareEncryptedDownload HTTP response handling', () => {
     assert.equal(calls.forbidden.length, 0);
     assert.equal(calls.unavailable.length, 0);
   });
+
+  it('resolves HTTPS recovery mode for WebCrypto ready, switch URL available, and manual guidance fallback', () => {
+    assert.equal(shareHookMod.resolveShareHttpsRecoveryMode(true, null), 'none');
+    assert.equal(
+      shareHookMod.resolveShareHttpsRecoveryMode(true, 'https://192.168.1.10:5443/s/tok'),
+      'none'
+    );
+    assert.equal(
+      shareHookMod.resolveShareHttpsRecoveryMode(false, 'https://192.168.1.10:5443/s/tok'),
+      'switch'
+    );
+    assert.equal(shareHookMod.resolveShareHttpsRecoveryMode(false, null), 'manual');
+  });
 });

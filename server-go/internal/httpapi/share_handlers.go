@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -349,6 +350,29 @@ func (s *Server) handleShareGet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.shareLinkResponse(l))
 }
 
+type nullableInt struct {
+	Set   bool
+	Valid bool
+	Value int
+}
+
+func (n *nullableInt) UnmarshalJSON(data []byte) error {
+	n.Set = true
+	trimmed := bytes.TrimSpace(data)
+	if bytes.Equal(trimmed, []byte("null")) {
+		n.Valid = false
+		n.Value = 0
+		return nil
+	}
+	var v int
+	if err := json.Unmarshal(trimmed, &v); err != nil {
+		return err
+	}
+	n.Valid = true
+	n.Value = v
+	return nil
+}
+
 func (s *Server) handleSharePatch(w http.ResponseWriter, r *http.Request) {
 	if !s.isHostAuthorized(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
@@ -358,25 +382,36 @@ func (s *Server) handleSharePatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Revoked       *bool   `json:"revoked"`
-		ExpiresIn     *string `json:"expiresIn"`
-		RequirePIN    *bool   `json:"requirePin"`
-		PIN           *string `json:"pin"`
-		RegeneratePIN bool    `json:"regeneratePin"`
-		MaxDownloads  *int    `json:"maxDownloads"`
-		SingleUse     *bool   `json:"singleUse"`
-		AutoAccept    *bool   `json:"autoAccept"`
+		Revoked       *bool       `json:"revoked"`
+		ExpiresIn     *string     `json:"expiresIn"`
+		RequirePIN    *bool       `json:"requirePin"`
+		PIN           *string     `json:"pin"`
+		RegeneratePIN bool        `json:"regeneratePin"`
+		MaxDownloads  nullableInt `json:"maxDownloads"`
+		SingleUse     *bool       `json:"singleUse"`
+		AutoAccept    *bool       `json:"autoAccept"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+	var maxDownloadsPtr *int
+	clearMaxDownloads := false
+	if body.MaxDownloads.Set {
+		if !body.MaxDownloads.Valid || body.MaxDownloads.Value <= 0 {
+			clearMaxDownloads = true
+		} else {
+			v := body.MaxDownloads.Value
+			maxDownloadsPtr = &v
+		}
+	}
 	res, ok := s.shares.UpdateWithMeta(r.PathValue("id"), share.UpdateParams{
-		Revoked:       body.Revoked,
-		ExpiresIn:     body.ExpiresIn,
-		RequirePIN:    body.RequirePIN,
-		PIN:           body.PIN,
-		RegeneratePIN: body.RegeneratePIN,
-		MaxDownloads:  body.MaxDownloads,
-		SingleUse:     body.SingleUse,
-		AutoAccept:    body.AutoAccept,
+		Revoked:           body.Revoked,
+		ExpiresIn:         body.ExpiresIn,
+		RequirePIN:        body.RequirePIN,
+		PIN:               body.PIN,
+		RegeneratePIN:     body.RegeneratePIN,
+		MaxDownloads:      maxDownloadsPtr,
+		ClearMaxDownloads: clearMaxDownloads,
+		SingleUse:         body.SingleUse,
+		AutoAccept:        body.AutoAccept,
 	})
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Share link not found"})
@@ -472,13 +507,26 @@ func (s *Server) handleShareRequestDecision(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) handleShareMeta(w http.ResponseWriter, r *http.Request) {
 	tok := r.PathValue("token")
-	meta, err := s.shares.Meta(tok)
+	link, err := s.shares.ValidateActive(tok)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Share link not found"})
+		mode := ""
+		if inactiveLink, ok := s.shares.GetLinkByToken(tok); ok {
+			mode = inactiveLink.Mode
+		}
+		writeShareErrWithMode(w, err, mode)
 		return
 	}
-	if link, ok := s.shares.GetLinkByToken(tok); ok && meta.RequiresPIN {
+	meta, err := s.shares.Meta(tok)
+	if err != nil {
+		writeShareErr(w, err)
+		return
+	}
+	if meta.RequiresPIN {
 		meta.Verified = s.checkShareAccess(r, link)
+	}
+	if rt := s.activeRuntimePorts(); rt.HTTPSPort != nil && *rt.HTTPSPort > 0 {
+		p := *rt.HTTPSPort
+		meta.HTTPSPort = &p
 	}
 	writeJSON(w, http.StatusOK, meta)
 }
@@ -1249,11 +1297,32 @@ func formatBytesCompact(n int64) string {
 }
 
 func writeShareErr(w http.ResponseWriter, err error) {
+	writeShareErrWithMode(w, err, "")
+}
+
+func writeShareErrWithMode(w http.ResponseWriter, err error, mode string) {
 	switch {
 	case errors.Is(err, share.ErrNotFound), errors.Is(err, share.ErrRequestNotFound):
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
-	case errors.Is(err, share.ErrExpired), errors.Is(err, share.ErrExhausted), errors.Is(err, share.ErrRevoked), errors.Is(err, share.ErrRequestExpired):
-		writeJSON(w, http.StatusGone, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusNotFound, map[string]string{
+			"error":  err.Error(),
+			"status": "not_found",
+		})
+	case errors.Is(err, share.ErrRevoked), errors.Is(err, share.ErrExpired), errors.Is(err, share.ErrExhausted), errors.Is(err, share.ErrRequestExpired):
+		status := "expired"
+		switch {
+		case errors.Is(err, share.ErrRevoked):
+			status = "revoked"
+		case errors.Is(err, share.ErrExhausted):
+			status = "exhausted"
+		}
+		payload := map[string]string{
+			"error":  err.Error(),
+			"status": status,
+		}
+		if mode != "" {
+			payload["mode"] = mode
+		}
+		writeJSON(w, http.StatusGone, payload)
 	case errors.Is(err, share.ErrBadPIN):
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
 	case errors.Is(err, share.ErrInvalidPIN), errors.Is(err, share.ErrInvalidPath), errors.Is(err, share.ErrInvalidDecision), errors.Is(err, share.ErrWrongMode), errors.Is(err, share.ErrManifestInvalid):
