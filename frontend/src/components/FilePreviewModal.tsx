@@ -199,7 +199,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
       ariaLabelledBy={titleId}
       barePanel
       wrapperClassName="fixed inset-0 z-50 flex flex-col items-center justify-center p-3 sm:p-6"
-      backdropClassName="!bg-black/85 !backdrop-blur-2xl"
+      backdropClassName="!bg-black/92 !backdrop-blur-none"
       className="w-full h-full flex flex-col items-center justify-center"
       panelInitial={{ opacity: 0 }}
       panelAnimate={{ opacity: 1 }}
@@ -312,9 +312,9 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
 
             <m.div
               key={fileKey ?? file.path}
-              initial={{ opacity: 0, scale: 0.97 }}
-              animate={{ opacity: 1, scale: 1 }}
-              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ duration: 0.12, ease: [0.16, 1, 0.3, 1] }}
               className="w-full h-full max-h-[78vh] rounded-3xl overflow-hidden bg-[#0C0C0E] border border-white/10 shadow-2xl flex items-center justify-center"
             >
               <MediaPreviewSurface
