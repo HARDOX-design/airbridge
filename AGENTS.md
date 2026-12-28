@@ -137,6 +137,7 @@ node scripts/check-syntax.mjs bin scripts tools/tray-helper
 node --test scripts/check-syntax.test.mjs
 node --test scripts/release-scripts.test.mjs
 node --test scripts/standalone-entry.test.mjs
+node --test scripts/install-scripts.test.mjs
 node tools/tray-helper/build.mjs --target linux-x64 --out "$(mktemp -d)/airbridge-tray"
 ```
 

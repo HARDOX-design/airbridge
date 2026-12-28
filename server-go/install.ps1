@@ -81,6 +81,9 @@ if ($From -ne "") {
   if (-not $Asset) {
     throw "Could not find a windows-x64.zip asset in GitHub Releases."
   }
+  if (-not $Sums) {
+    throw "Release is missing SHA256SUMS.txt; refusing to install unverified archive."
+  }
 
   $TmpDir = Join-Path $env:TEMP ("airbridge-install-" + [Guid]::NewGuid().ToString("N"))
   New-Item -ItemType Directory -Force -Path $TmpDir | Out-Null
@@ -88,18 +91,50 @@ if ($From -ne "") {
     $ZipPath = Join-Path $TmpDir $Asset.name
     Invoke-WebRequest -Uri $Asset.browser_download_url -OutFile $ZipPath
 
-    if ($Sums) {
-      $SumsPath = Join-Path $TmpDir "SHA256SUMS.txt"
-      Invoke-WebRequest -Uri $Sums.browser_download_url -OutFile $SumsPath
-      $Line = Get-Content $SumsPath | Where-Object { $_ -match [regex]::Escape($Asset.name) } | Select-Object -First 1
-      if ($Line) {
-        $Expected = ($Line -split "\s+")[0].ToLower()
-        $Actual = (Get-FileHash -Algorithm SHA256 $ZipPath).Hash.ToLower()
-        if ($Expected -ne $Actual) {
-          throw "SHA-256 verification failed for $($Asset.name)"
+    $SumsPath = Join-Path $TmpDir "SHA256SUMS.txt"
+    Invoke-WebRequest -Uri $Sums.browser_download_url -OutFile $SumsPath
+
+    $Expected = $null
+    foreach ($RawLine in @(Get-Content -Path $SumsPath)) {
+      if ($null -eq $RawLine) {
+        continue
+      }
+      $Trimmed = $RawLine.Trim()
+      if ([string]::IsNullOrWhiteSpace($Trimmed) -or $Trimmed.StartsWith("#")) {
+        continue
+      }
+      if ($Trimmed -match '^(\S+)\s+(.+)$') {
+        $CandidateDigest = $Matches[1].ToLowerInvariant()
+        $CandidateName = $Matches[2].Trim()
+        if ($CandidateName.StartsWith("*")) {
+          $CandidateName = $CandidateName.Substring(1)
+        }
+        if ($CandidateName -eq $Asset.name) {
+          $Expected = $CandidateDigest
+          break
         }
       }
     }
+
+    if ([string]::IsNullOrEmpty($Expected)) {
+      throw "SHA256SUMS.txt does not contain an entry for $($Asset.name)."
+    }
+    if ($Expected -notmatch '^[0-9a-f]{64}$') {
+      throw "Invalid SHA-256 digest for $($Asset.name) in SHA256SUMS.txt."
+    }
+
+    $HashInfo = Get-FileHash -Algorithm SHA256 -Path $ZipPath
+    if (-not $HashInfo -or [string]::IsNullOrWhiteSpace($HashInfo.Hash)) {
+      throw "Failed to compute SHA-256 digest for $($Asset.name)."
+    }
+    $Actual = $HashInfo.Hash.ToLowerInvariant()
+    if ($Actual -notmatch '^[0-9a-f]{64}$') {
+      throw "Invalid computed SHA-256 digest for $($Asset.name)."
+    }
+    if ($Expected -ne $Actual) {
+      throw "SHA-256 verification failed for $($Asset.name) (expected $Expected, got $Actual)."
+    }
+    Write-Host "SHA-256 verified."
 
     Expand-Archive -Path $ZipPath -DestinationPath $TmpDir -Force
     $Exe = Get-ChildItem -Path $TmpDir -Recurse -Filter "AirBridge-*.exe" | Select-Object -First 1
