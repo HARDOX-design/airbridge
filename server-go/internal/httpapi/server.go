@@ -28,6 +28,7 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
 	"github.com/ursishant/airbridge/server-go/internal/osclip"
 	"github.com/ursishant/airbridge/server-go/internal/persist"
+	"github.com/ursishant/airbridge/server-go/internal/preflight"
 	"github.com/ursishant/airbridge/server-go/internal/ratelimit"
 	"github.com/ursishant/airbridge/server-go/internal/security"
 	"github.com/ursishant/airbridge/server-go/internal/share"
@@ -54,6 +55,7 @@ type Server struct {
 	clips           *clipimg.Store
 	hub             *hub.Hub
 	uploads         *uploads.Manager
+	preflight       *preflight.Manager
 	sec             *security.Manager
 	shares          *share.Store
 	direct          *directpipe.Manager
@@ -91,6 +93,7 @@ type Options struct {
 	Clips           *clipimg.Store
 	Hub             *hub.Hub
 	Uploads         *uploads.Manager
+	Preflight       *preflight.Manager
 	Security        *security.Manager
 	Shares          *share.Store
 	DirectPipe      *directpipe.Manager
@@ -129,6 +132,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	var cs *clipimg.Store
 	var hb *hub.Hub
 	var up *uploads.Manager
+	var pf *preflight.Manager
 	var sec *security.Manager
 	var sh *share.Store
 	var dp *directpipe.Manager
@@ -156,6 +160,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		cs = opts[0].Clips
 		hb = opts[0].Hub
 		up = opts[0].Uploads
+		pf = opts[0].Preflight
 		sec = opts[0].Security
 		sh = opts[0].Shares
 		dp = opts[0].DirectPipe
@@ -194,6 +199,9 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	if rl == nil {
 		rl = ratelimit.New(st.NetworkSettings().TransferRateLimitBytesPerSec)
 	}
+	if pf == nil {
+		pf = preflight.New(preflight.Options{})
+	}
 
 	slot := &vaultSlot{store: store}
 	slot.refs.Store(1)
@@ -206,6 +214,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		clips:           cs,
 		hub:             hb,
 		uploads:         up,
+		preflight:       pf,
 		sec:             sec,
 		shares:          sh,
 		direct:          dp,
@@ -581,6 +590,7 @@ func (s *Server) serverCapabilities() map[string]bool {
 		"qrJoinTickets":      true,
 		"pairingEvents":      true,
 		"roomSettings":       true,
+		"receiveReview":      true,
 		"vaultDestination":   true,
 		"updateApplyRestart": false,
 		"networkSettings":    true,
@@ -714,8 +724,52 @@ func (s *Server) requireUploadsAllowed(w http.ResponseWriter, r *http.Request) b
 	return true
 }
 
+func (s *Server) preflightRequester(r *http.Request) preflight.Requester {
+	return preflight.Requester{
+		DeviceID: s.resolveClientDeviceID(r),
+		ClientIP: clientIP(r),
+		IsHost:   isLoopbackRequest(r),
+	}
+}
+
+func (s *Server) verifyUploadPreflight(w http.ResponseWriter, r *http.Request) (*preflight.ApprovedSession, bool) {
+	req := s.preflightRequester(r)
+	token := strings.TrimSpace(r.Header.Get("X-Airbridge-Preflight-Token"))
+	required := !req.IsHost && s.state.RoomSettings().RequireReceiveReview
+	if req.IsHost && token == "" {
+		return nil, true
+	}
+	approved, err := s.preflight.VerifyTransferToken(token, req, required)
+	if err != nil {
+		payload := map[string]any{"error": err.Message}
+		if err.Code != "" {
+			payload["errorCode"] = err.Code
+		}
+		writeJSON(w, err.Status, payload)
+		return nil, false
+	}
+	return approved, true
+}
+
+func (s *Server) acquireUploadStore(approved *preflight.ApprovedSession) (*vault.Store, func(), error) {
+	store, release := s.acquireStore()
+	if approved != nil && approved.DestinationDir != "" && approved.DestinationDir != store.Dir() {
+		release()
+		overrideStore, err := vault.Open(approved.DestinationDir)
+		if err != nil {
+			return nil, func() {}, err
+		}
+		return overrideStore, func() { _ = overrideStore.Close() }, nil
+	}
+	return store, release, nil
+}
+
 func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	if !s.requireUploadsAllowed(w, r) {
+		return
+	}
+	approved, ok := s.verifyUploadPreflight(w, r)
+	if !ok {
 		return
 	}
 	mr, err := r.MultipartReader()
@@ -733,7 +787,11 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		Name         string `json:"name"`
 		RelativePath string `json:"relativePath"`
 	}
-	store, release := s.acquireStore()
+	store, release, storeErr := s.acquireUploadStore(approved)
+	if storeErr != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Approved save folder is unavailable"})
+		return
+	}
 	defer release()
 
 	saved := make([]uploadedItem, 0)
@@ -773,8 +831,14 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 			relCandidate = pathsList[fileIdx]
 		}
 		fileIdx++
+		targetPolicy := policy
+		if approved != nil {
+			resolved := preflight.ResolveApprovedUploadFile(approved, relCandidate, policy)
+			relCandidate = resolved.RelativePath
+			targetPolicy = resolved.Policy
+		}
 		reader := s.rateLimiter.WrapReader(r.Context(), part)
-		savedRel, written, wasSkipped, saveErr := store.SaveStreamRel(relCandidate, policy, reader)
+		savedRel, written, wasSkipped, saveErr := store.SaveStreamRel(relCandidate, targetPolicy, reader)
 		_ = part.Close()
 		if saveErr != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to save uploaded file"})

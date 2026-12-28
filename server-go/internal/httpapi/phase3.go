@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/ursishant/airbridge/server-go/internal/preflight"
 	"github.com/ursishant/airbridge/server-go/internal/uploads"
 	"github.com/ursishant/airbridge/server-go/internal/vault"
 )
@@ -465,13 +466,28 @@ func (s *Server) handleUploadParallel(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Verified device identity required"})
 			return
 		}
-		store, release := s.acquireStore()
+		approved, ok := s.verifyUploadPreflight(w, r)
+		if !ok {
+			_ = part.Close()
+			return
+		}
+		store, release, storeErr := s.acquireUploadStore(approved)
+		if storeErr != nil {
+			_ = part.Close()
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Approved save folder is unavailable"})
+			return
+		}
 		policy := fields["collisionPolicy"]
 		if policy == "" {
 			policy = strings.TrimSpace(r.URL.Query().Get("collisionPolicy"))
 		}
 		if policy == "" {
 			policy = s.state.RoomSettings().CollisionPolicy
+		}
+		if approved != nil {
+			resolved := preflight.ResolveApprovedUploadFile(approved, filename, policy)
+			filename = resolved.RelativePath
+			policy = resolved.Policy
 		}
 		reader := s.rateLimiter.WrapReader(r.Context(), part)
 		st, completed, saveErr := s.uploads.WriteChunkWithPolicy(fileID, ownerID, filename, policy, chunkIdx, totalChunks, reader, store)

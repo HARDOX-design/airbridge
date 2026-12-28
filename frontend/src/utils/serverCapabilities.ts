@@ -2,6 +2,7 @@ export interface ServerCapabilities {
   qrJoinTickets?: boolean;
   pairingEvents?: boolean;
   roomSettings?: boolean;
+  receiveReview?: boolean;
   vaultDestination?: boolean;
   updateApplyRestart?: boolean;
   networkSettings?: boolean;

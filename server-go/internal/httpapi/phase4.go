@@ -782,6 +782,19 @@ func (s *Server) handleShareCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if mode == "receive" {
+		isHost := s.isHostAuthorized(r)
+		requireReview := s.state.RoomSettings().RequireReceiveReview
+		if !isHost && requireReview && body.AutoAccept != nil && *body.AutoAccept {
+			writeJSON(w, http.StatusForbidden, map[string]string{
+				"error":     "Host review is required for incoming uploads; auto-accept cannot be enabled",
+				"errorCode": "SHARE_HOST_REVIEW_REQUIRED",
+			})
+			return
+		}
+		effectiveAutoAccept := autoAccept
+		if !isHost && requireReview {
+			effectiveAutoAccept = false
+		}
 		link, err := s.shares.CreateFromOptions(share.CreateOptions{
 			Mode:           "receive",
 			Name:           strings.TrimSpace(body.Name),
@@ -789,7 +802,7 @@ func (s *Server) handleShareCreate(w http.ResponseWriter, r *http.Request) {
 			RequirePIN:     requirePIN,
 			MaxDownloads:   maxDL,
 			SingleUse:      body.SingleUse,
-			AutoAccept:     autoAccept,
+			AutoAccept:     effectiveAutoAccept,
 			ExpiresIn:      body.ExpiresIn,
 			ExpiresMinutes: body.ExpiresMinutes,
 		})
@@ -999,6 +1012,15 @@ func (s *Server) handleSharePatch(w http.ResponseWriter, r *http.Request) {
 		AutoAccept    *bool   `json:"autoAccept"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+	if !s.isHostAuthorized(r) && s.state.RoomSettings().RequireReceiveReview && body.AutoAccept != nil && *body.AutoAccept {
+		if existing, exists := s.shares.GetByID(r.PathValue("id")); exists && existing.Mode == "receive" {
+			writeJSON(w, http.StatusForbidden, map[string]string{
+				"error":     "Host review is required for incoming uploads; auto-accept cannot be enabled",
+				"errorCode": "SHARE_HOST_REVIEW_REQUIRED",
+			})
+			return
+		}
+	}
 	res, ok := s.shares.UpdateWithMeta(r.PathValue("id"), share.UpdateParams{
 		Revoked:       body.Revoked,
 		ExpiresIn:     body.ExpiresIn,
@@ -1110,6 +1132,9 @@ func (s *Server) handleShareMeta(w http.ResponseWriter, r *http.Request) {
 	}
 	if link, ok := s.shares.GetLinkByToken(tok); ok && meta.RequiresPIN {
 		meta.Verified = s.checkShareAccess(r, link)
+	}
+	if meta.Mode == "receive" && s.state.RoomSettings().RequireReceiveReview {
+		meta.AutoAccept = false
 	}
 	writeJSON(w, http.StatusOK, meta)
 }
@@ -1306,7 +1331,8 @@ func (s *Server) handleShareRequestAccess(w http.ResponseWriter, r *http.Request
 		deviceLabel = sniffOSFromUA(r.UserAgent())
 	}
 
-	guestReq, updatedLink, err := s.shares.CreateAccessRequest(tok, ip, deviceLabel, action, itemIdx, summary, manifest)
+	forceApproval := link.Mode == "receive" && s.state.RoomSettings().RequireReceiveReview
+	guestReq, updatedLink, err := s.shares.CreateAccessRequestWithPolicy(tok, ip, deviceLabel, action, itemIdx, summary, manifest, forceApproval)
 	if err != nil {
 		writeShareErr(w, err)
 		return
@@ -1788,7 +1814,8 @@ func (s *Server) handleShareUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var claim *share.UploadApprovalClaim
-	if !link.AutoAccept {
+	requireApproval := !link.AutoAccept || s.state.RoomSettings().RequireReceiveReview
+	if requireApproval {
 		approvalTok := extractShareApprovalToken(r)
 		c, cErr := s.shares.ClaimUploadApproval(link.ID, approvalTok, clientIP(r))
 		if cErr != nil {
