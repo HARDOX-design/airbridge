@@ -11,7 +11,12 @@ const path = require('node:path');
 const { parseArgs } = require('../lib/args');
 const { runCli } = require('../airbridge');
 const { upsertHostProfile } = require('../lib/hostProfiles');
-const { probeAirBridge, getServerStatus } = require('../lib/serverControl');
+const {
+  probeAirBridge,
+  getServerStatus,
+  stopServer,
+  restartServer,
+} = require('../lib/serverControl');
 
 const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-cli-life-'));
 
@@ -555,6 +560,182 @@ describe('serverControl HTTP probing', () => {
         assert.equal(status.status, 'ready');
         assert.equal(status.updateStatus, null);
         assert.equal(status.version, null);
+      },
+    );
+  });
+});
+
+describe('serverControl loopback probe hostToken fallback', () => {
+  const VALID_TOKEN = '0123456789abcdef0123456789abcdef0123456789abcdef';
+
+  it('stops a loopback server using probe.info.hostToken when host-token-<port>.json is missing', async () => {
+    const emptyDataDir = path.join(TMP_ROOT, 'probe-fallback-stop');
+    fs.mkdirSync(emptyDataDir, { recursive: true });
+
+    let running = true;
+    let receivedStopToken = null;
+    const stopCalls = [];
+
+    await withMockHttpServer(
+      (req, res) => {
+        if (req.url === '/api/info') {
+          if (!running) {
+            res.writeHead(503);
+            res.end();
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              ...createValidAirBridgeInfo(req.socket.localPort),
+              hostToken: VALID_TOKEN,
+            }),
+          );
+          return;
+        }
+        if (req.url === '/api/network-settings/stop' && req.method === 'POST') {
+          receivedStopToken = req.headers['x-airbridge-host-token'];
+          stopCalls.push(receivedStopToken);
+          if (receivedStopToken !== VALID_TOKEN) {
+            res.writeHead(403, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: 'Forbidden' }));
+            return;
+          }
+          running = false;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: true, stopping: true }));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      },
+      async ({ port, server }) => {
+        const result = await stopServer({
+          host: '127.0.0.1',
+          port,
+          portExplicit: true,
+          appDataDir: emptyDataDir,
+          probeImpl: async (baseUrl, timeoutMs, opts) => {
+            if (!running) {
+              server.close();
+              return { status: 'unreachable' };
+            }
+            return probeAirBridge(baseUrl, timeoutMs, opts);
+          },
+        });
+        assert.equal(result.stopped, true);
+        assert.equal(result.wasRunning, true);
+        assert.equal(result.httpPort, port);
+        assert.equal(receivedStopToken, VALID_TOKEN);
+        assert.equal(stopCalls.length, 1);
+      },
+    );
+  });
+
+  it('restarts a loopback server in-process using probe.info.hostToken when host-token-<port>.json is missing', async () => {
+    const emptyDataDir = path.join(TMP_ROOT, 'probe-fallback-restart');
+    fs.mkdirSync(emptyDataDir, { recursive: true });
+
+    let receivedRestartToken = null;
+    let restarted = false;
+
+    await withMockHttpServer(
+      (req, res) => {
+        if (req.url === '/api/info') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              ...createValidAirBridgeInfo(req.socket.localPort),
+              hostToken: VALID_TOKEN,
+            }),
+          );
+          return;
+        }
+        if (
+          req.url === '/api/network-settings/restart' &&
+          req.method === 'POST'
+        ) {
+          receivedRestartToken = req.headers['x-airbridge-host-token'];
+          if (receivedRestartToken !== VALID_TOKEN) {
+            res.writeHead(403, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: 'Forbidden' }));
+            return;
+          }
+          restarted = true;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              success: true,
+              restarting: true,
+              targetRuntime: { httpPort: req.socket.localPort },
+            }),
+          );
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      },
+      async ({ port }) => {
+        const result = await restartServer({
+          host: '127.0.0.1',
+          port,
+          portExplicit: true,
+          appDataDir: emptyDataDir,
+        });
+        assert.equal(restarted, true);
+        assert.equal(receivedRestartToken, VALID_TOKEN);
+        assert.equal(result.restarted, true);
+        assert.equal(result.inProcess, true);
+        assert.equal(result.running, true);
+        assert.equal(result.httpPort, port);
+      },
+    );
+  });
+
+  it('ignores malformed probe hostToken and throws an actionable error when no valid token or PID is available', async () => {
+    const emptyDataDir = path.join(TMP_ROOT, 'probe-fallback-invalid');
+    fs.mkdirSync(emptyDataDir, { recursive: true });
+
+    let stopEndpointCalled = false;
+
+    await withMockHttpServer(
+      (req, res) => {
+        if (req.url === '/api/info') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              ...createValidAirBridgeInfo(req.socket.localPort),
+              hostToken: 'not-a-valid-hex-token!',
+            }),
+          );
+          return;
+        }
+        if (req.url === '/api/network-settings/stop') {
+          stopEndpointCalled = true;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: true }));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      },
+      async ({ port }) => {
+        await assert.rejects(
+          () =>
+            stopServer({
+              host: '127.0.0.1',
+              port,
+              portExplicit: true,
+              appDataDir: emptyDataDir,
+            }),
+          (err) => {
+            assert.match(err.message, /Unable to stop AirBridge server/);
+            assert.match(err.message, /verify the target port/i);
+            assert.match(err.message, /stop the AirBridge process manually/i);
+            return true;
+          },
+        );
+        assert.equal(stopEndpointCalled, false);
       },
     );
   });

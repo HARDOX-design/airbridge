@@ -250,7 +250,32 @@ describe('httpHelpers', () => {
         (err) =>
           err.message === 'Path not found on disk' &&
           err.statusCode === 400 &&
-          err.excludeUnsupported !== true,
+          err.excludeUnsupported !== true &&
+          err.stageUnsupported !== true,
+      );
+
+      await assert.rejects(
+        () =>
+          stageLocalPaths({
+            baseUrl: 'http://127.0.0.1:5050',
+            paths: ['/tmp/example'],
+            hostToken: 'a'.repeat(64),
+            fetchImpl: async () =>
+              new Response(
+                JSON.stringify({
+                  code: 'FEATURE_UNAVAILABLE',
+                  error: 'This action is not available on this server.',
+                }),
+                {
+                  status: 501,
+                  headers: { 'Content-Type': 'application/json' },
+                },
+              ),
+          }),
+        (err) =>
+          err.statusCode === 501 &&
+          err.stageUnsupported === true &&
+          /not available on this server/i.test(err.message),
       );
     });
 

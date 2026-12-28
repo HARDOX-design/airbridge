@@ -1973,13 +1973,15 @@ async function runCli(argv, io = {}) {
                   ? response.skippedHidden
                   : [];
               } catch (stageErr) {
-                // Fall back to CLI-filtered HTTP upload if the host token is stale
-                // or if an older server does not recognize excludePatterns.
+                // Fall back to CLI-filtered HTTP upload if the host token is stale,
+                // if the server does not implement /api/host/stage, or if an older
+                // server does not recognize excludePatterns.
                 if (
                   (stageErr &&
                     stageErr.statusCode === 403 &&
                     /verified host token/i.test(stageErr.message)) ||
-                  (stageErr && stageErr.excludeUnsupported === true)
+                  (stageErr && stageErr.excludeUnsupported === true) ||
+                  (stageErr && stageErr.stageUnsupported === true)
                 ) {
                   response = null;
                 } else {
