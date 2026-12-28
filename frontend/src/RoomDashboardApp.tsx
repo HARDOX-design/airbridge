@@ -2066,7 +2066,6 @@ const RoomDashboardContent: React.FC = () => {
                 onSetPeerNickname={setPeerNickname}
                 onOpenQR={remoteDevices.length === 0 ? handleReopenPairingStage : () => setIsQrOpen(true)}
                 onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
-                onRingDevice={ringDevice}
                 onDropFiles={handleGlobalUpload}
                 showToast={showToast}
                 onOpenCameraSnap={() => setIsCameraSnapOpen(true)}
@@ -2254,7 +2253,6 @@ const RoomDashboardContent: React.FC = () => {
               onToggleAutoReceiveDrops={toggleAutoReceiveDrops}
               mobileTurboParallel={mobileTurboParallel}
               onToggleMobileTurboParallel={toggleMobileTurboParallel}
-              encryptEnabled={encryptEnabled}
               showToast={showToast}
               decryptTarget={decryptTarget}
               onDecryptTargetChange={setDecryptTarget}
