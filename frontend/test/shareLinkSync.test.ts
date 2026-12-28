@@ -12,10 +12,13 @@ import {
   canPreviewSharedItem,
   countEncryptedShareTargets,
   createShareLinkSyncController,
+  didShareLinkMaxDownloadsApply,
   extractAndStripSharePinFromUrl,
   mergeShareLinkRecord,
   parseCustomDownloadLimit,
+  resolveInactiveShareMeta,
   resolveShareErrorMode,
+  resolveShareLinkMaxDownloads,
   shouldPollShareLink,
   shouldRefreshShareLinkForEvent,
   shouldWarnEncryptedBundleDownloadLimit,
@@ -583,6 +586,112 @@ describe('shareLinkSync', () => {
       assert.equal(buildShareDecryptCacheKey('tok-bundle', null), 'tok-bundle');
       assert.equal(buildShareDecryptCacheKey('tok-bundle', 0), 'tok-bundle:item:0');
       assert.equal(buildShareDecryptCacheKey('tok-bundle', 2), 'tok-bundle:item:2');
+    });
+  });
+
+  describe('resolveShareLinkMaxDownloads & didShareLinkMaxDownloadsApply', () => {
+    it('normalizes positive limits, singleUse fallback, and unlimited null', () => {
+      assert.equal(resolveShareLinkMaxDownloads({ maxDownloads: 5, singleUse: false }), 5);
+      assert.equal(resolveShareLinkMaxDownloads({ maxDownloads: 1, singleUse: true }), 1);
+      assert.equal(resolveShareLinkMaxDownloads({ maxDownloads: null, singleUse: true }), 1);
+      assert.equal(resolveShareLinkMaxDownloads({ maxDownloads: null, singleUse: false }), null);
+      assert.equal(resolveShareLinkMaxDownloads({ maxDownloads: 0, singleUse: false }), null);
+    });
+
+    it('detects when a server ignores a requested limit reset or change', () => {
+      assert.equal(
+        didShareLinkMaxDownloadsApply(null, { maxDownloads: null, singleUse: false }),
+        true
+      );
+      assert.equal(
+        didShareLinkMaxDownloadsApply(null, { maxDownloads: 5, singleUse: false }),
+        false
+      );
+      assert.equal(
+        didShareLinkMaxDownloadsApply(null, { maxDownloads: null, singleUse: true }),
+        false
+      );
+      assert.equal(
+        didShareLinkMaxDownloadsApply(3, { maxDownloads: 3, singleUse: false }),
+        true
+      );
+      assert.equal(
+        didShareLinkMaxDownloadsApply(1, { maxDownloads: 1, singleUse: true }),
+        true
+      );
+      assert.equal(
+        didShareLinkMaxDownloadsApply(3, { maxDownloads: 5, singleUse: false }),
+        false
+      );
+    });
+  });
+
+  describe('resolveInactiveShareMeta', () => {
+    it('returns null for active or unflagged meta payloads', () => {
+      assert.equal(resolveInactiveShareMeta(null), null);
+      assert.equal(resolveInactiveShareMeta(undefined), null);
+      assert.equal(resolveInactiveShareMeta({ mode: 'send' }), null);
+      assert.equal(
+        resolveInactiveShareMeta({
+          mode: 'receive',
+          revoked: false,
+          expired: false,
+          exhausted: false,
+        }),
+        null
+      );
+    });
+
+    it('maps revoked, expired, and exhausted flags with precedence and mode-aware error codes', () => {
+      assert.deepEqual(
+        resolveInactiveShareMeta({
+          mode: 'send',
+          revoked: true,
+          expired: true,
+          exhausted: true,
+        }),
+        { status: 'revoked', errorCode: 'SHARE_REVOKED', mode: 'send' }
+      );
+      assert.deepEqual(
+        resolveInactiveShareMeta({
+          mode: 'receive',
+          expired: true,
+          exhausted: true,
+        }),
+        { status: 'expired', errorCode: 'SHARE_EXPIRED', mode: 'receive' }
+      );
+      assert.deepEqual(
+        resolveInactiveShareMeta({
+          mode: 'send',
+          exhausted: true,
+          singleUse: true,
+        }),
+        { status: 'exhausted', errorCode: 'SHARE_DOWNLOAD_EXHAUSTED_SINGLE_USE', mode: 'send' }
+      );
+      assert.deepEqual(
+        resolveInactiveShareMeta({
+          mode: 'send',
+          exhausted: true,
+          singleUse: false,
+        }),
+        { status: 'exhausted', errorCode: 'SHARE_DOWNLOAD_EXHAUSTED_LIMIT', mode: 'send' }
+      );
+      assert.deepEqual(
+        resolveInactiveShareMeta({
+          mode: 'receive',
+          exhausted: true,
+          singleUse: true,
+        }),
+        { status: 'exhausted', errorCode: 'SHARE_UPLOAD_EXHAUSTED_SINGLE_USE', mode: 'receive' }
+      );
+      assert.deepEqual(
+        resolveInactiveShareMeta({
+          mode: 'receive',
+          exhausted: true,
+          singleUse: false,
+        }),
+        { status: 'exhausted', errorCode: 'SHARE_UPLOAD_EXHAUSTED_LIMIT', mode: 'receive' }
+      );
     });
   });
 });

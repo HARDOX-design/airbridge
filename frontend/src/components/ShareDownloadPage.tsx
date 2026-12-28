@@ -62,6 +62,7 @@ import {
   canPreviewSharedItem,
   countEncryptedShareTargets,
   extractAndStripSharePinFromUrl,
+  resolveInactiveShareMeta,
   resolveShareErrorMode,
   type ShareLinkMode,
 } from '../utils/shareLinkSync';
@@ -115,6 +116,9 @@ interface ShareMeta {
   uploadCount: number;
   verified: boolean;
   httpsPort?: number | null;
+  revoked?: boolean;
+  expired?: boolean;
+  exhausted?: boolean;
 }
 
 type ShareErrorStatus = ShareEncryptedErrorStatus;
@@ -273,6 +277,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     setDecryptError,
     webCryptoReady,
     httpsSwitchUrl,
+    httpsRecoveryMode,
     hasCachedCiphertext,
     cancelDecrypt,
     decryptingItemIndex,
@@ -445,6 +450,25 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         }
         const data = (await res.json()) as ShareMeta;
         if (cancelled) return;
+
+        const inactiveMeta = resolveInactiveShareMeta(data);
+        if (inactiveMeta) {
+          const resolved = translateShareError(
+            locale,
+            inactiveMeta.errorCode,
+            undefined,
+            undefined,
+            'shareDownload.linkInactive'
+          );
+          setMeta(null);
+          setErrorState({
+            status: inactiveMeta.status,
+            message: resolved.text,
+            mode: inactiveMeta.mode,
+            isFallback: resolved.isFallback,
+          });
+          return;
+        }
 
         setMeta(data);
         setErrorState(null);
@@ -925,7 +949,11 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     e.preventDefault();
     if (!meta || decryptStage !== 'idle' || isRequestingAccess) return;
     if (!webCryptoReady) {
-      setDecryptError(t('shareDownload.httpsRequiredDecryptError'));
+      setDecryptError(
+        httpsRecoveryMode === 'manual'
+          ? t('shareDownload.httpsManualGuidance')
+          : t('shareDownload.httpsRequiredDecryptError')
+      );
       return;
     }
     if (!passphrase) {
@@ -979,7 +1007,11 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     if (!meta || decryptStage !== 'idle' || isRequestingAccess) return;
     if (meta.singleUse && Boolean(downloadStarted)) return;
     if (!webCryptoReady) {
-      setDecryptError(t('shareDownload.httpsRequiredDecryptError'));
+      setDecryptError(
+        httpsRecoveryMode === 'manual'
+          ? t('shareDownload.httpsManualGuidance')
+          : t('shareDownload.httpsRequiredDecryptError')
+      );
       return;
     }
     if (!passphrase) {
@@ -2408,6 +2440,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                 <EncryptedDecryptPanel
                   webCryptoReady={webCryptoReady}
                   httpsSwitchUrl={httpsSwitchUrl}
+                  manualHttpsGuidance={t('shareDownload.httpsManualGuidance')}
                   passphrase={passphrase}
                   onPassphraseChange={(value) => {
                     setPassphrase(value);
@@ -2766,9 +2799,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                           {t('shareDownload.webCryptoRequired')}
                         </p>
                         <p style={{ color: 'var(--text-secondary)' }}>
-                          {httpsSwitchUrl
+                          {httpsRecoveryMode === 'switch'
                             ? t('shareDownload.switchToHttps')
-                            : t('shareDownload.webCryptoRequired')}
+                            : t('shareDownload.httpsManualGuidance')}
                         </p>
                       </div>
                       {httpsSwitchUrl && (
@@ -2926,6 +2959,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                                 layout="compact"
                                 webCryptoReady={webCryptoReady}
                                 httpsSwitchUrl={httpsSwitchUrl}
+                                manualHttpsGuidance={t('shareDownload.httpsManualGuidance')}
                                 passphrase={passphrase}
                                 onPassphraseChange={(value) => {
                                   setPassphrase(value);

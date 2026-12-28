@@ -13,6 +13,7 @@ export type EncryptedDecryptLayout = 'stacked' | 'compact';
 export interface EncryptedDecryptPanelProps {
   webCryptoReady: boolean;
   httpsSwitchUrl: string | null;
+  manualHttpsGuidance?: string;
   passphrase: string;
   onPassphraseChange: (value: string) => void;
   isDecrypting: boolean;
@@ -47,6 +48,7 @@ export interface EncryptedDecryptPanelProps {
 export const EncryptedDecryptPanel: React.FC<EncryptedDecryptPanelProps> = ({
   webCryptoReady,
   httpsSwitchUrl,
+  manualHttpsGuidance,
   passphrase,
   onPassphraseChange,
   isDecrypting,
@@ -97,7 +99,7 @@ export const EncryptedDecryptPanel: React.FC<EncryptedDecryptPanelProps> = ({
           <p style={{ color: 'var(--text-secondary)' }}>
             {httpsSwitchUrl
               ? t('shareDownload.switchToHttps')
-              : t('shareDownload.webCryptoRequired')}
+              : (manualHttpsGuidance ?? t('shareDownload.webCryptoRequired'))}
           </p>
         </div>
         {fallbackActions}

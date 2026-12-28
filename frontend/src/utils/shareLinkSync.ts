@@ -50,6 +50,77 @@ export function resolveShareErrorMode(
   return undefined;
 }
 
+/**
+ * Normalizes a ShareLinkRecord's download/upload cap to a positive integer or null (unlimited).
+ */
+export function resolveShareLinkMaxDownloads(
+  record: Pick<ShareLinkRecord, 'maxDownloads' | 'singleUse'>
+): number | null {
+  if (
+    typeof record.maxDownloads === 'number' &&
+    Number.isInteger(record.maxDownloads) &&
+    record.maxDownloads >= 1
+  ) {
+    return record.maxDownloads;
+  }
+  return record.singleUse ? 1 : null;
+}
+
+/**
+ * Verifies that a PATCH /api/share-links/:id response actually applied the requested maxDownloads limit.
+ */
+export function didShareLinkMaxDownloadsApply(
+  requestedMaxDownloads: number | null,
+  updated: Pick<ShareLinkRecord, 'maxDownloads' | 'singleUse'>
+): boolean {
+  return resolveShareLinkMaxDownloads(updated) === requestedMaxDownloads;
+}
+
+export type ShareInactiveMetaStatus = 'revoked' | 'expired' | 'exhausted';
+
+export interface ShareMetaInactiveFlags {
+  revoked?: boolean;
+  expired?: boolean;
+  exhausted?: boolean;
+  singleUse?: boolean;
+  mode?: ShareLinkMode;
+}
+
+export interface ShareInactiveMetaResult {
+  status: ShareInactiveMetaStatus;
+  errorCode: string;
+  mode?: ShareLinkMode;
+}
+
+/**
+ * Inspects optional inactive flags on an HTTP 200 /api/share/:token/meta payload
+ * so dead links never render active download, upload, or PIN UI.
+ */
+export function resolveInactiveShareMeta(
+  data: ShareMetaInactiveFlags | null | undefined
+): ShareInactiveMetaResult | null {
+  if (!data) return null;
+  const mode = resolveShareErrorMode(data.mode);
+  if (data.revoked) {
+    return { status: 'revoked', errorCode: 'SHARE_REVOKED', mode };
+  }
+  if (data.expired) {
+    return { status: 'expired', errorCode: 'SHARE_EXPIRED', mode };
+  }
+  if (data.exhausted) {
+    const errorCode =
+      mode === 'receive'
+        ? data.singleUse
+          ? 'SHARE_UPLOAD_EXHAUSTED_SINGLE_USE'
+          : 'SHARE_UPLOAD_EXHAUSTED_LIMIT'
+        : data.singleUse
+          ? 'SHARE_DOWNLOAD_EXHAUSTED_SINGLE_USE'
+          : 'SHARE_DOWNLOAD_EXHAUSTED_LIMIT';
+    return { status: 'exhausted', errorCode, mode };
+  }
+  return null;
+}
+
 export interface BuildShareQrUrlOptions {
   requirePin: boolean;
   pin?: string | null;

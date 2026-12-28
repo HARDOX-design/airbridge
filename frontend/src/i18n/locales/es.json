@@ -193,6 +193,7 @@
   "shareDownload.downloadingEncrypted": "Descargando archivo cifrado...",
   "shareDownload.webCryptoRequired": "Se requiere HTTPS para descifrar archivos en este navegador.",
   "shareDownload.switchToHttps": "Cambiar a HTTPS",
+  "shareDownload.httpsManualGuidance": "Vuelve a abrir este enlace compartido por HTTPS (o pide al anfitrión que active HTTPS), o descarga el archivo cifrado abajo para descifrarlo más tarde.",
   "shareDownload.waitingApproval": "Esperando aprobación del anfitrión...",
   "shareDownload.approvalReadyTitle": "El anfitrión aprobó tu solicitud",
   "shareDownload.approvalReadyDesc": "Listo para guardar {target}",

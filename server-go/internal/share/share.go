@@ -210,6 +210,7 @@ type PublicMeta struct {
 	Expired            bool       `json:"expired"`
 	Exhausted          bool       `json:"exhausted"`
 	Revoked            bool       `json:"revoked"`
+	HTTPSPort          *int       `json:"httpsPort"`
 }
 
 type CreateOptions struct {
@@ -226,14 +227,15 @@ type CreateOptions struct {
 }
 
 type UpdateParams struct {
-	Revoked       *bool
-	ExpiresIn     *string
-	RequirePIN    *bool
-	PIN           *string
-	RegeneratePIN bool
-	MaxDownloads  *int
-	SingleUse     *bool
-	AutoAccept    *bool
+	Revoked           *bool
+	ExpiresIn         *string
+	RequirePIN        *bool
+	PIN               *string
+	RegeneratePIN     bool
+	MaxDownloads      *int
+	ClearMaxDownloads bool
+	SingleUse         *bool
+	AutoAccept        *bool
 }
 
 type UpdateResult struct {
@@ -594,10 +596,13 @@ func (s *Store) UpdateWithMeta(id string, p UpdateParams) (UpdateResult, bool) {
 	if res.PINChanged {
 		l.PINVersion++
 	}
-	if p.MaxDownloads != nil {
-		nextMax := *p.MaxDownloads
-		if nextMax < 0 {
-			nextMax = 0
+	if p.ClearMaxDownloads || p.MaxDownloads != nil {
+		nextMax := 0
+		if !p.ClearMaxDownloads && p.MaxDownloads != nil {
+			nextMax = *p.MaxDownloads
+			if nextMax < 0 {
+				nextMax = 0
+			}
 		}
 		if l.MaxDownloads != nextMax {
 			l.MaxDownloads = nextMax
@@ -617,7 +622,7 @@ func (s *Store) UpdateWithMeta(id string, p UpdateParams) (UpdateResult, bool) {
 		if *p.SingleUse && l.MaxDownloads != 1 {
 			l.MaxDownloads = 1
 			res.MaxDownloadsChanged = true
-		} else if !*p.SingleUse && p.MaxDownloads == nil && l.MaxDownloads == 1 {
+		} else if !*p.SingleUse && !p.ClearMaxDownloads && p.MaxDownloads == nil && l.MaxDownloads == 1 {
 			l.MaxDownloads = 0
 			res.MaxDownloadsChanged = true
 		}

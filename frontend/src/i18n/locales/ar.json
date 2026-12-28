@@ -193,6 +193,7 @@
   "shareDownload.downloadingEncrypted": "جارٍ تنزيل الملف المشفّر...",
   "shareDownload.webCryptoRequired": "يتطلب فك التشفير في هذا المتصفح اتصال HTTPS.",
   "shareDownload.switchToHttps": "التبديل إلى HTTPS",
+  "shareDownload.httpsManualGuidance": "أعد فتح رابط المشاركة هذا عبر HTTPS (أو اطلب من المضيف تفعيل HTTPS)، أو نزّل الملف المشفّر أدناه لفك تشفيره لاحقًا.",
   "shareDownload.waitingApproval": "بانتظار موافقة المضيف...",
   "shareDownload.approvalReadyTitle": "وافق المضيف على طلبك",
   "shareDownload.approvalReadyDesc": "جاهز لحفظ {target}",

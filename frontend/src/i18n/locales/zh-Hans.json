@@ -193,6 +193,7 @@
   "shareDownload.downloadingEncrypted": "正在下载加密文件...",
   "shareDownload.webCryptoRequired": "在此浏览器中解密文件需要 HTTPS。",
   "shareDownload.switchToHttps": "切换到 HTTPS",
+  "shareDownload.httpsManualGuidance": "请通过 HTTPS 重新打开此分享链接（或请主机开启 HTTPS），或先下载下方的加密文件以便稍后解密。",
   "shareDownload.waitingApproval": "等待主机批准...",
   "shareDownload.approvalReadyTitle": "主机已批准您的请求",
   "shareDownload.approvalReadyDesc": "准备保存 {target}",

@@ -193,6 +193,7 @@
   "shareDownload.downloadingEncrypted": "Téléchargement du fichier chiffré...",
   "shareDownload.webCryptoRequired": "HTTPS est requis pour déchiffrer des fichiers dans ce navigateur.",
   "shareDownload.switchToHttps": "Passer en HTTPS",
+  "shareDownload.httpsManualGuidance": "Rouvrez ce lien de partage en HTTPS (ou demandez à l'hôte d'activer HTTPS), ou téléchargez le fichier chiffré ci-dessous pour le déchiffrer plus tard.",
   "shareDownload.waitingApproval": "En attente d'approbation de l'hôte...",
   "shareDownload.approvalReadyTitle": "L'hôte a approuvé votre demande",
   "shareDownload.approvalReadyDesc": "Prêt à enregistrer {target}",

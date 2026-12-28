@@ -193,6 +193,7 @@
   "shareDownload.downloadingEncrypted": "暗号化ファイルをダウンロード中...",
   "shareDownload.webCryptoRequired": "このブラウザーで復号するには HTTPS が必要です。",
   "shareDownload.switchToHttps": "HTTPS に切り替え",
+  "shareDownload.httpsManualGuidance": "この共有リンクを HTTPS で開き直すか（ホストに HTTPS の有効化を依頼してください）、下の暗号化ファイルをダウンロードして後で復号してください。",
   "shareDownload.waitingApproval": "ホストの承認を待っています...",
   "shareDownload.approvalReadyTitle": "ホストがリクエストを承認しました",
   "shareDownload.approvalReadyDesc": "{target} を保存する準備ができました",

@@ -193,6 +193,7 @@
   "shareDownload.downloadingEncrypted": "एन्क्रिप्टेड फ़ाइल डाउनलोड हो रही है...",
   "shareDownload.webCryptoRequired": "इस ब्राउज़र में फ़ाइल डिक्रिप्ट करने के लिए HTTPS आवश्यक है।",
   "shareDownload.switchToHttps": "HTTPS पर स्विच करें",
+  "shareDownload.httpsManualGuidance": "इस शेयर लिंक को HTTPS पर फिर से खोलें (या होस्ट से HTTPS सक्षम करने को कहें), या बाद में डिक्रिप्ट करने के लिए नीचे एन्क्रिप्टेड फ़ाइल डाउनलोड करें।",
   "shareDownload.waitingApproval": "होस्ट की स्वीकृति की प्रतीक्षा...",
   "shareDownload.approvalReadyTitle": "होस्ट ने आपका अनुरोध स्वीकृत कर दिया",
   "shareDownload.approvalReadyDesc": "{target} सहेजने के लिए तैयार",

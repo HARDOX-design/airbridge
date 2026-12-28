@@ -187,13 +187,32 @@ func TestShareReceiveDropboxUploadQuotaAndTraversalBlock(t *testing.T) {
 		t.Fatalf("expected saved file in %s, err=%v content=%q", dropFolder, err, string(savedBytes))
 	}
 
-	// Verify uploadCount incremented in /meta.
+	// Verify /meta returns 410 Gone with status=exhausted and mode=receive after single-use upload quota exhausted.
 	mRes, _ := http.Get(srv.URL + "/api/share/" + tok + "/meta")
-	var meta map[string]any
-	_ = json.NewDecoder(mRes.Body).Decode(&meta)
+	assertNoOfficeSessionCookies(t, mRes)
+	var metaErr map[string]any
+	_ = json.NewDecoder(mRes.Body).Decode(&metaErr)
 	mRes.Body.Close()
-	if meta["uploadCount"] != float64(1) || meta["exhausted"] != true {
-		t.Fatalf("expected uploadCount=1 exhausted=true in meta, got %v", meta)
+	if mRes.StatusCode != http.StatusGone || metaErr["status"] != "exhausted" || metaErr["mode"] != "receive" {
+		t.Fatalf("expected 410 status=exhausted mode=receive in meta, got %d %v", mRes.StatusCode, metaErr)
+	}
+	if _, leaked := metaErr["name"]; leaked {
+		t.Fatalf("inactive /meta must not leak file metadata: %v", metaErr)
+	}
+
+	// Verify uploadCount incremented on host link endpoint.
+	linkID, _ := created["id"].(string)
+	hReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/share-links/"+linkID, nil)
+	hReq.Header.Set("X-AirBridge-Host-Token", hostTok)
+	hRes, err := http.DefaultClient.Do(hReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hostLink map[string]any
+	_ = json.NewDecoder(hRes.Body).Decode(&hostLink)
+	hRes.Body.Close()
+	if hRes.StatusCode != http.StatusOK || hostLink["uploadCount"] != float64(1) {
+		t.Fatalf("expected host link uploadCount=1, got %d %v", hRes.StatusCode, hostLink)
 	}
 
 	// Second upload to single-use receive link must return 410 Gone.
@@ -561,5 +580,188 @@ func TestShareLinksPersistAcrossRestartWith0600StateFile(t *testing.T) {
 	mRecv.Body.Close()
 	if recvMeta["mode"] != "receive" || recvMeta["uploadCount"] != float64(1) || recvMeta["maxDownloads"] != float64(4) {
 		t.Fatalf("expected mode=receive uploadCount=1 maxDownloads=4 after restart, got %v", recvMeta)
+	}
+}
+
+func TestSharePatchClearMaxDownloadsParity(t *testing.T) {
+	srv, upDir, _, sec := newPhase4TestServer(t)
+	hostTok := sec.HostSecret()
+	_ = os.WriteFile(filepath.Join(upDir, "capped.txt"), []byte("payload"), 0o644)
+
+	cr := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"capped.txt","maxDownloads":5}`)
+	var created map[string]any
+	_ = json.NewDecoder(cr.Body).Decode(&created)
+	cr.Body.Close()
+	if cr.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %v", cr.StatusCode, created)
+	}
+	id, _ := created["id"].(string)
+	if created["maxDownloads"] != float64(5) || created["singleUse"] != false {
+		t.Fatalf("expected maxDownloads=5 singleUse=false, got %v", created)
+	}
+
+	// Omitting maxDownloads keeps existing limit of 5.
+	pKeep := doHostJSON(t, http.MethodPatch, srv.URL+"/api/share-links/"+id, hostTok, `{"autoAccept":true}`)
+	var kept map[string]any
+	_ = json.NewDecoder(pKeep.Body).Decode(&kept)
+	pKeep.Body.Close()
+	if pKeep.StatusCode != http.StatusOK || kept["maxDownloads"] != float64(5) {
+		t.Fatalf("expected maxDownloads=5 when omitted, got %d %v", pKeep.StatusCode, kept)
+	}
+
+	// Explicit maxDownloads: null + singleUse: false resets limit > 1 to unlimited (null).
+	pNull := doHostJSON(t, http.MethodPatch, srv.URL+"/api/share-links/"+id, hostTok, `{"maxDownloads":null,"singleUse":false}`)
+	var cleared map[string]any
+	_ = json.NewDecoder(pNull.Body).Decode(&cleared)
+	pNull.Body.Close()
+	if pNull.StatusCode != http.StatusOK || cleared["maxDownloads"] != nil || cleared["singleUse"] != false {
+		t.Fatalf("expected maxDownloads=nil singleUse=false after null patch, got %d %v", pNull.StatusCode, cleared)
+	}
+
+	// Re-apply limit 3, then clear via explicit 0.
+	pThree := doHostJSON(t, http.MethodPatch, srv.URL+"/api/share-links/"+id, hostTok, `{"maxDownloads":3}`)
+	pThree.Body.Close()
+	if pThree.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 setting maxDownloads=3, got %d", pThree.StatusCode)
+	}
+	pZero := doHostJSON(t, http.MethodPatch, srv.URL+"/api/share-links/"+id, hostTok, `{"maxDownloads":0,"singleUse":false}`)
+	var clearedZero map[string]any
+	_ = json.NewDecoder(pZero.Body).Decode(&clearedZero)
+	pZero.Body.Close()
+	if pZero.StatusCode != http.StatusOK || clearedZero["maxDownloads"] != nil || clearedZero["singleUse"] != false {
+		t.Fatalf("expected maxDownloads=nil singleUse=false after 0 patch, got %d %v", pZero.StatusCode, clearedZero)
+	}
+}
+
+func TestShareMetaInactiveReturns410AndHTTPSPortParity(t *testing.T) {
+	base := t.TempDir()
+	upDir := filepath.Join(base, "uploads")
+	dataDir := filepath.Join(base, "data")
+	store, err := vault.Open(upDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	cs, err := clipimg.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	mgr, err := uploads.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	_ = os.WriteFile(filepath.Join(upDir, "secret.abenc"), makeAbenc2Fixture(16), 0o644)
+
+	st := state.New()
+	sec := security.New()
+	sh := share.New()
+	hb := hub.New(st, cs)
+	cfg := config.Config{Host: "127.0.0.1", Port: 5050, UploadsDir: upDir, DataDir: dataDir, Version: "1.2.0"}
+	info := netinfo.Info{PrimaryIP: "192.168.1.10", AllIPs: []string{"192.168.1.10"}, Hostname: "host"}
+	apiSrv := New(cfg, store, info, Options{State: st, Clips: cs, Hub: hb, Uploads: mgr, Security: sec, Shares: sh, HTTPSPort: 5443})
+	srv := httptest.NewServer(apiSrv.Handler())
+	defer func() {
+		sh.CloseAllSSE()
+		srv.Close()
+	}()
+	hostTok := sec.HostSecret()
+
+	// 1. Active link includes httpsPort when HTTPS is active.
+	cr := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"secret.abenc","maxDownloads":1,"autoAccept":true}`)
+	var created map[string]any
+	_ = json.NewDecoder(cr.Body).Decode(&created)
+	cr.Body.Close()
+	id, _ := created["id"].(string)
+	tok, _ := created["token"].(string)
+
+	mActive, err := http.Get(srv.URL + "/api/share/" + tok + "/meta")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertNoOfficeSessionCookies(t, mActive)
+	var activeMeta map[string]any
+	_ = json.NewDecoder(mActive.Body).Decode(&activeMeta)
+	mActive.Body.Close()
+	if mActive.StatusCode != http.StatusOK || activeMeta["httpsPort"] != float64(5443) {
+		t.Fatalf("expected 200 with httpsPort=5443, got %d %v", mActive.StatusCode, activeMeta)
+	}
+
+	// 2. When HTTPS is disabled (port 0), httpsPort is null.
+	apiSrv.UpdateRuntime(5050, 0, nil, "disabled", "")
+	mNoHTTPS, _ := http.Get(srv.URL + "/api/share/" + tok + "/meta")
+	var noHTTPSMeta map[string]any
+	_ = json.NewDecoder(mNoHTTPS.Body).Decode(&noHTTPSMeta)
+	mNoHTTPS.Body.Close()
+	if mNoHTTPS.StatusCode != http.StatusOK || noHTTPSMeta["httpsPort"] != nil {
+		t.Fatalf("expected 200 with httpsPort=nil when HTTPS disabled, got %d %v", mNoHTTPS.StatusCode, noHTTPSMeta)
+	}
+
+	// 3. Exhausted link returns 410 with status=exhausted and mode=send, no leaked metadata.
+	dl, _ := http.Get(srv.URL + "/api/share/" + tok + "/download")
+	dl.Body.Close()
+	if dl.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on first download, got %d", dl.StatusCode)
+	}
+	mExhausted, _ := http.Get(srv.URL + "/api/share/" + tok + "/meta")
+	assertNoOfficeSessionCookies(t, mExhausted)
+	var exhaustedBody map[string]any
+	_ = json.NewDecoder(mExhausted.Body).Decode(&exhaustedBody)
+	mExhausted.Body.Close()
+	if mExhausted.StatusCode != http.StatusGone || exhaustedBody["status"] != "exhausted" || exhaustedBody["mode"] != "send" || exhaustedBody["error"] == "" {
+		t.Fatalf("expected 410 status=exhausted mode=send, got %d %v", mExhausted.StatusCode, exhaustedBody)
+	}
+	if _, leaked := exhaustedBody["name"]; leaked {
+		t.Fatalf("exhausted /meta must not leak metadata: %v", exhaustedBody)
+	}
+
+	// 4. Revoked link returns 410 with status=revoked and mode=send.
+	pRevoke := doHostJSON(t, http.MethodPatch, srv.URL+"/api/share-links/"+id, hostTok, `{"revoked":true}`)
+	pRevoke.Body.Close()
+	mRevoked, _ := http.Get(srv.URL + "/api/share/" + tok + "/meta")
+	assertNoOfficeSessionCookies(t, mRevoked)
+	var revokedBody map[string]any
+	_ = json.NewDecoder(mRevoked.Body).Decode(&revokedBody)
+	mRevoked.Body.Close()
+	if mRevoked.StatusCode != http.StatusGone || revokedBody["status"] != "revoked" || revokedBody["mode"] != "send" {
+		t.Fatalf("expected 410 status=revoked mode=send, got %d %v", mRevoked.StatusCode, revokedBody)
+	}
+
+	// 5. Expired link returns 410 with status=expired and mode=send.
+	sh.Restore([]share.PersistedLink{
+		{
+			ID:        "expired-id",
+			Token:     "expired-tok",
+			SharePath: "/s/expired-tok",
+			Mode:      "send",
+			Path:      "secret.abenc",
+			Name:      "secret.abenc",
+			ExpiresIn: "15m",
+			ExpiresAt: time.Now().Add(-time.Minute).UnixMilli(),
+			CreatedAt: time.Now().Add(-20 * time.Minute).UnixMilli(),
+		},
+	})
+	mExpired, _ := http.Get(srv.URL + "/api/share/expired-tok/meta")
+	assertNoOfficeSessionCookies(t, mExpired)
+	var expiredBody map[string]any
+	_ = json.NewDecoder(mExpired.Body).Decode(&expiredBody)
+	mExpired.Body.Close()
+	if mExpired.StatusCode != http.StatusGone || expiredBody["status"] != "expired" || expiredBody["mode"] != "send" {
+		t.Fatalf("expected 410 status=expired mode=send, got %d %v", mExpired.StatusCode, expiredBody)
+	}
+	if _, leaked := expiredBody["name"]; leaked {
+		t.Fatalf("expired /meta must not leak metadata: %v", expiredBody)
+	}
+
+	// 6. Unknown token returns 404 with status=not_found.
+	mMissing, _ := http.Get(srv.URL + "/api/share/nonexistent-token/meta")
+	assertNoOfficeSessionCookies(t, mMissing)
+	var missingBody map[string]any
+	_ = json.NewDecoder(mMissing.Body).Decode(&missingBody)
+	mMissing.Body.Close()
+	if mMissing.StatusCode != http.StatusNotFound || missingBody["status"] != "not_found" {
+		t.Fatalf("expected 404 status=not_found, got %d %v", mMissing.StatusCode, missingBody)
 	}
 }

@@ -159,3 +159,63 @@ func TestApprovalFlowAndSSECleanup(t *testing.T) {
 		t.Fatalf("expected 0 active SSE subscribers after unsub, got %d", st.ActiveSSECount())
 	}
 }
+
+func TestUpdateWithMetaClearMaxDownloads(t *testing.T) {
+	st := New()
+	link, err := st.CreateFromOptions(CreateOptions{
+		Mode:         "send",
+		Items:        []LinkItem{{RelPath: "cap.txt", Name: "cap.txt", Size: 12}},
+		MaxDownloads: 5,
+		AutoAccept:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if link.MaxDownloads != 5 || link.SingleUse {
+		t.Fatalf("expected initial maxDownloads=5 singleUse=false, got %+v", link)
+	}
+
+	// Omitting MaxDownloads with SingleUse=false leaves limits > 1 untouched.
+	falseVal := false
+	resKeep, ok := st.UpdateWithMeta(link.ID, UpdateParams{
+		SingleUse: &falseVal,
+	})
+	if !ok || resKeep.Link.MaxDownloads != 5 || resKeep.MaxDownloadsChanged {
+		t.Fatalf("expected maxDownloads=5 unchanged when omitted, got %+v", resKeep)
+	}
+
+	// Explicit ClearMaxDownloads resets limits > 1 to 0 (unlimited).
+	resClear, ok := st.UpdateWithMeta(link.ID, UpdateParams{
+		ClearMaxDownloads: true,
+		SingleUse:         &falseVal,
+	})
+	if !ok || resClear.Link.MaxDownloads != 0 || resClear.Link.SingleUse || !resClear.MaxDownloadsChanged {
+		t.Fatalf("expected maxDownloads=0 singleUse=false MaxDownloadsChanged=true, got %+v", resClear)
+	}
+
+	// Setting a new limit > 1 and clearing via explicit 0 also resets to 0.
+	three := 3
+	resThree, ok := st.UpdateWithMeta(link.ID, UpdateParams{MaxDownloads: &three})
+	if !ok || resThree.Link.MaxDownloads != 3 {
+		t.Fatalf("expected maxDownloads=3, got %+v", resThree)
+	}
+	zero := 0
+	resZero, ok := st.UpdateWithMeta(link.ID, UpdateParams{
+		MaxDownloads: &zero,
+		SingleUse:    &falseVal,
+	})
+	if !ok || resZero.Link.MaxDownloads != 0 || resZero.Link.SingleUse || !resZero.MaxDownloadsChanged {
+		t.Fatalf("expected maxDownloads=0 after explicit 0, got %+v", resZero)
+	}
+
+	// SingleUse=true -> 1, then SingleUse=false with omitted MaxDownloads -> 0.
+	trueVal := true
+	resSingle, ok := st.UpdateWithMeta(link.ID, UpdateParams{SingleUse: &trueVal})
+	if !ok || resSingle.Link.MaxDownloads != 1 || !resSingle.Link.SingleUse {
+		t.Fatalf("expected maxDownloads=1 singleUse=true, got %+v", resSingle)
+	}
+	resSingleOff, ok := st.UpdateWithMeta(link.ID, UpdateParams{SingleUse: &falseVal})
+	if !ok || resSingleOff.Link.MaxDownloads != 0 || resSingleOff.Link.SingleUse {
+		t.Fatalf("expected maxDownloads=0 singleUse=false, got %+v", resSingleOff)
+	}
+}
