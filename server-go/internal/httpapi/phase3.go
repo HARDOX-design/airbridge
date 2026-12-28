@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/ursishant/airbridge/server-go/internal/preflight"
 	"github.com/ursishant/airbridge/server-go/internal/uploads"
 	"github.com/ursishant/airbridge/server-go/internal/vault"
 )
@@ -462,13 +463,28 @@ func (s *Server) handleUploadParallel(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Verified device identity required"})
 			return
 		}
-		store, release := s.acquireStore()
+		approved, ok := s.verifyUploadPreflight(w, r)
+		if !ok {
+			_ = part.Close()
+			return
+		}
+		store, release, storeErr := s.acquireUploadStore(approved)
+		if storeErr != nil {
+			_ = part.Close()
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Approved save folder is unavailable"})
+			return
+		}
 		requestedPolicy := fields["collisionPolicy"]
 		if requestedPolicy == "" {
 			requestedPolicy = strings.TrimSpace(r.URL.Query().Get("collisionPolicy"))
 		}
 		effectivePolicy := s.resolveUploadCollisionPolicy(r, requestedPolicy)
 		requestedOverwrite := strings.EqualFold(strings.TrimSpace(requestedPolicy), "overwrite")
+		if approved != nil {
+			resolved := preflight.ResolveApprovedUploadFile(approved, filename, effectivePolicy)
+			filename = resolved.RelativePath
+			effectivePolicy = resolved.Policy
+		}
 		if effectivePolicy == "overwrite" || requestedOverwrite {
 			if status, msg := s.checkUploadOverwriteAllowed(r, store, filename); status != 0 {
 				release()

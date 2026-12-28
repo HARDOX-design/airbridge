@@ -509,6 +509,26 @@ func (h *Hub) Broadcast(msg any) {
 	}
 }
 
+// BroadcastHostOnly delivers msg strictly to connected host WebSocket clients.
+func (h *Hub) BroadcastHostOnly(msg any) {
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		return
+	}
+	h.mu.RLock()
+	targets := make([]*client, 0, len(h.clients))
+	for c := range h.clients {
+		if c.isHost {
+			targets = append(targets, c)
+		}
+	}
+	h.mu.RUnlock()
+
+	for _, c := range targets {
+		_ = c.writeText(raw)
+	}
+}
+
 func (h *Hub) BroadcastDevices() {
 	h.mu.Lock()
 	liveByID := h.liveClientsByIDLocked()
