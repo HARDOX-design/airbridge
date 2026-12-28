@@ -356,7 +356,7 @@ func (s *Server) handleDownloadBatchZip(w http.ResponseWriter, r *http.Request) 
 	}
 	store, release := s.acquireStore()
 	defer release()
-	validated, err := store.ValidateBatchPathsFiltered(body.Paths, s.filePermitFunc(r))
+	plan, err := store.PlanBatchPathsFiltered(body.Paths, s.filePermitFunc(r))
 	if err != nil {
 		switch {
 		case errors.Is(err, vault.ErrNotFound):
@@ -366,18 +366,8 @@ func (s *Server) handleDownloadBatchZip(w http.ResponseWriter, r *http.Request) 
 		}
 		return
 	}
-	if len(validated) == 0 && hadUnpermittedDescendant {
+	if len(plan.Entries) == 0 && hadUnpermittedDescendant {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
-		return
-	}
-	plan, err := store.PlanBatchZip(validated)
-	if err != nil {
-		switch {
-		case errors.Is(err, vault.ErrNotFound):
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "One or more requested files were not found"})
-		default:
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access denied: Invalid file path"})
-		}
 		return
 	}
 	w.Header().Set("Content-Type", "application/zip")
