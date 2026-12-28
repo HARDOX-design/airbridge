@@ -197,10 +197,18 @@ func TestRoomSettingsUpdatePersistBroadcastAndEnforce(t *testing.T) {
 		t.Fatal("expected room_settings_updated WS broadcast")
 	}
 
-	// Verify persisted in state.json.
+	// Verify persisted in config.json without touching history.json.
+	if fi, statErr := os.Stat(persist.ConfigPath(env.dataDir)); statErr != nil {
+		t.Fatalf("expected config.json to exist: %v", statErr)
+	} else if perm := fi.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("expected config.json permissions 0600, got %04o", perm)
+	}
+	if _, statErr := os.Stat(persist.HistoryPath(env.dataDir)); !os.IsNotExist(statErr) {
+		t.Fatalf("expected history.json not to be written by roomSettings update")
+	}
 	snap, ok, err := persist.Load(env.dataDir)
 	if err != nil || !ok || snap.RoomSettings == nil {
-		t.Fatalf("expected persisted roomSettings in state.json, ok=%v err=%v", ok, err)
+		t.Fatalf("expected persisted roomSettings in config.json, ok=%v err=%v", ok, err)
 	}
 	if snap.RoomSettings.RoomName != "Design Studio" || snap.RoomSettings.MaxParticipants != 1 || snap.RoomSettings.CollisionPolicy != "skip" || !snap.RoomSettings.RequireReceiveReview || snap.RoomSettings.AllowChat {
 		t.Fatalf("unexpected persisted roomSettings: %+v", snap.RoomSettings)
@@ -292,7 +300,10 @@ func TestVaultDestinationSwitchPersistAndInFlightSafety(t *testing.T) {
 	}
 	releaseOld()
 
-	// Verify persisted in state.json.
+	// Verify persisted in config.json without touching history.json.
+	if _, statErr := os.Stat(persist.HistoryPath(env.dataDir)); !os.IsNotExist(statErr) {
+		t.Fatalf("expected history.json not to be written by vaultDestination update")
+	}
 	snap, ok, err := persist.Load(env.dataDir)
 	if err != nil || !ok || snap.VaultDestination == "" {
 		t.Fatalf("expected vaultDestination persisted, ok=%v err=%v val=%q", ok, err, snap.VaultDestination)
