@@ -48,9 +48,21 @@ import {
   createEmptyToastQueue,
   dismissToastEntry,
   getActiveStandardToastEntry,
+  getNextToastTimeoutMs,
+  getNextUndoWarningTimeoutMs,
+  isActiveUndoExpiringSoon,
+  markExpiringUndoToasts,
+  pauseUndoToasts,
   pruneExpiredToasts,
   pushToastEntry,
+  resumeUndoToasts,
+  setUndoToastsPinned,
 } from '/src/utils/toastQueue.ts';
+import {
+  createDeferredRemovalQueue,
+  findFallbackRoomDirectoryFocusTarget,
+  findRoomDirectoryRowFocusTarget,
+} from '/src/utils/roomDirectory.ts';
 
 const INITIAL_DIRECTORY = [
   {
@@ -121,34 +133,116 @@ function HarnessApp() {
   const [isTransferring, setIsTransferring] = useState(params.get('transfer') !== '0');
   const [activeToast, setActiveToast] = useState(null);
   const [undoToasts, setUndoToasts] = useState([]);
+  const [isUndoPaused, setIsUndoPaused] = useState(false);
+  const [isUndoPinned, setIsUndoPinned] = useState(false);
+  const [isUndoExpiringSoon, setIsUndoExpiringSoon] = useState(false);
 
   const queueRef = useRef(createEmptyToastQueue());
+  const toastTimeoutRef = useRef(null);
   const toastIdRef = useRef(0);
+  const undoDurationRef = useRef(5000);
+  const pausedRef = useRef(false);
+  const pinnedRef = useRef(false);
+  const committedRemovalsRef = useRef([]);
+  const deferredQueueRef = useRef(null);
+
+  const getDeferredQueue = useCallback(() => {
+    if (!deferredQueueRef.current) {
+      deferredQueueRef.current = createDeferredRemovalQueue({
+        delayMs: undoDurationRef.current,
+        onCommit: (deviceId) => {
+          committedRemovalsRef.current.push(deviceId);
+        },
+      });
+    }
+    return deferredQueueRef.current;
+  }, []);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
   }, [theme]);
 
   const syncQueue = useCallback((nextQueue) => {
-    const pruned = pruneExpiredToasts(nextQueue, Date.now());
-    queueRef.current = pruned;
-    const standardTop = getActiveStandardToastEntry(pruned);
-    setActiveToast(standardTop ? standardTop.toast : null);
-    setUndoToasts(pruned.undo.map((e) => e.toast));
+    const apply = (candidate) => {
+      if (toastTimeoutRef.current) {
+        clearTimeout(toastTimeoutRef.current);
+        toastTimeoutRef.current = null;
+      }
+      const now = Date.now();
+      const pruned = pruneExpiredToasts(candidate, now);
+      const { state: marked } = markExpiringUndoToasts(pruned, now);
+      queueRef.current = marked;
+      const standardTop = getActiveStandardToastEntry(marked);
+      setActiveToast(standardTop ? standardTop.toast : null);
+      setUndoToasts(marked.undo.map((e) => e.toast));
+      if (marked.undo.length === 0) {
+        pausedRef.current = false;
+        pinnedRef.current = false;
+        setIsUndoPaused(false);
+        setIsUndoPinned(false);
+        setIsUndoExpiringSoon(false);
+      } else {
+        setIsUndoExpiringSoon(isActiveUndoExpiringSoon(marked, now));
+      }
+      const nextExpiry = getNextToastTimeoutMs(marked, now);
+      const nextWarn = getNextUndoWarningTimeoutMs(marked, now);
+      const nextDelay =
+        nextExpiry !== null && nextWarn !== null
+          ? Math.min(nextExpiry, nextWarn)
+          : nextExpiry ?? nextWarn;
+      if (nextDelay !== null) {
+        toastTimeoutRef.current = setTimeout(() => {
+          toastTimeoutRef.current = null;
+          apply(queueRef.current);
+        }, nextDelay);
+      }
+    };
+    apply(nextQueue);
   }, []);
+
+  const pauseUndoTimers = useCallback(() => {
+    if (queueRef.current.undo.length === 0) return;
+    pausedRef.current = true;
+    setIsUndoPaused(true);
+    setIsUndoExpiringSoon(false);
+    deferredQueueRef.current?.pauseAll();
+    syncQueue(pauseUndoToasts(queueRef.current, Date.now()));
+  }, [syncQueue]);
+
+  const resumeUndoTimers = useCallback(() => {
+    pausedRef.current = false;
+    setIsUndoPaused(false);
+    deferredQueueRef.current?.resumeAll();
+    if (queueRef.current.undo.length === 0) return;
+    syncQueue(resumeUndoToasts(queueRef.current, Date.now()));
+  }, [syncQueue]);
+
+  const setUndoPinned = useCallback(
+    (pinned) => {
+      pinnedRef.current = pinned;
+      setIsUndoPinned(pinned);
+      if (pinned) setIsUndoExpiringSoon(false);
+      deferredQueueRef.current?.setPinned(pinned);
+      if (queueRef.current.undo.length === 0) return;
+      syncQueue(setUndoToastsPinned(queueRef.current, pinned, Date.now()));
+    },
+    [syncQueue]
+  );
 
   const showToast = useCallback(
     (message, type = 'info', options) => {
       toastIdRef.current += 1;
       const toastId = toastIdRef.current;
       const isUndoable = Boolean(options?.onAction);
-      const durationMs = options?.durationMs ?? (isUndoable ? 5000 : 4500);
+      const durationMs = options?.durationMs ?? (isUndoable ? undoDurationRef.current : 4500);
       const toastObj = {
         id: toastId,
         message,
         type,
         ...(options?.lang ? { lang: options.lang } : {}),
         ...(options?.actionLabel ? { actionLabel: options.actionLabel } : {}),
+        ...(options?.restoreFocusTarget ? { restoreFocusTarget: options.restoreFocusTarget } : {}),
+        ...(options?.dismissFocusTarget ? { dismissFocusTarget: options.dismissFocusTarget } : {}),
         ...(options?.onAction
           ? {
               onAction: () => {
@@ -156,13 +250,27 @@ function HarnessApp() {
                 syncQueue(remaining);
                 options.onAction();
               },
+              onDismiss: () => {
+                const remaining = dismissToastEntry(queueRef.current, toastId, Date.now());
+                syncQueue(remaining);
+                options.onDismiss?.();
+              },
             }
           : {}),
       };
       const now = Date.now();
       const nextQueue = pushToastEntry(
         queueRef.current,
-        { id: toastId, toast: toastObj, expiresAt: now + durationMs, isUndoable },
+        {
+          id: toastId,
+          toast: toastObj,
+          expiresAt: now + durationMs,
+          durationMs,
+          remainingMs: durationMs,
+          paused: isUndoable ? pausedRef.current : false,
+          pinned: isUndoable ? pinnedRef.current : false,
+          isUndoable,
+        },
         now
       );
       syncQueue(nextQueue);
@@ -172,6 +280,23 @@ function HarnessApp() {
 
   window.__setTransferring = (val) => setIsTransferring(Boolean(val));
   window.__pushInfoToast = (msg) => showToast(msg, 'info');
+  window.__setUndoDurationMs = (ms) => {
+    undoDurationRef.current = ms;
+    deferredQueueRef.current = createDeferredRemovalQueue({
+      delayMs: ms,
+      onCommit: (deviceId) => {
+        committedRemovalsRef.current.push(deviceId);
+      },
+    });
+  };
+  window.__getCommittedRemovals = () => [...committedRemovalsRef.current];
+  window.__forceExpireUndo = () => {
+    const expired = {
+      standard: queueRef.current.standard,
+      undo: [],
+    };
+    syncQueue(expired);
+  };
 
   return React.createElement(
     I18nProvider,
@@ -215,6 +340,12 @@ function HarnessApp() {
           transferSpeedMBs: 42.8,
           activeToast,
           undoToasts,
+          isUndoPaused,
+          isUndoPinned,
+          isUndoExpiringSoon,
+          onPauseUndoTimers: pauseUndoTimers,
+          onResumeUndoTimers: resumeUndoTimers,
+          onSetUndoPinned: setUndoPinned,
           onToggleTheme: () => {},
           onOpenQR: () => {},
           onUpdateName: () => {},
@@ -224,7 +355,21 @@ function HarnessApp() {
         }),
         React.createElement(
           'main',
-          { className: 'max-w-3xl mx-auto px-4 pb-16 space-y-6', style: { paddingTop: '148px' } },
+          {
+            id: 'main-content',
+            tabIndex: -1,
+            className: 'max-w-3xl mx-auto px-4 pb-16 space-y-6',
+            style: { paddingTop: '148px' },
+          },
+          React.createElement(
+            'button',
+            {
+              type: 'button',
+              'data-testid': 'top-main-control',
+              className: 'px-3 py-1.5 rounded-lg border text-xs font-medium',
+            },
+            'Top Main Control'
+          ),
           React.createElement(RoomDirectoryCard, {
             entries: directory,
             isHost: true,
@@ -235,16 +380,29 @@ function HarnessApp() {
             onRemoveEntry: async (deviceId) => {
               const target = directory.find((d) => d.deviceId === deviceId);
               if (target) {
+                const ordered = directory.map((d) => d.deviceId);
+                const idx = ordered.indexOf(deviceId);
+                const preferredSurviving = [
+                  ...ordered.slice(idx + 1),
+                  ...ordered.slice(0, Math.max(0, idx)).reverse(),
+                ];
+                getDeferredQueue().schedule(target);
                 setDirectory((prev) => prev.filter((d) => d.deviceId !== deviceId));
                 showToast(
                   'Removed ' + (target.roomAlias || target.lastKnownName) + ' from room directory',
                   'info',
                   {
                     actionLabel: 'Undo',
-                    durationMs: 5000,
+                    durationMs: undoDurationRef.current,
                     onAction: () => {
+                      deferredQueueRef.current?.cancel(deviceId);
                       setDirectory((prev) => [...prev, target]);
                     },
+                    onDismiss: () => {
+                      deferredQueueRef.current?.commitNow(deviceId);
+                    },
+                    restoreFocusTarget: () => findRoomDirectoryRowFocusTarget(deviceId),
+                    dismissFocusTarget: () => findFallbackRoomDirectoryFocusTarget(preferredSurviving),
                   }
                 );
               }
@@ -262,7 +420,17 @@ function HarnessApp() {
               setPeerPreferences((prev) => ({ ...prev, [snapshot.deviceId]: snapshot }));
             },
             showToast,
-          })
+          }),
+          React.createElement('div', { style: { height: '1400px' } }),
+          React.createElement(
+            'button',
+            {
+              type: 'button',
+              'data-testid': 'bottom-main-control',
+              className: 'px-3 py-1.5 rounded-lg border text-xs font-medium',
+            },
+            'Bottom Main Control'
+          )
         )
       )
     )
@@ -430,7 +598,7 @@ async function run() {
     assert.equal(await countBadge.count(), 0);
     assert.match((await liveRegion.textContent()) || '', /Removed iPad Air from room directory/);
 
-    // Keyboard activation (focus + Enter) restores iPad Air and dismisses pill
+    // Keyboard activation (focus + Enter) restores iPad Air, dismisses pill, and restores focus to row (never BODY)
     const undoBtn = undoPill.getByRole('button', { name: 'Undo' });
     await undoBtn.focus();
     const isFocused = await undoBtn.evaluate((el) => document.activeElement === el);
@@ -438,12 +606,144 @@ async function run() {
     await page.keyboard.press('Enter');
     await undoPill.waitFor({ state: 'hidden' });
     await page.getByText('iPad Air', { exact: true }).waitFor({ state: 'visible' });
-    console.log('  [PASS] Rapid consecutive removals, count badge, resurfacing, and keyboard activation');
+    await page.waitForTimeout(60);
+    const activeAfterUndo = await page.evaluate(() => ({
+      tagName: document.activeElement?.tagName,
+      ariaLabel: document.activeElement?.getAttribute('aria-label'),
+    }));
+    assert.notEqual(activeAfterUndo.tagName, 'BODY', 'Focus must not drop to BODY after Undo');
+    assert.equal(
+      activeAfterUndo.ariaLabel,
+      'More options for iPad Air',
+      'Focus must restore to the restored iPad Air row trigger after Undo'
+    );
+    console.log('  [PASS] Rapid consecutive removals, count badge, resurfacing, keyboard activation, and focus restoration');
+
+    // 5. Pause on hover & focus, Keep open toggle, pre-expiry warning, Dismiss commit, and expiry focus recovery
+    console.log('5. Verifying timer pause on hover/focus, Keep open, pre-expiry warning, Dismiss, and expiry focus recovery...');
+    await page.evaluate(() => window.__setUndoDurationMs(900));
+    await page.getByRole('button', { name: 'More options for iPad Air' }).click();
+    await page.getByRole('menuitem', { name: 'Remove from room' }).click();
+    await undoPill.waitFor({ state: 'visible' });
+
+    // Hover pauses timer beyond original 900ms window
+    await undoPill.hover();
+    const statusLabel = page.getByTestId('docked-undo-pill-status');
+    await statusLabel.waitFor({ state: 'visible' });
+    assert.match((await statusLabel.textContent()) || '', /Paused/);
+    await page.waitForTimeout(1050);
+    assert.equal(await undoPill.isVisible(), true, 'Undo pill must stay open while hovered');
+
+    // Move mouse away -> timer resumes and enters pre-expiry warning window
+    await page.mouse.move(10, 750);
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-testid="docked-undo-pill-status"]');
+      return Boolean(el && /Expiring soon/i.test(el.textContent || ''));
+    });
+
+    // Focus Keep open -> pauses again; activate Keep open -> stays open after focus leaves
+    const keepOpenBtn = page.getByTestId('docked-undo-pill-keep-open');
+    await keepOpenBtn.focus();
+    assert.equal(await keepOpenBtn.getAttribute('aria-pressed'), 'false');
+    await keepOpenBtn.click();
+    assert.equal(await keepOpenBtn.getAttribute('aria-pressed'), 'true');
+
+    if (captureScreenshots) {
+      await page.screenshot({ path: '/tmp/docked-undo-pill-desktop-paused.png' });
+    }
+
+    // Verify all 3 controls meet WCAG 2.2 SC 2.5.8 24x24 CSS px target size
+    for (const control of [
+      keepOpenBtn,
+      undoPill.getByRole('button', { name: 'Undo' }),
+      page.getByTestId('docked-undo-pill-dismiss'),
+    ]) {
+      const box = await control.boundingBox();
+      assert.ok(box && box.width >= 24 && box.height >= 24, `Expected >=24x24 target size, got ${JSON.stringify(box)}`);
+    }
+
+    // Move focus away from pill -> stays open because Keep open is active
+    await page.getByTestId('top-main-control').focus();
+    await page.waitForTimeout(1050);
+    assert.equal(await undoPill.isVisible(), true, 'Pinned Undo pill must remain open after focus leaves');
+
+    // Click Dismiss -> commits immediately and moves focus to valid element in <main> (not BODY)
+    const dismissBtn = page.getByTestId('docked-undo-pill-dismiss');
+    await dismissBtn.focus();
+    await page.keyboard.press('Enter');
+    await undoPill.waitFor({ state: 'hidden' });
+    await page.waitForTimeout(60);
+    const committedAfterDismiss = await page.evaluate(() => window.__getCommittedRemovals());
+    assert.ok(committedAfterDismiss.includes('dev-ipad-air'), 'Dismiss must commit deferred removal immediately');
+    const activeAfterDismiss = await page.evaluate(() => ({
+      tagName: document.activeElement?.tagName,
+      inMain: Boolean(document.activeElement && document.querySelector('main')?.contains(document.activeElement)),
+    }));
+    assert.notEqual(activeAfterDismiss.tagName, 'BODY', 'Focus must not drop to BODY after Dismiss');
+    assert.equal(activeAfterDismiss.inMain, true, 'Focus must move inside <main> after Dismiss');
+
+    // Expiry while focused recovers focus to valid element in <main> (not BODY)
+    await page.evaluate(() => window.__setUndoDurationMs(5000));
+    await page.getByRole('button', { name: 'More options for Studio Pixel' }).click();
+    await page.getByRole('menuitem', { name: 'Remove from room' }).click();
+    await undoPill.waitFor({ state: 'visible' });
+    await undoPill.getByRole('button', { name: 'Undo' }).focus();
+    await page.evaluate(() => window.__forceExpireUndo());
+    await undoPill.waitFor({ state: 'hidden' });
+    await page.waitForTimeout(60);
+    const activeAfterExpire = await page.evaluate(() => ({
+      tagName: document.activeElement?.tagName,
+      inMain: Boolean(document.activeElement && document.querySelector('main')?.contains(document.activeElement)),
+    }));
+    assert.notEqual(activeAfterExpire.tagName, 'BODY', 'Focus must not drop to BODY after timer expiry');
+    assert.equal(activeAfterExpire.inMain, true, 'Focus must recover into <main> after timer expiry');
+
+    // 6. Dynamic --ab-header-height & scroll-padding-top on Desktop (1280x800)
+    console.log('6. Verifying dynamic --ab-header-height and scroll-padding-top on desktop (1280x800)...');
+    const headerHeightBefore = await page.evaluate(() =>
+      parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--ab-header-height') || '0')
+    );
+    await page.getByRole('button', { name: 'Remove iPad Pro from favorites' }).click();
+    await undoPill.waitFor({ state: 'visible' });
+    await page.waitForTimeout(50);
+    const desktopMetrics = await page.evaluate(() => {
+      const pillRect = document.querySelector('[data-testid="docked-undo-pill"]').getBoundingClientRect();
+      const headerVar = parseFloat(
+        getComputedStyle(document.documentElement).getPropertyValue('--ab-header-height') || '0'
+      );
+      const scrollPadTop = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop || '0');
+      return { pillBottom: pillRect.bottom, headerVar, scrollPadTop };
+    });
+    assert.ok(
+      desktopMetrics.headerVar > headerHeightBefore,
+      `Expected --ab-header-height (${desktopMetrics.headerVar}) to grow above baseline (${headerHeightBefore})`
+    );
+    assert.ok(
+      desktopMetrics.scrollPadTop >= desktopMetrics.pillBottom,
+      `Expected desktop scroll-padding-top (${desktopMetrics.scrollPadTop}) >= pillBottom (${desktopMetrics.pillBottom})`
+    );
+
+    // Scroll to bottom, then focus a top RoomDirectoryCard control -> browser must scroll it below the Undo pill
+    await page.getByTestId('bottom-main-control').scrollIntoViewIfNeeded();
+    const desktopRowBtn = page.getByRole('button', { name: 'More options for Studio MacBook Pro' });
+    await desktopRowBtn.focus();
+    await page.waitForTimeout(60);
+    const desktopFocusRect = await page.evaluate(() => {
+      const el = document.activeElement;
+      const elRect = el.getBoundingClientRect();
+      const pillRect = document.querySelector('[data-testid="docked-undo-pill"]').getBoundingClientRect();
+      return { elTop: elRect.top, pillBottom: pillRect.bottom };
+    });
+    assert.ok(
+      desktopFocusRect.elTop >= desktopFocusRect.pillBottom,
+      `Expected desktop focused control top (${desktopFocusRect.elTop}) >= pillBottom (${desktopFocusRect.pillBottom})`
+    );
+    console.log('  [PASS] Desktop dynamic --ab-header-height and scroll-padding-top prevent obscured focus');
 
     await context.close();
 
     // ── Mobile viewport check (375x812, dark theme) ──
-    console.log('5. Verifying docked Undo pill on mobile viewport (375x812)...');
+    console.log('7. Verifying docked Undo pill on mobile viewport (375x812)...');
     const mobileContext = await browser.newContext({
       viewport: { width: 375, height: 812 },
       reducedMotion: 'reduce',
@@ -456,6 +756,7 @@ async function run() {
 
     const mobilePill = mobilePage.getByTestId('docked-undo-pill');
     await mobilePill.waitFor({ state: 'visible' });
+    await mobilePage.waitForTimeout(50);
     const mobilePillBox = await mobilePill.boundingBox();
     assert.ok(mobilePillBox, 'Expected bounding box for mobile docked Undo pill');
     assert.ok(
@@ -463,8 +764,38 @@ async function run() {
       `Expected mobile docked Undo pill to fit within 375px viewport (got x=${mobilePillBox.x}, width=${mobilePillBox.width})`
     );
 
+    const mobileScrollMetrics = await mobilePage.evaluate(() => {
+      const pillRect = document.querySelector('[data-testid="docked-undo-pill"]').getBoundingClientRect();
+      const headerVar = parseFloat(
+        getComputedStyle(document.documentElement).getPropertyValue('--ab-header-height') || '0'
+      );
+      const scrollPadTop = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop || '0');
+      return { pillBottom: pillRect.bottom, headerVar, scrollPadTop };
+    });
+    assert.ok(
+      mobileScrollMetrics.scrollPadTop >= mobileScrollMetrics.pillBottom,
+      `Expected mobile scroll-padding-top (${mobileScrollMetrics.scrollPadTop}) >= pillBottom (${mobileScrollMetrics.pillBottom})`
+    );
+
+    // Scroll down then focus a RoomDirectoryCard control on 375x812 mobile -> must not be obscured by pill
+    await mobilePage.getByTestId('bottom-main-control').scrollIntoViewIfNeeded();
+    const mobileRowBtn = mobilePage.getByRole('button', { name: 'More options for Studio MacBook Pro' });
+    await mobileRowBtn.focus();
+    await mobilePage.waitForTimeout(60);
+    const mobileFocusRect = await mobilePage.evaluate(() => {
+      const el = document.activeElement;
+      const elRect = el.getBoundingClientRect();
+      const pillRect = document.querySelector('[data-testid="docked-undo-pill"]').getBoundingClientRect();
+      return { elTop: elRect.top, pillBottom: pillRect.bottom };
+    });
+    assert.ok(
+      mobileFocusRect.elTop >= mobileFocusRect.pillBottom,
+      `Expected mobile focused control top (${mobileFocusRect.elTop}) >= pillBottom (${mobileFocusRect.pillBottom})`
+    );
+
     if (captureScreenshots) {
-      await mobilePage.screenshot({ path: '/tmp/docked-undo-pill-mobile.png' });
+      await mobilePage.getByTestId('docked-undo-pill-keep-open').click();
+      await mobilePage.screenshot({ path: '/tmp/docked-undo-pill-mobile-paused.png' });
     }
 
     const mobileUndoBtn = mobilePill.getByRole('button', { name: 'Undo' });
@@ -473,7 +804,7 @@ async function run() {
     await mobilePill.waitFor({ state: 'hidden' });
     await mobilePage.getByText('iPad Air', { exact: true }).waitFor({ state: 'visible' });
     await mobileContext.close();
-    console.log('  [PASS] Mobile viewport layout, keyboard focus, and live region verified');
+    console.log('  [PASS] Mobile viewport layout, scroll-padding-top, keyboard focus, and live region verified');
 
     console.log('\nAll docked Undo pill E2E tests passed.');
   } finally {
