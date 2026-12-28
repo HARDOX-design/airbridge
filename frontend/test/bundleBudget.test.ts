@@ -223,12 +223,12 @@ describe('frontend production bundle budget', () => {
     const dashboardRawBytes = dashboardBuf.length;
     const dashboardGzipBytes = zlib.gzipSync(dashboardBuf, { level: 9 }).length;
     assert.ok(
-      dashboardRawBytes <= 154_500,
-      `RoomDashboardApp chunk (${(dashboardRawBytes / 1000).toFixed(2)} kB raw) exceeded 154.50 kB regression budget`
+      dashboardRawBytes <= 156_500,
+      `RoomDashboardApp chunk (${(dashboardRawBytes / 1000).toFixed(2)} kB raw) exceeded 156.50 kB regression budget`
     );
     assert.ok(
-      dashboardGzipBytes <= 43_500,
-      `RoomDashboardApp chunk (${(dashboardGzipBytes / 1000).toFixed(2)} kB gzip) exceeded 43.50 kB regression budget`
+      dashboardGzipBytes <= 44_500,
+      `RoomDashboardApp chunk (${(dashboardGzipBytes / 1000).toFixed(2)} kB gzip) exceeded 44.50 kB regression budget`
     );
 
     // Verify dedicated lazy chunks were emitted

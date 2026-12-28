@@ -7,12 +7,12 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version injected into the Go binary and archive filenames (leading v is stripped; defaults to release_tag or git tag)'
+        description: 'Semver release version injected into the Go binary and archive filenames (leading v is stripped, e.g. 2.0.0-beta.2; defaults to mapped release_tag or 0.0.0-dev)'
         required: false
         type: string
         default: ''
       release_tag:
-        description: 'Optional existing GitHub Release tag to upload Go binaries to (leave blank to build and smoke-test without publishing)'
+        description: 'Optional existing GitHub pre-release tag to upload Go binaries to (leave blank to build and smoke-test without publishing)'
         required: false
         type: string
         default: ''
@@ -21,7 +21,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && (inputs.release_tag || github.run_id) || github.ref }}
+  group: go-release-${{ github.event_name == 'workflow_dispatch' && (inputs.release_tag || github.run_id) || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -46,20 +46,31 @@ jobs:
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
+          GO_BETA_TAG_REGEX='^go-beta-(0|[1-9][0-9]*)$'
+          SEMVER_REGEX='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(\+([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?$'
+
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             if [ -n "$INPUT_VERSION" ]; then
-              RAW_VERSION="$INPUT_VERSION"
+              VERSION="${INPUT_VERSION#v}"
             elif [ -n "$INPUT_RELEASE_TAG" ]; then
-              RAW_VERSION="$INPUT_RELEASE_TAG"
+              if [[ "$INPUT_RELEASE_TAG" =~ $GO_BETA_TAG_REGEX ]]; then
+                VERSION="2.0.0-beta.${BASH_REMATCH[1]}"
+              else
+                VERSION="${INPUT_RELEASE_TAG#v}"
+              fi
             else
-              RAW_VERSION="0.0.0-dev"
+              VERSION="0.0.0-dev"
             fi
           else
-            RAW_VERSION="$GITHUB_REF_NAME"
+            if [[ "$GITHUB_REF_NAME" =~ $GO_BETA_TAG_REGEX ]]; then
+              VERSION="2.0.0-beta.${BASH_REMATCH[1]}"
+            else
+              VERSION="${GITHUB_REF_NAME#v}"
+            fi
           fi
-          VERSION="${RAW_VERSION#v}"
-          if ! [[ "$VERSION" =~ ^[A-Za-z0-9._-]+$ ]]; then
-            echo "Invalid version string: ${VERSION}" >&2
+
+          if ! [[ "$VERSION" =~ $SEMVER_REGEX ]]; then
+            echo "error: resolved version '${VERSION}' is not valid semver (expected MAJOR.MINOR.PATCH with optional pre-release/build metadata)" >&2
             exit 1
           fi
           echo "Resolved Go release version: ${VERSION}"
@@ -291,6 +302,23 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - name: Verify target pre-release
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if ! IS_PRERELEASE="$(gh release view "$RELEASE_TAG" --repo "$REPO" --json isPrerelease --jq '.isPrerelease')"; then
+            echo "error: release '${RELEASE_TAG}' does not exist or could not be queried" >&2
+            exit 1
+          fi
+          if [ "$IS_PRERELEASE" != "true" ]; then
+            echo "error: release '${RELEASE_TAG}' must already exist and be marked as a pre-release" >&2
+            exit 1
+          fi
+
       - name: Download Go standalone artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -336,6 +364,5 @@ jobs:
               --generate-notes \
               --verify-tag
           else
-            gh release view "$RELEASE_TAG" --repo "$REPO" >/dev/null
             gh release upload "$RELEASE_TAG" release-assets/* --repo "$REPO" --clobber
           fi

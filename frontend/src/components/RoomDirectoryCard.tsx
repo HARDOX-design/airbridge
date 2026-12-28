@@ -80,6 +80,7 @@ const DeviceRowMenu: React.FC<DeviceRowMenuProps> = ({
     <>
       <button
         {...triggerProps}
+        data-room-directory-focus-target="true"
         aria-label={ariaLabel}
         title={ariaLabel}
         className={`apple-press w-7 h-7 min-w-[28px] min-h-[28px] rounded-lg inline-flex items-center justify-center border transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
@@ -328,6 +329,13 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     const isUnfavoritingLocalOnly = !entry.isServerBacked && Boolean(existingPref?.isFavorite);
     const snapshot = isUnfavoritingLocalOnly && existingPref ? { ...existingPref } : null;
 
+    const snapshotIds = [...orderedDeviceIds];
+    const removedIdx = snapshotIds.indexOf(entry.deviceId);
+    const preferredSurvivingIds = [
+      ...snapshotIds.slice(removedIdx + 1),
+      ...snapshotIds.slice(0, Math.max(0, removedIdx)).reverse(),
+    ];
+
     await onToggleFavoritePeer({
       deviceId: entry.deviceId,
       name: entry.lastKnownName,
@@ -344,6 +352,14 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
           durationMs: ROOM_DIRECTORY_UNDO_WINDOW_MS,
           onAction: () => {
             void onRestorePeerPreference(snapshot);
+          },
+          restoreFocusTarget: () => getRowFocusTarget(entry.deviceId),
+          dismissFocusTarget: () => {
+            for (const id of preferredSurvivingIds) {
+              const target = getRowFocusTarget(id);
+              if (target) return target;
+            }
+            return directorySectionRef.current;
           },
         }
       );
@@ -637,6 +653,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
             delete rowRefs.current[entry.deviceId];
           }
         }}
+        data-room-directory-device-id={entry.deviceId}
         data-peer-drop-target={entry.isOnline ? entry.deviceId : undefined}
         data-drop-hover={isDropHover ? 'true' : undefined}
         data-global-drop-ready={isGlobalDropTarget ? 'true' : undefined}
@@ -671,6 +688,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
             {isRemotePeer && onToggleFavoritePeer && (
               <button
                 type="button"
+                data-room-directory-focus-target={!hasMenuActions ? 'true' : undefined}
                 onClick={() => void handleToggleFavorite(entry, resolvedName)}
                 aria-pressed={isFavorite}
                 title={

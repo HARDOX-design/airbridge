@@ -139,13 +139,13 @@ html[data-layout-width="wide"] .ab-main-container {
 
 @layer base {
   html {
-    scroll-padding-top: 4.5rem;
+    scroll-padding-top: max(4.5rem, var(--ab-header-height, 4.5rem));
     scroll-padding-bottom: calc(6rem + env(safe-area-inset-bottom, 0px));
   }
 
   @media (min-width: 640px) {
     html {
-      scroll-padding-top: 6rem;
+      scroll-padding-top: max(6rem, var(--ab-header-height, 6rem));
     }
   }
 
@@ -602,18 +602,26 @@ html[data-reduced-motion="true"] .ab-skeleton-pulse {
   pointer-events: auto;
   margin-top: 0.5rem;
   max-width: min(448px, calc(100vw - 24px));
-  border-radius: 9999px;
+  border-radius: 1.25rem;
   border-width: 1px;
-  padding: 0.375rem 0.375rem 0.375rem 0.75rem;
+  padding: 0.375rem 0.5rem 0.375rem 0.75rem;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
+  row-gap: 0.375rem;
+  column-gap: 0.5rem;
   user-select: none;
 }
 
+@media (min-width: 640px) {
+  .ab-undo-pill {
+    border-radius: 9999px;
+  }
+}
+
 [dir='rtl'] .ab-undo-pill {
-  padding: 0.375rem 0.75rem 0.375rem 0.375rem;
+  padding: 0.375rem 0.75rem 0.375rem 0.5rem;
 }
 
 .ab-undo-pill-icon {
@@ -658,5 +666,78 @@ html[data-reduced-motion="true"] .ab-skeleton-pulse {
 
 .ab-undo-pill-btn:hover {
   opacity: 0.9;
+}
+
+.ab-undo-pill-keep {
+  flex-shrink: 0;
+  padding: 0.25rem 0.625rem;
+  border-radius: 9999px;
+  border: 1px solid rgba(0, 0, 0, 0.15);
+  background: rgba(0, 0, 0, 0.03);
+  color: #1f2937;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.ab-undo-pill-keep:hover {
+  background: rgba(0, 0, 0, 0.08);
+}
+
+.ab-undo-pill-keep-active {
+  border-color: rgba(37, 99, 235, 0.5);
+  background: #eff6ff;
+  color: #1e40af;
+}
+
+.ab-undo-pill-keep-active:hover {
+  background: #dbeafe;
+}
+
+.dark .ab-undo-pill-keep {
+  border-color: rgba(255, 255, 255, 0.15);
+  background: rgba(255, 255, 255, 0.04);
+  color: #e4e4e7;
+}
+
+.dark .ab-undo-pill-keep:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.dark .ab-undo-pill-keep-active {
+  border-color: rgba(96, 165, 250, 0.6);
+  background: rgba(59, 130, 246, 0.2);
+  color: #bfdbfe;
+}
+
+.dark .ab-undo-pill-keep-active:hover {
+  background: rgba(59, 130, 246, 0.25);
+}
+
+.ab-undo-pill-dismiss {
+  flex-shrink: 0;
+  border-radius: 9999px !important;
+  border: 1px solid rgba(0, 0, 0, 0.15);
+  background: rgba(0, 0, 0, 0.04);
+  color: #374151;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.ab-undo-pill-dismiss:hover {
+  background: rgba(0, 0, 0, 0.1);
+  color: #111827;
+}
+
+.dark .ab-undo-pill-dismiss {
+  border-color: rgba(255, 255, 255, 0.15);
+  background: rgba(255, 255, 255, 0.05);
+  color: #d4d4d8;
+}
+
+.dark .ab-undo-pill-dismiss:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
 }
 
