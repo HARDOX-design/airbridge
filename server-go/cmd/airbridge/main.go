@@ -215,6 +215,14 @@ func main() {
 			})
 		},
 	})
+	clipCaps := clipWatcher.Capabilities()
+	if clipCaps.Platform == "linux" && clipCaps.DisplayServer != "none" {
+		if !clipCaps.CanRead {
+			log.Printf("warning: host clipboard sync disabled on Linux (%s): no clipboard tool found. %s", clipCaps.DisplayServer, clipCaps.Hint)
+		} else if !clipCaps.CanReadImage {
+			log.Printf("warning: host clipboard image sync unavailable on Linux (%s, using %s): %s", clipCaps.DisplayServer, clipCaps.ReadTool, clipCaps.Hint)
+		}
+	}
 	hb.SetClipboardHooks(
 		clipWatcher.NotifyStateChanged,
 		func(text string) {

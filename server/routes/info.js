@@ -20,6 +20,10 @@ const {
 } = require('../middleware/auth');
 const { getLocalCertInfo, getTlsStatus } = require('../security');
 const { getLocalHostname } = require('../lib/mdnsResponder');
+const {
+  probeOsClipboardCapabilities,
+  formatHostClipboardStatus,
+} = require('../lib/osClipboard');
 
 function normalizeTlsStatus(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
@@ -138,8 +142,14 @@ function createServerInfoBuilder(options) {
     getSanitizedDownloadsDir,
     getUniqueDevices,
     getPublicUrlInfo: getPublicUrlInfoOpt,
+    getHostClipboardStatus: getHostClipboardStatusOpt,
     getHostClipboardSyncPolicy,
   } = options;
+
+  const resolveHostClipboardStatus = () =>
+    typeof getHostClipboardStatusOpt === 'function'
+      ? formatHostClipboardStatus(getHostClipboardStatusOpt())
+      : formatHostClipboardStatus(probeOsClipboardCapabilities());
 
   return function buildServerInfo({
     req,
@@ -268,6 +278,7 @@ function createServerInfoBuilder(options) {
         ? connectedCount
         : getUniqueDevices().length,
       directDropSupported: true,
+      hostClipboard: resolveHostClipboardStatus(),
       roomSettings: safeState.roomSettings || { ...DEFAULT_ROOM_SETTINGS },
       hostClipboardSync: (() => {
         const raw =
@@ -319,6 +330,7 @@ function createInfoRouter(options) {
     updateCheckCooldownMs = 60000,
     now = () => Date.now(),
     getDiskSpaceInfo,
+    getHostClipboardStatus: getHostClipboardStatusOpt,
     execFileImpl = execFile,
     serverLifecycle,
     spawnImpl = spawn,
@@ -487,6 +499,10 @@ function createInfoRouter(options) {
         hostOs,
         commands: buildFirewallCommands(activeHttpPort, activeHttpsPort),
       },
+      hostClipboard:
+        typeof getHostClipboardStatusOpt === 'function'
+          ? formatHostClipboardStatus(getHostClipboardStatusOpt())
+          : formatHostClipboardStatus(probeOsClipboardCapabilities()),
     });
   });
 

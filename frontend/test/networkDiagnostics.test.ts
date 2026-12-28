@@ -4,6 +4,7 @@ import {
   buildDiagnosticReport,
   buildFallbackFirewallCommands,
   buildProbeLogEntries,
+  createInitialProbes,
   formatDiagnosticLogs,
   runNetworkDiagnostics,
   sanitizeDiagnosticText,
@@ -263,5 +264,44 @@ describe('buildDiagnosticReport & sanitization', () => {
     assert.ok(restartingWsProbe);
     assert.equal(restartingWsProbe.status, 'warn');
     assert.match(restartingWsProbe.summary, /4005/);
+  });
+
+  it('includes hostClipboard status and hint in buildDiagnosticReport when provided', () => {
+    const report = buildDiagnosticReport({
+      isConnected: true,
+      connectionState: 'connected',
+      lastCloseEvent: null,
+      probes: createInitialProbes(),
+      serverDiagnostics: {
+        ok: true,
+        timestamp: Date.now(),
+        hostname: 'linux-box',
+        platform: 'linux',
+        os: 'Linux 6.8',
+        isHost: true,
+        ports: { http: 5050, https: null },
+        primaryIp: '192.168.1.20',
+        interfaces: [],
+        websocket: { activeClients: 1, uniqueDevices: 1, maxClients: 100 },
+        officeSecurity: { enabled: false, requireApproval: false },
+        roomSettings: { maxParticipants: 0 },
+        firewall: { hostOs: 'linux', commands: { macos: [], windows: [], linux: [] } },
+        hostClipboard: {
+          platform: 'linux',
+          displayServer: 'x11',
+          status: 'partial',
+          canRead: true,
+          canWrite: true,
+          canReadImage: false,
+          canWriteImage: false,
+          canWatch: false,
+          readTool: 'xsel',
+          writeTool: 'xsel',
+          hint: 'xsel only supports text clipboard sync. Install xclip to enable image clipboard sync (e.g. sudo apt install xclip).',
+        },
+      },
+    });
+    assert.match(report, /Host Clipboard: partial \(displayServer=x11, text=yes, images=no, tools=xsel\)/);
+    assert.match(report, /Host Clipboard Hint: .*xclip/);
   });
 });

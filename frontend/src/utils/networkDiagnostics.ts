@@ -38,6 +38,20 @@ export interface FirewallCommandEntry {
   command: string;
 }
 
+export interface HostClipboardStatus {
+  platform: string;
+  displayServer: string;
+  status: 'ready' | 'partial' | 'unavailable';
+  canRead: boolean;
+  canWrite: boolean;
+  canReadImage: boolean;
+  canWriteImage: boolean;
+  canWatch: boolean;
+  readTool?: string;
+  writeTool?: string;
+  hint?: string;
+}
+
 export interface ServerDiagnosticsPayload {
   ok: boolean;
   timestamp: number;
@@ -67,6 +81,7 @@ export interface ServerDiagnosticsPayload {
     hostOs: FirewallOsKey;
     commands: Record<FirewallOsKey, FirewallCommandEntry[]>;
   };
+  hostClipboard?: HostClipboardStatus;
 }
 
 export interface RunDiagnosticsOptions {
@@ -318,6 +333,18 @@ export function buildDiagnosticReport(input: DiagnosticReportInput): string {
       `WebSocket Clients: ${serverDiagnostics.websocket.activeClients}/${serverDiagnostics.websocket.maxClients} (${serverDiagnostics.websocket.uniqueDevices} unique devices)`,
       `Office Security: ${serverDiagnostics.officeSecurity.enabled ? 'enabled' : 'disabled'}${serverDiagnostics.officeSecurity.requireApproval ? ' (approval required)' : ''}`
     );
+    if (serverDiagnostics.hostClipboard) {
+      const hc = serverDiagnostics.hostClipboard;
+      const tools = [hc.readTool, hc.writeTool].filter(Boolean);
+      const uniqueTools = Array.from(new Set(tools));
+      const toolSuffix = uniqueTools.length > 0 ? `, tools=${uniqueTools.join('/')}` : '';
+      lines.push(
+        `Host Clipboard: ${hc.status} (displayServer=${clean(hc.displayServer)}, text=${hc.canRead || hc.canWrite ? 'yes' : 'no'}, images=${hc.canReadImage && hc.canWriteImage ? 'yes' : 'no'}${toolSuffix})`
+      );
+      if (hc.hint) {
+        lines.push(`Host Clipboard Hint: ${clean(hc.hint)}`);
+      }
+    }
   } else {
     lines.push('Host Diagnostics: unavailable (offline or authentication required)');
   }

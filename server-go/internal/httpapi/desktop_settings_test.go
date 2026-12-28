@@ -18,10 +18,12 @@ import (
 	"time"
 
 	"github.com/ursishant/airbridge/server-go/internal/autostart"
+	"github.com/ursishant/airbridge/server-go/internal/clipimg"
 	"github.com/ursishant/airbridge/server-go/internal/config"
 	"github.com/ursishant/airbridge/server-go/internal/hub"
 	"github.com/ursishant/airbridge/server-go/internal/lifecycle"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
+	"github.com/ursishant/airbridge/server-go/internal/osclip"
 	"github.com/ursishant/airbridge/server-go/internal/persist"
 	"github.com/ursishant/airbridge/server-go/internal/ratelimit"
 	"github.com/ursishant/airbridge/server-go/internal/security"
@@ -647,6 +649,55 @@ func TestVaultPickFolder(t *testing.T) {
 		if resHeadless.StatusCode != http.StatusNotImplemented || bodyHeadless["code"] != "FEATURE_UNAVAILABLE" {
 			t.Fatalf("expected headless Linux 501 FEATURE_UNAVAILABLE, got %d: %v", resHeadless.StatusCode, bodyHeadless)
 		}
+	}
+}
+
+func TestLinuxClipboardDiagnosticsAndCopyHost501(t *testing.T) {
+	t.Setenv("WAYLAND_DISPLAY", "")
+	t.Setenv("DISPLAY", ":99")
+	t.Setenv("PATH", t.TempDir())
+
+	clipStore, err := clipimg.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	watcher := osclip.New(osclip.Config{Platform: "linux"})
+	env := newDesktopTestEnv(t, func(o *Options) {
+		o.Clips = clipStore
+		o.OSClip = watcher
+	})
+
+	// /api/info includes hostClipboard
+	res, infoBody := doDesktopHostJSON(t, http.MethodGet, env.srv.URL+"/api/info", "", nil, nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 /api/info, got %d", res.StatusCode)
+	}
+	hcInfo, ok := infoBody["hostClipboard"].(map[string]any)
+	if !ok || hcInfo["displayServer"] != "x11" || hcInfo["status"] != "unavailable" {
+		t.Fatalf("unexpected /api/info hostClipboard: %v", infoBody["hostClipboard"])
+	}
+
+	// /api/diagnostics includes hostClipboard
+	res, diagBody := doDesktopHostJSON(t, http.MethodGet, env.srv.URL+"/api/diagnostics", "", nil, nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 /api/diagnostics, got %d", res.StatusCode)
+	}
+	hcDiag, ok := diagBody["hostClipboard"].(map[string]any)
+	if !ok || hcDiag["displayServer"] != "x11" || hcDiag["status"] != "unavailable" {
+		t.Fatalf("unexpected /api/diagnostics hostClipboard: %v", diagBody["hostClipboard"])
+	}
+
+	// POST /api/clipboard/image/{id}/copy-host returns 501 CLIPBOARD_TOOL_MISSING with hint
+	res, copyBody := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/clipboard/image/img_1/copy-host", env.hostToken, nil, nil)
+	if res.StatusCode != http.StatusNotImplemented {
+		t.Fatalf("expected 501 copy-host, got %d: %v", res.StatusCode, copyBody)
+	}
+	if copyBody["code"] != "CLIPBOARD_TOOL_MISSING" || copyBody["displayServer"] != "x11" {
+		t.Fatalf("unexpected copy-host 501 body: %v", copyBody)
+	}
+	hint, _ := copyBody["hint"].(string)
+	if !strings.Contains(hint, "xclip") {
+		t.Fatalf("expected xclip install hint in copy-host 501 body, got %q", hint)
 	}
 }
 
