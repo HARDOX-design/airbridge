@@ -122,7 +122,6 @@ interface FileTransferProps {
   onToggleAutoReceiveDrops: () => void;
   mobileTurboParallel: boolean;
   onToggleMobileTurboParallel: () => void;
-  encryptEnabled?: boolean;
   showToast: (msg: string, type?: 'info' | 'success' | 'error' | 'warning', options?: ShowToastOptions) => void;
   decryptTarget?: TransferEncryptedSource | null;
   onDecryptTargetChange?: (target: TransferEncryptedSource | null) => void;
@@ -1402,15 +1401,11 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const vaultFileIndex = useMemo(() => {
     const baseIndex = indexVaultFiles(allFiles);
     const entries: VaultRowEntry[] = new Array(baseIndex.entries.length);
-    let hasEncrypted = false;
     for (let i = 0; i < baseIndex.entries.length; i += 1) {
       const base = baseIndex.entries[i];
       const { file, classification, nameLower } = base;
       const isDirectory = !!file.isDirectory;
       const isEncrypted = !isDirectory && isEncryptedPayloadFilename(file.name);
-      if (isEncrypted) {
-        hasEncrypted = true;
-      }
       const canPreview = isPreviewableFile(file.name, isDirectory);
       const downloadKey = isDirectory ? `${file.name}.zip` : file.name;
       const gridImageKey = getGridImageKey(file.name, file.modifiedAt, file.size);
@@ -1432,7 +1427,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       folderCount: baseIndex.folderCount,
       mediaCount: baseIndex.mediaCount,
       docCount: baseIndex.docCount,
-      hasEncryptedFiles: hasEncrypted,
     };
   }, [allFiles]);
   const { folderCount, mediaCount, docCount } = vaultFileIndex;

@@ -4,7 +4,6 @@ import {
   createEmptyToastQueue,
   dismissToastEntry,
   getActiveStandardToastEntry,
-  getActiveUndoToastEntry,
   getNextToastTimeoutMs,
   getNextUndoWarningTimeoutMs,
   isActiveUndoExpiringSoon,
@@ -43,18 +42,23 @@ describe('toastQueue two-lane behavior', () => {
     let queue: ToastQueueState = createEmptyToastQueue();
 
     queue = pushToastEntry(queue, makeEntry(1, 'Removed Device A', t0 + 5000, true), t0);
-    assert.equal(getActiveUndoToastEntry(queue)?.id, 1);
+    assert.deepEqual(
+      queue.undo.map((e) => e.id),
+      [1]
+    );
     assert.equal(getActiveStandardToastEntry(queue), null);
 
     queue = pushToastEntry(queue, makeEntry(2, 'Removed Device B', t0 + 6000, true), t0 + 1000);
     assert.equal(queue.undo.length, 2);
-    assert.equal(getActiveUndoToastEntry(queue)?.id, 2);
+    assert.equal(queue.undo.at(-1)?.id, 2);
     assert.equal(getActiveStandardToastEntry(queue), null);
 
     // Dismissing/undoing Device B surfaces Device A while still within its 5s window
     queue = dismissToastEntry(queue, 2, t0 + 1500);
-    assert.equal(queue.undo.length, 1);
-    assert.equal(getActiveUndoToastEntry(queue)?.id, 1);
+    assert.deepEqual(
+      queue.undo.map((e) => e.id),
+      [1]
+    );
     assert.equal(getNextToastTimeoutMs(queue, t0 + 1500), 3500);
   });
 
@@ -71,13 +75,14 @@ describe('toastQueue two-lane behavior', () => {
 
     // Standard lane shows the info toast, while the undo lane still exposes the active undo entry
     assert.equal(getActiveStandardToastEntry(queue)?.id, 2);
-    assert.equal(getActiveUndoToastEntry(queue)?.id, 1);
-    assert.equal(queue.undo.length, 1);
+    assert.deepEqual(
+      queue.undo.map((e) => e.id),
+      [1]
+    );
 
     // Another non-undoable toast replaces only the standard lane
     queue = pushToastEntry(queue, makeEntry(3, 'Synced clipboard', t0 + 6000, false), t0 + 1500);
     assert.equal(getActiveStandardToastEntry(queue)?.id, 3);
-    assert.equal(getActiveUndoToastEntry(queue)?.id, 1);
     assert.deepEqual(
       queue.undo.map((e) => e.id),
       [1]
@@ -85,7 +90,7 @@ describe('toastQueue two-lane behavior', () => {
 
     // Dismissing the undo toast leaves the standard toast intact
     queue = dismissToastEntry(queue, 1, t0 + 2000);
-    assert.equal(getActiveUndoToastEntry(queue), null);
+    assert.equal(queue.undo.length, 0);
     assert.equal(getActiveStandardToastEntry(queue)?.id, 3);
     assert.equal(getNextToastTimeoutMs(queue, t0 + 2000), 4000);
   });
@@ -122,7 +127,6 @@ describe('toastQueue two-lane behavior', () => {
     queue = pruneExpiredToasts(queue, t0 + 6000);
     assert.equal(queue.undo.length, 0);
     assert.equal(getActiveStandardToastEntry(queue), null);
-    assert.equal(getActiveUndoToastEntry(queue), null);
     assert.equal(getNextToastTimeoutMs(queue, t0 + 6000), null);
   });
 
@@ -147,7 +151,7 @@ describe('toastQueue two-lane behavior', () => {
 
     queue = pruneExpiredToasts(queue, t0 + 10_000);
     assert.equal(getActiveStandardToastEntry(queue), null);
-    assert.equal(getActiveUndoToastEntry(queue)?.id, 1);
+    assert.equal(queue.undo.at(-1)?.id, 1);
 
     // Pin while paused, then resume -> stays pinned and does not expire
     queue = setUndoToastsPinned(queue, true, t0 + 10_000);
@@ -156,7 +160,7 @@ describe('toastQueue two-lane behavior', () => {
     assert.equal(queue.undo[0].pinned, true);
     assert.equal(getNextToastTimeoutMs(queue, t0 + 10_500), null);
     queue = pruneExpiredToasts(queue, t0 + 50_000);
-    assert.equal(getActiveUndoToastEntry(queue)?.id, 1);
+    assert.equal(queue.undo.at(-1)?.id, 1);
 
     // Unpin at t0 + 50_000 -> resumes with 3500ms remaining (expires at t0 + 53_500)
     queue = setUndoToastsPinned(queue, false, t0 + 50_000);
@@ -173,6 +177,6 @@ describe('toastQueue two-lane behavior', () => {
 
     // Expires at t0 + 53_500
     queue = pruneExpiredToasts(marked.state, t0 + 53_500);
-    assert.equal(getActiveUndoToastEntry(queue), null);
+    assert.equal(queue.undo.length, 0);
   });
 });

@@ -253,7 +253,7 @@ export function isActiveUndoExpiringSoon(
   now: number,
   warningLeadMs: number = UNDO_EXPIRY_WARNING_LEAD_MS
 ): boolean {
-  const active = getActiveUndoToastEntry(state);
+  const active = state.undo.length > 0 ? state.undo[state.undo.length - 1] : null;
   if (!active || active.paused || active.pinned) return false;
   const remaining = Math.max(0, active.expiresAt - now);
   return remaining > 0 && remaining <= getUndoWarningLeadMs(active, warningLeadMs);
@@ -286,16 +286,6 @@ export function getActiveStandardToastEntry(
   state: ToastQueueState
 ): QueuedToastEntry | null {
   return state.standard;
-}
-
-/**
- * Returns the currently active (latest) undoable toast entry, or null if the
- * priority undo lane is empty.
- */
-export function getActiveUndoToastEntry(
-  state: ToastQueueState
-): QueuedToastEntry | null {
-  return state.undo.length > 0 ? state.undo[state.undo.length - 1] : null;
 }
 
 /**
