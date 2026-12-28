@@ -1695,13 +1695,12 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 		for _, it := range items {
 			rawPaths = append(rawPaths, it.RelPath)
 		}
-		validated, err := store.ValidateBatchPaths(rawPaths)
+		plan, err := store.PlanBatchPaths(rawPaths)
 		if err != nil {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "The shared item is no longer available"})
 			return
 		}
-		plan, err := store.PlanBatchZip(validated)
-		if err != nil || len(plan.Entries) == 0 {
+		if len(plan.Entries) == 0 {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "No files available in shared bundle"})
 			return
 		}
