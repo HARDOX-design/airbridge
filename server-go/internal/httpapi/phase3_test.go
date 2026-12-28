@@ -228,3 +228,187 @@ func TestParallelChunkUploadPauseResumeMergeAndAbort(t *testing.T) {
 		t.Fatalf("expected 200 abort, got %d", abRes.StatusCode)
 	}
 }
+
+func TestParallelUploadEnforcesAllowUploadsPolicy(t *testing.T) {
+	mgr, err := uploads.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	env := newDesktopTestEnv(t, func(o *Options) {
+		o.Uploads = mgr
+	})
+
+	_, _, peerCookies := bootstrapPeerIdentity(t, env.srv.URL)
+
+	sendChunk := func(asPeer bool, fileID, fname string, idx, total int, data string) (*http.Response, map[string]any) {
+		t.Helper()
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		_ = mw.WriteField("fileId", fileID)
+		_ = mw.WriteField("filename", fname)
+		_ = mw.WriteField("chunkIndex", string(rune('0'+idx)))
+		_ = mw.WriteField("totalChunks", string(rune('0'+total)))
+		fw, err := mw.CreateFormFile("chunk", fname)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.WriteString(fw, data)
+		_ = mw.Close()
+
+		req, err := http.NewRequest(http.MethodPost, env.srv.URL+"/api/upload-parallel", &buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		if asPeer {
+			req.Header.Set("X-Airbridge-Simulated-Peer", "1")
+			for _, c := range peerCookies {
+				req.AddCookie(c)
+			}
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out map[string]any
+		_ = json.NewDecoder(res.Body).Decode(&out)
+		_ = res.Body.Close()
+		return res, out
+	}
+
+	doPeerReq := func(method, path, contentType, body string) (*http.Response, map[string]any) {
+		t.Helper()
+		var rdr io.Reader
+		if body != "" {
+			rdr = strings.NewReader(body)
+		}
+		req, err := http.NewRequest(method, env.srv.URL+path, rdr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		req.Header.Set("X-Airbridge-Simulated-Peer", "1")
+		for _, c := range peerCookies {
+			req.AddCookie(c)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out map[string]any
+		_ = json.NewDecoder(res.Body).Decode(&out)
+		_ = res.Body.Close()
+		return res, out
+	}
+
+	assertDisabled403 := func(label string, res *http.Response, body map[string]any) {
+		t.Helper()
+		if res.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s: expected 403 when allowUploads=false, got %d (%v)", label, res.StatusCode, body)
+		}
+		if body["error"] != "Uploads are disabled by the room host" {
+			t.Fatalf("%s: unexpected error message: %v", label, body)
+		}
+	}
+
+	// 1. Peer starts a multi-chunk upload while allowUploads is enabled.
+	res, body := sendChunk(true, "peer_multi", "inprogress.txt", 0, 2, "PART1-")
+	if res.StatusCode != http.StatusOK || body["status"] != "uploading" {
+		t.Fatalf("expected 200 uploading for initial peer chunk, got %d (%v)", res.StatusCode, body)
+	}
+
+	// 2. Host disables uploads.
+	setRes, setBody := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/office/room-settings", env.hostToken, map[string]any{
+		"allowUploads": false,
+	}, nil)
+	if setRes.StatusCode != http.StatusOK || setBody["success"] != true {
+		t.Fatalf("expected 200 disabling allowUploads, got %d (%v)", setRes.StatusCode, setBody)
+	}
+
+	// 3. Peer single-chunk upload is rejected with 403 and writes no file.
+	res, body = sendChunk(true, "probe1", "probe.txt", 0, 1, "blocked-content")
+	assertDisabled403("POST /api/upload-parallel (single chunk)", res, body)
+	if _, statErr := os.Stat(filepath.Join(env.uploads, "probe.txt")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected probe.txt not to be written when allowUploads=false, statErr=%v", statErr)
+	}
+
+	// 4. Subsequent chunk of an in-progress peer upload is rejected with 403 and must not finalize.
+	res, body = sendChunk(true, "peer_multi", "inprogress.txt", 1, 2, "PART2")
+	assertDisabled403("POST /api/upload-parallel (in-progress chunk)", res, body)
+	if _, statErr := os.Stat(filepath.Join(env.uploads, "inprogress.txt")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected inprogress.txt not to finalize when allowUploads=false, statErr=%v", statErr)
+	}
+
+	// 5. Sibling parallel upload control/status endpoints also return 403 for non-host peers.
+	res, body = doPeerReq(http.MethodGet, "/api/upload-parallel/peer_multi/status", "", "")
+	assertDisabled403("GET /api/upload-parallel/{fileId}/status", res, body)
+
+	res, body = doPeerReq(http.MethodPost, "/api/upload-parallel/peer_multi/pause", "", "")
+	assertDisabled403("POST /api/upload-parallel/{fileId}/pause", res, body)
+
+	res, body = doPeerReq(http.MethodPost, "/api/upload-parallel/abort", "application/json", `{"fileId":"peer_multi"}`)
+	assertDisabled403("POST /api/upload-parallel/abort", res, body)
+
+	res, body = doPeerReq(http.MethodDelete, "/api/upload-parallel/peer_multi", "", "")
+	assertDisabled403("DELETE /api/upload-parallel/{fileId}", res, body)
+
+	// 6. Loopback host can still upload and control parallel uploads while allowUploads=false.
+	res, body = sendChunk(false, "host_one", "host_file.txt", 0, 1, "host-data")
+	if res.StatusCode != http.StatusOK || body["completed"] != true {
+		t.Fatalf("expected host parallel upload to succeed when allowUploads=false, got %d (%v)", res.StatusCode, body)
+	}
+	hostBytes, err := os.ReadFile(filepath.Join(env.uploads, "host_file.txt"))
+	if err != nil || string(hostBytes) != "host-data" {
+		t.Fatalf("expected host_file.txt in vault, err=%v data=%q", err, string(hostBytes))
+	}
+
+	res, body = sendChunk(false, "host_ctrl", "host_ctrl.bin", 0, 2, "HALF")
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("expected host chunk 0 to succeed, got %d (%v)", res.StatusCode, body)
+	}
+	hostStatRes, err := http.Get(env.srv.URL + "/api/upload-parallel/host_ctrl/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostStatRes.Body.Close()
+	if hostStatRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for host status, got %d", hostStatRes.StatusCode)
+	}
+	hostPauseRes, err := http.Post(env.srv.URL+"/api/upload-parallel/host_ctrl/pause", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostPauseRes.Body.Close()
+	if hostPauseRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for host pause, got %d", hostPauseRes.StatusCode)
+	}
+	hostDelReq, _ := http.NewRequest(http.MethodDelete, env.srv.URL+"/api/upload-parallel/host_ctrl", nil)
+	hostDelRes, err := http.DefaultClient.Do(hostDelReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostDelRes.Body.Close()
+	if hostDelRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for host abort, got %d", hostDelRes.StatusCode)
+	}
+
+	// 7. Re-enabling allowUploads restores peer parallel uploads.
+	setRes, setBody = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/office/room-settings", env.hostToken, map[string]any{
+		"allowUploads": true,
+	}, nil)
+	if setRes.StatusCode != http.StatusOK || setBody["success"] != true {
+		t.Fatalf("expected 200 re-enabling allowUploads, got %d (%v)", setRes.StatusCode, setBody)
+	}
+	res, body = sendChunk(true, "peer_after", "allowed_again.txt", 0, 1, "ok-now")
+	if res.StatusCode != http.StatusOK || body["completed"] != true {
+		t.Fatalf("expected peer upload to succeed after re-enabling allowUploads, got %d (%v)", res.StatusCode, body)
+	}
+	peerBytes, err := os.ReadFile(filepath.Join(env.uploads, "allowed_again.txt"))
+	if err != nil || string(peerBytes) != "ok-now" {
+		t.Fatalf("expected allowed_again.txt in vault, err=%v data=%q", err, string(peerBytes))
+	}
+}

@@ -641,10 +641,16 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"files": files})
 }
 
-func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
-	isHost := isLoopbackRequest(r)
-	if !isHost && !s.state.RoomSettings().AllowUploads {
+func (s *Server) requireUploadsAllowed(w http.ResponseWriter, r *http.Request) bool {
+	if !isLoopbackRequest(r) && !s.state.RoomSettings().AllowUploads {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Uploads are disabled by the room host"})
+		return false
+	}
+	return true
+}
+
+func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
+	if !s.requireUploadsAllowed(w, r) {
 		return
 	}
 	mr, err := r.MultipartReader()
