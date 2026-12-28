@@ -1358,5 +1358,10 @@
   "roomDirectory.autoAcceptDisabledToast": "تم تعطيل القبول التلقائي لـ {peerName}",
   "directDrop.progressLabel": "تقدم النقل للملف {filename}",
   "directDrop.defaultFile": "الملف",
-  "directDrop.progressComplete": "مكتمل، 100%"
+  "directDrop.progressComplete": "مكتمل، 100%",
+  "undoPill.keepOpen": "إبقاء مفتوحاً",
+  "undoPill.paused": "متوقف مؤقتاً",
+  "undoPill.expiringSoon": "تنتهي المهلة قريباً",
+  "undoPill.expiringSoonAnnouncement": "تنتهي مهلة التراجع قريباً. اضغط على إبقاء مفتوحاً لإيقاف المؤقت.",
+  "undoPill.removalCompleted": "اكتملت الإزالة."
 }

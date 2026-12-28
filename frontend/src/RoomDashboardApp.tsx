@@ -394,6 +394,12 @@ const RoomDashboardContent: React.FC = () => {
     respondToTransferReview,
     activeToast,
     undoToasts,
+    isUndoPaused,
+    isUndoPinned,
+    isUndoExpiringSoon,
+    pauseUndoTimers,
+    resumeUndoTimers,
+    setUndoPinned,
     sendClipboard,
     sendClipboardImage,
     toggleClipboardPin,
@@ -1663,6 +1669,12 @@ const RoomDashboardContent: React.FC = () => {
         transferElapsedSecs={activeTransferJob?.elapsedSecs}
         activeToast={activeToast}
         undoToasts={undoToasts}
+        isUndoPaused={isUndoPaused}
+        isUndoPinned={isUndoPinned}
+        isUndoExpiringSoon={isUndoExpiringSoon}
+        onPauseUndoTimers={pauseUndoTimers}
+        onResumeUndoTimers={resumeUndoTimers}
+        onSetUndoPinned={setUndoPinned}
         onToggleTheme={toggleTheme}
         onOpenQR={() => setIsQrOpen(true)}
         onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}

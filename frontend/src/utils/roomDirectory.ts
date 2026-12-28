@@ -60,6 +60,7 @@ export function restoreRemovedRoomDirectoryEntry(
 
 export interface DeferredRemovalQueueOptions {
   delayMs?: number;
+  now?: () => number;
   onCommit: (deviceId: string, entry: RoomDirectoryEntry) => void | Promise<void>;
   onFlush?: (deviceId: string, entry: RoomDirectoryEntry) => void;
   onChange?: (pendingEntries: RoomDirectoryEntry[]) => void;
@@ -69,6 +70,13 @@ export interface DeferredRemovalQueue {
   schedule: (entry: RoomDirectoryEntry) => boolean;
   cancel: (deviceId: string) => RoomDirectoryEntry | null;
   cancelAll: () => RoomDirectoryEntry[];
+  commitNow: (deviceId: string) => boolean;
+  pauseAll: () => void;
+  resumeAll: () => void;
+  setPinned: (pinned: boolean) => void;
+  isPaused: () => boolean;
+  isPinned: () => boolean;
+  getRemainingMs: (deviceId: string) => number | null;
   reconcile: (entries: RoomDirectoryEntry[]) => RoomDirectoryEntry[];
   has: (deviceId: string) => boolean;
   getPendingIds: () => Set<string>;
@@ -76,14 +84,23 @@ export interface DeferredRemovalQueue {
   flushAll: () => number;
 }
 
+interface DeferredRemovalRecord {
+  entry: RoomDirectoryEntry;
+  remainingMs: number;
+  startedAt: number | null;
+  paused: boolean;
+  pinned: boolean;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
 export function createDeferredRemovalQueue(
   options: DeferredRemovalQueueOptions
 ): DeferredRemovalQueue {
   const delayMs = options.delayMs ?? ROOM_DIRECTORY_UNDO_WINDOW_MS;
-  const pending = new Map<
-    string,
-    { entry: RoomDirectoryEntry; timer: ReturnType<typeof setTimeout> }
-  >();
+  const getNow = options.now ?? (() => Date.now());
+  const pending = new Map<string, DeferredRemovalRecord>();
+  let queuePaused = false;
+  let queuePinned = false;
 
   const snapshotPendingEntries = (): RoomDirectoryEntry[] =>
     Array.from(pending.values(), (record) => record.entry);
@@ -92,19 +109,62 @@ export function createDeferredRemovalQueue(
     options.onChange?.(snapshotPendingEntries());
   };
 
+  const resetFlagsIfEmpty = () => {
+    if (pending.size === 0) {
+      queuePaused = false;
+      queuePinned = false;
+    }
+  };
+
+  const clearRecordTimer = (record: DeferredRemovalRecord) => {
+    if (record.timer !== null) {
+      clearTimeout(record.timer);
+      record.timer = null;
+    }
+  };
+
+  const freezeRecordRemaining = (record: DeferredRemovalRecord, now: number) => {
+    if (record.startedAt !== null) {
+      const elapsed = Math.max(0, now - record.startedAt);
+      record.remainingMs = Math.max(0, record.remainingMs - elapsed);
+      record.startedAt = null;
+    }
+    clearRecordTimer(record);
+  };
+
+  const startRecordTimer = (deviceId: string, record: DeferredRemovalRecord, now: number) => {
+    if (record.paused || record.pinned) return;
+    clearRecordTimer(record);
+    record.startedAt = now;
+    record.timer = setTimeout(() => {
+      const current = pending.get(deviceId);
+      if (!current || current.paused || current.pinned) return;
+      current.timer = null;
+      current.startedAt = null;
+      current.remainingMs = 0;
+      pending.delete(deviceId);
+      resetFlagsIfEmpty();
+      notifyChange();
+      void options.onCommit(deviceId, current.entry);
+    }, Math.max(0, record.remainingMs));
+  };
+
   return {
     schedule(entry: RoomDirectoryEntry): boolean {
       if (pending.has(entry.deviceId)) {
         return false;
       }
-      const timer = setTimeout(() => {
-        const record = pending.get(entry.deviceId);
-        if (!record) return;
-        pending.delete(entry.deviceId);
-        notifyChange();
-        void options.onCommit(entry.deviceId, record.entry);
-      }, delayMs);
-      pending.set(entry.deviceId, { entry, timer });
+      const now = getNow();
+      const record: DeferredRemovalRecord = {
+        entry,
+        remainingMs: delayMs,
+        startedAt: null,
+        paused: queuePaused,
+        pinned: queuePinned,
+        timer: null,
+      };
+      pending.set(entry.deviceId, record);
+      startRecordTimer(entry.deviceId, record, now);
       notifyChange();
       return true;
     },
@@ -112,8 +172,9 @@ export function createDeferredRemovalQueue(
     cancel(deviceId: string): RoomDirectoryEntry | null {
       const record = pending.get(deviceId);
       if (!record) return null;
-      clearTimeout(record.timer);
+      clearRecordTimer(record);
       pending.delete(deviceId);
+      resetFlagsIfEmpty();
       notifyChange();
       return record.entry;
     },
@@ -122,12 +183,81 @@ export function createDeferredRemovalQueue(
       if (pending.size === 0) return [];
       const cancelled: RoomDirectoryEntry[] = [];
       for (const record of pending.values()) {
-        clearTimeout(record.timer);
+        clearRecordTimer(record);
         cancelled.push(record.entry);
       }
       pending.clear();
+      resetFlagsIfEmpty();
       notifyChange();
       return cancelled;
+    },
+
+    commitNow(deviceId: string): boolean {
+      const record = pending.get(deviceId);
+      if (!record) return false;
+      clearRecordTimer(record);
+      pending.delete(deviceId);
+      resetFlagsIfEmpty();
+      notifyChange();
+      void options.onCommit(deviceId, record.entry);
+      return true;
+    },
+
+    pauseAll(): void {
+      const now = getNow();
+      queuePaused = true;
+      for (const record of pending.values()) {
+        if (!record.paused) {
+          freezeRecordRemaining(record, now);
+          record.paused = true;
+        }
+      }
+    },
+
+    resumeAll(): void {
+      const now = getNow();
+      queuePaused = false;
+      for (const [deviceId, record] of pending.entries()) {
+        record.paused = false;
+        if (!record.pinned && record.timer === null) {
+          startRecordTimer(deviceId, record, now);
+        }
+      }
+    },
+
+    setPinned(pinned: boolean): void {
+      const now = getNow();
+      queuePinned = pinned;
+      if (pinned) {
+        for (const record of pending.values()) {
+          freezeRecordRemaining(record, now);
+          record.pinned = true;
+        }
+      } else {
+        for (const [deviceId, record] of pending.entries()) {
+          record.pinned = false;
+          if (!record.paused && record.timer === null) {
+            startRecordTimer(deviceId, record, now);
+          }
+        }
+      }
+    },
+
+    isPaused(): boolean {
+      return queuePaused;
+    },
+
+    isPinned(): boolean {
+      return queuePinned;
+    },
+
+    getRemainingMs(deviceId: string): number | null {
+      const record = pending.get(deviceId);
+      if (!record) return null;
+      if (record.startedAt !== null && !record.paused && !record.pinned) {
+        return Math.max(0, record.remainingMs - Math.max(0, getNow() - record.startedAt));
+      }
+      return record.remainingMs;
     },
 
     reconcile(entries: RoomDirectoryEntry[]): RoomDirectoryEntry[] {
@@ -170,15 +300,49 @@ export function createDeferredRemovalQueue(
       if (pending.size === 0) return 0;
       const items = Array.from(pending.entries());
       pending.clear();
+      resetFlagsIfEmpty();
       notifyChange();
       const flushHandler = options.onFlush ?? options.onCommit;
       for (const [deviceId, record] of items) {
-        clearTimeout(record.timer);
+        clearRecordTimer(record);
         void flushHandler(deviceId, record.entry);
       }
       return items.length;
     },
   };
+}
+
+export function findRoomDirectoryRowFocusTarget(deviceId: string): HTMLElement | null {
+  if (typeof document === 'undefined' || !deviceId) return null;
+  const rows = document.querySelectorAll<HTMLElement>('[data-room-directory-device-id]');
+  for (const row of rows) {
+    if (row.getAttribute('data-room-directory-device-id') === deviceId) {
+      const preferred = row.querySelector<HTMLElement>(
+        '[data-room-directory-focus-target="true"]:not([disabled])'
+      );
+      if (preferred) return preferred;
+      return row.querySelector<HTMLElement>('button:not([disabled]), [tabindex]:not([tabindex="-1"])');
+    }
+  }
+  return null;
+}
+
+export function findFallbackRoomDirectoryFocusTarget(
+  preferredDeviceIds: readonly string[] = []
+): HTMLElement | null {
+  if (typeof document === 'undefined') return null;
+  for (const deviceId of preferredDeviceIds) {
+    const target = findRoomDirectoryRowFocusTarget(deviceId);
+    if (target) return target;
+  }
+  const anyRowTarget = document.querySelector<HTMLElement>(
+    '[data-room-directory-focus-target="true"]:not([disabled])'
+  );
+  if (anyRowTarget) return anyRowTarget;
+  return (
+    document.getElementById('main-content') ??
+    document.querySelector<HTMLElement>('main')
+  );
 }
 
 export function getResolvedDeviceName(entry: {

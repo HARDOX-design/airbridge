@@ -1358,5 +1358,10 @@
   "roomDirectory.autoAcceptDisabledToast": "Acceptation auto désactivée pour {peerName}",
   "directDrop.progressLabel": "Progression du transfert pour {filename}",
   "directDrop.defaultFile": "fichier",
-  "directDrop.progressComplete": "Terminé, 100 %"
+  "directDrop.progressComplete": "Terminé, 100 %",
+  "undoPill.keepOpen": "Garder ouvert",
+  "undoPill.paused": "En pause",
+  "undoPill.expiringSoon": "Expire bientôt",
+  "undoPill.expiringSoonAnnouncement": "Annulation bientôt expirée. Appuyez sur Garder ouvert pour désactiver le minuteur.",
+  "undoPill.removalCompleted": "Suppression terminée."
 }
