@@ -1358,5 +1358,12 @@
   "roomDirectory.autoAcceptDisabledToast": "{peerName} の自動承認を無効にしました",
   "directDrop.progressLabel": "{filename} の転送状況",
   "directDrop.defaultFile": "ファイル",
-  "directDrop.progressComplete": "完了、100%"
+  "directDrop.progressComplete": "完了、100%",
+  "officeSecurity.browseFolder": "参照",
+  "officeSecurity.browsingFolder": "開いています...",
+  "officeSecurity.browseFolderAria": "保存フォルダを参照",
+  "officeSecurity.saveFolderPresetsAria": "保存フォルダのクイックプリセット",
+  "incomingTransfer.browseFolder": "参照",
+  "incomingTransfer.browsingFolder": "開いています...",
+  "incomingTransfer.browseFolderAria": "保存先フォルダを参照"
 }

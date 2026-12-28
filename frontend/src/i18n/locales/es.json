@@ -1358,5 +1358,12 @@
   "roomDirectory.autoAcceptDisabledToast": "Aceptación automática desactivada para {peerName}",
   "directDrop.progressLabel": "Progreso de transferencia para {filename}",
   "directDrop.defaultFile": "archivo",
-  "directDrop.progressComplete": "Completado, 100 %"
+  "directDrop.progressComplete": "Completado, 100 %",
+  "officeSecurity.browseFolder": "Explorar",
+  "officeSecurity.browsingFolder": "Abriendo...",
+  "officeSecurity.browseFolderAria": "Explorar carpeta de guardado",
+  "officeSecurity.saveFolderPresetsAria": "Accesos rápidos de carpeta de guardado",
+  "incomingTransfer.browseFolder": "Explorar",
+  "incomingTransfer.browsingFolder": "Abriendo...",
+  "incomingTransfer.browseFolderAria": "Explorar carpeta de destino"
 }

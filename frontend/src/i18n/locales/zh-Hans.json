@@ -1358,5 +1358,12 @@
   "roomDirectory.autoAcceptDisabledToast": "已为 {peerName} 关闭自动接受",
   "directDrop.progressLabel": "{filename} 的传输进度",
   "directDrop.defaultFile": "文件",
-  "directDrop.progressComplete": "已完成，100%"
+  "directDrop.progressComplete": "已完成，100%",
+  "officeSecurity.browseFolder": "浏览",
+  "officeSecurity.browsingFolder": "打开中...",
+  "officeSecurity.browseFolderAria": "浏览保存文件夹",
+  "officeSecurity.saveFolderPresetsAria": "快捷保存文件夹预设",
+  "incomingTransfer.browseFolder": "浏览",
+  "incomingTransfer.browsingFolder": "打开中...",
+  "incomingTransfer.browseFolderAria": "浏览目标文件夹"
 }

@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"mime/multipart"
@@ -504,5 +505,124 @@ func TestNetworkSettingsAutostartAndDiagnostics(t *testing.T) {
 	res, fwRes := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/diagnostics/open-firewall", env.hostToken, nil, nil)
 	if res.StatusCode != http.StatusOK || fwRes["ok"] != true || fwRes["supported"] != false || fwRes["platform"] != "linux" {
 		t.Fatalf("unexpected open-firewall response: %d %v", res.StatusCode, fwRes)
+	}
+}
+
+func TestVaultPickFolder(t *testing.T) {
+	pickedDir := t.TempDir()
+	initialDir := t.TempDir()
+	var capturedInitial string
+	var mode atomic.Int32 // 0 = select, 1 = cancel, 2 = unavailable, 3 = block
+
+	blockStarted := make(chan struct{}, 1)
+	blockRelease := make(chan struct{})
+
+	env := newDesktopTestEnv(t, func(o *Options) {
+		o.PickFolder = func(_ context.Context, initPath string) (string, bool, error) {
+			capturedInitial = initPath
+			switch mode.Load() {
+			case 1:
+				return "", true, nil
+			case 2:
+				return "", false, ErrFolderPickerUnavailable
+			case 3:
+				blockStarted <- struct{}{}
+				<-blockRelease
+				return pickedDir, false, nil
+			default:
+				return pickedDir + string(os.PathSeparator), false, nil
+			}
+		}
+	})
+
+	// 1. Without host token -> 403.
+	res, _ := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/vault/pick-folder", "", map[string]any{}, nil)
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 without host token, got %d", res.StatusCode)
+	}
+
+	// Simulated peer -> 403.
+	res, _ = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/vault/pick-folder", env.hostToken, map[string]any{}, map[string]string{
+		"X-Airbridge-Simulated-Peer": "1",
+	})
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for simulated peer, got %d", res.StatusCode)
+	}
+
+	// 2. Folder selection -> 200 with sanitized path and initialPath forwarded.
+	res, body := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/vault/pick-folder", env.hostToken, map[string]any{
+		"initialPath": initialDir,
+	}, nil)
+	if res.StatusCode != http.StatusOK || body["success"] != true || body["cancelled"] != false {
+		t.Fatalf("expected 200 folder selection, got %d: %v", res.StatusCode, body)
+	}
+	wantDisplay := vault.SanitizeDisplayPath(pickedDir)
+	if body["path"] != wantDisplay {
+		t.Fatalf("expected path %q, got %v", wantDisplay, body["path"])
+	}
+	if capturedInitial != initialDir {
+		t.Fatalf("expected initialPath %q forwarded to picker, got %q", initialDir, capturedInitial)
+	}
+
+	// Non-existent initialPath falls back to active store dir.
+	res, _ = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/vault/pick-folder", env.hostToken, map[string]any{
+		"initialPath": filepath.Join(t.TempDir(), "does-not-exist"),
+	}, nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 when initialPath does not exist, got %d", res.StatusCode)
+	}
+	if capturedInitial != env.uploads {
+		t.Fatalf("expected fallback initialPath %q, got %q", env.uploads, capturedInitial)
+	}
+
+	// 3. Cancellation -> 200 with cancelled: true.
+	mode.Store(1)
+	res, body = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/vault/pick-folder", env.hostToken, map[string]any{}, nil)
+	if res.StatusCode != http.StatusOK || body["success"] != true || body["cancelled"] != true {
+		t.Fatalf("expected 200 cancelled response, got %d: %v", res.StatusCode, body)
+	}
+	if _, hasPath := body["path"]; hasPath {
+		t.Fatalf("expected no path field on cancel, got %v", body)
+	}
+
+	// 4. Headless / unavailable -> 501 FEATURE_UNAVAILABLE.
+	mode.Store(2)
+	res, body = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/vault/pick-folder", env.hostToken, map[string]any{}, nil)
+	if res.StatusCode != http.StatusNotImplemented || body["code"] != "FEATURE_UNAVAILABLE" {
+		t.Fatalf("expected 501 FEATURE_UNAVAILABLE, got %d: %v", res.StatusCode, body)
+	}
+
+	// 5. Concurrent picker -> 409 Conflict.
+	mode.Store(3)
+	firstDone := make(chan int, 1)
+	go func() {
+		r1, _ := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/vault/pick-folder", env.hostToken, map[string]any{}, nil)
+		firstDone <- r1.StatusCode
+	}()
+
+	select {
+	case <-blockStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for first picker request to start")
+	}
+
+	res2, body2 := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/vault/pick-folder", env.hostToken, map[string]any{}, nil)
+	if res2.StatusCode != http.StatusConflict {
+		close(blockRelease)
+		t.Fatalf("expected 409 Conflict for concurrent picker, got %d: %v", res2.StatusCode, body2)
+	}
+	close(blockRelease)
+
+	if firstStatus := <-firstDone; firstStatus != http.StatusOK {
+		t.Fatalf("expected first picker request to finish with 200, got %d", firstStatus)
+	}
+
+	// 6. Default headless Linux fallback returns 501 FEATURE_UNAVAILABLE when DISPLAY/WAYLAND_DISPLAY unset.
+	t.Setenv("DISPLAY", "")
+	t.Setenv("WAYLAND_DISPLAY", "")
+	headlessEnv := newDesktopTestEnv(t)
+	resHeadless, bodyHeadless := doDesktopHostJSON(t, http.MethodPost, headlessEnv.srv.URL+"/api/vault/pick-folder", headlessEnv.hostToken, map[string]any{}, nil)
+	if resHeadless.StatusCode != http.StatusNotImplemented || bodyHeadless["code"] != "FEATURE_UNAVAILABLE" {
+		t.Fatalf("expected headless Linux 501 FEATURE_UNAVAILABLE, got %d: %v", resHeadless.StatusCode, bodyHeadless)
 	}
 }

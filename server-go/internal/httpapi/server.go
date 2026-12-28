@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -66,6 +67,8 @@ type Server struct {
 	detectNetFn     func(netinfo.NetworkSettings) netinfo.Info
 	openFileManager func(targetPath string, isDir bool) (string, error)
 	openFirewall    func() (bool, string, error)
+	pickFolder      func(ctx context.Context, initialPath string) (string, bool, error)
+	pickFolderBusy  atomic.Bool
 
 	runtimeMu      sync.RWMutex
 	httpPort       int
@@ -106,6 +109,7 @@ type Options struct {
 	DetectNet       func(netinfo.NetworkSettings) netinfo.Info
 	OpenFileManager func(targetPath string, isDir bool) (string, error)
 	OpenFirewall    func() (bool, string, error)
+	PickFolder      func(ctx context.Context, initialPath string) (string, bool, error)
 }
 
 func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Options) *Server {
@@ -141,6 +145,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	var detectNet func(netinfo.NetworkSettings) netinfo.Info
 	var openFM func(string, bool) (string, error)
 	var openFW func() (bool, string, error)
+	var pickFld func(context.Context, string) (string, bool, error)
 	if len(opts) > 0 {
 		st = opts[0].State
 		cs = opts[0].Clips
@@ -165,6 +170,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		detectNet = opts[0].DetectNet
 		openFM = opts[0].OpenFileManager
 		openFW = opts[0].OpenFirewall
+		pickFld = opts[0].PickFolder
 	}
 	if st == nil {
 		st = state.New()
@@ -206,6 +212,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		detectNetFn:     detectNet,
 		openFileManager: openFM,
 		openFirewall:    openFW,
+		pickFolder:      pickFld,
 		httpPort:        cfg.Port,
 		httpsPort:       httpsPort,
 		tlsCertPEM:      tlsCertPEM,
@@ -564,6 +571,7 @@ func (s *Server) serverCapabilities() map[string]bool {
 		"hostDiagnostics":    true,
 		"openFirewall":       true,
 		"openInFinder":       true,
+		"folderPicker":       true,
 	}
 }
 

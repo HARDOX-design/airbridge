@@ -1358,5 +1358,12 @@
   "roomDirectory.autoAcceptDisabledToast": "{peerName} के लिए स्वतः स्वीकार बंद किया गया",
   "directDrop.progressLabel": "{filename} के लिए ट्रांसफ़र प्रगति",
   "directDrop.defaultFile": "फ़ाइल",
-  "directDrop.progressComplete": "पूर्ण, 100%"
+  "directDrop.progressComplete": "पूर्ण, 100%",
+  "officeSecurity.browseFolder": "ब्राउज़ करें",
+  "officeSecurity.browsingFolder": "खुल रहा है...",
+  "officeSecurity.browseFolderAria": "सहेजने का फ़ोल्डर ब्राउज़ करें",
+  "officeSecurity.saveFolderPresetsAria": "त्वरित सहेजने के फ़ोल्डर प्रीसेट",
+  "incomingTransfer.browseFolder": "ब्राउज़ करें",
+  "incomingTransfer.browsingFolder": "खुल रहा है...",
+  "incomingTransfer.browseFolderAria": "गंतव्य फ़ोल्डर ब्राउज़ करें"
 }

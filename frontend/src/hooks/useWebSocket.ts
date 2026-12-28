@@ -3,6 +3,7 @@ import {
   DEFAULT_FEATURE_UNAVAILABLE_MESSAGE,
   formatApiError,
   isCapabilitySupported,
+  isFeatureUnavailableResponse,
   type ServerCapabilities,
 } from '../utils/serverCapabilities';
 import { useState, useEffect, useRef, useCallback } from 'react';
@@ -87,6 +88,14 @@ import {
 } from '../utils/pairing';
 
 export type { RoomDirectoryEntry, PendingOutboxMessage, RingTarget };
+
+export interface PickVaultFolderResult {
+  ok: boolean;
+  cancelled?: boolean;
+  path?: string;
+  error?: string;
+  unavailable?: boolean;
+}
 
 const RECENT_UPLOADED_FILES_LIMIT = 100;
 const RECONNECT_BACKOFF_MS = [1500, 3000, 6000, 12000, 15000] as const;
@@ -3070,6 +3079,52 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     }
   }, [showToast]);
 
+  // Open a native OS directory picker on the host machine (Host-only)
+  const pickVaultFolder = useCallback(async (
+    initialPath?: string
+  ): Promise<PickVaultFolderResult> => {
+    if (!isCapabilitySupported(serverInfoRef.current?.capabilities, 'folderPicker')) {
+      showToast(DEFAULT_FEATURE_UNAVAILABLE_MESSAGE, 'info');
+      return {
+        ok: false,
+        unavailable: true,
+        error: DEFAULT_FEATURE_UNAVAILABLE_MESSAGE,
+      };
+    }
+    try {
+      const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
+      const trimmedInitial = typeof initialPath === 'string' ? initialPath.trim() : '';
+      const res = await fetch(serverUrl('/api/vault/pick-folder'), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(trimmedInitial ? { initialPath: trimmedInitial } : {}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        if (data.cancelled) {
+          return { ok: true, cancelled: true };
+        }
+        const pickedPath = typeof data.path === 'string' ? data.path.trim() : '';
+        if (pickedPath) {
+          return { ok: true, cancelled: false, path: pickedPath };
+        }
+        return { ok: true, cancelled: true };
+      }
+      const unavailable = isFeatureUnavailableResponse(res.status, data);
+      const errMsg = formatApiError({
+        status: res.status,
+        data,
+        fallback: 'Failed to open native folder picker',
+      });
+      showToast(errMsg, unavailable ? 'info' : 'error');
+      return { ok: false, unavailable, error: errMsg };
+    } catch {
+      const errMsg = 'Failed to open native folder picker';
+      showToast(errMsg, 'error');
+      return { ok: false, error: errMsg };
+    }
+  }, [showToast]);
+
   // Prune expired pending transfer review prompts automatically
   useEffect(() => {
     if (pendingTransferReviews.length === 0) return;
@@ -3454,6 +3509,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     roomFullInfo,
     updateRoomSettings,
     updateVaultDestination,
+    pickVaultFolder,
     kickDevice,
     updateRoomDirectoryEntry,
     removeRoomDirectoryEntry,

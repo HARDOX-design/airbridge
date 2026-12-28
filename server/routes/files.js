@@ -68,6 +68,7 @@ const {
 } = require('../lib/thumbnails');
 const { mapWithConcurrency } = require('../lib/concurrency');
 const { openBrowserUrl } = require('../lib/openBrowserUrl');
+const { expandHomeDir, sanitizeDisplayPath } = require('../lib/storageManager');
 
 const MIN_FREE_DISK_BYTES = 256 * 1024 * 1024; // 256MB safety margin
 const DISK_SPACE_CACHE_TTL_MS = 1000; // 1s TTL cache for async statfs checks
@@ -103,6 +104,7 @@ const DEFAULT_MAX_BATCH_ZIP_PATHS = 500;
 const DEFAULT_MAX_STAT_PATHS = 500;
 const BATCH_FS_CONCURRENCY = 16;
 const CATALOG_SCAN_CONCURRENCY = 8;
+const FOLDER_PICKER_TIMEOUT_MS = 120 * 1000;
 
 function resolvePositiveInt(value, envVar, fallback) {
   const candidate =
@@ -150,6 +152,7 @@ function createFilesRouter(options) {
     downloadGrantTtlMs,
     downloadResumeLeaseTtlMs,
     bandwidthLimiter = null,
+    pickFolder: injectedPickFolder = null,
   } = options;
 
   const grantTtlMs = resolvePositiveInt(
@@ -176,6 +179,7 @@ function createFilesRouter(options) {
   let cacheGeneration = 0;
   let inflightFilesListPromise = null;
   let inflightFilesListGeneration = 0;
+  let isFolderPickerOpen = false;
 
   // Short-lived download leases so parallel byte-range downloads count as 1 logical download
   const activeDownloadGrants = new Map();
@@ -6047,6 +6051,231 @@ function createFilesRouter(options) {
       downloadsDir,
       activeTransfersInOriginalDir: activeTransfers.size,
     });
+  });
+
+  function execFileAsync(command, args, opts = {}) {
+    return new Promise((resolve, reject) => {
+      execFile(
+        command,
+        args,
+        {
+          timeout: FOLDER_PICKER_TIMEOUT_MS,
+          maxBuffer: 64 * 1024,
+          ...opts,
+        },
+        (err, stdout, stderr) => {
+          if (err) {
+            err.stdout = stdout;
+            err.stderr = stderr;
+            return reject(err);
+          }
+          resolve({
+            stdout: String(stdout || ''),
+            stderr: String(stderr || ''),
+          });
+        },
+      );
+    });
+  }
+
+  async function resolveExistingPickerDir(rawPath) {
+    if (typeof rawPath !== 'string') return '';
+    const trimmed = rawPath.trim();
+    if (!trimmed || trimmed.includes('\0')) return '';
+    const expanded = expandHomeDir(trimmed);
+    if (!expanded || expanded.includes('\0')) return '';
+    const resolved = path.resolve(expanded);
+    try {
+      const stat = await fs.promises.stat(resolved);
+      return stat.isDirectory() ? resolved : '';
+    } catch {
+      return '';
+    }
+  }
+
+  async function runNativeFolderPicker(initialPath) {
+    if (isMac) {
+      const script = [
+        'on run argv',
+        '  if (count of argv) > 0 and item 1 of argv is not "" then',
+        '    POSIX path of (choose folder with prompt "Select AirBridge Save Folder" default location (POSIX file (item 1 of argv)))',
+        '  else',
+        '    POSIX path of (choose folder with prompt "Select AirBridge Save Folder")',
+        '  end if',
+        'end run',
+      ].join('\n');
+      const args = initialPath
+        ? ['-e', script, '--', initialPath]
+        : ['-e', script];
+      try {
+        const { stdout } = await execFileAsync('osascript', args);
+        const picked = stdout.trim();
+        return picked
+          ? { cancelled: false, path: picked }
+          : { cancelled: true };
+      } catch (err) {
+        if (err && err.code === 'ENOENT') {
+          return { unavailable: true };
+        }
+        const stderrText = String(err?.stderr || '');
+        if (
+          stderrText.includes('(-128)') ||
+          stderrText.toLowerCase().includes('user canceled')
+        ) {
+          return { cancelled: true };
+        }
+        throw err;
+      }
+    }
+
+    if (isWindows) {
+      const psScript = [
+        'Add-Type -AssemblyName System.Windows.Forms',
+        '$dialog = New-Object System.Windows.Forms.FolderBrowserDialog',
+        "$dialog.Description = 'Select AirBridge Save Folder'",
+        '$dialog.ShowNewFolderButton = $true',
+        '$init = $env:AIRBRIDGE_PICKER_INITIAL_PATH',
+        'if ($init -and (Test-Path -LiteralPath $init -PathType Container)) {',
+        '  $dialog.SelectedPath = $init',
+        '}',
+        '$result = $dialog.ShowDialog()',
+        'if ($result -eq [System.Windows.Forms.DialogResult]::OK -and $dialog.SelectedPath) {',
+        '  Write-Output $dialog.SelectedPath',
+        '}',
+      ].join('\n');
+      try {
+        const { stdout } = await execFileAsync(
+          'powershell.exe',
+          ['-NoProfile', '-NonInteractive', '-STA', '-Command', psScript],
+          {
+            env: {
+              ...process.env,
+              AIRBRIDGE_PICKER_INITIAL_PATH: initialPath || '',
+            },
+          },
+        );
+        const picked = stdout.trim();
+        return picked
+          ? { cancelled: false, path: picked }
+          : { cancelled: true };
+      } catch (err) {
+        if (err && err.code === 'ENOENT') {
+          return { unavailable: true };
+        }
+        throw err;
+      }
+    }
+
+    // Linux: require a graphical display session and zenity or kdialog
+    const display = (process.env.DISPLAY || '').trim();
+    const waylandDisplay = (process.env.WAYLAND_DISPLAY || '').trim();
+    if (!display && !waylandDisplay) {
+      return { unavailable: true };
+    }
+
+    const zenityArgs = [
+      '--file-selection',
+      '--directory',
+      '--title=Select AirBridge Save Folder',
+    ];
+    if (initialPath) {
+      zenityArgs.push(`--filename=${initialPath.replace(/\/+$/, '')}/`);
+    }
+    try {
+      const { stdout } = await execFileAsync('zenity', zenityArgs);
+      const picked = stdout.trim();
+      return picked ? { cancelled: false, path: picked } : { cancelled: true };
+    } catch (err) {
+      if (err && err.code !== 'ENOENT') {
+        if (err.code === 1 || err.code === 5) {
+          return { cancelled: true };
+        }
+        throw err;
+      }
+    }
+
+    try {
+      const { stdout } = await execFileAsync('kdialog', [
+        '--getexistingdirectory',
+        initialPath || '.',
+        '--title',
+        'Select AirBridge Save Folder',
+      ]);
+      const picked = stdout.trim();
+      return picked ? { cancelled: false, path: picked } : { cancelled: true };
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        return { unavailable: true };
+      }
+      if (err && err.code === 1) {
+        return { cancelled: true };
+      }
+      throw err;
+    }
+  }
+
+  // Open a native OS directory picker on the host machine (strictly host-only)
+  router.post('/vault/pick-folder', async (req, res) => {
+    if (!isHostRequest(req, true)) {
+      return res
+        .status(403)
+        .json({ error: 'Only the host machine can pick a save folder' });
+    }
+
+    if (isFolderPickerOpen) {
+      return res
+        .status(409)
+        .json({ error: 'A folder picker dialog is already open' });
+    }
+
+    isFolderPickerOpen = true;
+    try {
+      const body = req.body || {};
+      let initialPath = await resolveExistingPickerDir(body.initialPath);
+      if (!initialPath) {
+        initialPath = await resolveExistingPickerDir(resolveUploadsDir());
+      }
+
+      const picker =
+        typeof injectedPickFolder === 'function'
+          ? injectedPickFolder
+          : runNativeFolderPicker;
+
+      const result = await picker(initialPath);
+      if (result && result.unavailable) {
+        return res.status(501).json({
+          error: 'Native folder picker is unavailable on this host',
+          code: 'FEATURE_UNAVAILABLE',
+        });
+      }
+
+      if (!result || result.cancelled || !result.path || !result.path.trim()) {
+        return res.json({
+          success: true,
+          cancelled: true,
+        });
+      }
+
+      let cleaned = result.path.trim();
+      if (cleaned.length > 1) {
+        cleaned = cleaned.replace(/[/\\]+$/, '');
+        if (isWindows && cleaned.length === 2 && cleaned[1] === ':') {
+          cleaned += '\\';
+        }
+      }
+
+      return res.json({
+        success: true,
+        cancelled: false,
+        path: sanitizeDisplayPath(cleaned),
+      });
+    } catch {
+      return res
+        .status(500)
+        .json({ error: 'Failed to open native folder picker' });
+    } finally {
+      isFolderPickerOpen = false;
+    }
   });
 
   // Inline rename for root files, root folders, and nested folder items
