@@ -23,6 +23,7 @@ const ALL_CAPABILITY_KEYS: ServerCapabilityKey[] = [
   'hostDiagnostics',
   'openFirewall',
   'openInFinder',
+  'folderPicker',
 ];
 
 describe('serverCapabilities defaults and lookup', () => {

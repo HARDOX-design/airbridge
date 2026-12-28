@@ -6,7 +6,7 @@ import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
 import { appendJoinTicket, mintJoinTicket } from '../utils/pairing';
 import { formatApiError, isCapabilitySupported } from '../utils/serverCapabilities';
-import type { RoomSettings } from '../hooks/useWebSocket';
+import type { PickVaultFolderResult, RoomSettings } from '../hooks/useWebSocket';
 import { AccessibleModal } from './AccessibleModal';
 import { ConfirmModal } from './ConfirmModal';
 import { SlidingIndicator } from './SlidingIndicator';
@@ -77,6 +77,7 @@ interface OfficeSecuritySettingsModalProps {
   roomSettings?: RoomSettings;
   onUpdateRoomSettings?: (patch: Partial<RoomSettings>) => Promise<boolean>;
   onUpdateVaultDestination?: (destination: string) => Promise<{ ok: boolean; downloadsDir?: string; error?: string }>;
+  onPickVaultFolder?: (initialPath?: string) => Promise<PickVaultFolderResult>;
   onConfigureSecurity: (enabled: boolean, pin?: string, requireApproval?: boolean) => Promise<boolean>;
   onApproveDevice?: (deviceId: string, approved: boolean) => Promise<boolean>;
   onServerStopped?: () => void;
@@ -93,6 +94,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   roomSettings,
   onUpdateRoomSettings,
   onUpdateVaultDestination,
+  onPickVaultFolder,
   onConfigureSecurity,
   onApproveDevice,
   onServerStopped,
@@ -112,6 +114,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   const [customLimit, setCustomLimit] = useState<string>(String(roomSettings?.maxParticipants || 0));
   const [defaultFolderInput, setDefaultFolderInput] = useState<string>(serverInfo?.downloadsDir || '~/Downloads/AirBridge');
   const [isSavingDefaultFolder, setIsSavingDefaultFolder] = useState(false);
+  const [isPickingDefaultFolder, setIsPickingDefaultFolder] = useState(false);
   const [defaultFolderError, setDefaultFolderError] = useState('');
   const [auditState, dispatchAudit] = useReducer(
     securityAuditReducer,
@@ -183,6 +186,10 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   const canUpdateVaultDestination = isCapabilitySupported(
     serverInfo?.capabilities,
     'vaultDestination'
+  );
+  const canPickVaultFolder = isCapabilitySupported(
+    serverInfo?.capabilities,
+    'folderPicker'
   );
   const canManageNetworkSettings = isCapabilitySupported(
     serverInfo?.capabilities,
@@ -1354,10 +1361,9 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     }
   };
 
-  const handleSaveDefaultFolder = async (e: React.SubmitEvent<HTMLFormElement>) => {
-    e.preventDefault();
+  const saveDefaultFolderPath = async (rawPath: string) => {
     if (!onUpdateVaultDestination || isSavingDefaultFolder) return;
-    const trimmed = defaultFolderInput.trim();
+    const trimmed = rawPath.trim();
     if (!trimmed) {
       setDefaultFolderError(t('officeSecurity.saveFolderRequired'));
       return;
@@ -1366,11 +1372,46 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     setDefaultFolderError('');
     try {
       const result = await onUpdateVaultDestination(trimmed);
-      if (!result.ok) {
+      if (result.ok) {
+        if (result.downloadsDir) {
+          setDefaultFolderInput(result.downloadsDir);
+        }
+      } else {
         setDefaultFolderError(result.error || t('officeSecurity.saveFolderUpdateFailed'));
       }
     } finally {
       setIsSavingDefaultFolder(false);
+    }
+  };
+
+  const handleSaveDefaultFolder = async (e: React.SubmitEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    await saveDefaultFolderPath(defaultFolderInput);
+  };
+
+  const handleSelectFolderPreset = async (presetPath: string) => {
+    setDefaultFolderInput(presetPath);
+    await saveDefaultFolderPath(presetPath);
+  };
+
+  const handleBrowseDefaultFolder = async () => {
+    if (!onPickVaultFolder || isPickingDefaultFolder || isSavingDefaultFolder) return;
+    setIsPickingDefaultFolder(true);
+    setDefaultFolderError('');
+    try {
+      const initialPath = defaultFolderInput.trim() || serverInfo?.downloadsDir || '';
+      const result = await onPickVaultFolder(initialPath);
+      if (result.ok && !result.cancelled && result.path) {
+        setDefaultFolderInput(result.path);
+        setIsPickingDefaultFolder(false);
+        await saveDefaultFolderPath(result.path);
+        return;
+      }
+      if (!result.ok && result.error) {
+        setDefaultFolderError(result.error);
+      }
+    } finally {
+      setIsPickingDefaultFolder(false);
     }
   };
 
@@ -1655,6 +1696,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               localRequireReceiveReview={localRequireReceiveReview}
               defaultFolderInput={defaultFolderInput}
               isSavingDefaultFolder={isSavingDefaultFolder}
+              isPickingDefaultFolder={isPickingDefaultFolder}
               defaultFolderError={defaultFolderError}
               customLimit={customLimit}
               approvingId={approvingId}
@@ -1667,6 +1709,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               expandedAuditIds={expandedAuditIds}
               installedVersionTag={installedVersionTag}
               hasUpdateVaultDestination={Boolean(onUpdateVaultDestination) && canUpdateVaultDestination}
+              hasPickVaultFolder={Boolean(onPickVaultFolder) && canPickVaultFolder}
               hasUpdateRoomSettings={Boolean(onUpdateRoomSettings) && canUpdateRoomSettings}
               hasApproveDevice={Boolean(onApproveDevice)}
               onToggleProtection={() => void handleToggle()}
@@ -1675,6 +1718,8 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 if (defaultFolderError) setDefaultFolderError('');
               }}
               onSaveDefaultFolder={(e) => void handleSaveDefaultFolder(e)}
+              onBrowseDefaultFolder={() => void handleBrowseDefaultFolder()}
+              onSelectFolderPreset={(presetPath) => void handleSelectFolderPreset(presetPath)}
               onToggleReceiveReview={() => void handleToggleReceiveReview()}
               onCustomLimitChange={setCustomLimit}
               onCustomLimitBlur={() => {

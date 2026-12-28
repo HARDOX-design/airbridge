@@ -1363,5 +1363,12 @@
   "undoPill.paused": "En pausa",
   "undoPill.expiringSoon": "Por vencer",
   "undoPill.expiringSoonAnnouncement": "La opción para deshacer vencerá pronto. Pulsa Mantener abierto para desactivar el temporizador.",
-  "undoPill.removalCompleted": "Eliminación completada."
+  "undoPill.removalCompleted": "Eliminación completada.",
+  "officeSecurity.browseFolder": "Explorar",
+  "officeSecurity.browsingFolder": "Abriendo...",
+  "officeSecurity.browseFolderAria": "Explorar carpeta de guardado",
+  "officeSecurity.saveFolderPresetsAria": "Accesos rápidos de carpeta de guardado",
+  "incomingTransfer.browseFolder": "Explorar",
+  "incomingTransfer.browsingFolder": "Abriendo...",
+  "incomingTransfer.browseFolderAria": "Explorar carpeta de destino"
 }

@@ -36,6 +36,7 @@ type LifecycleController interface {
 func (s *Server) registerDesktopSettingsRoutes() {
 	s.mux.HandleFunc("POST /api/office/room-settings", s.handleOfficeRoomSettings)
 	s.mux.HandleFunc("POST /api/vault/destination", s.handleVaultDestination)
+	s.mux.HandleFunc("POST /api/vault/pick-folder", s.handleVaultPickFolder)
 	s.mux.HandleFunc("POST /api/open-in-finder", s.handleOpenInFinder)
 
 	s.mux.HandleFunc("GET /api/network-settings", s.handleGetNetworkSettings)
@@ -217,6 +218,196 @@ func (s *Server) handleVaultDestination(w http.ResponseWriter, r *http.Request) 
 		"downloadsDir":                 displayDir,
 		"activeTransfersInOriginalDir": activeInPrev,
 	})
+}
+
+// ErrFolderPickerUnavailable indicates that no native desktop folder picker
+// dialog is available on the current host (for example, headless Linux).
+var ErrFolderPickerUnavailable = errors.New("native folder picker is unavailable on this host")
+
+const folderPickerTimeout = 120 * time.Second
+
+func (s *Server) handleVaultPickFolder(w http.ResponseWriter, r *http.Request) {
+	if !s.isVerifiedHostRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "Only the host machine can pick a save folder",
+		})
+		return
+	}
+
+	var body struct {
+		InitialPath string `json:"initialPath"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+		return
+	}
+
+	if !s.pickFolderBusy.CompareAndSwap(false, true) {
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error": "A folder picker dialog is already open",
+		})
+		return
+	}
+	defer s.pickFolderBusy.Store(false)
+
+	initialDir := vault.ResolveExistingDestinationDir(body.InitialPath, s.activeStoreDir(), s.cfg.UploadsDir)
+	if initialDir == "" {
+		initialDir = vault.ResolveExistingDestinationDir(s.activeStoreDir(), s.cfg.UploadsDir)
+	}
+
+	runner := s.pickFolder
+	if runner == nil {
+		runner = defaultPickFolder
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), folderPickerTimeout)
+	defer cancel()
+
+	selectedPath, cancelled, err := runner(ctx, initialDir)
+	if err != nil {
+		if errors.Is(err, ErrFolderPickerUnavailable) {
+			writeJSON(w, http.StatusNotImplemented, map[string]string{
+				"error": "Native folder picker is unavailable on this host",
+				"code":  "FEATURE_UNAVAILABLE",
+			})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]string{
+			"error": "Failed to open native folder picker",
+		})
+		return
+	}
+
+	if cancelled || strings.TrimSpace(selectedPath) == "" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"success":   true,
+			"cancelled": true,
+		})
+		return
+	}
+
+	cleaned := strings.TrimSpace(selectedPath)
+	if len(cleaned) > 1 {
+		cleaned = strings.TrimRight(cleaned, "/\\")
+		if runtime.GOOS == "windows" && len(cleaned) == 2 && cleaned[1] == ':' {
+			cleaned += `\`
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":   true,
+		"cancelled": false,
+		"path":      vault.SanitizeDisplayPath(cleaned),
+	})
+}
+
+func defaultPickFolder(ctx context.Context, initialPath string) (string, bool, error) {
+	switch runtime.GOOS {
+	case "darwin":
+		script := `on run argv
+	if (count of argv) > 0 and item 1 of argv is not "" then
+		POSIX path of (choose folder with prompt "Select AirBridge Save Folder" default location (POSIX file (item 1 of argv)))
+	else
+		POSIX path of (choose folder with prompt "Select AirBridge Save Folder")
+	end if
+end run`
+		args := []string{"-e", script}
+		if initialPath != "" {
+			args = append(args, "--", initialPath)
+		}
+		cmd := exec.CommandContext(ctx, "osascript", args...)
+		out, err := cmd.Output()
+		if err != nil {
+			if errors.Is(err, exec.ErrNotFound) {
+				return "", false, ErrFolderPickerUnavailable
+			}
+			var exitErr *exec.ExitError
+			if errors.As(err, &exitErr) {
+				stderrText := string(exitErr.Stderr)
+				if strings.Contains(stderrText, "(-128)") || strings.Contains(strings.ToLower(stderrText), "user canceled") {
+					return "", true, nil
+				}
+			}
+			return "", false, err
+		}
+		picked := strings.TrimSpace(string(out))
+		if picked == "" {
+			return "", true, nil
+		}
+		return picked, false, nil
+
+	case "windows":
+		psScript := `Add-Type -AssemblyName System.Windows.Forms
+$dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+$dialog.Description = 'Select AirBridge Save Folder'
+$dialog.ShowNewFolderButton = $true
+$init = $env:AIRBRIDGE_PICKER_INITIAL_PATH
+if ($init -and (Test-Path -LiteralPath $init -PathType Container)) {
+	$dialog.SelectedPath = $init
+}
+$result = $dialog.ShowDialog()
+if ($result -eq [System.Windows.Forms.DialogResult]::OK -and $dialog.SelectedPath) {
+	Write-Output $dialog.SelectedPath
+}`
+		cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-STA", "-Command", psScript)
+		cmd.Env = append(os.Environ(), "AIRBRIDGE_PICKER_INITIAL_PATH="+initialPath)
+		out, err := cmd.Output()
+		if err != nil {
+			if errors.Is(err, exec.ErrNotFound) {
+				return "", false, ErrFolderPickerUnavailable
+			}
+			return "", false, err
+		}
+		picked := strings.TrimSpace(string(out))
+		if picked == "" {
+			return "", true, nil
+		}
+		return picked, false, nil
+
+	default:
+		if strings.TrimSpace(os.Getenv("DISPLAY")) == "" && strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY")) == "" {
+			return "", false, ErrFolderPickerUnavailable
+		}
+		if zenityPath, lookErr := exec.LookPath("zenity"); lookErr == nil {
+			args := []string{"--file-selection", "--directory", "--title=Select AirBridge Save Folder"}
+			if initialPath != "" {
+				args = append(args, "--filename="+strings.TrimRight(initialPath, "/")+"/")
+			}
+			out, err := exec.CommandContext(ctx, zenityPath, args...).Output()
+			if err != nil {
+				var exitErr *exec.ExitError
+				if errors.As(err, &exitErr) && (exitErr.ExitCode() == 1 || exitErr.ExitCode() == 5) {
+					return "", true, nil
+				}
+				return "", false, err
+			}
+			picked := strings.TrimSpace(string(out))
+			if picked == "" {
+				return "", true, nil
+			}
+			return picked, false, nil
+		}
+		if kdialogPath, lookErr := exec.LookPath("kdialog"); lookErr == nil {
+			startDir := initialPath
+			if startDir == "" {
+				startDir = "."
+			}
+			out, err := exec.CommandContext(ctx, kdialogPath, "--getexistingdirectory", startDir, "--title", "Select AirBridge Save Folder").Output()
+			if err != nil {
+				var exitErr *exec.ExitError
+				if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+					return "", true, nil
+				}
+				return "", false, err
+			}
+			picked := strings.TrimSpace(string(out))
+			if picked == "" {
+				return "", true, nil
+			}
+			return picked, false, nil
+		}
+		return "", false, ErrFolderPickerUnavailable
+	}
 }
 
 func (s *Server) handleOpenInFinder(w http.ResponseWriter, r *http.Request) {

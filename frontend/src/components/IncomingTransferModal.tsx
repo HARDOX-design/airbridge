@@ -1,5 +1,5 @@
 import React, { useState, useId, useRef, useEffect } from 'react';
-import { X, Folder, Image as ImageIcon, FileText, Pencil, Check, AlertTriangle } from 'lucide-react';
+import { X, Folder, FolderOpen, Image as ImageIcon, FileText, Pencil, Check, AlertTriangle } from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { ScrollableRegion } from './ScrollableRegion';
@@ -8,6 +8,7 @@ import { formatByteCount } from '../utils/formatDuration';
 import type {
   IncomingTransferReview,
   IncomingTransferReviewFile,
+  PickVaultFolderResult,
   PreflightConflictAction,
   TransferReviewDecisionPayload,
   TransferReviewPreviewPayload,
@@ -17,6 +18,8 @@ import type {
 interface IncomingTransferModalProps {
   session: IncomingTransferReview;
   queueCount?: number;
+  canPickFolder?: boolean;
+  onPickFolder?: (initialPath?: string) => Promise<PickVaultFolderResult>;
   onPreview: (
     sessionId: string,
     payload: TransferReviewPreviewPayload
@@ -34,6 +37,8 @@ function isImagePath(filePath: string): boolean {
 export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
   session,
   queueCount = 1,
+  canPickFolder = true,
+  onPickFolder,
   onPreview,
   onRespond,
 }) => {
@@ -47,6 +52,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
   const [files, setFiles] = useState<IncomingTransferReviewFile[]>(() => session.files);
   const [collisionCount, setCollisionCount] = useState<number>(() => session.collisionCount);
   const [isRechecking, setIsRechecking] = useState(false);
+  const [isPickingFolder, setIsPickingFolder] = useState(false);
   const [isEditingFolder, setIsEditingFolder] = useState(false);
   const [folderOverrideInput, setFolderOverrideInput] = useState(session.defaultDestinationDisplay);
   const [appliedFolderOverride, setAppliedFolderOverride] = useState<string | null>(null);
@@ -219,6 +225,36 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
     void runCollisionPreview(nextOverride, renames);
   };
 
+  const showBrowseFolder = Boolean(onPickFolder) && canPickFolder !== false;
+
+  const handleBrowseFolder = async () => {
+    if (!onPickFolder || isPickingFolder) return;
+    setIsPickingFolder(true);
+    try {
+      const result = await onPickFolder(effectiveDisplayFolder);
+      if (!mountedRef.current) return;
+      if (result.ok && !result.cancelled && result.path) {
+        const picked = result.path.trim();
+        const nextOverride =
+          !picked || picked === session.defaultDestinationDisplay ? null : picked;
+        setFolderOverrideInput(picked || session.defaultDestinationDisplay);
+        setAppliedFolderOverride(nextOverride);
+        if (!nextOverride) {
+          setPreviewDestinationDisplay(null);
+        }
+        setErrorMessage('');
+        setIsEditingFolder(false);
+        void runCollisionPreview(nextOverride, renames);
+      } else if (!result.ok && result.error) {
+        setErrorMessage(result.error);
+      }
+    } finally {
+      if (mountedRef.current) {
+        setIsPickingFolder(false);
+      }
+    }
+  };
+
   const handleUseDefaultFolder = () => {
     setAppliedFolderOverride(null);
     setPreviewDestinationDisplay(null);
@@ -373,27 +409,45 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
               {session.defaultDestinationDisplay}
             </p>
           </div>
-          {!isEditingFolder ? (
-            <button
-              ref={overrideFolderButtonRef}
-              type="button"
-              onClick={() => {
-                setFolderOverrideInput(effectiveDisplayFolder);
-                setIsEditingFolder(true);
-              }}
-              className="shrink-0 rounded-lg border border-black/10 dark:border-[#242428] bg-transparent px-3 py-1.5 text-xs font-medium text-[#334155] dark:text-zinc-300 hover:border-black/20 dark:hover:border-zinc-700 hover:bg-black/[0.04] dark:hover:bg-zinc-800/60 hover:text-[#0F1115] dark:hover:text-white transition-colors cursor-pointer"
-            >
-              {t('incomingTransfer.changeDestination')}
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={handleUseDefaultFolder}
-              className="shrink-0 rounded-lg border border-black/10 dark:border-[#242428] bg-transparent px-3 py-1.5 text-xs font-medium text-[#475569] dark:text-zinc-400 hover:bg-black/[0.04] dark:hover:bg-zinc-800/60 transition-colors cursor-pointer"
-            >
-              {t('common.reset')}
-            </button>
-          )}
+          <div className="flex items-center gap-2 shrink-0">
+            {showBrowseFolder && (
+              <button
+                type="button"
+                onClick={() => void handleBrowseFolder()}
+                disabled={isPickingFolder || isSubmitting}
+                aria-label={t('incomingTransfer.browseFolderAria')}
+                className="inline-flex items-center gap-1.5 shrink-0 rounded-lg border border-black/10 dark:border-[#242428] bg-transparent px-3 py-1.5 text-xs font-medium text-[#334155] dark:text-zinc-300 hover:border-black/20 dark:hover:border-zinc-700 hover:bg-black/[0.04] dark:hover:bg-zinc-800/60 hover:text-[#0F1115] dark:hover:text-white transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                <FolderOpen className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  {isPickingFolder
+                    ? t('incomingTransfer.browsingFolder')
+                    : t('incomingTransfer.browseFolder')}
+                </span>
+              </button>
+            )}
+            {!isEditingFolder ? (
+              <button
+                ref={overrideFolderButtonRef}
+                type="button"
+                onClick={() => {
+                  setFolderOverrideInput(effectiveDisplayFolder);
+                  setIsEditingFolder(true);
+                }}
+                className="shrink-0 rounded-lg border border-black/10 dark:border-[#242428] bg-transparent px-3 py-1.5 text-xs font-medium text-[#334155] dark:text-zinc-300 hover:border-black/20 dark:hover:border-zinc-700 hover:bg-black/[0.04] dark:hover:bg-zinc-800/60 hover:text-[#0F1115] dark:hover:text-white transition-colors cursor-pointer"
+              >
+                {t('incomingTransfer.changeDestination')}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleUseDefaultFolder}
+                className="shrink-0 rounded-lg border border-black/10 dark:border-[#242428] bg-transparent px-3 py-1.5 text-xs font-medium text-[#475569] dark:text-zinc-400 hover:bg-black/[0.04] dark:hover:bg-zinc-800/60 transition-colors cursor-pointer"
+              >
+                {t('common.reset')}
+              </button>
+            )}
+          </div>
         </div>
       </div>
 

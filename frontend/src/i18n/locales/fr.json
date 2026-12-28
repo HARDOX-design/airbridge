@@ -1363,5 +1363,12 @@
   "undoPill.paused": "En pause",
   "undoPill.expiringSoon": "Expire bientôt",
   "undoPill.expiringSoonAnnouncement": "Annulation bientôt expirée. Appuyez sur Garder ouvert pour désactiver le minuteur.",
-  "undoPill.removalCompleted": "Suppression terminée."
+  "undoPill.removalCompleted": "Suppression terminée.",
+  "officeSecurity.browseFolder": "Parcourir",
+  "officeSecurity.browsingFolder": "Ouverture...",
+  "officeSecurity.browseFolderAria": "Parcourir pour choisir le dossier de sauvegarde",
+  "officeSecurity.saveFolderPresetsAria": "Dossiers de sauvegarde rapides",
+  "incomingTransfer.browseFolder": "Parcourir",
+  "incomingTransfer.browsingFolder": "Ouverture...",
+  "incomingTransfer.browseFolderAria": "Parcourir pour choisir le dossier de destination"
 }

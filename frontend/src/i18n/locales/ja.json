@@ -1363,5 +1363,12 @@
   "undoPill.paused": "一時停止中",
   "undoPill.expiringSoon": "まもなく終了",
   "undoPill.expiringSoonAnnouncement": "元に戻すの期限が近づいています。タイマーを無効にするには開いたままを押してください。",
-  "undoPill.removalCompleted": "削除が完了しました。"
+  "undoPill.removalCompleted": "削除が完了しました。",
+  "officeSecurity.browseFolder": "参照",
+  "officeSecurity.browsingFolder": "開いています...",
+  "officeSecurity.browseFolderAria": "保存フォルダを参照",
+  "officeSecurity.saveFolderPresetsAria": "保存フォルダのクイックプリセット",
+  "incomingTransfer.browseFolder": "参照",
+  "incomingTransfer.browsingFolder": "開いています...",
+  "incomingTransfer.browseFolderAria": "保存先フォルダを参照"
 }

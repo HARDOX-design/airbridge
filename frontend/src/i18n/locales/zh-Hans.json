@@ -1363,5 +1363,12 @@
   "undoPill.paused": "已暂停",
   "undoPill.expiringSoon": "即将过期",
   "undoPill.expiringSoonAnnouncement": "撤销即将过期。按保持打开以关闭计时器。",
-  "undoPill.removalCompleted": "移除已完成。"
+  "undoPill.removalCompleted": "移除已完成。",
+  "officeSecurity.browseFolder": "浏览",
+  "officeSecurity.browsingFolder": "打开中...",
+  "officeSecurity.browseFolderAria": "浏览保存文件夹",
+  "officeSecurity.saveFolderPresetsAria": "快捷保存文件夹预设",
+  "incomingTransfer.browseFolder": "浏览",
+  "incomingTransfer.browsingFolder": "打开中...",
+  "incomingTransfer.browseFolderAria": "浏览目标文件夹"
 }

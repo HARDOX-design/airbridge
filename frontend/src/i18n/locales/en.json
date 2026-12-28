@@ -1363,5 +1363,12 @@
   "undoPill.paused": "Paused",
   "undoPill.expiringSoon": "Expiring soon",
   "undoPill.expiringSoonAnnouncement": "Undo expiring soon. Press Keep open to turn off the timer.",
-  "undoPill.removalCompleted": "Removal completed."
+  "undoPill.removalCompleted": "Removal completed.",
+  "officeSecurity.browseFolder": "Browse",
+  "officeSecurity.browsingFolder": "Browsing...",
+  "officeSecurity.browseFolderAria": "Browse for save folder",
+  "officeSecurity.saveFolderPresetsAria": "Quick save folder presets",
+  "incomingTransfer.browseFolder": "Browse",
+  "incomingTransfer.browsingFolder": "Browsing...",
+  "incomingTransfer.browseFolderAria": "Browse for destination folder"
 }

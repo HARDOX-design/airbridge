@@ -56,7 +56,7 @@ function isUsableDirectorySync(dirPath) {
   }
 }
 
-function getAllowedDestinationRoots() {
+function getAllowedDestinationRoots(extraRoots = []) {
   const roots = new Set();
   const addRoot = (candidate) => {
     if (!candidate || typeof candidate !== 'string') return;
@@ -77,6 +77,14 @@ function getAllowedDestinationRoots() {
     const envDir = path.resolve(process.env.AIRBRIDGE_UPLOADS_DIR);
     addRoot(envDir);
     addRoot(path.dirname(envDir));
+  }
+
+  for (const extra of extraRoots) {
+    if (extra && typeof extra === 'string') {
+      const resolvedExtra = path.resolve(extra);
+      addRoot(resolvedExtra);
+      addRoot(path.dirname(resolvedExtra));
+    }
   }
 
   if (process.platform === 'darwin') {
@@ -304,6 +312,7 @@ function createStorageManager({ defaultDir, fallbackDir, stateStore }) {
 module.exports = {
   createStorageManager,
   validateWritableDirectory,
+  getAllowedDestinationRoots,
   expandHomeDir,
   sanitizeDisplayPath,
 };

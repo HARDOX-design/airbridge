@@ -1363,5 +1363,12 @@
   "undoPill.paused": "Pausiert",
   "undoPill.expiringSoon": "Läuft bald ab",
   "undoPill.expiringSoonAnnouncement": "Rückgängig läuft bald ab. Wählen Sie Offen lassen, um den Timer zu deaktivieren.",
-  "undoPill.removalCompleted": "Entfernen abgeschlossen."
+  "undoPill.removalCompleted": "Entfernen abgeschlossen.",
+  "officeSecurity.browseFolder": "Durchsuchen",
+  "officeSecurity.browsingFolder": "Wird geöffnet...",
+  "officeSecurity.browseFolderAria": "Speicherordner durchsuchen",
+  "officeSecurity.saveFolderPresetsAria": "Schnellauswahl für Speicherordner",
+  "incomingTransfer.browseFolder": "Durchsuchen",
+  "incomingTransfer.browsingFolder": "Wird geöffnet...",
+  "incomingTransfer.browseFolderAria": "Zielordner durchsuchen"
 }

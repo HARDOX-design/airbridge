@@ -1363,5 +1363,12 @@
   "undoPill.paused": "रुका हुआ",
   "undoPill.expiringSoon": "जल्द समाप्त होगा",
   "undoPill.expiringSoonAnnouncement": "पूर्ववत करने का समय जल्द समाप्त होगा। टाइमर बंद करने के लिए खुला रखें दबाएँ।",
-  "undoPill.removalCompleted": "हटाना पूरा हुआ।"
+  "undoPill.removalCompleted": "हटाना पूरा हुआ।",
+  "officeSecurity.browseFolder": "ब्राउज़ करें",
+  "officeSecurity.browsingFolder": "खुल रहा है...",
+  "officeSecurity.browseFolderAria": "सहेजने का फ़ोल्डर ब्राउज़ करें",
+  "officeSecurity.saveFolderPresetsAria": "त्वरित सहेजने के फ़ोल्डर प्रीसेट",
+  "incomingTransfer.browseFolder": "ब्राउज़ करें",
+  "incomingTransfer.browsingFolder": "खुल रहा है...",
+  "incomingTransfer.browseFolderAria": "गंतव्य फ़ोल्डर ब्राउज़ करें"
 }
