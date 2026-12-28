@@ -179,25 +179,41 @@ export async function runSuites(suites = A11Y_FLOW_SUITES, options = {}) {
     );
   }
 
+  const cacheBase = fs.existsSync(path.join(cwd, 'node_modules'))
+    ? path.join(cwd, 'node_modules')
+    : os.tmpdir();
+  const hasExplicitCacheDir = Boolean(env.VITE_CACHE_DIR && String(env.VITE_CACHE_DIR).trim());
+
   let nextIndex = 0;
   let completedCount = 0;
 
   async function worker() {
-    while (nextIndex < totalCount) {
-      const currentIndex = nextIndex;
-      nextIndex += 1;
-      const suite = suites[currentIndex];
+    const workerCacheDir = hasExplicitCacheDir
+      ? null
+      : fs.mkdtempSync(path.join(cacheBase, '.vite-a11y-'));
+    const workerEnv = workerCacheDir ? { ...env, VITE_CACHE_DIR: workerCacheDir } : env;
 
-      if (!quiet) {
-        process.stdout.write(`[START] ${suite}\n`);
+    try {
+      while (nextIndex < totalCount) {
+        const currentIndex = nextIndex;
+        nextIndex += 1;
+        const suite = suites[currentIndex];
+
+        if (!quiet) {
+          process.stdout.write(`[START] ${suite}\n`);
+        }
+
+        const result = await runSuite(suite, { cwd, env: workerEnv });
+        results[currentIndex] = result;
+        completedCount += 1;
+
+        if (!quiet) {
+          printSuiteResult(result, completedCount, totalCount);
+        }
       }
-
-      const result = await runSuite(suite, { cwd, env });
-      results[currentIndex] = result;
-      completedCount += 1;
-
-      if (!quiet) {
-        printSuiteResult(result, completedCount, totalCount);
+    } finally {
+      if (workerCacheDir) {
+        fs.rmSync(workerCacheDir, { recursive: true, force: true });
       }
     }
   }

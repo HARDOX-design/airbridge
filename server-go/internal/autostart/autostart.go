@@ -15,10 +15,11 @@ import (
 )
 
 const (
-	MacLaunchAgentLabel      = "com.airbridge.server"
-	LinuxSystemdUnitName     = "airbridge.service"
-	LinuxDesktopEntryName    = "airbridge.desktop"
-	WindowsStartupScriptName = "AirBridge.vbs"
+	MacLaunchAgentLabel              = "com.airbridge.server"
+	LinuxSystemdUnitName             = "airbridge.service"
+	LinuxDesktopEntryName            = "airbridge.desktop"
+	WindowsStartupScriptName         = "AirBridge.vbs"
+	WindowsLegacyStartupShortcutName = "AirBridge.lnk"
 )
 
 var reLegacyMacKeepAlive = regexp.MustCompile(`([ \t]*)<key>KeepAlive</key>\s*<true\s*/>`)
@@ -430,9 +431,9 @@ func GetStatus(opts Options) (Status, error) {
 		return Status{}, err
 	}
 
-	if t.platform == "darwin" || t.platform == "win32" {
+	if t.platform == "darwin" {
 		enabled := pathExists(t.targetPath)
-		if t.platform == "darwin" && enabled {
+		if enabled {
 			migrateLegacyMacPlist(t, opts)
 		}
 		return Status{
@@ -441,6 +442,23 @@ func GetStatus(opts Options) (Status, error) {
 			Platform:  t.platform,
 			Method:    strPtr(t.method),
 			Path:      strPtr(t.targetPath),
+		}, nil
+	}
+
+	if t.platform == "win32" {
+		legacyPath := filepath.Join(t.targetDir, WindowsLegacyStartupShortcutName)
+		hasVBS := pathExists(t.targetPath)
+		hasLegacy := pathExists(legacyPath)
+		activePath := t.targetPath
+		if !hasVBS && hasLegacy {
+			activePath = legacyPath
+		}
+		return Status{
+			Enabled:   hasVBS || hasLegacy,
+			Supported: true,
+			Platform:  t.platform,
+			Method:    strPtr(t.method),
+			Path:      strPtr(activePath),
 		}, nil
 	}
 
@@ -506,6 +524,8 @@ func Enable(opts Options) (Status, error) {
 		if err := os.WriteFile(t.targetPath, []byte(buildWindowsVBS(t)), 0o644); err != nil {
 			return Status{}, err
 		}
+		// Clean up any legacy AirBridge.lnk startup shortcut created by older installers.
+		_, _ = removeIfExists(filepath.Join(t.targetDir, WindowsLegacyStartupShortcutName))
 		return Status{
 			Enabled:   true,
 			Supported: true,
@@ -612,13 +632,17 @@ func Disable(opts Options) (Status, error) {
 		}, nil
 
 	case "win32":
-		removed, err := removeIfExists(t.targetPath)
+		removedVBS, err := removeIfExists(t.targetPath)
+		if err != nil {
+			return Status{}, err
+		}
+		removedLegacy, err := removeIfExists(filepath.Join(t.targetDir, WindowsLegacyStartupShortcutName))
 		if err != nil {
 			return Status{}, err
 		}
 		return Status{
 			Enabled:   false,
-			Removed:   boolPtr(removed),
+			Removed:   boolPtr(removedVBS || removedLegacy),
 			Supported: true,
 			Platform:  t.platform,
 			Method:    strPtr(t.method),
