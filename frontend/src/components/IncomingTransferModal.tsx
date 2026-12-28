@@ -350,7 +350,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
                     }
                   }}
                   placeholder={t('incomingTransfer.destinationPlaceholder')}
-                  className="w-full rounded-md bg-white dark:bg-[#0B0B0C] border border-blue-500 px-2.5 py-1 font-mono text-xs text-[#0F1115] dark:text-white ring-2 ring-blue-500/25 focus:outline-none"
+                  className="ab-input h-8 px-2.5 py-1 rounded-md font-mono text-xs"
                 />
                 <button
                   type="button"
@@ -455,7 +455,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
                             cancelInlineRename(file.relativePath);
                           }
                         }}
-                        className="w-full max-w-xs rounded-md bg-white dark:bg-[#0B0B0C] border border-blue-500 px-2.5 py-1 text-sm font-medium text-[#0F1115] dark:text-white ring-2 ring-blue-500/30 focus:outline-none"
+                        className="ab-input h-8 max-w-xs px-2.5 py-1 rounded-md text-sm font-medium"
                       />
                     </div>
                   ) : (
