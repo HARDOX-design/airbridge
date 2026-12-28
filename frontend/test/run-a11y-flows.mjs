@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -64,7 +66,14 @@ function formatFailureDetail(result) {
 
 export function runSuite(suite, options = {}) {
   const cwd = options.cwd ?? FRONTEND_ROOT;
-  const env = options.env ?? process.env;
+  const baseEnv = options.env ?? process.env;
+  const shouldIsolateViteCache = !baseEnv.VITE_CACHE_DIR;
+  const tempCacheDir = shouldIsolateViteCache
+    ? fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-vite-cache-'))
+    : null;
+  const env = tempCacheDir
+    ? { ...baseEnv, VITE_CACHE_DIR: tempCacheDir }
+    : baseEnv;
   const startedAt = Date.now();
 
   return new Promise((resolve) => {
@@ -77,6 +86,13 @@ export function runSuite(suite, options = {}) {
         return;
       }
       settled = true;
+      if (tempCacheDir) {
+        try {
+          fs.rmSync(tempCacheDir, { recursive: true, force: true });
+        } catch {
+          // Best-effort cleanup of isolated Vite cache directory
+        }
+      }
       const durationMs = Date.now() - startedAt;
       const passed = !outcome.error && outcome.signal === null && outcome.code === 0;
       resolve({
