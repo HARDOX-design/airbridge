@@ -376,12 +376,14 @@ func TestOpenInFinderSecurityAndReveal(t *testing.T) {
 }
 
 type mockLifecycle struct {
-	runtime   netinfo.RuntimePorts
-	rebinding bool
-	stopping  bool
-	stopped   atomic.Bool
-	rebindRes lifecycle.RebindResult
-	canStage  bool
+	runtime      netinfo.RuntimePorts
+	rebinding    bool
+	stopping     bool
+	stopped      atomic.Bool
+	rebindRes    lifecycle.RebindResult
+	canStage     bool
+	checkPortsFn func(netinfo.NetworkSettings) (string, string, int, string, bool)
+	rebindFn     func(netinfo.NetworkSettings, bool) lifecycle.RebindResult
 }
 
 func (m *mockLifecycle) ActiveRuntime() netinfo.RuntimePorts { return m.runtime }
@@ -390,10 +392,16 @@ func (m *mockLifecycle) IsStopping() bool                    { return m.stopping
 func (m *mockLifecycle) CanStageRebind(netinfo.NetworkSettings) bool {
 	return m.canStage
 }
-func (m *mockLifecycle) CheckPortsAvailable(netinfo.NetworkSettings) (string, string, int, string, bool) {
+func (m *mockLifecycle) CheckPortsAvailable(target netinfo.NetworkSettings) (string, string, int, string, bool) {
+	if m.checkPortsFn != nil {
+		return m.checkPortsFn(target)
+	}
 	return "", "", 0, "", true
 }
-func (m *mockLifecycle) Rebind(netinfo.NetworkSettings, bool) lifecycle.RebindResult {
+func (m *mockLifecycle) Rebind(target netinfo.NetworkSettings, deferTeardown bool) lifecycle.RebindResult {
+	if m.rebindFn != nil {
+		return m.rebindFn(target, deferTeardown)
+	}
 	return m.rebindRes
 }
 func (m *mockLifecycle) Stop() error {
@@ -597,5 +605,167 @@ func TestDiagnosticsRedactsHostBinaryPathForPeers(t *testing.T) {
 	}
 	if strings.Contains(hostCmd, "which node") {
 		t.Fatalf("host firewall command must not reference node: %s", hostCmd)
+	}
+}
+
+func TestNetworkSettingsRestartAndStopPreflightErrors(t *testing.T) {
+	// 1. Nil lifecycle manager -> 403 for unauthorized, 503 for authorized host.
+	envNoLC := newDesktopTestEnv(t)
+
+	res, body := doDesktopHostJSON(t, http.MethodPost, envNoLC.srv.URL+"/api/network-settings/restart", "", nil, nil)
+	if res.StatusCode != http.StatusForbidden || body["error"] != "Only the host machine can restart the server" {
+		t.Fatalf("expected 403 restart error, got %d: %v", res.StatusCode, body)
+	}
+	res, body = doDesktopHostJSON(t, http.MethodPost, envNoLC.srv.URL+"/api/network-settings/stop", "", nil, nil)
+	if res.StatusCode != http.StatusForbidden || body["error"] != "Only the host machine can stop the server" {
+		t.Fatalf("expected 403 stop error, got %d: %v", res.StatusCode, body)
+	}
+
+	// Simulated peer even with valid host token -> 403.
+	res, body = doDesktopHostJSON(t, http.MethodPost, envNoLC.srv.URL+"/api/network-settings/restart?simulatePeer=1", envNoLC.hostToken, nil, nil)
+	if res.StatusCode != http.StatusForbidden || body["error"] != "Only the host machine can restart the server" {
+		t.Fatalf("expected 403 for simulated peer on restart, got %d: %v", res.StatusCode, body)
+	}
+	res, body = doDesktopHostJSON(t, http.MethodPost, envNoLC.srv.URL+"/api/network-settings/stop?simulatePeer=1", envNoLC.hostToken, nil, nil)
+	if res.StatusCode != http.StatusForbidden || body["error"] != "Only the host machine can stop the server" {
+		t.Fatalf("expected 403 for simulated peer on stop, got %d: %v", res.StatusCode, body)
+	}
+
+	// Nil lifecycle -> 503.
+	for _, path := range []string{"/api/network-settings/restart", "/api/network-settings/stop"} {
+		res, body = doDesktopHostJSON(t, http.MethodPost, envNoLC.srv.URL+path, envNoLC.hostToken, nil, nil)
+		if res.StatusCode != http.StatusServiceUnavailable || body["error"] != "Server lifecycle manager is unavailable" {
+			t.Fatalf("expected 503 for %s with nil lifecycle, got %d: %v", path, res.StatusCode, body)
+		}
+	}
+
+	// 2. Rebinding or stopping conflicts -> 409 with activeRuntime.
+	p5443 := 5443
+	mockLC := &mockLifecycle{
+		runtime:   netinfo.RuntimePorts{HTTPPort: 5050, HTTPSPort: &p5443, HTTPSEnabled: true},
+		rebinding: true,
+	}
+	envConflict := newDesktopTestEnv(t, func(o *Options) {
+		o.Lifecycle = mockLC
+	})
+
+	for _, path := range []string{"/api/network-settings/restart", "/api/network-settings/stop"} {
+		res, body = doDesktopHostJSON(t, http.MethodPost, envConflict.srv.URL+path, envConflict.hostToken, nil, nil)
+		if res.StatusCode != http.StatusConflict || body["error"] != "Server is already restarting or stopping" || body["activeRuntime"] == nil {
+			t.Fatalf("expected 409 rebinding conflict for %s, got %d: %v", path, res.StatusCode, body)
+		}
+	}
+
+	mockLC.rebinding = false
+	mockLC.stopping = true
+	for _, path := range []string{"/api/network-settings/restart", "/api/network-settings/stop"} {
+		res, body = doDesktopHostJSON(t, http.MethodPost, envConflict.srv.URL+path, envConflict.hostToken, nil, nil)
+		if res.StatusCode != http.StatusConflict || body["error"] != "Server is already restarting or stopping" || body["activeRuntime"] == nil {
+			t.Fatalf("expected 409 stopping conflict for %s, got %d: %v", path, res.StatusCode, body)
+		}
+	}
+}
+
+func TestNetworkSettingsRestartStagedAndNonStagedExecution(t *testing.T) {
+	p5443 := 5443
+	p5445 := 5445
+	teardownCh := make(chan struct{}, 1)
+	rebindCh := make(chan bool, 1)
+
+	mockLC := &mockLifecycle{
+		runtime:  netinfo.RuntimePorts{HTTPPort: 5050, HTTPSPort: &p5443, HTTPSEnabled: true},
+		canStage: true,
+		rebindRes: lifecycle.RebindResult{
+			OK:            true,
+			StatusCode:    http.StatusOK,
+			ActiveRuntime: netinfo.RuntimePorts{HTTPPort: 5060, HTTPSPort: &p5445, HTTPSEnabled: true},
+			Teardown: func() {
+				teardownCh <- struct{}{}
+			},
+		},
+	}
+
+	env := newDesktopTestEnv(t, func(o *Options) {
+		o.Lifecycle = mockLC
+	})
+
+	// Configure target settings with HTTPS enabled.
+	res, _ := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/network-settings", env.hostToken, map[string]any{
+		"httpPort":     5060,
+		"httpsEnabled": true,
+		"httpsPort":    5445,
+	}, nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 updating network settings, got %d", res.StatusCode)
+	}
+
+	// 1. Staged restart with HTTPS enabled and delayed teardown callback.
+	res, body := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/network-settings/restart", env.hostToken, nil, nil)
+	if res.StatusCode != http.StatusOK || body["staged"] != true || body["bound"] != true {
+		t.Fatalf("expected staged restart 200, got %d: %v", res.StatusCode, body)
+	}
+	if body["redirectUrl"] != "http://localhost:5060" || body["primaryUrl"] != "http://192.168.1.10:5060" || body["httpsRedirectUrl"] != "https://localhost:5445" {
+		t.Fatalf("unexpected staged restart URLs: %v", body)
+	}
+	select {
+	case <-teardownCh:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("timed out waiting for delayed staged teardown execution")
+	}
+
+	// Verify audit log records "Rebound from HTTP 5050 to HTTP 5060 / HTTPS 5445".
+	foundStagedAudit := false
+	for _, ev := range env.sec.AuditLog() {
+		if ev.Action == "server_restarted" && strings.Contains(ev.Detail, "Rebound from HTTP 5050 to HTTP 5060 / HTTPS 5445") {
+			foundStagedAudit = true
+			break
+		}
+	}
+	if !foundStagedAudit {
+		t.Fatalf("expected staged restart audit entry, got %+v", env.sec.AuditLog())
+	}
+
+	// 2. Non-staged restart conflict via CheckPortsAvailable -> 409.
+	mockLC.canStage = false
+	mockLC.checkPortsFn = func(netinfo.NetworkSettings) (string, string, int, string, bool) {
+		return "EADDRINUSE", "HTTPS", 5445, "HTTPS port 5445 is already in use by another application.", false
+	}
+	res, body = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/network-settings/restart", env.hostToken, nil, nil)
+	if res.StatusCode != http.StatusConflict || body["code"] != "EADDRINUSE" || body["rolledBack"] != true {
+		t.Fatalf("expected 409 port conflict on non-staged restart, got %d: %v", res.StatusCode, body)
+	}
+
+	// 3. Non-staged restart success with delayed Rebind(settings, false).
+	mockLC.checkPortsFn = nil
+	mockLC.rebindFn = func(_ netinfo.NetworkSettings, deferTeardown bool) lifecycle.RebindResult {
+		rebindCh <- deferTeardown
+		return lifecycle.RebindResult{OK: true, StatusCode: http.StatusOK}
+	}
+	res, body = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/network-settings/restart", env.hostToken, nil, nil)
+	if res.StatusCode != http.StatusOK || body["staged"] != false || body["bound"] != false {
+		t.Fatalf("expected non-staged restart 200, got %d: %v", res.StatusCode, body)
+	}
+	if body["redirectUrl"] != "http://localhost:5060" || body["primaryUrl"] != "http://192.168.1.10:5060" || body["httpsRedirectUrl"] != "https://localhost:5445" {
+		t.Fatalf("unexpected non-staged restart URLs: %v", body)
+	}
+	select {
+	case deferred := <-rebindCh:
+		if deferred {
+			t.Fatal("expected non-staged delayed Rebind to be called with deferTeardown=false")
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("timed out waiting for delayed non-staged Rebind execution")
+	}
+
+	// Verify audit log records "Rebinding from HTTP 5050 to HTTP 5060 / HTTPS 5445".
+	foundNonStagedAudit := false
+	for _, ev := range env.sec.AuditLog() {
+		if ev.Action == "server_restarted" && strings.Contains(ev.Detail, "Rebinding from HTTP 5050 to HTTP 5060 / HTTPS 5445") {
+			foundNonStagedAudit = true
+			break
+		}
+	}
+	if !foundNonStagedAudit {
+		t.Fatalf("expected non-staged restart audit entry, got %+v", env.sec.AuditLog())
 	}
 }
