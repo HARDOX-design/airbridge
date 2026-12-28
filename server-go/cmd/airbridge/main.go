@@ -131,10 +131,13 @@ func main() {
 	clipWatcher := osclip.New(osclip.Config{
 		SeedOnStart: true,
 		CanSync: func() bool {
-			return hb.ConnectedCount() > 0 && st.RoomSettings().AllowClipboard
+			return hb.ConnectedCount() > 0 && st.RoomSettings().AllowClipboard && !st.HostClipboardSync().Paused
+		},
+		ExcludePasswords: func() bool {
+			return st.HostClipboardSync().ExcludePasswords
 		},
 		OnText: func(text string) {
-			if !st.RoomSettings().AllowClipboard {
+			if !st.RoomSettings().AllowClipboard || st.HostClipboardSync().Paused {
 				return
 			}
 			item := st.NewTextClip(text, info.Hostname, "", 0)
@@ -146,7 +149,7 @@ func main() {
 			})
 		},
 		OnImage: func(data []byte, filename string) {
-			if !st.RoomSettings().AllowClipboard {
+			if !st.RoomSettings().AllowClipboard || st.HostClipboardSync().Paused {
 				return
 			}
 			saved, saveErr := clipStore.Save(data, filename)
@@ -178,6 +181,9 @@ func main() {
 	hb.SetClipboardHooks(
 		clipWatcher.NotifyStateChanged,
 		func(text string) {
+			if st.HostClipboardSync().Paused {
+				return
+			}
 			clipWatcher.SetLastText(text)
 			go func() { _ = clipWatcher.WriteText(text) }()
 		},
