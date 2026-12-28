@@ -90,15 +90,9 @@ export const VaultInlineRenameForm: React.FC<VaultInlineRenameFormProps> = ({
         data-testid={`${testIdPrefix}-input`}
         className={
           isGrid
-            ? 'h-7 px-2 rounded-md text-xs font-medium outline-none w-full min-w-0'
-            : 'h-8 px-2.5 rounded-lg text-xs sm:text-sm font-medium outline-none w-full max-w-md'
+            ? 'ab-input h-7 px-2 py-0.5 rounded-md text-xs font-medium min-w-0'
+            : 'ab-input h-8 px-2.5 py-1 rounded-lg text-xs sm:text-sm font-medium max-w-md'
         }
-        style={{
-          background: isGrid ? 'var(--surface)' : 'var(--surface-alt)',
-          color: 'var(--text-primary)',
-          border: '1.5px solid var(--accent)',
-          boxShadow: isGrid ? '0 0 0 2px var(--accent-soft)' : '0 0 0 3px var(--accent-soft)',
-        }}
       />
       <button
         type="submit"

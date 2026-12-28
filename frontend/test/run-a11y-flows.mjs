@@ -12,6 +12,7 @@ export const A11Y_FLOW_SUITES = [
   'test/colocatedLiveRegions.test.mjs',
   'test/activeLinksDrawer.test.mjs',
   'test/incomingTransferModalEscape.test.mjs',
+  'test/vaultInlineRenameFocus.test.mjs',
   'test/dynamicIslandKeyboard.test.mjs',
   'test/clipboardLightboxA11y.test.mjs',
   'test/peerChatAndBadgesA11y.test.mjs',
