@@ -32,6 +32,7 @@ function findExecutable(name) {
     if (!dir) continue;
     const candidate = path.join(dir, name);
     try {
+      if (!fs.statSync(candidate).isFile()) continue;
       fs.accessSync(candidate, fs.constants.X_OK);
       return candidate;
     } catch {
@@ -541,7 +542,15 @@ function Invoke-WebRequest {
 }
 
 function New-Object {
-  param([string]$ComObject, [string]$TypeName)
+  param(
+    [Parameter(Position = 0)]
+    [string]$TypeName,
+    [Parameter(Position = 1)]
+    [object[]]$ArgumentList,
+    [string]$ComObject,
+    [hashtable]$Property,
+    [switch]$Strict
+  )
   if ($ComObject -eq 'WScript.Shell') {
     $shell = [PSCustomObject]@{}
     $shell | Add-Member -MemberType ScriptMethod -Name CreateShortcut -Value {
