@@ -9,6 +9,7 @@ export interface ServerCapabilities {
   hostDiagnostics?: boolean;
   openFirewall?: boolean;
   openInFinder?: boolean;
+  openUrl?: boolean;
 }
 
 export type ServerCapabilityKey = keyof ServerCapabilities;

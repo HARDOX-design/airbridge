@@ -69,6 +69,7 @@ type Server struct {
 	autostartOpts   *autostart.Options
 	detectNetFn     func(netinfo.NetworkSettings) netinfo.Info
 	openFileManager func(targetPath string, isDir bool) (string, error)
+	openBrowserURL  func(targetURL string) (string, error)
 	openFirewall    func() (bool, string, error)
 
 	runtimeMu      sync.RWMutex
@@ -112,6 +113,7 @@ type Options struct {
 	AutostartOpts   *autostart.Options
 	DetectNet       func(netinfo.NetworkSettings) netinfo.Info
 	OpenFileManager func(targetPath string, isDir bool) (string, error)
+	OpenBrowserURL  func(targetURL string) (string, error)
 	OpenFirewall    func() (bool, string, error)
 }
 
@@ -150,6 +152,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	var autoOpts *autostart.Options
 	var detectNet func(netinfo.NetworkSettings) netinfo.Info
 	var openFM func(string, bool) (string, error)
+	var openURL func(string) (string, error)
 	var openFW func() (bool, string, error)
 	if len(opts) > 0 {
 		st = opts[0].State
@@ -177,6 +180,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		autoOpts = opts[0].AutostartOpts
 		detectNet = opts[0].DetectNet
 		openFM = opts[0].OpenFileManager
+		openURL = opts[0].OpenBrowserURL
 		openFW = opts[0].OpenFirewall
 	}
 	if st == nil {
@@ -221,6 +225,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		autostartOpts:   autoOpts,
 		detectNetFn:     detectNet,
 		openFileManager: openFM,
+		openBrowserURL:  openURL,
 		openFirewall:    openFW,
 		httpPort:        cfg.Port,
 		httpsPort:       httpsPort,
@@ -588,6 +593,7 @@ func (s *Server) serverCapabilities() map[string]bool {
 		"hostDiagnostics":    true,
 		"openFirewall":       true,
 		"openInFinder":       true,
+		"openUrl":            true,
 	}
 }
 

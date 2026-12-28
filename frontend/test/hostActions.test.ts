@@ -128,6 +128,14 @@ describe('hostActions shared helper and host-only Finder gating', () => {
       path.resolve(testDir, '../src/components/UniversalClipboard.tsx'),
       'utf8'
     );
+    const remoteToolsSrc = fs.readFileSync(
+      path.resolve(testDir, '../src/components/DeviceRemoteTools.tsx'),
+      'utf8'
+    );
+    const peerChatSrc = fs.readFileSync(
+      path.resolve(testDir, '../src/components/PeerChat.tsx'),
+      'utf8'
+    );
 
     assert.ok(
       fileTransferSrc.includes('serverInfo?.isHost && (isMac || isWindows || serverInfo?.isWindows)'),
@@ -137,10 +145,24 @@ describe('hostActions shared helper and host-only Finder gating', () => {
       fileTransferSrc.includes("requestHostAction(\n      '/api/open-in-finder'"),
       'FileTransfer must route /api/open-in-finder through requestHostAction'
     );
-    assert.ok(
-      clipboardSrc.includes("requestHostAction(\n      '/api/open-url'"),
-      'UniversalClipboard must route /api/open-url through requestHostAction'
-    );
+    for (const [name, src] of [
+      ['UniversalClipboard', clipboardSrc],
+      ['DeviceRemoteTools', remoteToolsSrc],
+      ['PeerChat', peerChatSrc],
+    ] as const) {
+      assert.ok(
+        src.includes("requestHostAction(\n      '/api/open-url'"),
+        `${name} must route /api/open-url through requestHostAction`
+      );
+      assert.ok(
+        src.includes("isCapabilitySupported(serverInfo?.capabilities, 'openUrl')"),
+        `${name} must gate host open-url controls on capabilities.openUrl`
+      );
+      assert.ok(
+        src.includes("unavailableError: t('errors.featureUnavailable')"),
+        `${name} must pass localized errors.featureUnavailable for HTTP 501 responses`
+      );
+    }
     // Guardrail: PR #171 Grid View thumbnail logic must remain intact
     assert.ok(fileTransferSrc.includes('appendAuthQueryParams(serverUrl(file.path))'));
     assert.ok(fileTransferSrc.includes('buildGridThumbnailPath('));

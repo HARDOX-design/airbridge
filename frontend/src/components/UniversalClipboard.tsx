@@ -13,7 +13,7 @@ import {
   Pencil,
   Pin,
 } from 'lucide-react';
-import type { ClipboardItem, RoomDirectoryEntry } from '../hooks/useWebSocket';
+import type { ClipboardItem, RoomDirectoryEntry, ServerInfo } from '../hooks/useWebSocket';
 import { M3ClipboardIcon, M3CopyIcon, M3CheckIcon, M3SendIcon } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { ConfirmModal } from './ConfirmModal';
@@ -37,6 +37,7 @@ import {
 } from '../utils/clipboard';
 import type { PeerPreference } from '../utils/peerPreferences';
 import { requestHostAction } from '../utils/hostActions';
+import { isCapabilitySupported } from '../utils/serverCapabilities';
 import { formatByteCount } from '../utils/formatDuration';
 import { useTranslation } from '../i18n';
 import { tokenizeTextWithLinks } from '../utils/urlLinks';
@@ -255,7 +256,7 @@ interface ClipboardHistoryCardProps {
   item: ClipboardItem;
   resolvedFrom: string;
   isCopied: boolean;
-  isHost: boolean;
+  canOpenUrlOnHost: boolean;
   canDelete: boolean;
   isDeleting: boolean;
   isPinning: boolean;
@@ -274,7 +275,7 @@ const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
   item,
   resolvedFrom,
   isCopied,
-  isHost,
+  canOpenUrlOnHost,
   canDelete,
   isDeleting,
   isPinning,
@@ -400,7 +401,7 @@ const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
           )}
 
           {item.kind !== 'image' && primaryUrl && (
-            isHost ? (
+            canOpenUrlOnHost ? (
               <button
                 type="button"
                 onClick={() => onOpenRemoteMacUrl(primaryUrl.href)}
@@ -509,6 +510,7 @@ interface UniversalClipboardProps {
   isWindows?: boolean;
   hostLabel?: string;
   isHost?: boolean;
+  serverInfo?: ServerInfo | null;
   showToast: (msg: string, type?: 'info' | 'success' | 'error' | 'warning') => void;
   initialDraft?: string;
   onConsumeDraft?: () => void;
@@ -529,6 +531,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   isWindows = false,
   hostLabel,
   isHost = false,
+  serverInfo,
   showToast,
   initialDraft,
   onConsumeDraft,
@@ -549,6 +552,8 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const canClearClipboard = Boolean(isHost);
+  const canOpenUrlOnHost =
+    Boolean(isHost) && isCapabilitySupported(serverInfo?.capabilities, 'openUrl');
   const roomDirectoryMap = useMemo(
     () => buildRoomDirectoryMap(roomDirectory),
     [roomDirectory],
@@ -633,6 +638,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
         forbiddenError: `Only ${resolvedHostLabel} can open URLs in the host browser`,
         fallbackError: `Failed to open on ${resolvedHostLabel}`,
         networkError: 'Failed to trigger browser',
+        unavailableError: t('errors.featureUnavailable'),
       }
     );
     if (result.ok) {
@@ -640,7 +646,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
     } else {
       showToast(result.error || `Failed to open on ${resolvedHostLabel}`, 'error');
     }
-  }, [resolvedHostLabel, showToast]);
+  }, [resolvedHostLabel, showToast, t]);
 
   const handleTogglePin = useCallback(async (item: ClipboardItem) => {
     if (!onTogglePinClipboardItem) return;
@@ -812,7 +818,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                     roomDirectoryMap,
                   })}
                   isCopied={copiedId === item.id}
-                  isHost={isHost}
+                  canOpenUrlOnHost={canOpenUrlOnHost}
                   canDelete={Boolean(
                     onDeleteClipboardItem && canDeleteClipboardItem(item, isHost, myDeviceId)
                   )}
@@ -952,7 +958,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                     roomDirectoryMap,
                   })}
                   isCopied={copiedId === item.id}
-                  isHost={isHost}
+                  canOpenUrlOnHost={canOpenUrlOnHost}
                   canDelete={Boolean(
                     onDeleteClipboardItem && canDeleteClipboardItem(item, isHost, myDeviceId)
                   )}

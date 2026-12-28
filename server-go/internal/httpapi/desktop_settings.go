@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,6 +38,7 @@ func (s *Server) registerDesktopSettingsRoutes() {
 	s.mux.HandleFunc("POST /api/office/room-settings", s.handleOfficeRoomSettings)
 	s.mux.HandleFunc("POST /api/vault/destination", s.handleVaultDestination)
 	s.mux.HandleFunc("POST /api/open-in-finder", s.handleOpenInFinder)
+	s.mux.HandleFunc("POST /api/open-url", s.handleOpenURL)
 
 	s.mux.HandleFunc("GET /api/network-settings", s.handleGetNetworkSettings)
 	s.mux.HandleFunc("POST /api/network-settings", s.handlePostNetworkSettings)
@@ -317,6 +319,82 @@ func defaultOpenInFileManager(targetPath string, isDir bool) (string, error) {
 		err := exec.CommandContext(ctx, "xdg-open", dirToOpen).Run()
 		return "linux", err
 	}
+}
+
+func (s *Server) handleOpenURL(w http.ResponseWriter, r *http.Request) {
+	if !s.isVerifiedHostRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "Only the host machine can open URLs in the host browser",
+		})
+		return
+	}
+
+	var body struct {
+		URL string `json:"url"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+		return
+	}
+
+	rawURL := strings.TrimSpace(body.URL)
+	if rawURL == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "No URL provided"})
+		return
+	}
+
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Scheme == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid URL format"})
+		return
+	}
+
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Only HTTP and HTTPS URLs are permitted"})
+		return
+	}
+	if strings.TrimSpace(parsed.Host) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid URL format"})
+		return
+	}
+
+	targetURL := parsed.String()
+	runner := s.openBrowserURL
+	if runner == nil {
+		runner = defaultOpenBrowserURL
+	}
+	platform, err := runner(targetURL)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to open URL"})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":  true,
+		"opened":   targetURL,
+		"platform": platform,
+	})
+}
+
+func browserURLCommand(goos, targetURL string) (platform, name string, args []string) {
+	switch goos {
+	case "darwin":
+		return "macos", "open", []string{"--", targetURL}
+	case "windows":
+		return "windows", "rundll32.exe", []string{"url.dll,FileProtocolHandler", targetURL}
+	default:
+		return "linux", "xdg-open", []string{targetURL}
+	}
+}
+
+func defaultOpenBrowserURL(targetURL string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	platform, name, args := browserURLCommand(runtime.GOOS, targetURL)
+	err := exec.CommandContext(ctx, name, args...).Run()
+	return platform, err
 }
 
 func (s *Server) activeRuntimePorts() netinfo.RuntimePorts {
