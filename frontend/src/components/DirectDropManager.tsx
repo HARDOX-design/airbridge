@@ -40,6 +40,8 @@ import {
   isAutoAcceptPeer,
   setAutoAcceptPeer,
 } from '../utils/directPrefs';
+import { isMobileDevice } from '../utils/downloadCapabilities';
+import { formatByteCount } from '../utils/formatDuration';
 import { serverUrl } from '../utils/serverUrl';
 import { withTransferGuard } from '../utils/transferGuard';
 import {
@@ -108,19 +110,6 @@ const RTC_CONNECT_TIMEOUT_MS = 5000;
 const PIPE_DIRECT_MIN_BYTES = 32 * 1024 * 1024;
 const QUEUE_ADVANCE_DELAY_MS = 200;
 const BATCH_OFFER_ACK_TIMEOUT_MS = 2500;
-
-function isMobileBrowser(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
-}
-
-function formatBytes(n: number): string {
-  if (!Number.isFinite(n) || n <= 0) return '0 B';
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
 
 function formatSpeed(bps: number): string {
   if (!Number.isFinite(bps) || bps <= 0) return '';
@@ -1276,7 +1265,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
             batchId,
             sessionId,
             acceptedFileIds: allIds,
-            mobile: isMobileBrowser(),
+            mobile: isMobileDevice(),
           });
           showToast(
             t('directDrop.autoAcceptingBatchToast', { count: acceptedRows.length, peerName: fromName }),
@@ -1405,7 +1394,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
             kind: 'accept',
             sessionId,
             fileId,
-            mobile: isMobileBrowser(),
+            mobile: isMobileDevice(),
           });
           return;
         }
@@ -1439,7 +1428,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           sendDirectSignal(fromId, {
             kind: 'accept',
             sessionId,
-            mobile: isMobileBrowser(),
+            mobile: isMobileDevice(),
           });
           if (trusted) {
             showToast(t('directDrop.autoAcceptingToast', { filename, peerName: fromName }), 'info');
@@ -1717,7 +1706,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         batchId: curBatch.batchId,
         sessionId: curBatch.sessionId,
         acceptedFileIds: selectedIds,
-        mobile: isMobileBrowser(),
+        mobile: isMobileDevice(),
       });
       return;
     }
@@ -1747,7 +1736,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
     sendDirectSignal(state.peerId, {
       kind: 'accept',
       sessionId: state.sessionId,
-      mobile: isMobileBrowser(),
+      mobile: isMobileDevice(),
     });
   }, [alwaysAcceptChecked, sendDirectSignal, setBatchSessionSync, showToast, state, t]);
 
@@ -1996,11 +1985,11 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
                   ? composerSummary.count === 1
                     ? t('directDrop.composerSummaryOne', {
                         count: composerSummary.count,
-                        size: formatBytes(composerSummary.totalBytes),
+                        size: formatByteCount(composerSummary.totalBytes),
                       })
                     : t('directDrop.composerSummaryMany', {
                         count: composerSummary.count,
-                        size: formatBytes(composerSummary.totalBytes),
+                        size: formatByteCount(composerSummary.totalBytes),
                       })
                   : t('directDrop.composerSummaryEmpty')}
               </p>
@@ -2160,7 +2149,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
                     </div>
                     <div className="flex items-center gap-2.5 shrink-0">
                       <span className="text-xs font-mono tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-                        {formatBytes(item.file.size)}
+                        {formatByteCount(item.file.size)}
                       </span>
                       <button
                         type="button"
@@ -2216,13 +2205,13 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
                 ? composerSummary.count > 0
                   ? t('directDrop.sendViaDirectDropWithSummary', {
                       count: composerSummary.count,
-                      size: formatBytes(composerSummary.totalBytes),
+                      size: formatByteCount(composerSummary.totalBytes),
                     })
                   : t('directDrop.sendViaDirectDrop')
                 : composerSummary.count > 0
                   ? t('directDrop.uploadToRoomVaultWithSummary', {
                       count: composerSummary.count,
-                      size: formatBytes(composerSummary.totalBytes),
+                      size: formatByteCount(composerSummary.totalBytes),
                     })
                   : t('directDrop.uploadToRoomVault')}
             </span>
@@ -2259,11 +2248,11 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         : `Receiving from ${batchSession.peerName}`;
 
     const subtitleText = isIncoming
-      ? `Direct Drop Session · ${sel.selectedCount} of ${sel.totalCount} selected · ${formatBytes(sel.selectedBytes)}`
+      ? `Direct Drop Session · ${sel.selectedCount} of ${sel.totalCount} selected · ${formatByteCount(sel.selectedBytes)}`
       : hasBatchError
         ? `Failed · ${prog.failedCount} failed · ${prog.doneCount} done`
         : isAllFinished
-          ? `Complete · ${prog.doneCount} of ${prog.activeTotalCount} transferred · ${formatBytes(prog.expectedBytes)}`
+          ? `Complete · ${prog.doneCount} of ${prog.activeTotalCount} transferred · ${formatByteCount(prog.expectedBytes)}`
           : state.phase === 'transferring_p2p'
             ? `Direct LAN P2P · ${prog.doneCount}/${prog.activeTotalCount} · ${overallPct}%`
             : state.phase === 'transferring_pipe'
@@ -2343,7 +2332,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
               </button>
             ) : (
               <span className="text-xs font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
-                {formatBytes(prog.transferredBytes)} / {formatBytes(prog.expectedBytes)}
+                {formatByteCount(prog.transferredBytes)} / {formatByteCount(prog.expectedBytes)}
               </span>
             )}
           </div>
@@ -2400,7 +2389,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
                     </div>
                     <div className="flex items-center gap-4 shrink-0">
                       <span className="text-xs font-mono tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-                        {formatBytes(row.size)}
+                        {formatByteCount(row.size)}
                       </span>
                       <span
                         className="text-xs font-medium w-14 text-right"
@@ -2449,7 +2438,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
                       <span className="text-xs font-mono tabular-nums" style={{ color: 'var(--text-secondary)' }}>
                         {row.status === 'sending' || row.status === 'receiving'
                           ? `${rowPct}%`
-                          : formatBytes(row.size)}
+                          : formatByteCount(row.size)}
                       </span>
                       {isSender && row.status === 'failed' ? (
                         <button
@@ -2562,7 +2551,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
               >
                 <Check className="w-4 h-4" aria-hidden="true" />
                 <span className="tabular-nums">
-                  Accept selected ({sel.selectedCount} · {formatBytes(sel.selectedBytes)})
+                  Accept selected ({sel.selectedCount} · {formatByteCount(sel.selectedBytes)})
                 </span>
               </button>
             </>
@@ -2685,17 +2674,17 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         </p>
         <p className="text-xs font-mono mt-0.5 tabular-nums" style={{ color: 'var(--text-secondary)' }}>
           {isIncoming || state.phase === 'negotiating'
-            ? formatBytes(state.size)
+            ? formatByteCount(state.size)
             : isDone
-              ? `${formatBytes(state.size)} · 100%${speedText ? ` · ${speedText}` : ''}`
-              : `${formatBytes(state.transferred)} / ${formatBytes(state.size)} · ${pct}%`}
+              ? `${formatByteCount(state.size)} · 100%${speedText ? ` · ${speedText}` : ''}`
+              : `${formatByteCount(state.transferred)} / ${formatByteCount(state.size)} · ${pct}%`}
         </p>
         {!isIncoming && isTransferring && (
           <p className="text-[11px] font-mono mt-0.5 tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
             {[
               speedText,
               etaText,
-              remainingBytes > 0 ? t('directDrop.bytesLeft', { size: formatBytes(remainingBytes) }) : '',
+              remainingBytes > 0 ? t('directDrop.bytesLeft', { size: formatByteCount(remainingBytes) }) : '',
             ]
               .filter(Boolean)
               .join(' · ') || t('directDrop.startingStream')}

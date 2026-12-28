@@ -395,6 +395,12 @@ const RoomDashboardContent: React.FC = () => {
     respondToTransferReview,
     activeToast,
     undoToasts,
+    isUndoPaused,
+    isUndoPinned,
+    isUndoExpiringSoon,
+    pauseUndoTimers,
+    resumeUndoTimers,
+    setUndoPinned,
     sendClipboard,
     sendClipboardImage,
     toggleClipboardPin,
@@ -737,13 +743,22 @@ const RoomDashboardContent: React.FC = () => {
     handleOpenStageTextModal('', t('stagingQueue.clipboardFallbackHint'));
   }, [stageTextSnippet, showToast, t, handleOpenStageTextModal]);
 
-  const [autoClipSync, setAutoClipSync] = useState<boolean>(() => {
+  const [peerAutoClipSync, setPeerAutoClipSync] = useState<boolean>(() => {
     try {
       return localStorage.getItem('airbridge_auto_clip') !== 'false';
     } catch {
       return true;
     }
   });
+  const [hostAutoClipSyncOverride, setHostAutoClipSyncOverride] = useState<boolean | null>(null);
+  const [isUpdatingHostClipSync, setIsUpdatingHostClipSync] = useState(false);
+  const serverHostAutoClipSync =
+    serverInfo?.isHost && serverInfo.hostClipboardSync
+      ? !serverInfo.hostClipboardSync.paused
+      : true;
+  const autoClipSync = serverInfo?.isHost
+    ? (hostAutoClipSyncOverride ?? serverHostAutoClipSync)
+    : peerAutoClipSync;
   const [quickPasteDraft, setQuickPasteDraft] = useState('');
   const [sharedClipboardDraft, setSharedClipboardDraft] = useState('');
   const [sharedChatDraft, setSharedChatDraft] = useState('');
@@ -774,7 +789,42 @@ const RoomDashboardContent: React.FC = () => {
   const lastSyncedClipRef = useRef<string>(clipboardItems[0]?.text || '');
 
   const toggleAutoClipSync = () => {
-    setAutoClipSync((prev) => {
+    if (serverInfo?.isHost) {
+      if (isUpdatingHostClipSync) return;
+      const prev = autoClipSync;
+      const next = !prev;
+      setHostAutoClipSyncOverride(next);
+      setIsUpdatingHostClipSync(true);
+      void import('./utils/hostClipboardSync')
+        .then(({ patchHostClipboardSyncPolicy }) =>
+          patchHostClipboardSyncPolicy(
+            { paused: !next },
+            { headers: getAuthHeaders() },
+          ),
+        )
+        .then((result) => {
+          if (!result.ok) {
+            setHostAutoClipSyncOverride(prev);
+            showToast(result.error, 'error');
+            return;
+          }
+          const resolvedActive = !result.policy.paused;
+          setHostAutoClipSyncOverride(resolvedActive);
+          showDeferredToast(
+            resolvedActive ? 'Auto clipboard sync ON' : 'Auto clipboard sync paused',
+          );
+        })
+        .catch(() => {
+          setHostAutoClipSyncOverride(prev);
+          showToast('Failed to update host clipboard sync', 'error');
+        })
+        .finally(() => {
+          setIsUpdatingHostClipSync(false);
+        });
+      return;
+    }
+
+    setPeerAutoClipSync((prev) => {
       const next = !prev;
       try {
         localStorage.setItem('airbridge_auto_clip', next ? 'true' : 'false');
@@ -1676,6 +1726,12 @@ const RoomDashboardContent: React.FC = () => {
         transferElapsedSecs={activeTransferJob?.elapsedSecs}
         activeToast={activeToast}
         undoToasts={undoToasts}
+        isUndoPaused={isUndoPaused}
+        isUndoPinned={isUndoPinned}
+        isUndoExpiringSoon={isUndoExpiringSoon}
+        onPauseUndoTimers={pauseUndoTimers}
+        onResumeUndoTimers={resumeUndoTimers}
+        onSetUndoPinned={setUndoPinned}
         onToggleTheme={toggleTheme}
         onOpenQR={() => setIsQrOpen(true)}
         onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}

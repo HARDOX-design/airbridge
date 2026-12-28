@@ -97,6 +97,11 @@ type RoomSettings struct {
 	RequireReceiveReview bool   `json:"requireReceiveReview"`
 }
 
+type HostClipboardSyncPolicy struct {
+	Paused           bool `json:"paused"`
+	ExcludePasswords bool `json:"excludePasswords"`
+}
+
 func DefaultRoomSettings() RoomSettings {
 	return RoomSettings{
 		RoomName:             "AirBridge Room",
@@ -145,12 +150,13 @@ func NormalizeRoomSettings(in RoomSettings) RoomSettings {
 
 // Store holds in-memory room state (persisted to state.json via internal/persist).
 type Store struct {
-	mu               sync.RWMutex
-	clipboard        []ClipboardItem
-	chat             []ChatMessage
-	roomSettings     RoomSettings
-	networkSettings  netinfo.NetworkSettings
-	vaultDestination string
+	mu                sync.RWMutex
+	clipboard         []ClipboardItem
+	chat              []ChatMessage
+	roomSettings      RoomSettings
+	hostClipboardSync HostClipboardSyncPolicy
+	networkSettings   netinfo.NetworkSettings
+	vaultDestination  string
 }
 
 func New() *Store {
@@ -159,6 +165,10 @@ func New() *Store {
 		chat:            []ChatMessage{},
 		roomSettings:    DefaultRoomSettings(),
 		networkSettings: netinfo.DefaultNetworkSettings(),
+		hostClipboardSync: HostClipboardSyncPolicy{
+			Paused:           false,
+			ExcludePasswords: true,
+		},
 	}
 }
 
@@ -166,6 +176,26 @@ func (s *Store) RoomSettings() RoomSettings {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.roomSettings
+}
+
+func (s *Store) HostClipboardSync() HostClipboardSyncPolicy {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.hostClipboardSync
+}
+
+func (s *Store) UpdateHostClipboardSync(paused *bool, excludePasswords *bool) (prev, next HostClipboardSyncPolicy) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev = s.hostClipboardSync
+	if paused != nil {
+		s.hostClipboardSync.Paused = *paused
+	}
+	if excludePasswords != nil {
+		s.hostClipboardSync.ExcludePasswords = *excludePasswords
+	}
+	next = s.hostClipboardSync
+	return prev, next
 }
 
 func (s *Store) SetRoomSettings(rs RoomSettings) RoomSettings {

@@ -6,8 +6,14 @@ import {
   getActiveStandardToastEntry,
   getActiveUndoToastEntry,
   getNextToastTimeoutMs,
+  getNextUndoWarningTimeoutMs,
+  isActiveUndoExpiringSoon,
+  markExpiringUndoToasts,
+  pauseUndoToasts,
   pruneExpiredToasts,
   pushToastEntry,
+  resumeUndoToasts,
+  setUndoToastsPinned,
   type QueuedToastEntry,
   type ToastQueueState,
 } from '../src/utils/toastQueue.ts';
@@ -118,5 +124,55 @@ describe('toastQueue two-lane behavior', () => {
     assert.equal(getActiveStandardToastEntry(queue), null);
     assert.equal(getActiveUndoToastEntry(queue), null);
     assert.equal(getNextToastTimeoutMs(queue, t0 + 6000), null);
+  });
+
+  it('pauses, resumes, pins, and emits pre-expiry warnings for undo toasts without affecting standard toasts', () => {
+    const t0 = 50_000;
+    let queue: ToastQueueState = createEmptyToastQueue();
+
+    queue = pushToastEntry(queue, makeEntry(1, 'Removed iPad Air', t0 + 5000, true), t0);
+    queue = pushToastEntry(queue, makeEntry(2, 'Peer connected', t0 + 4500, false), t0);
+
+    // Warning fires 2000ms before expiry (at t0 + 3000)
+    assert.equal(getNextUndoWarningTimeoutMs(queue, t0), 3000);
+    assert.equal(isActiveUndoExpiringSoon(queue, t0 + 2000), false);
+
+    // Pause undo at t0 + 1500 (3500ms remaining)
+    queue = pauseUndoToasts(queue, t0 + 1500);
+    assert.equal(queue.undo[0].paused, true);
+    assert.equal(queue.undo[0].remainingMs, 3500);
+    // Standard toast still expires at t0 + 4500; undo toast does not expire while paused
+    assert.equal(getNextToastTimeoutMs(queue, t0 + 1500), 3000);
+    assert.equal(getNextUndoWarningTimeoutMs(queue, t0 + 1500), null);
+
+    queue = pruneExpiredToasts(queue, t0 + 10_000);
+    assert.equal(getActiveStandardToastEntry(queue), null);
+    assert.equal(getActiveUndoToastEntry(queue)?.id, 1);
+
+    // Pin while paused, then resume -> stays pinned and does not expire
+    queue = setUndoToastsPinned(queue, true, t0 + 10_000);
+    queue = resumeUndoToasts(queue, t0 + 10_500);
+    assert.equal(queue.undo[0].paused, false);
+    assert.equal(queue.undo[0].pinned, true);
+    assert.equal(getNextToastTimeoutMs(queue, t0 + 10_500), null);
+    queue = pruneExpiredToasts(queue, t0 + 50_000);
+    assert.equal(getActiveUndoToastEntry(queue)?.id, 1);
+
+    // Unpin at t0 + 50_000 -> resumes with 3500ms remaining (expires at t0 + 53_500)
+    queue = setUndoToastsPinned(queue, false, t0 + 50_000);
+    assert.equal(queue.undo[0].pinned, false);
+    assert.equal(getNextToastTimeoutMs(queue, t0 + 50_000), 3500);
+    assert.equal(getNextUndoWarningTimeoutMs(queue, t0 + 50_000), 1500);
+
+    // Enter warning window at t0 + 51_500 (2000ms remaining)
+    assert.equal(isActiveUndoExpiringSoon(queue, t0 + 51_500), true);
+    const marked = markExpiringUndoToasts(queue, t0 + 51_500);
+    assert.equal(marked.newlyExpiring.length, 1);
+    assert.equal(marked.newlyExpiring[0].id, 1);
+    assert.equal(getNextUndoWarningTimeoutMs(marked.state, t0 + 51_500), null);
+
+    // Expires at t0 + 53_500
+    queue = pruneExpiredToasts(marked.state, t0 + 53_500);
+    assert.equal(getActiveUndoToastEntry(queue), null);
   });
 });

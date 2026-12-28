@@ -223,13 +223,41 @@ async function auditJoinTheme(browser, baseUrl, theme, screenshotDir) {
       });
     }
 
-    // Baseline axe-core color-contrast check
-    const baseAxe = await new AxeBuilder({ page }).withRules(['color-contrast']).analyze();
+    // Baseline axe-core check (full WCAG + color-contrast) and idle ARIA state
+    const idleAria = await page.locator('.digit-input').evaluateAll((els) =>
+      els.map((el) => ({
+        invalid: el.getAttribute('aria-invalid'),
+        describedBy: el.getAttribute('aria-describedby'),
+        autoComplete: el.getAttribute('autocomplete'),
+      }))
+    );
+    assert.equal(idleAria[0].autoComplete, 'one-time-code', `${theme}: first digit input must keep autocomplete="one-time-code"`);
+    for (let i = 0; i < idleAria.length; i += 1) {
+      assert.equal(idleAria[i].invalid, 'false', `${theme}: idle digit ${i} should not have aria-invalid="true"`);
+      assert.equal(idleAria[i].describedBy, null, `${theme}: idle digit ${i} should not have aria-describedby`);
+    }
+
+    const baseAxe = await new AxeBuilder({ page }).analyze();
     assert.deepEqual(
       baseAxe.violations,
       [],
-      `${theme}: axe color-contrast violations on /join default state: ${JSON.stringify(baseAxe.violations)}`
+      `${theme}: axe violations on /join default state: ${JSON.stringify(baseAxe.violations)}`
     );
+
+    // 4b. Preserve keyboard navigation (ArrowRight, ArrowLeft, Backspace)
+    await page.locator('.digit-input').first().focus();
+    await page.keyboard.type('12');
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-index')), '2');
+    await page.keyboard.press('ArrowLeft');
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-index')), '1');
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-index')), '2');
+    await page.keyboard.press('Backspace');
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-index')), '1');
+    assert.equal(await page.locator('.digit-input').nth(1).inputValue(), '');
+    await page.keyboard.press('Backspace');
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-index')), '0');
+    assert.equal(await page.locator('.digit-input').nth(0).inputValue(), '');
 
     // 5. WCAG 2.2 SC 3.2.2 On Input: typing 6 digits must NOT auto-submit
     await page.keyboard.type('123456');
@@ -245,23 +273,50 @@ async function auditJoinTheme(browser, baseUrl, theme, screenshotDir) {
     const errorContrast = await page.evaluate(() => {
       const status = document.querySelector('[data-testid="join-status"]');
       const card = document.querySelector('main');
+      const inputs = Array.from(document.querySelectorAll('.digit-input'));
       return {
         fg: status ? window.getComputedStyle(status).color : '',
         bg: card ? window.getComputedStyle(card).backgroundColor : '',
+        id: status?.getAttribute('id'),
         role: status?.getAttribute('role'),
         live: status?.getAttribute('aria-live'),
+        inputAria: inputs.map((el) => ({
+          invalid: el.getAttribute('aria-invalid'),
+          describedBy: el.getAttribute('aria-describedby'),
+        })),
       };
     });
+    assert.equal(errorContrast.id, 'join-status');
     assert.equal(errorContrast.role, 'alert');
     assert.equal(errorContrast.live, 'assertive');
+    for (let i = 0; i < errorContrast.inputAria.length; i += 1) {
+      assert.equal(
+        errorContrast.inputAria[i].invalid,
+        'true',
+        `${theme}: error state digit ${i} must have aria-invalid="true"`
+      );
+      assert.equal(
+        errorContrast.inputAria[i].describedBy,
+        'join-status',
+        `${theme}: error state digit ${i} must have aria-describedby="join-status"`
+      );
+    }
     const errorRatio = contrastRatio(errorContrast.fg, errorContrast.bg);
     assert.ok(
       errorRatio >= 4.5,
       `${theme}: error status contrast ${errorRatio.toFixed(2)}:1 (< 4.5:1) (${errorContrast.fg} on ${errorContrast.bg})`
     );
 
-    const errorAxe = await new AxeBuilder({ page }).withRules(['color-contrast']).analyze();
-    assert.deepEqual(errorAxe.violations, [], `${theme}: axe color-contrast violations on error state`);
+    if (screenshotDir) {
+      fs.mkdirSync(screenshotDir, { recursive: true });
+      await page.screenshot({
+        path: path.join(screenshotDir, `join-320-${theme}-error.png`),
+        fullPage: true,
+      });
+    }
+
+    const errorAxe = await new AxeBuilder({ page }).analyze();
+    assert.deepEqual(errorAxe.violations, [], `${theme}: axe violations on error state: ${JSON.stringify(errorAxe.violations)}`);
 
     // 6. Paste 6 digits must NOT auto-submit; explicit Enter submits -> pendingApproval success state
     mode = 'pending';
@@ -289,6 +344,7 @@ async function auditJoinTheme(browser, baseUrl, theme, screenshotDir) {
     const successContrast = await page.evaluate(() => {
       const status = document.querySelector('[data-testid="join-status"]');
       const card = document.querySelector('main');
+      const inputs = Array.from(document.querySelectorAll('.digit-input'));
       return {
         fg: status ? window.getComputedStyle(status).color : '',
         bg: card ? window.getComputedStyle(card).backgroundColor : '',
@@ -297,10 +353,26 @@ async function auditJoinTheme(browser, baseUrl, theme, screenshotDir) {
         deviceId: localStorage.getItem('airbridge_device_id'),
         sessionToken: sessionStorage.getItem('airbridge_session_token'),
         deviceToken: sessionStorage.getItem('airbridge_device_token'),
+        inputAria: inputs.map((el) => ({
+          invalid: el.getAttribute('aria-invalid'),
+          describedBy: el.getAttribute('aria-describedby'),
+        })),
       };
     });
     assert.equal(successContrast.role, 'status');
     assert.equal(successContrast.live, 'polite');
+    for (let i = 0; i < successContrast.inputAria.length; i += 1) {
+      assert.equal(
+        successContrast.inputAria[i].invalid,
+        'false',
+        `${theme}: success/verifying digit ${i} must clear aria-invalid`
+      );
+      assert.equal(
+        successContrast.inputAria[i].describedBy,
+        null,
+        `${theme}: success/verifying digit ${i} must clear aria-describedby`
+      );
+    }
     assert.equal(successContrast.deviceId, 'dev_join_audit_1');
     assert.equal(successContrast.sessionToken, 'sess_join_audit_1');
     assert.equal(successContrast.deviceToken, 'dtok_join_audit_1');
@@ -311,8 +383,8 @@ async function auditJoinTheme(browser, baseUrl, theme, screenshotDir) {
       `${theme}: success status contrast ${successRatio.toFixed(2)}:1 (< 4.5:1) (${successContrast.fg} on ${successContrast.bg})`
     );
 
-    const successAxe = await new AxeBuilder({ page }).withRules(['color-contrast']).analyze();
-    assert.deepEqual(successAxe.violations, [], `${theme}: axe color-contrast violations on success state`);
+    const successAxe = await new AxeBuilder({ page }).analyze();
+    assert.deepEqual(successAxe.violations, [], `${theme}: axe violations on success state: ${JSON.stringify(successAxe.violations)}`);
 
     const cancelRect = await page.evaluate(() => {
       const btn = document.querySelector('[data-testid="join-cancel"]');
@@ -524,6 +596,8 @@ async function testSseApprovalDenied(browser, baseUrl, screenshotDir) {
         cancelVisible: Boolean(document.querySelector('[data-testid="join-cancel"]')),
         allEnabled: inputs.every((el) => !el.disabled),
         allEmpty: inputs.every((el) => el.value === ''),
+        allInvalid: inputs.every((el) => el.getAttribute('aria-invalid') === 'true'),
+        allDescribedByStatus: inputs.every((el) => el.getAttribute('aria-describedby') === 'join-status'),
         activeIndex: document.activeElement?.getAttribute('data-index') ?? null,
         role: status?.getAttribute('role'),
         live: status?.getAttribute('aria-live'),
@@ -533,9 +607,14 @@ async function testSseApprovalDenied(browser, baseUrl, screenshotDir) {
     assert.equal(deniedState.cancelVisible, false, 'Expected cancel button to hide after denial');
     assert.equal(deniedState.allEnabled, true, 'Expected all 6 inputs to re-enable after denial');
     assert.equal(deniedState.allEmpty, true, 'Expected all 6 inputs to clear after denial');
+    assert.equal(deniedState.allInvalid, true, 'Expected all 6 inputs to set aria-invalid="true" on denial');
+    assert.equal(deniedState.allDescribedByStatus, true, 'Expected all 6 inputs to reference join-status on denial');
     assert.equal(deniedState.activeIndex, '0', 'Expected focus to move to digit 1 after denial');
     assert.equal(deniedState.role, 'alert');
     assert.equal(deniedState.live, 'assertive');
+
+    const deniedAxe = await new AxeBuilder({ page }).analyze();
+    assert.deepEqual(deniedAxe.violations, [], `Desktop dark denied state axe violations: ${JSON.stringify(deniedAxe.violations)}`);
 
     if (screenshotDir) {
       await page.screenshot({
@@ -613,6 +692,8 @@ async function testFallbackPollingExpired(browser, baseUrl) {
         sseClosed: window.__mockEventSources[0]?.closed ?? false,
         allEnabled: inputs.every((el) => !el.disabled),
         allEmpty: inputs.every((el) => el.value === ''),
+        allInvalid: inputs.every((el) => el.getAttribute('aria-invalid') === 'true'),
+        allDescribedByStatus: inputs.every((el) => el.getAttribute('aria-describedby') === 'join-status'),
         activeIndex: document.activeElement?.getAttribute('data-index') ?? null,
         role: status?.getAttribute('role'),
         live: status?.getAttribute('aria-live'),
@@ -621,6 +702,8 @@ async function testFallbackPollingExpired(browser, baseUrl) {
     assert.equal(expiredState.sseClosed, true);
     assert.equal(expiredState.allEnabled, true);
     assert.equal(expiredState.allEmpty, true);
+    assert.equal(expiredState.allInvalid, true);
+    assert.equal(expiredState.allDescribedByStatus, true);
     assert.equal(expiredState.activeIndex, '0');
     assert.equal(expiredState.role, 'alert');
     assert.equal(expiredState.live, 'assertive');

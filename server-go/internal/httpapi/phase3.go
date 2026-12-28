@@ -141,7 +141,7 @@ func (s *Server) handleFileRename(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.sec.RenameTargeted(normOld, newRel, isDir) {
-		s.persistState()
+		s.persistConfig()
 	}
 	s.hub.Broadcast(map[string]any{
 		"type":    "files_renamed",
@@ -197,7 +197,7 @@ func (s *Server) handlePostDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.sec.DeleteTargeted(normTarget) {
-		s.persistState()
+		s.persistConfig()
 	}
 	s.hub.Broadcast(map[string]any{"type": "files_deleted", "filenames": []string{target}})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": target})
@@ -273,7 +273,7 @@ func (s *Server) handleBulkDelete(w http.ResponseWriter, r *http.Request) {
 		deleted = append(deleted, name)
 	}
 	if targetedChanged {
-		s.persistState()
+		s.persistConfig()
 	}
 	if len(deleted) > 0 {
 		s.hub.Broadcast(map[string]any{"type": "files_deleted", "filenames": deleted})
@@ -356,7 +356,7 @@ func (s *Server) handleDownloadBatchZip(w http.ResponseWriter, r *http.Request) 
 	}
 	store, release := s.acquireStore()
 	defer release()
-	validated, err := store.ValidateBatchPathsFiltered(body.Paths, s.filePermitFunc(r))
+	plan, err := store.PlanBatchPathsFiltered(body.Paths, s.filePermitFunc(r))
 	if err != nil {
 		switch {
 		case errors.Is(err, vault.ErrNotFound):
@@ -366,18 +366,8 @@ func (s *Server) handleDownloadBatchZip(w http.ResponseWriter, r *http.Request) 
 		}
 		return
 	}
-	if len(validated) == 0 && hadUnpermittedDescendant {
+	if len(plan.Entries) == 0 && hadUnpermittedDescendant {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
-		return
-	}
-	plan, err := store.PlanBatchZip(validated)
-	if err != nil {
-		switch {
-		case errors.Is(err, vault.ErrNotFound):
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "One or more requested files were not found"})
-		default:
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access denied: Invalid file path"})
-		}
 		return
 	}
 	w.Header().Set("Content-Type", "application/zip")
@@ -420,6 +410,9 @@ func (s *Server) handleFolderManifestSub(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleUploadParallel(w http.ResponseWriter, r *http.Request) {
+	if !s.requireUploadsAllowed(w, r) {
+		return
+	}
 	if s.uploads == nil {
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Parallel upload manager not configured"})
 		return
@@ -526,6 +519,9 @@ func parallelStatusPayload(st uploads.Status, exists bool) map[string]any {
 }
 
 func (s *Server) handleUploadParallelStatus(w http.ResponseWriter, r *http.Request) {
+	if !s.requireUploadsAllowed(w, r) {
+		return
+	}
 	if s.uploads == nil {
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Parallel upload manager not configured"})
 		return
@@ -557,6 +553,9 @@ func (s *Server) handleUploadParallelStatus(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) handleUploadParallelPause(w http.ResponseWriter, r *http.Request) {
+	if !s.requireUploadsAllowed(w, r) {
+		return
+	}
 	if s.uploads == nil {
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Parallel upload manager not configured"})
 		return
@@ -575,6 +574,9 @@ func (s *Server) handleUploadParallelPause(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleUploadParallelAbortBody(w http.ResponseWriter, r *http.Request) {
+	if !s.requireUploadsAllowed(w, r) {
+		return
+	}
 	if !requireJSONContentType(w, r) {
 		return
 	}
@@ -586,6 +588,9 @@ func (s *Server) handleUploadParallelAbortBody(w http.ResponseWriter, r *http.Re
 }
 
 func (s *Server) handleUploadParallelAbortPath(w http.ResponseWriter, r *http.Request) {
+	if !s.requireUploadsAllowed(w, r) {
+		return
+	}
 	s.abortUploadID(w, r, r.PathValue("fileId"))
 }
 

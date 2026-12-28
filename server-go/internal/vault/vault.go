@@ -39,6 +39,7 @@ type StatResult struct {
 type Store struct {
 	dir  string
 	root *os.Root
+	plannedOpener
 }
 
 func Open(dir string) (*Store, error) {
@@ -53,7 +54,12 @@ func Open(dir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Store{dir: abs, root: root}, nil
+	opener, err := initPlannedOpener(abs)
+	if err != nil {
+		_ = root.Close()
+		return nil, err
+	}
+	return &Store{dir: abs, root: root, plannedOpener: opener}, nil
 }
 
 func (s *Store) Dir() string {
@@ -61,10 +67,15 @@ func (s *Store) Dir() string {
 }
 
 func (s *Store) Close() error {
-	if s.root == nil {
-		return nil
+	var firstErr error
+	if s.root != nil {
+		firstErr = s.root.Close()
+		s.root = nil
 	}
-	return s.root.Close()
+	if err := s.closePlannedOpener(); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	return firstErr
 }
 
 // OpenFile returns a regular file strictly inside the vault root.

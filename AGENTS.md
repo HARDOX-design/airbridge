@@ -44,6 +44,7 @@ npm run test:incoming-modal
 npm run test:command-palette
 npm run test:pairing-stage
 npm run test:drag-drop
+npm run test:undo-flows
 ```
 
 - `npm run typecheck`: Runs `tsc -b --noEmit` to typecheck all referenced TypeScript projects (`tsconfig.app.json`, `tsconfig.node.json`, and `tsconfig.test.json`).
@@ -54,11 +55,12 @@ npm run test:drag-drop
 - `npm run test:contrast`: Runs the Playwright light and dark accessibility contrast audit (`contrast` job in CI).
 - `npm run test:scrollable`: Runs the Playwright scrollable-region keyboard accessibility audit (`contrast` job in CI).
 - `npm run test:target-size`: Runs the Playwright touch/pointer target-size accessibility audit (`contrast` job in CI).
-- `npm run test:a11y-flows`: Runs the Playwright colocated live-region accessibility flow suite (`contrast` job in CI).
+- `npm run test:a11y-flows`: Runs all 14 Playwright accessibility flow suites concurrently via `test/run-a11y-flows.mjs` with continue-on-failure summary reporting (default concurrency 2; override with `A11Y_FLOWS_CONCURRENCY`, e.g., `A11Y_FLOWS_CONCURRENCY=1` for serial debugging; `contrast` job in CI).
 - `npm run test:incoming-modal`: Runs the Playwright suite for `IncomingTransferModal` (`contrast` job in CI).
 - `npm run test:command-palette`: Runs the Playwright suite for `CommandPaletteModal` sub-menus, ring picker, and non-host `OfficeSecuritySettingsModal` guards (`contrast` job in CI).
 - `npm run test:pairing-stage`: Runs the Playwright suite for `FirstRunPairingStage` and `DevicePairingQR` 6-digit pairing codes, TLS fingerprint, and guided recovery drawer (`contrast` job in CI).
 - `npm run test:drag-drop`: Runs the Playwright suite for `DragDropPortal` visibility, peer-chat dropzone handoff, and window blur cleanup (`contrast` job in CI).
+- `npm run test:undo-flows`: Runs the Playwright suites for `ConfirmModal`, `PeerChat`, `UniversalClipboard`, and `RoomDirectoryCard` destructive guards/undo flows (`test/destructiveGuardsAndUndo.test.mjs`) and the docked Undo pill across desktop and mobile viewports (`test/dockedUndoPill.test.mjs`) (`contrast` job in CI).
 
 ### Server (`server/`)
 
@@ -102,33 +104,22 @@ go test -race -v ./...
 
 ### Go Releases (`server-go/`)
 
-### Go Beta Workflow (`server-go/`)
-
 ```bash
 cd server-go
 go test -race ./...
 cd ..
-<<<<<<< HEAD
-npm --prefix frontend ci --ignore-scripts
-npm --prefix frontend run build
-PUBLIC_SRC="$PWD/server/public" ./server-go/scripts/build.sh
-```
-
-- `go test -race ./...`: Runs the full Go unit and integration test suite with the race detector enabled (matching the `verify` job in `.github/workflows/release-go.yml`).
-- `npm --prefix frontend run build`: Produces the React bundle at `server/public/` required by `-tags embed_ui`.
-- `PUBLIC_SRC="$PWD/server/public" ./server-go/scripts/build.sh`: Stages `server/public/` into `server-go/internal/embedui/web/` (cleaned up on exit), compiles all five `CGO_ENABLED=0` binaries with `-tags embed_ui -trimpath` and version `-ldflags`, packages each archive, and writes `SHA256SUMS.txt`. To build and smoke-test a single native binary locally (matching the `build` matrix in `.github/workflows/release-go.yml`), stage `server/public/` into `server-go/internal/embedui/web/`, build with `CGO_ENABLED=0 go build -tags embed_ui -trimpath -ldflags="-s -w -X github.com/ursishant/airbridge/server-go/internal/config.Version=<version>" -o /tmp/airbridge-go ./cmd/airbridge`, run with `PORT=5059 DISABLE_HTTPS=1 AUTO_OPEN=false AIRBRIDGE_DISABLE_AUTO_UPDATE=1`, and verify `GET /api/info`, `GET /`, `GET /join`, and `GET /api/update/status`.
-=======
 bash -n server-go/scripts/build.sh
 shellcheck server-go/scripts/build.sh
+npm --prefix frontend ci --ignore-scripts
 npm --prefix frontend run build
 VERSION=2.0.0-beta.2 PUBLIC_SRC="$PWD/server/public" ./server-go/scripts/build.sh
 (cd server-go/dist && sha256sum -c SHA256SUMS.txt)
 ```
 
-- `go test -race ./...`: Runs all Go server unit tests with the race detector enabled (matching `.github/workflows/build-go-beta.yml`).
-- `server-go/scripts/build.sh`: Embeds the production React bundle from `PUBLIC_SRC`, cross-compiles all five standalone targets (`macos-arm64`, `macos-x64`, `linux-arm64`, `linux-x64`, `windows-x64`), and writes sorted `SHA256SUMS.txt` entries using `sha256sum` (with `shasum -a 256` fallback on macOS).
-- Manual Go beta releases run via `.github/workflows/build-go-beta.yml` (`workflow_dispatch`), which also smoke-tests the `linux-x64` binary, attests SLSA build provenance, and uploads assets to an existing pre-release tag without modifying `.github/workflows/release.yml`.
->>>>>>> origin/stitch/add-go-beta-provenance-workflow-jm1-5f31b2f2-2788-4c36-b166-ba295bedb5b1
+- `go test -race ./...`: Runs the full Go unit and integration test suite with the race detector enabled (matching the `verify` job in `.github/workflows/release-go.yml`).
+- `npm --prefix frontend run build`: Produces the React bundle at `server/public/` required by `-tags embed_ui`.
+- `server-go/scripts/build.sh`: Stages `server/public/` into `server-go/internal/embedui/web/` (cleaned up on exit), cross-compiles all five `CGO_ENABLED=0` standalone targets (`macos-arm64`, `macos-x64`, `linux-arm64`, `linux-x64`, `windows-x64`) with `-tags embed_ui -trimpath` and version `-ldflags`, packages each archive, and writes sorted `SHA256SUMS.txt` entries (`sha256sum`, with `shasum -a 256` fallback on macOS). To build and smoke-test a single native binary locally (matching the `build` matrix in `.github/workflows/release-go.yml`), stage `server/public/` into `server-go/internal/embedui/web/`, build with `CGO_ENABLED=0 go build -tags embed_ui -trimpath -ldflags="-s -w -X github.com/ursishant/airbridge/server-go/internal/config.Version=<version>" -o /tmp/airbridge-go ./cmd/airbridge`, run with `PORT=5059 DISABLE_HTTPS=1 AUTO_OPEN=false AIRBRIDGE_DISABLE_AUTO_UPDATE=1`, and verify `GET /api/info`, `GET /`, `GET /join`, and `GET /api/update/status` (exact `currentVersion` match).
+- `.github/workflows/release-go.yml` is the sole Go release workflow. It triggers on `go-beta-*` tag pushes (mapping `go-beta-<N>` to strict semver `2.0.0-beta.<N>`) and `workflow_dispatch` (enforcing strict semver `version` and verifying that `release_tag` exists with `isPrerelease == true` before SLSA provenance attestation and upload), runs native builds and smoke tests across all five targets, merges and verifies checksums, and publishes Go pre-releases without modifying `.github/workflows/release.yml`.
 
 ### CLI & Script Checks
 
@@ -137,6 +128,7 @@ node scripts/check-syntax.mjs bin scripts tools/tray-helper
 node --test scripts/check-syntax.test.mjs
 node --test scripts/release-scripts.test.mjs
 node --test scripts/standalone-entry.test.mjs
+node --test scripts/install-scripts.test.mjs
 node tools/tray-helper/build.mjs --target linux-x64 --out "$(mktemp -d)/airbridge-tray"
 ```
 

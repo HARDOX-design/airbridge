@@ -95,8 +95,36 @@ func TestQRJoinTicketMintRedeemExpiryAndRateLimit(t *testing.T) {
 		t.Fatalf("expected 401/403 for peer join-ticket mint, got %d", peerMintRes.StatusCode)
 	}
 
-	// Host mints a join ticket via loopback.
-	mintRes, err := http.Post(srv.URL+"/api/office/join-ticket", "application/json", nil)
+	// Loopback requests without a valid host token header cannot mint a join ticket.
+	for _, tc := range []struct {
+		name   string
+		url    string
+		header string
+	}{
+		{name: "missing token", url: srv.URL + "/api/office/join-ticket"},
+		{name: "invalid token", url: srv.URL + "/api/office/join-ticket", header: "invalid-token"},
+		{name: "query token only", url: srv.URL + "/api/office/join-ticket?hostToken=" + sec.HostSecret()},
+	} {
+		req, _ := http.NewRequest(http.MethodPost, tc.url, nil)
+		req.Header.Set("Content-Type", "application/json")
+		if tc.header != "" {
+			req.Header.Set("X-AirBridge-Host-Token", tc.header)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s: expected 403 for loopback join-ticket mint, got %d", tc.name, res.StatusCode)
+		}
+	}
+
+	// Host mints a join ticket via loopback with a valid host token header.
+	mintReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/join-ticket", nil)
+	mintReq.Header.Set("Content-Type", "application/json")
+	mintReq.Header.Set("X-AirBridge-Host-Token", sec.HostSecret())
+	mintRes, err := http.DefaultClient.Do(mintReq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,11 +240,34 @@ func TestPairingEventsSSECredentialConsumedApprovalAndCaps(t *testing.T) {
 		t.Fatalf("expected 401 for unauthenticated pairing-events, got %d", unauthRes.StatusCode)
 	}
 
-	// Host connects to pairing-events using hostToken query param.
+	// Loopback requests without a valid host token or device identity get 401.
+	for _, tc := range []struct {
+		name          string
+		url           string
+		simulatedPeer bool
+	}{
+		{name: "loopback missing token", url: srv.URL + "/api/office/pairing-events"},
+		{name: "loopback invalid token", url: srv.URL + "/api/office/pairing-events?hostToken=invalid-token"},
+		{name: "off-loopback valid token", url: srv.URL + "/api/office/pairing-events?hostToken=" + sec.HostSecret(), simulatedPeer: true},
+	} {
+		req, _ := http.NewRequest(http.MethodGet, tc.url, nil)
+		if tc.simulatedPeer {
+			req.Header.Set("X-Airbridge-Simulated-Peer", "1")
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("%s: expected 401 for pairing-events, got %d", tc.name, res.StatusCode)
+		}
+	}
+
+	// Host connects to pairing-events on loopback using hostToken query param.
 	hostCtx, hostCancel := context.WithCancel(context.Background())
 	defer hostCancel()
 	hostReq, _ := http.NewRequestWithContext(hostCtx, http.MethodGet, srv.URL+"/api/office/pairing-events?hostToken="+sec.HostSecret(), nil)
-	hostReq.Header.Set("X-Airbridge-Simulated-Peer", "1") // proves VerifyHostToken works even off-loopback
 	hostRes, err := http.DefaultClient.Do(hostReq)
 	if err != nil {
 		t.Fatal(err)
@@ -228,12 +279,21 @@ func TestPairingEventsSSECredentialConsumedApprovalAndCaps(t *testing.T) {
 	hostReader := bufio.NewReader(hostRes.Body)
 
 	// Mint and redeem a QR join ticket -> host gets credential_consumed("ticket") and peer enters pending approval.
-	mintRes, _ := http.Post(srv.URL+"/api/office/join-ticket", "application/json", nil)
+	mintReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/join-ticket", nil)
+	mintReq.Header.Set("Content-Type", "application/json")
+	mintReq.Header.Set("X-AirBridge-Host-Token", sec.HostSecret())
+	mintRes, err := http.DefaultClient.Do(mintReq)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var mintBody struct {
 		Ticket string `json:"ticket"`
 	}
 	_ = json.NewDecoder(mintRes.Body).Decode(&mintBody)
 	mintRes.Body.Close()
+	if mintRes.StatusCode != http.StatusOK || mintBody.Ticket == "" {
+		t.Fatalf("expected 200 with ticket from join-ticket, got %d body=%+v", mintRes.StatusCode, mintBody)
+	}
 
 	redeemReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/redeem-ticket", strings.NewReader(`{"ticket":"`+mintBody.Ticket+`","deviceName":"iPhone"}`))
 	redeemReq.Header.Set("Content-Type", "application/json")
@@ -352,7 +412,7 @@ func TestPairingEventsSSECredentialConsumedApprovalAndCaps(t *testing.T) {
 	}()
 	for i := 0; i < maxPairingSSEClientsPerIP-1; i++ {
 		c, cancel := context.WithCancel(context.Background())
-		req, _ := http.NewRequestWithContext(c, http.MethodGet, srv.URL+"/api/office/pairing-events", nil)
+		req, _ := http.NewRequestWithContext(c, http.MethodGet, srv.URL+"/api/office/pairing-events?hostToken="+sec.HostSecret(), nil)
 		res, err := http.DefaultClient.Do(req)
 		if err != nil {
 			cancel()
@@ -367,7 +427,7 @@ func TestPairingEventsSSECredentialConsumedApprovalAndCaps(t *testing.T) {
 		extraBodies = append(extraBodies, res.Body)
 	}
 
-	capRes, err := http.Get(srv.URL + "/api/office/pairing-events")
+	capRes, err := http.Get(srv.URL + "/api/office/pairing-events?hostToken=" + sec.HostSecret())
 	if err != nil {
 		t.Fatal(err)
 	}
