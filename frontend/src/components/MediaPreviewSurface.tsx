@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { m, AnimatePresence } from 'framer-motion';
 import {
   Download,
@@ -81,6 +81,7 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
   const onReadyRef = useRef(onReady);
   const onErrorRef = useRef(onError);
   const readySignaledRef = useRef(false);
+  const didAutoStartRef = useRef(false);
   const isPipRef = useRef(false);
   const isFullscreenRef = useRef(false);
 
@@ -128,6 +129,35 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
     };
   }, []);
 
+  useLayoutEffect(() => {
+    const vid = videoRef.current;
+    return () => {
+      if (!vid) return;
+      try {
+        vid.pause();
+      } catch {
+        // Ignore teardown errors on detached media elements
+      }
+    };
+  }, [src, retryNonce]);
+
+  useEffect(() => {
+    const vid = videoRef.current;
+    return () => {
+      if (!vid) return;
+      try {
+        vid.pause();
+        if (!vid.isConnected) {
+          vid.muted = true;
+          vid.removeAttribute('src');
+          vid.load();
+        }
+      } catch {
+        // Ignore teardown errors on detached media elements
+      }
+    };
+  }, [src, retryNonce]);
+
   useEffect(() => {
     const onFsChange = () => {
       const active = Boolean(document.fullscreenElement);
@@ -148,6 +178,7 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
   const togglePlay = useCallback(() => {
     const vid = videoRef.current;
     if (!vid) return;
+    didAutoStartRef.current = true;
     if (vid.paused || vid.ended) {
       void vid.play().catch(() => {});
       flashPulse('play');
@@ -330,6 +361,7 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
 
   useEffect(() => {
     readySignaledRef.current = false;
+    didAutoStartRef.current = false;
     const vid = videoRef.current;
     if (!vid) return;
 
@@ -345,6 +377,13 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
       if (!readySignaledRef.current) {
         readySignaledRef.current = true;
         onReadyRef.current();
+      }
+      // Start playback only once a real video frame is decoded so audio never plays behind a hidden/black stage.
+      if (!didAutoStartRef.current && vid.readyState >= 2) {
+        didAutoStartRef.current = true;
+        if (vid.paused) {
+          void vid.play().catch(() => {});
+        }
       }
     };
 
@@ -459,9 +498,8 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
           key={`video:${retryNonce}`}
           ref={videoRef}
           src={src}
-          autoPlay
           playsInline
-          preload="metadata"
+          preload="auto"
           onClick={() => {
             containerRef.current?.focus({ preventScroll: true });
             togglePlay();
@@ -509,7 +547,7 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
               className="pointer-events-none absolute inset-0 flex items-center justify-center"
               aria-hidden="true"
             >
-              <span className="w-14 h-14 rounded-full bg-black/65 border border-white/15 backdrop-blur-md flex items-center justify-center text-white">
+              <span className="w-14 h-14 rounded-full bg-black/65 border border-white/15 flex items-center justify-center text-white">
                 {pulseState === 'play' ? (
                   <Play className="w-6 h-6 fill-white translate-x-0.5" />
                 ) : (
@@ -699,10 +737,42 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [pdfPreflightPassed, setPdfPreflightPassed] = useState(false);
   const imgRef = useRef<HTMLImageElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
 
   const effectiveMediaUrl = appendRetryNonce(mediaUrl, retryNonce);
   const isPreviewLoading = kind === 'code' ? Boolean(codeLoading) : mediaStatus === 'loading';
   useStatusAnnouncement(isPreviewLoading ? t('filePreview.loadingMedia') : null, 'polite');
+
+  useLayoutEffect(() => {
+    if (kind !== 'audio') return;
+    const audio = audioRef.current;
+    return () => {
+      if (!audio) return;
+      try {
+        audio.pause();
+      } catch {
+        // Ignore teardown errors on detached media elements
+      }
+    };
+  }, [kind, effectiveMediaUrl, retryNonce]);
+
+  useEffect(() => {
+    if (kind !== 'audio') return;
+    const audio = audioRef.current;
+    return () => {
+      if (!audio) return;
+      try {
+        audio.pause();
+        if (!audio.isConnected) {
+          audio.muted = true;
+          audio.removeAttribute('src');
+          audio.load();
+        }
+      } catch {
+        // Ignore teardown errors on detached media elements
+      }
+    };
+  }, [kind, effectiveMediaUrl, retryNonce]);
 
   useEffect(() => {
     if (kind !== 'image') return;
@@ -831,7 +901,7 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
       {showLoadingOverlay && (
         <div
           data-testid="preview-loading-overlay"
-          className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-2.5 bg-[#0C0C0E]/85 backdrop-blur-sm text-zinc-200"
+          className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-2.5 bg-[#0C0C0E]/75 text-zinc-200"
         >
           <Loader2 className="w-6 h-6 animate-spin" style={{ color: '#60A5FA' }} aria-hidden="true" />
           <span className="text-xs font-medium">{t('filePreview.loadingMedia')}</span>
@@ -904,6 +974,7 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
             </DeferredEnglishText>
           </div>
           <audio
+            ref={audioRef}
             key={`audio:${retryNonce}`}
             src={effectiveMediaUrl}
             controls

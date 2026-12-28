@@ -6,7 +6,7 @@ import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
 import { appendJoinTicket, mintJoinTicket } from '../utils/pairing';
 import { formatApiError, isCapabilitySupported } from '../utils/serverCapabilities';
-import type { RoomSettings } from '../hooks/useWebSocket';
+import type { PickVaultFolderResult, RoomSettings } from '../hooks/useWebSocket';
 import { AccessibleModal } from './AccessibleModal';
 import { ConfirmModal } from './ConfirmModal';
 import { SlidingIndicator } from './SlidingIndicator';
@@ -77,6 +77,7 @@ interface OfficeSecuritySettingsModalProps {
   roomSettings?: RoomSettings;
   onUpdateRoomSettings?: (patch: Partial<RoomSettings>) => Promise<boolean>;
   onUpdateVaultDestination?: (destination: string) => Promise<{ ok: boolean; downloadsDir?: string; error?: string }>;
+  onPickVaultFolder?: (initialPath?: string) => Promise<PickVaultFolderResult>;
   onConfigureSecurity: (enabled: boolean, pin?: string, requireApproval?: boolean) => Promise<boolean>;
   onApproveDevice?: (deviceId: string, approved: boolean) => Promise<boolean>;
   onServerStopped?: () => void;
@@ -93,6 +94,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   roomSettings,
   onUpdateRoomSettings,
   onUpdateVaultDestination,
+  onPickVaultFolder,
   onConfigureSecurity,
   onApproveDevice,
   onServerStopped,
@@ -112,6 +114,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   const [customLimit, setCustomLimit] = useState<string>(String(roomSettings?.maxParticipants || 0));
   const [defaultFolderInput, setDefaultFolderInput] = useState<string>(serverInfo?.downloadsDir || '~/Downloads/AirBridge');
   const [isSavingDefaultFolder, setIsSavingDefaultFolder] = useState(false);
+  const [isPickingDefaultFolder, setIsPickingDefaultFolder] = useState(false);
   const [defaultFolderError, setDefaultFolderError] = useState('');
   const [auditState, dispatchAudit] = useReducer(
     securityAuditReducer,
@@ -183,6 +186,10 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   const canUpdateVaultDestination = isCapabilitySupported(
     serverInfo?.capabilities,
     'vaultDestination'
+  );
+  const canPickVaultFolder = isCapabilitySupported(
+    serverInfo?.capabilities,
+    'folderPicker'
   );
   const canManageNetworkSettings = isCapabilitySupported(
     serverInfo?.capabilities,
@@ -329,36 +336,60 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     };
   }, []);
 
-  const fetchAuditEvents = useCallback(async () => {
-    if (!isHost) return;
-    auditAbortRef.current?.abort();
-    const controller = new AbortController();
-    auditAbortRef.current = controller;
-    dispatchAudit({ type: 'FETCH_START' });
-    try {
-      const res = await fetch(buildServerUrl('/api/office/security-audit?limit=15'), {
-        headers: getAuthHeaders(),
-        signal: controller.signal,
-      });
-      if (!res.ok) {
-        dispatchAudit({ type: 'FETCH_ERROR', error: t('officeSecurity.auditLoadFailed') });
-        return;
-      }
-      const data = await res.json().catch(() => null);
-      if (Array.isArray(data?.events)) {
-        dispatchAudit({ type: 'FETCH_SUCCESS', events: data.events });
+  const fetchAuditEvents = useCallback(
+    async (options?: { signal?: AbortSignal; skipFetchStart?: boolean }) => {
+      if (!isHost) return;
+      const externalSignal = options?.signal;
+      let ownedController: AbortController | null = null;
+      let signal: AbortSignal;
+      if (externalSignal) {
+        signal = externalSignal;
       } else {
-        dispatchAudit({ type: 'FETCH_ERROR', error: t('officeSecurity.auditLoadFailed') });
+        auditAbortRef.current?.abort();
+        ownedController = new AbortController();
+        auditAbortRef.current = ownedController;
+        signal = ownedController.signal;
       }
-    } catch (err) {
-      if (isAbortError(err)) return;
-      dispatchAudit({ type: 'FETCH_ERROR', error: t('officeSecurity.auditLoadFailed') });
-    } finally {
-      if (auditAbortRef.current === controller) {
-        auditAbortRef.current = null;
+      if (!options?.skipFetchStart) {
+        dispatchAudit({ type: 'FETCH_START' });
       }
-    }
-  }, [isHost, t]);
+      try {
+        const res = await fetch(buildServerUrl('/api/office/security-audit?limit=15'), {
+          headers: getAuthHeaders(),
+          signal,
+        });
+        if (signal.aborted) return;
+        if (!res.ok) {
+          dispatchAudit({
+            type: 'FETCH_ERROR',
+            error: tRef.current('officeSecurity.auditLoadFailed'),
+          });
+          return;
+        }
+        const data = await res.json().catch(() => null);
+        if (signal.aborted) return;
+        if (Array.isArray(data?.events)) {
+          dispatchAudit({ type: 'FETCH_SUCCESS', events: data.events });
+        } else {
+          dispatchAudit({
+            type: 'FETCH_ERROR',
+            error: tRef.current('officeSecurity.auditLoadFailed'),
+          });
+        }
+      } catch (err) {
+        if (signal.aborted || isAbortError(err)) return;
+        dispatchAudit({
+          type: 'FETCH_ERROR',
+          error: tRef.current('officeSecurity.auditLoadFailed'),
+        });
+      } finally {
+        if (ownedController && auditAbortRef.current === ownedController) {
+          auditAbortRef.current = null;
+        }
+      }
+    },
+    [isHost]
+  );
 
   const maxParticipantsStr = String(roomSettings?.maxParticipants || 0);
   const [prevMaxParticipantsStr, setPrevMaxParticipantsStr] = useState(maxParticipantsStr);
@@ -399,36 +430,71 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
 
   useEffect(() => {
     if (!shouldLoadAudit) return;
-    let cancelled = false;
     const controller = new AbortController();
-    fetch(buildServerUrl('/api/office/security-audit?limit=15'), {
-      headers: getAuthHeaders(),
-      signal: controller.signal,
-    })
-      .then(async (res) => {
-        if (!res.ok) {
-          if (!cancelled) {
-            dispatchAudit({ type: 'FETCH_ERROR', error: tRef.current('officeSecurity.auditLoadFailed') });
-          }
-          return;
-        }
-        const data = await res.json().catch(() => null);
-        if (cancelled) return;
-        if (Array.isArray(data?.events)) {
-          dispatchAudit({ type: 'FETCH_SUCCESS', events: data.events });
-        } else {
-          dispatchAudit({ type: 'FETCH_ERROR', error: tRef.current('officeSecurity.auditLoadFailed') });
-        }
-      })
-      .catch((err) => {
-        if (cancelled || isAbortError(err)) return;
-        dispatchAudit({ type: 'FETCH_ERROR', error: tRef.current('officeSecurity.auditLoadFailed') });
-      });
+    void fetchAuditEvents({ signal: controller.signal, skipFetchStart: true });
     return () => {
-      cancelled = true;
       controller.abort();
     };
-  }, [shouldLoadAudit]);
+  }, [shouldLoadAudit, fetchAuditEvents]);
+
+  const hydrateNetworkSettingsState = useCallback(
+    (
+      rawSettings: Record<string, unknown> | Partial<NetworkSettings> | null | undefined,
+      fallbackSettings?: NetworkSettings
+    ) => {
+      const ns = rawSettings && typeof rawSettings === 'object' ? rawSettings : null;
+      const hasHttpPort = typeof ns?.httpPort === 'number';
+      const hasHttpsEnabled = typeof ns?.httpsEnabled === 'boolean';
+      const hasHttpsPort = typeof ns?.httpsPort === 'number';
+      const hasValidFilterMode =
+        ns?.interfaceFilterMode === 'none' ||
+        ns?.interfaceFilterMode === 'allowlist' ||
+        ns?.interfaceFilterMode === 'blocklist';
+      const hasPatterns = Array.isArray(ns?.interfacePatterns);
+
+      const nextHttpPort = hasHttpPort
+        ? String(ns.httpPort)
+        : String(fallbackSettings?.httpPort ?? '5050');
+      const nextHttpsEnabled = hasHttpsEnabled
+        ? (ns.httpsEnabled as boolean)
+        : Boolean(fallbackSettings?.httpsEnabled ?? false);
+      const nextHttpsPort = hasHttpsPort
+        ? String(ns.httpsPort)
+        : String(fallbackSettings?.httpsPort ?? '5443');
+      const nextFilterMode: InterfaceFilterMode = hasValidFilterMode
+        ? (ns.interfaceFilterMode as InterfaceFilterMode)
+        : (fallbackSettings?.interfaceFilterMode ?? 'none');
+      const nextPatterns = hasPatterns
+        ? (ns.interfacePatterns as unknown[]).filter(
+            (p: unknown): p is string => typeof p === 'string'
+          )
+        : fallbackSettings
+          ? [...fallbackSettings.interfacePatterns]
+          : [];
+      const nextRateLimit =
+        typeof ns?.transferRateLimitBytesPerSec === 'number'
+          ? ns.transferRateLimitBytesPerSec
+          : (fallbackSettings?.transferRateLimitBytesPerSec ?? 0);
+
+      if (hasHttpPort || fallbackSettings) setNetHttpPort(nextHttpPort);
+      if (hasHttpsEnabled || fallbackSettings) setNetHttpsEnabled(nextHttpsEnabled);
+      if (hasHttpsPort || fallbackSettings) setNetHttpsPort(nextHttpsPort);
+      if (hasValidFilterMode || fallbackSettings) setNetFilterMode(nextFilterMode);
+      if (hasPatterns || fallbackSettings) setNetPatterns(nextPatterns);
+      setNetPatternInput('');
+      setNetSpeedPreset(resolveTransferSpeedPreset(nextRateLimit));
+      setNetCustomSpeedMBs(formatTransferSpeedMBs(nextRateLimit));
+      setNetSavedSnapshot({
+        httpPort: nextHttpPort,
+        httpsEnabled: nextHttpsEnabled,
+        httpsPort: nextHttpsPort,
+        interfaceFilterMode: nextFilterMode,
+        interfacePatterns: [...nextPatterns],
+        transferRateLimitBytesPerSec: nextRateLimit,
+      });
+    },
+    []
+  );
 
   const executeNetworkSettingsFetch = useCallback(async (adaptersOnly: boolean) => {
     if (!isHost) return;
@@ -508,47 +574,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       if (!adaptersOnly) {
         const ns = data.networkSettings;
         if (ns && typeof ns === 'object') {
-          const nextHttpPort = typeof ns.httpPort === 'number' ? String(ns.httpPort) : '5050';
-          const nextHttpsEnabled = typeof ns.httpsEnabled === 'boolean' ? ns.httpsEnabled : false;
-          const nextHttpsPort = typeof ns.httpsPort === 'number' ? String(ns.httpsPort) : '5443';
-          const nextFilterMode: InterfaceFilterMode =
-            ns.interfaceFilterMode === 'none' ||
-            ns.interfaceFilterMode === 'allowlist' ||
-            ns.interfaceFilterMode === 'blocklist'
-              ? ns.interfaceFilterMode
-              : 'none';
-          const nextPatterns = Array.isArray(ns.interfacePatterns)
-            ? ns.interfacePatterns.filter((p: unknown): p is string => typeof p === 'string')
-            : [];
-          const nextRateLimit =
-            typeof ns.transferRateLimitBytesPerSec === 'number'
-              ? ns.transferRateLimitBytesPerSec
-              : 0;
-
-          if (typeof ns.httpPort === 'number') setNetHttpPort(nextHttpPort);
-          if (typeof ns.httpsEnabled === 'boolean') setNetHttpsEnabled(nextHttpsEnabled);
-          if (typeof ns.httpsPort === 'number') setNetHttpsPort(nextHttpsPort);
-          if (
-            ns.interfaceFilterMode === 'none' ||
-            ns.interfaceFilterMode === 'allowlist' ||
-            ns.interfaceFilterMode === 'blocklist'
-          ) {
-            setNetFilterMode(nextFilterMode);
-          }
-          if (Array.isArray(ns.interfacePatterns)) {
-            setNetPatterns(nextPatterns);
-          }
-          setNetPatternInput('');
-          setNetSpeedPreset(resolveTransferSpeedPreset(nextRateLimit));
-          setNetCustomSpeedMBs(formatTransferSpeedMBs(nextRateLimit));
-          setNetSavedSnapshot({
-            httpPort: nextHttpPort,
-            httpsEnabled: nextHttpsEnabled,
-            httpsPort: nextHttpsPort,
-            interfaceFilterMode: nextFilterMode,
-            interfacePatterns: [...nextPatterns],
-            transferRateLimitBytesPerSec: nextRateLimit,
-          });
+          hydrateNetworkSettingsState(ns);
         }
         if (typeof data.restartRequired === 'boolean') {
           setNetSavedRestartRequired(data.restartRequired);
@@ -589,7 +615,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         }
       }
     }
-  }, [canManageAutostart, canManageNetworkSettings, isHost]);
+  }, [canManageAutostart, canManageNetworkSettings, hydrateNetworkSettingsState, isHost]);
 
   const fetchNetworkSettings = useCallback(async (options?: { adaptersOnly?: boolean }) => {
     if (!isHost) return;
@@ -969,40 +995,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     } | null,
     fallbackSettings: NetworkSettings
   ) => {
-    const savedSettings = data?.networkSettings ?? fallbackSettings;
-    const savedHttpPort = String(savedSettings.httpPort ?? fallbackSettings.httpPort);
-    const savedHttpsEnabled = Boolean(
-      typeof savedSettings.httpsEnabled === 'boolean'
-        ? savedSettings.httpsEnabled
-        : fallbackSettings.httpsEnabled
-    );
-    const savedHttpsPort = String(savedSettings.httpsPort ?? fallbackSettings.httpsPort);
-    const savedFilterMode: InterfaceFilterMode =
-      savedSettings.interfaceFilterMode ?? fallbackSettings.interfaceFilterMode;
-    const savedPatterns: string[] = Array.isArray(savedSettings.interfacePatterns)
-      ? savedSettings.interfacePatterns
-      : [...fallbackSettings.interfacePatterns];
-    const savedRateLimit =
-      typeof savedSettings.transferRateLimitBytesPerSec === 'number'
-        ? savedSettings.transferRateLimitBytesPerSec
-        : fallbackSettings.transferRateLimitBytesPerSec;
-
-    setNetHttpPort(savedHttpPort);
-    setNetHttpsEnabled(savedHttpsEnabled);
-    setNetHttpsPort(savedHttpsPort);
-    setNetFilterMode(savedFilterMode);
-    setNetPatterns(savedPatterns);
-    setNetPatternInput('');
-    setNetSpeedPreset(resolveTransferSpeedPreset(savedRateLimit));
-    setNetCustomSpeedMBs(formatTransferSpeedMBs(savedRateLimit));
-    setNetSavedSnapshot({
-      httpPort: savedHttpPort,
-      httpsEnabled: savedHttpsEnabled,
-      httpsPort: savedHttpsPort,
-      interfaceFilterMode: savedFilterMode,
-      interfacePatterns: [...savedPatterns],
-      transferRateLimitBytesPerSec: savedRateLimit,
-    });
+    hydrateNetworkSettingsState(data?.networkSettings, fallbackSettings);
 
     if (data?.activeRuntime) {
       setNetActiveRuntime(data.activeRuntime);
@@ -1015,12 +1008,24 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     }
   };
 
-  const handleSaveNetworkSettings = async () => {
-    if (isSavingNetwork || loadingNetwork || netLoadFailed) return;
+  type NetworkSettingsSaveResponse = {
+    networkSettings?: Partial<NetworkSettings>;
+    activeRuntime?: NetworkRuntimeInfo;
+    restartRequired?: boolean;
+    preview?: { allIps?: NetworkAdapterEntry[] };
+    error?: string;
+  };
+
+  const persistNetworkSettingsDraft = async (options?: {
+    onBeforeRequest?: () => void;
+  }): Promise<
+    | { ok: true; settings: NetworkSettings; data: NetworkSettingsSaveResponse | null }
+    | { ok: false }
+  > => {
     const flushed = flushPendingPatternInput();
     if (!flushed.ok) {
       setNetError(flushed.error);
-      return;
+      return { ok: false };
     }
 
     const validation = validateNetworkSettingsDraft(
@@ -1036,29 +1041,45 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     );
     if (!validation.ok) {
       setNetError(validation.error);
-      return;
+      return { ok: false };
     }
 
-    setIsSavingNetwork(true);
+    options?.onBeforeRequest?.();
     setNetError('');
     setManualRedirectFallback(null);
+
+    const res = await fetch(buildServerUrl('/api/network-settings'), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders(),
+      },
+      body: JSON.stringify(validation.settings),
+    });
+    const data = (await res.json().catch(() => null)) as NetworkSettingsSaveResponse | null;
+    if (!res.ok) {
+      setNetError(data?.error || t('networkSettings.saveError'));
+      return { ok: false };
+    }
+    syncSavedNetworkState(data, validation.settings);
+    return { ok: true, settings: validation.settings, data };
+  };
+
+  const handleSaveNetworkSettings = async () => {
+    if (isSavingNetwork || loadingNetwork || netLoadFailed) return;
+    let started = false;
     try {
-      const res = await fetch(buildServerUrl('/api/network-settings'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...getAuthHeaders(),
+      const persisted = await persistNetworkSettingsDraft({
+        onBeforeRequest: () => {
+          started = true;
+          setIsSavingNetwork(true);
         },
-        body: JSON.stringify(validation.settings),
       });
-      const data = await res.json().catch(() => null);
-      if (!res.ok) {
-        setNetError(data?.error || t('networkSettings.saveError'));
+      if (!persisted.ok) {
         return;
       }
-      syncSavedNetworkState(data, validation.settings);
       showToast(
-        data?.restartRequired
+        persisted.data?.restartRequired
           ? t('networkSettings.savedRestartRequired')
           : t('networkSettings.saved')
       );
@@ -1067,7 +1088,9 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       setNetError(t('networkSettings.saveFailed'));
       return false;
     } finally {
-      setIsSavingNetwork(false);
+      if (started) {
+        setIsSavingNetwork(false);
+      }
     }
   };
 
@@ -1075,46 +1098,17 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     if (isRestartingServer || isSavingNetwork || isStoppingServer || loadingNetwork || netLoadFailed) {
       return;
     }
-    const flushed = flushPendingPatternInput();
-    if (!flushed.ok) {
-      setNetError(flushed.error);
-      return;
-    }
-
-    const validation = validateNetworkSettingsDraft(
-      {
-        httpPort: netHttpPort,
-        httpsEnabled: netHttpsEnabled,
-        httpsPort: netHttpsPort,
-        interfaceFilterMode: netFilterMode,
-        interfacePatterns: flushed.patterns,
-        transferRateLimitBytesPerSec: resolveDraftTransferRateLimitBytes(),
-      },
-      t
-    );
-    if (!validation.ok) {
-      setNetError(validation.error);
-      return;
-    }
-
-    setIsRestartingServer(true);
-    setNetError('');
-    setManualRedirectFallback(null);
+    let started = false;
     try {
-      const saveRes = await fetch(buildServerUrl('/api/network-settings'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...getAuthHeaders(),
+      const persisted = await persistNetworkSettingsDraft({
+        onBeforeRequest: () => {
+          started = true;
+          setIsRestartingServer(true);
         },
-        body: JSON.stringify(validation.settings),
       });
-      const saveData = await saveRes.json().catch(() => null);
-      if (!saveRes.ok) {
-        setNetError(saveData?.error || t('networkSettings.saveError'));
+      if (!persisted.ok) {
         return;
       }
-      syncSavedNetworkState(saveData, validation.settings);
 
       const restartRes = await fetch(buildServerUrl('/api/network-settings/restart'), {
         method: 'POST',
@@ -1137,9 +1131,9 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       const targetRuntime =
         (isBoundSynchronously ? restartData?.activeRuntime : null) ||
         restartData?.targetRuntime || {
-          httpPort: validation.settings.httpPort,
-          httpsPort: validation.settings.httpsEnabled ? validation.settings.httpsPort : null,
-          httpsEnabled: validation.settings.httpsEnabled,
+          httpPort: persisted.settings.httpPort,
+          httpsPort: persisted.settings.httpsEnabled ? persisted.settings.httpsPort : null,
+          httpsEnabled: persisted.settings.httpsEnabled,
         };
 
       if (typeof window !== 'undefined') {
@@ -1202,7 +1196,9 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     } catch {
       setNetError(t('networkSettings.restartFailed'));
     } finally {
-      setIsRestartingServer(false);
+      if (started) {
+        setIsRestartingServer(false);
+      }
     }
   };
 
@@ -1365,10 +1361,9 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     }
   };
 
-  const handleSaveDefaultFolder = async (e: React.SubmitEvent<HTMLFormElement>) => {
-    e.preventDefault();
+  const saveDefaultFolderPath = async (rawPath: string) => {
     if (!onUpdateVaultDestination || isSavingDefaultFolder) return;
-    const trimmed = defaultFolderInput.trim();
+    const trimmed = rawPath.trim();
     if (!trimmed) {
       setDefaultFolderError(t('officeSecurity.saveFolderRequired'));
       return;
@@ -1377,11 +1372,46 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     setDefaultFolderError('');
     try {
       const result = await onUpdateVaultDestination(trimmed);
-      if (!result.ok) {
+      if (result.ok) {
+        if (result.downloadsDir) {
+          setDefaultFolderInput(result.downloadsDir);
+        }
+      } else {
         setDefaultFolderError(result.error || t('officeSecurity.saveFolderUpdateFailed'));
       }
     } finally {
       setIsSavingDefaultFolder(false);
+    }
+  };
+
+  const handleSaveDefaultFolder = async (e: React.SubmitEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    await saveDefaultFolderPath(defaultFolderInput);
+  };
+
+  const handleSelectFolderPreset = async (presetPath: string) => {
+    setDefaultFolderInput(presetPath);
+    await saveDefaultFolderPath(presetPath);
+  };
+
+  const handleBrowseDefaultFolder = async () => {
+    if (!onPickVaultFolder || isPickingDefaultFolder || isSavingDefaultFolder) return;
+    setIsPickingDefaultFolder(true);
+    setDefaultFolderError('');
+    try {
+      const initialPath = defaultFolderInput.trim() || serverInfo?.downloadsDir || '';
+      const result = await onPickVaultFolder(initialPath);
+      if (result.ok && !result.cancelled && result.path) {
+        setDefaultFolderInput(result.path);
+        setIsPickingDefaultFolder(false);
+        await saveDefaultFolderPath(result.path);
+        return;
+      }
+      if (!result.ok && result.error) {
+        setDefaultFolderError(result.error);
+      }
+    } finally {
+      setIsPickingDefaultFolder(false);
     }
   };
 
@@ -1666,6 +1696,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               localRequireReceiveReview={localRequireReceiveReview}
               defaultFolderInput={defaultFolderInput}
               isSavingDefaultFolder={isSavingDefaultFolder}
+              isPickingDefaultFolder={isPickingDefaultFolder}
               defaultFolderError={defaultFolderError}
               customLimit={customLimit}
               approvingId={approvingId}
@@ -1678,6 +1709,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               expandedAuditIds={expandedAuditIds}
               installedVersionTag={installedVersionTag}
               hasUpdateVaultDestination={Boolean(onUpdateVaultDestination) && canUpdateVaultDestination}
+              hasPickVaultFolder={Boolean(onPickVaultFolder) && canPickVaultFolder}
               hasUpdateRoomSettings={Boolean(onUpdateRoomSettings) && canUpdateRoomSettings}
               hasApproveDevice={Boolean(onApproveDevice)}
               onToggleProtection={() => void handleToggle()}
@@ -1686,6 +1718,8 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
                 if (defaultFolderError) setDefaultFolderError('');
               }}
               onSaveDefaultFolder={(e) => void handleSaveDefaultFolder(e)}
+              onBrowseDefaultFolder={() => void handleBrowseDefaultFolder()}
+              onSelectFolderPreset={(presetPath) => void handleSelectFolderPreset(presetPath)}
               onToggleReceiveReview={() => void handleToggleReceiveReview()}
               onCustomLimitChange={setCustomLimit}
               onCustomLimitBlur={() => {

@@ -89,6 +89,14 @@ async function stageLocalPaths(options) {
     payload = await parseJsonResponse(response, 'Local staging failed');
   } catch (err) {
     if (
+      err.statusCode === 405 ||
+      err.statusCode === 501 ||
+      (err.statusCode === 404 &&
+        /not available on this server|cannot post/i.test(err.message))
+    ) {
+      err.stageUnsupported = true;
+    }
+    if (
       hasExcludes &&
       (err.statusCode === 400 ||
         err.statusCode === 404 ||

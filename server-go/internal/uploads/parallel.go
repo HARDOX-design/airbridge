@@ -7,8 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -72,11 +73,12 @@ func (c *chunkSeqReader) Close() error {
 }
 
 var (
-	ErrInvalidFileID = errors.New("invalid fileId")
-	ErrInvalidChunk  = errors.New("invalid chunk metadata")
-	ErrNotFound      = errors.New("transfer not found")
-	ErrForbidden     = errors.New("transfer belongs to another device")
-	ErrAborted       = errors.New("upload was cancelled")
+	ErrInvalidFileID      = errors.New("invalid fileId")
+	ErrInvalidChunk       = errors.New("invalid chunk metadata")
+	ErrNotFound           = errors.New("transfer not found")
+	ErrForbidden          = errors.New("transfer belongs to another device")
+	ErrOverwriteForbidden = errors.New("Forbidden: cannot overwrite another recipient's targeted file")
+	ErrAborted            = errors.New("upload was cancelled")
 
 	reFileID = regexp.MustCompile(`^[A-Za-z0-9_-]{4,128}$`)
 )
@@ -141,11 +143,7 @@ func (m *Manager) Close() error {
 	return m.root.Close()
 }
 
-func (m *Manager) WriteChunk(fileID, ownerID, filename string, chunkIndex, totalChunks int, r io.Reader, store *vault.Store) (Status, bool, error) {
-	return m.WriteChunkWithPolicy(fileID, ownerID, filename, "auto_suffix", chunkIndex, totalChunks, r, store)
-}
-
-func (m *Manager) WriteChunkWithPolicy(fileID, ownerID, filename, collisionPolicy string, chunkIndex, totalChunks int, r io.Reader, store *vault.Store) (Status, bool, error) {
+func (m *Manager) WriteChunkWithPolicy(fileID, ownerID, filename, collisionPolicy string, chunkIndex, totalChunks int, r io.Reader, store *vault.Store, canOverwrite func(normRel string) bool) (Status, bool, error) {
 	if !reFileID.MatchString(fileID) {
 		return Status{}, false, ErrInvalidFileID
 	}
@@ -235,6 +233,24 @@ func (m *Manager) WriteChunkWithPolicy(fileID, ownerID, filename, collisionPolic
 
 	if !completeNow {
 		return m.snapshotLocked(fileID), false, nil
+	}
+
+	if strings.EqualFold(strings.TrimSpace(collisionPolicy), "overwrite") && canOverwrite != nil {
+		normRel, normErr := vault.SanitizeUploadRelPath(finalName)
+		if normErr != nil || (store.Exists(normRel) && !canOverwrite(normRel)) {
+			m.mu.Lock()
+			if cur, ok := m.transfers[fileID]; ok {
+				cur.merging = false
+				cur.aborted = true
+				cur.updatedAt = time.Now()
+			}
+			_ = m.root.RemoveAll(fileID)
+			m.mu.Unlock()
+			if normErr != nil {
+				return Status{}, false, vault.ErrForbidden
+			}
+			return Status{}, false, ErrOverwriteForbidden
+		}
 	}
 
 	seq := &chunkSeqReader{
@@ -363,7 +379,7 @@ func (t *transfer) snapshot() Status {
 	for idx := range t.received {
 		chunks = append(chunks, idx)
 	}
-	sort.Ints(chunks)
+	slices.Sort(chunks)
 	status := "uploading"
 	if t.aborted {
 		status = "aborted"

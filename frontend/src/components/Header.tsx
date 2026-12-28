@@ -6,10 +6,6 @@ import {
   ChevronDown,
   Pencil,
   Upload,
-  AlertCircle,
-  CheckCircle2,
-  AlertTriangle,
-  Info,
   Volume2,
   Zap,
   Copy,
@@ -73,6 +69,7 @@ const HeaderQuickQr = LazyHeaderQuickQr.Component;
 const HeaderCustomizeTab = LazyHeaderCustomizeTab.Component;
 const PeerRenamePopover = LazyPeerRenamePopover.Component;
 const DockedUndoPill = lazy(() => import('./DockedUndoPill'));
+const DockedToastPill = lazy(() => import('./DockedToastPill'));
 export type { AccentPreset, TabType, UiPreferences } from '../utils/uiPreferences';
 import {
   copyToClipboard,
@@ -124,6 +121,9 @@ interface HeaderProps {
   isUndoPaused?: boolean;
   isUndoPinned?: boolean;
   isUndoExpiringSoon?: boolean;
+  onPauseStandardToast?: () => void;
+  onResumeStandardToast?: () => void;
+  onDismissToast?: () => void;
   onPauseUndoTimers?: () => void;
   onResumeUndoTimers?: () => void;
   onSetUndoPinned?: (pinned: boolean) => void;
@@ -175,6 +175,9 @@ export const Header: React.FC<HeaderProps> = ({
   isUndoPaused = false,
   isUndoPinned = false,
   isUndoExpiringSoon = false,
+  onPauseStandardToast,
+  onResumeStandardToast,
+  onDismissToast,
   onPauseUndoTimers,
   onResumeUndoTimers,
   onSetUndoPinned,
@@ -209,7 +212,9 @@ export const Header: React.FC<HeaderProps> = ({
   const editNameButtonRef = useRef<HTMLButtonElement | null>(null);
   const headerRef = useRef<HTMLElement | null>(null);
   const undoPillRef = useRef<HTMLDivElement | null>(null);
+  const toastPillRef = useRef<HTMLDivElement | null>(null);
   const [hasRenderedUndoPill, setHasRenderedUndoPill] = useState(false);
+  const [hasRenderedToastPill, setHasRenderedToastPill] = useState(false);
   const { scheduleFocus } = useFocusTransition();
   const islandPanelId = `${idPrefix}-island-panel`;
   const islandQrPanelId = `${idPrefix}-island-qr-panel`;
@@ -397,13 +402,6 @@ export const Header: React.FC<HeaderProps> = ({
         }
       : activeToast;
 
-  const toastIcon = {
-    error: <AlertCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" aria-hidden="true" />,
-    success: <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" aria-hidden="true" />,
-    warning: <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" aria-hidden="true" />,
-    info: <Info className="w-3.5 h-3.5 text-sky-500 shrink-0" aria-hidden="true" />,
-  };
-
   const tabs: { id: TabType; label: string; icon: React.ReactNode; badge?: number }[] = [
     { id: 'files', label: t('nav.transfer'), icon: <M3AirDropIcon className="w-3.5 h-3.5" filled={activeTab === 'files'} /> },
     {
@@ -430,6 +428,9 @@ export const Header: React.FC<HeaderProps> = ({
 
   if (activeUndoToast && !hasRenderedUndoPill) {
     setHasRenderedUndoPill(true);
+  }
+  if (toast && !hasRenderedToastPill) {
+    setHasRenderedToastPill(true);
   }
 
   useEffect(() => {
@@ -462,7 +463,7 @@ export const Header: React.FC<HeaderProps> = ({
     };
   }, []);
 
-  const hasLiveActivity = isTransferring || (!!toast && !isExpanded);
+  const hasLiveActivity = isTransferring;
   const brandTitle =
     roomSettings?.roomName && roomSettings.roomName !== 'AirBridge Room' ? roomSettings.roomName : t('header.brand');
 
@@ -535,6 +536,7 @@ export const Header: React.FC<HeaderProps> = ({
             if (!relatedTarget) return;
             if (e.currentTarget.contains(relatedTarget)) return;
             if (undoPillRef.current?.contains(relatedTarget)) return;
+            if (toastPillRef.current?.contains(relatedTarget)) return;
             if (hasOpenModal()) return;
             setIsExpanded(false);
             setIsEditingName(false);
@@ -729,7 +731,6 @@ export const Header: React.FC<HeaderProps> = ({
                 transition={{ duration: 0.18 }}
                 className={`overflow-hidden border-t ${islandBorder}`}
               >
-                {isTransferring ? (
                   <div
                     role="progressbar"
                     aria-valuemin={0}
@@ -783,12 +784,6 @@ export const Header: React.FC<HeaderProps> = ({
                       </div>
                     </div>
                   </div>
-                ) : toast ? (
-                  <div className="px-4 py-2 flex items-center justify-center gap-2.5 text-xs">
-                    {toastIcon[toast.type]}
-                    <span className="font-medium truncate" lang={toast.lang}>{toast.message}</span>
-                  </div>
-                ) : null}
               </m.div>
             )}
           </AnimatePresence>
@@ -810,7 +805,11 @@ export const Header: React.FC<HeaderProps> = ({
               >
                 <div
                   className={`p-4 space-y-4 overflow-y-auto ${
-                    activeUndoToast ? 'max-h-[calc(100dvh-9.5rem)]' : 'max-h-[calc(100dvh-6.5rem)]'
+                    activeUndoToast && toast
+                      ? 'max-h-[calc(100dvh-13rem)]'
+                      : activeUndoToast || toast
+                      ? 'max-h-[calc(100dvh-9.5rem)]'
+                      : 'max-h-[calc(100dvh-6.5rem)]'
                   }`}
                 >
                   {/* Dynamic Island Sub-Tabs */}
@@ -1588,12 +1587,10 @@ export const Header: React.FC<HeaderProps> = ({
                         isDark={isDark}
                         uiPrefs={uiPrefs}
                         onUpdateUiPrefs={onUpdateUiPrefs}
-                        onToggleTheme={onToggleTheme}
                         onShowToast={onShowToast}
                         islandCard={islandCard}
                         islandMuted={islandMuted}
                         islandText={islandText}
-                        islandPillActive={islandPillActive}
                         islandSoftBg={islandSoftBg}
                         islandHoverBg={islandHoverBg}
                         islandBorder={islandBorder}
@@ -1652,6 +1649,29 @@ export const Header: React.FC<HeaderProps> = ({
                 onPauseUndoTimers={onPauseUndoTimers}
                 onResumeUndoTimers={onResumeUndoTimers}
                 onSetUndoPinned={onSetUndoPinned}
+              />
+            </LazyBoundary>
+          )}
+        </div>
+        {/* Dedicated Standard Notification Lane — Docked Toast Pill directly below Dynamic Island */}
+        <div
+          data-testid="docked-toast-pill-lane"
+          className="pointer-events-none flex justify-center w-full"
+        >
+          {hasRenderedToastPill && (
+            <LazyBoundary
+              label={t('common.loading')}
+              visualFallback={<span className="sr-only">{t('common.loading')}</span>}
+            >
+              <DockedToastPill
+                toast={toast}
+                islandText={islandText}
+                islandSurfaceStyle={islandSurfaceStyle}
+                islandCompactShadow={islandCompactShadow}
+                toastPillRef={toastPillRef}
+                onPauseStandardToast={onPauseStandardToast}
+                onResumeStandardToast={onResumeStandardToast}
+                onDismissToast={onDismissToast}
               />
             </LazyBoundary>
           )}

@@ -967,4 +967,131 @@ describe('Server-side clipboard ID generation & overwrite protection', () => {
       await new Promise((resolve) => server.close(resolve));
     }
   });
+
+  it('returns HTTP 501 with CLIPBOARD_TOOL_MISSING and install hint when Linux image tools are absent or xsel-only', async () => {
+    const express = require('express');
+    const http = require('http');
+    const { createClipboardRouter } = require('../routes/clipboard');
+    const { probeOsClipboardCapabilities } = require('../lib/osClipboard');
+
+    let currentCaps = probeOsClipboardCapabilities({
+      platform: 'linux',
+      env: { DISPLAY: ':0' },
+      lookPath: (name) => (name === 'xsel' ? '/usr/bin/xsel' : ''),
+    });
+
+    const app = express();
+    app.use(express.json());
+    app.use(
+      '/api/clipboard',
+      createClipboardRouter({
+        stateStore,
+        broadcast: () => {},
+        getDefaultSenderName: () => 'Host',
+        writeOsClipboard: async () => true,
+        writeOsClipboardImage: async () => true,
+        getHostClipboardCapabilities: () => currentCaps,
+        clipboardImageStore: {
+          resolveImageFile: async () => ({
+            filePath: '/tmp/nonexistent.png',
+            mimeType: 'image/png',
+          }),
+        },
+      }),
+    );
+
+    const testServer = http.createServer(app);
+    await new Promise((resolve) => testServer.listen(0, '127.0.0.1', resolve));
+    const port = testServer.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    try {
+      // 1. xsel-only X11 host returns 501 with CLIPBOARD_TOOL_MISSING and xclip hint
+      const xselRes = await fetch(
+        `${baseUrl}/api/clipboard/image/img_1/copy-host`,
+        {
+          method: 'POST',
+          headers: { 'X-AirBridge-Host-Token': BOOT_HOST_SECRET },
+        },
+      );
+      assert.equal(xselRes.status, 501);
+      const xselBody = await xselRes.json();
+      assert.equal(xselBody.code, 'CLIPBOARD_TOOL_MISSING');
+      assert.equal(xselBody.displayServer, 'x11');
+      assert.match(xselBody.hint, /xclip/);
+      assert.equal(xselBody.hostClipboard.status, 'partial');
+      assert.equal(xselBody.hostClipboard.canWriteImage, false);
+
+      // 2. Wayland missing tools returns 501 with wl-clipboard hint
+      currentCaps = probeOsClipboardCapabilities({
+        platform: 'linux',
+        env: { WAYLAND_DISPLAY: 'wayland-0' },
+        lookPath: () => '',
+      });
+      const waylandRes = await fetch(
+        `${baseUrl}/api/clipboard/image/img_1/copy-host`,
+        {
+          method: 'POST',
+          headers: { 'X-AirBridge-Host-Token': BOOT_HOST_SECRET },
+        },
+      );
+      assert.equal(waylandRes.status, 501);
+      const waylandBody = await waylandRes.json();
+      assert.equal(waylandBody.code, 'CLIPBOARD_TOOL_MISSING');
+      assert.equal(waylandBody.displayServer, 'wayland');
+      assert.match(waylandBody.hint, /wl-clipboard/);
+
+      // 3. Headless Linux returns 501 with CLIPBOARD_UNAVAILABLE and empty hint
+      currentCaps = probeOsClipboardCapabilities({
+        platform: 'linux',
+        env: {},
+        lookPath: () => '',
+      });
+      const headlessRes = await fetch(
+        `${baseUrl}/api/clipboard/image/img_1/copy-host`,
+        {
+          method: 'POST',
+          headers: { 'X-AirBridge-Host-Token': BOOT_HOST_SECRET },
+        },
+      );
+      assert.equal(headlessRes.status, 501);
+      const headlessBody = await headlessRes.json();
+      assert.equal(headlessBody.code, 'CLIPBOARD_UNAVAILABLE');
+      assert.equal(headlessBody.displayServer, 'none');
+      assert.equal(headlessBody.hint, '');
+    } finally {
+      testServer.closeAllConnections?.();
+      await new Promise((resolve) => testServer.close(resolve));
+    }
+  });
+
+  it('exposes hostClipboard status on GET /api/info and GET /api/diagnostics', async () => {
+    await new Promise((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    try {
+      const infoRes = await fetch(`${baseUrl}/api/info`);
+      assert.equal(infoRes.status, 200);
+      const infoBody = await infoRes.json();
+      assert.ok(infoBody.hostClipboard);
+      assert.equal(typeof infoBody.hostClipboard.displayServer, 'string');
+      assert.ok(
+        ['ready', 'partial', 'unavailable'].includes(
+          infoBody.hostClipboard.status,
+        ),
+      );
+      assert.equal(typeof infoBody.hostClipboard.canWriteImage, 'boolean');
+
+      const diagRes = await fetch(`${baseUrl}/api/diagnostics`);
+      assert.equal(diagRes.status, 200);
+      const diagBody = await diagRes.json();
+      assert.ok(diagBody.hostClipboard);
+      assert.deepEqual(diagBody.hostClipboard, infoBody.hostClipboard);
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
 });

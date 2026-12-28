@@ -534,11 +534,19 @@ async function blobToPngBlob(blob: Blob): Promise<Blob> {
   }
 }
 
+export interface CopyImageResult {
+  ok: boolean;
+  method: 'web' | 'host' | 'host_unavailable' | 'unsupported' | 'error';
+  error?: string;
+  code?: string;
+  hint?: string;
+}
+
 export async function copyImageToClipboard(
   imageUrl: string,
   imageId?: string,
   isHost = false
-): Promise<{ ok: boolean; method: 'web' | 'host' | 'unsupported' | 'error' }> {
+): Promise<CopyImageResult> {
   // 1. Modern Async Clipboard API (HTTPS / localhost)
   const safeSrc = getClipboardImageSrc(imageUrl);
   if (
@@ -568,6 +576,22 @@ export async function copyImageToClipboard(
         headers: getAuthHeaders(),
       });
       if (res.ok) return { ok: true, method: 'host' };
+      const data = (await res.json().catch(() => null)) as {
+        error?: unknown;
+        code?: unknown;
+        hint?: unknown;
+      } | null;
+      const error = typeof data?.error === 'string' && data.error.trim() ? data.error.trim() : undefined;
+      const code = typeof data?.code === 'string' && data.code.trim() ? data.code.trim() : undefined;
+      const hint = typeof data?.hint === 'string' && data.hint.trim() ? data.hint.trim() : undefined;
+      if (
+        res.status === 501 ||
+        code === 'CLIPBOARD_TOOL_MISSING' ||
+        code === 'CLIPBOARD_UNAVAILABLE'
+      ) {
+        return { ok: false, method: 'host_unavailable', error, code, hint };
+      }
+      return { ok: false, method: 'error', error, code, hint };
     } catch {
       return { ok: false, method: 'error' };
     }

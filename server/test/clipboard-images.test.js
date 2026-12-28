@@ -93,6 +93,19 @@ describe('clipboard images', () => {
             hostCopied = { filePath, mimeType };
             return true;
           },
+          getHostClipboardCapabilities: () => ({
+            platform: 'darwin',
+            displayServer: 'native',
+            status: 'ready',
+            canRead: true,
+            canWrite: true,
+            canReadImage: true,
+            canWriteImage: true,
+            canWatch: false,
+            readTool: 'pbpaste',
+            writeTool: 'pbcopy',
+            hint: '',
+          }),
           setLastSyncedOsClipImageHash: (h) => {
             lastHash = h;
           },

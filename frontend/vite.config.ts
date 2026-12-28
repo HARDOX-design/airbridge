@@ -1,11 +1,11 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
-const viteCacheDir = process.env.VITE_CACHE_DIR?.trim()
+const cacheDir = process.env.VITE_CACHE_DIR?.trim()
 
 // https://vite.dev/config/
 export default defineConfig({
-  ...(viteCacheDir ? { cacheDir: viteCacheDir } : {}),
+  ...(cacheDir ? { cacheDir } : {}),
   plugins: [react()],
   server: {
     host: '0.0.0.0',

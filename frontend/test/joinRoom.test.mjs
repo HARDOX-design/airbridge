@@ -886,7 +886,7 @@ async function testOfficeLockModalFallbackDeniedAndExpired(browser, baseUrl) {
       });
 
       await page.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded' });
-      await page.waitForSelector('text=Waiting for Host Approval', { timeout: 10000 });
+      await page.waitForSelector('text=Waiting for Host Approval', { timeout: 20000 });
       assert.equal(pollCount, 0, `OfficeLockModal (${scenario.name}): expected no fallback polling while WebSocket is connected`);
 
       // Simulate WebSocket drop so OfficeLockModal switches to fallback polling

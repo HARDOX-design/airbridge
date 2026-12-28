@@ -23,7 +23,7 @@ printf '%s\n' "$STAGED_FILES" | while IFS= read -r file; do
       echo "[pre-commit] Checking syntax: $file"
       node --check "$file"
       case "$file" in
-        bin/*|server/*|scripts/*|tools/tray-helper/*)
+        bin/*|server/*|scripts/*|tools/tray-helper/*|docs/*)
           if [ -x ./node_modules/.bin/oxlint ]; then
             echo "[pre-commit] Linting: $file"
             ./node_modules/.bin/oxlint --deny-warnings "$file"

@@ -55,12 +55,10 @@ export interface HeaderCustomizeTabProps {
   isDark: boolean;
   uiPrefs: UiPreferences;
   onUpdateUiPrefs: (patch: Partial<UiPreferences>) => void;
-  onToggleTheme: () => void;
   onShowToast?: (message: string, type?: ToastInfo['type']) => void;
   islandCard: string;
   islandMuted: string;
   islandText: string;
-  islandPillActive: string;
   islandSoftBg: string;
   islandHoverBg: string;
   islandBorder: string;

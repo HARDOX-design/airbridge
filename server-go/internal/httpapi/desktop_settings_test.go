@@ -2,23 +2,28 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/ursishant/airbridge/server-go/internal/autostart"
+	"github.com/ursishant/airbridge/server-go/internal/clipimg"
 	"github.com/ursishant/airbridge/server-go/internal/config"
 	"github.com/ursishant/airbridge/server-go/internal/hub"
 	"github.com/ursishant/airbridge/server-go/internal/lifecycle"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
+	"github.com/ursishant/airbridge/server-go/internal/osclip"
 	"github.com/ursishant/airbridge/server-go/internal/persist"
 	"github.com/ursishant/airbridge/server-go/internal/ratelimit"
 	"github.com/ursishant/airbridge/server-go/internal/security"
@@ -203,7 +208,7 @@ func TestRoomSettingsUpdatePersistBroadcastAndEnforce(t *testing.T) {
 	} else if perm := fi.Mode().Perm(); perm != 0o600 {
 		t.Fatalf("expected config.json permissions 0600, got %04o", perm)
 	}
-	if _, statErr := os.Stat(persist.HistoryPath(env.dataDir)); !os.IsNotExist(statErr) {
+	if _, statErr := os.Stat(persist.HistoryPath(env.dataDir)); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("expected history.json not to be written by roomSettings update")
 	}
 	snap, ok, err := persist.Load(env.dataDir)
@@ -301,7 +306,7 @@ func TestVaultDestinationSwitchPersistAndInFlightSafety(t *testing.T) {
 	releaseOld()
 
 	// Verify persisted in config.json without touching history.json.
-	if _, statErr := os.Stat(persist.HistoryPath(env.dataDir)); !os.IsNotExist(statErr) {
+	if _, statErr := os.Stat(persist.HistoryPath(env.dataDir)); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("expected history.json not to be written by vaultDestination update")
 	}
 	snap, ok, err := persist.Load(env.dataDir)
@@ -375,13 +380,99 @@ func TestOpenInFinderSecurityAndReveal(t *testing.T) {
 	}
 }
 
+func TestOpenURL(t *testing.T) {
+	var openedURL string
+	var launchErr error
+	env := newDesktopTestEnv(t, func(o *Options) {
+		o.OpenBrowserURL = func(targetURL string) (string, error) {
+			openedURL = targetURL
+			return "macos", launchErr
+		}
+	})
+
+	// Non-host requests -> 403.
+	res, _ := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/open-url", "", map[string]any{"url": "https://example.com"}, nil)
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 without host token, got %d", res.StatusCode)
+	}
+	res, _ = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/open-url", "wrong-token", map[string]any{"url": "https://example.com"}, nil)
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 with wrong host token, got %d", res.StatusCode)
+	}
+	res, _ = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/open-url", env.hostToken, map[string]any{"url": "https://example.com"}, map[string]string{
+		"X-Airbridge-Simulated-Peer": "1",
+	})
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for simulated peer, got %d", res.StatusCode)
+	}
+
+	// Missing, invalid, or disallowed URL schemes -> 400.
+	badPayloads := []any{
+		map[string]any{},
+		map[string]any{"url": ""},
+		map[string]any{"url": "   "},
+		map[string]any{"url": "not-a-url"},
+		map[string]any{"url": "file:///etc/passwd"},
+		map[string]any{"url": "javascript:alert(1)"},
+		map[string]any{"url": "ftp://example.com/file.txt"},
+		map[string]any{"url": "https://"},
+		map[string]any{"url": "http:///only-path"},
+	}
+	for _, payload := range badPayloads {
+		openedURL = ""
+		res, _ = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/open-url", env.hostToken, payload, nil)
+		if res.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected 400 for payload %#v, got %d", payload, res.StatusCode)
+		}
+		if openedURL != "" {
+			t.Fatalf("launcher should not be called for invalid payload %#v", payload)
+		}
+	}
+
+	// Valid HTTP and HTTPS URLs -> 200.
+	for _, validURL := range []string{"http://example.com/test?a=1", "https://airbridge.local/docs#intro"} {
+		openedURL = ""
+		res, body := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/open-url", env.hostToken, map[string]any{"url": validURL}, nil)
+		if res.StatusCode != http.StatusOK || body["success"] != true || body["opened"] != validURL || body["platform"] != "macos" {
+			t.Fatalf("unexpected open-url response for %q: %d %v", validURL, res.StatusCode, body)
+		}
+		if openedURL != validURL {
+			t.Fatalf("expected launcher called with %q, got %q", validURL, openedURL)
+		}
+	}
+
+	// Launcher failure -> 500.
+	launchErr = os.ErrNotExist
+	res, body := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/open-url", env.hostToken, map[string]any{"url": "https://example.com"}, nil)
+	if res.StatusCode != http.StatusInternalServerError || body["error"] != "Failed to open URL" {
+		t.Fatalf("expected 500 on launcher error, got %d %v", res.StatusCode, body)
+	}
+
+	// Cross-platform launcher command construction without shell interpolation.
+	testURL := "https://example.com/a?b=1&c=2"
+	p, cmd, args := browserURLCommand("darwin", testURL)
+	if p != "macos" || cmd != "open" || len(args) != 2 || args[0] != "--" || args[1] != testURL {
+		t.Fatalf("unexpected darwin command: %q %q %v", p, cmd, args)
+	}
+	p, cmd, args = browserURLCommand("windows", testURL)
+	if p != "windows" || cmd != "rundll32.exe" || len(args) != 2 || args[0] != "url.dll,FileProtocolHandler" || args[1] != testURL {
+		t.Fatalf("unexpected windows command: %q %q %v", p, cmd, args)
+	}
+	p, cmd, args = browserURLCommand("linux", testURL)
+	if p != "linux" || cmd != "xdg-open" || len(args) != 1 || args[0] != testURL {
+		t.Fatalf("unexpected linux command: %q %q %v", p, cmd, args)
+	}
+}
+
 type mockLifecycle struct {
-	runtime   netinfo.RuntimePorts
-	rebinding bool
-	stopping  bool
-	stopped   atomic.Bool
-	rebindRes lifecycle.RebindResult
-	canStage  bool
+	runtime      netinfo.RuntimePorts
+	rebinding    bool
+	stopping     bool
+	stopped      atomic.Bool
+	rebindRes    lifecycle.RebindResult
+	canStage     bool
+	checkPortsFn func(netinfo.NetworkSettings) (string, string, int, string, bool)
+	rebindFn     func(netinfo.NetworkSettings, bool) lifecycle.RebindResult
 }
 
 func (m *mockLifecycle) ActiveRuntime() netinfo.RuntimePorts { return m.runtime }
@@ -390,10 +481,16 @@ func (m *mockLifecycle) IsStopping() bool                    { return m.stopping
 func (m *mockLifecycle) CanStageRebind(netinfo.NetworkSettings) bool {
 	return m.canStage
 }
-func (m *mockLifecycle) CheckPortsAvailable(netinfo.NetworkSettings) (string, string, int, string, bool) {
+func (m *mockLifecycle) CheckPortsAvailable(target netinfo.NetworkSettings) (string, string, int, string, bool) {
+	if m.checkPortsFn != nil {
+		return m.checkPortsFn(target)
+	}
 	return "", "", 0, "", true
 }
-func (m *mockLifecycle) Rebind(netinfo.NetworkSettings, bool) lifecycle.RebindResult {
+func (m *mockLifecycle) Rebind(target netinfo.NetworkSettings, deferTeardown bool) lifecycle.RebindResult {
+	if m.rebindFn != nil {
+		return m.rebindFn(target, deferTeardown)
+	}
 	return m.rebindRes
 }
 func (m *mockLifecycle) Stop() error {
@@ -518,6 +615,176 @@ func TestNetworkSettingsAutostartAndDiagnostics(t *testing.T) {
 	}
 }
 
+func TestVaultPickFolder(t *testing.T) {
+	pickedDir := t.TempDir()
+	initialDir := t.TempDir()
+	var capturedInitial string
+	var mode atomic.Int32 // 0 = select, 1 = cancel, 2 = unavailable, 3 = block
+
+	blockStarted := make(chan struct{}, 1)
+	blockRelease := make(chan struct{})
+
+	env := newDesktopTestEnv(t, func(o *Options) {
+		o.PickFolder = func(_ context.Context, initPath string) (string, bool, error) {
+			capturedInitial = initPath
+			switch mode.Load() {
+			case 1:
+				return "", true, nil
+			case 2:
+				return "", false, ErrFolderPickerUnavailable
+			case 3:
+				blockStarted <- struct{}{}
+				<-blockRelease
+				return pickedDir, false, nil
+			default:
+				return pickedDir + string(os.PathSeparator), false, nil
+			}
+		}
+	})
+
+	// 1. Without host token -> 403.
+	res, _ := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/vault/pick-folder", "", map[string]any{}, nil)
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 without host token, got %d", res.StatusCode)
+	}
+
+	// Simulated peer -> 403.
+	res, _ = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/vault/pick-folder", env.hostToken, map[string]any{}, map[string]string{
+		"X-Airbridge-Simulated-Peer": "1",
+	})
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for simulated peer, got %d", res.StatusCode)
+	}
+
+	// 2. Folder selection -> 200 with sanitized path and initialPath forwarded.
+	res, body := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/vault/pick-folder", env.hostToken, map[string]any{
+		"initialPath": initialDir,
+	}, nil)
+	if res.StatusCode != http.StatusOK || body["success"] != true || body["cancelled"] != false {
+		t.Fatalf("expected 200 folder selection, got %d: %v", res.StatusCode, body)
+	}
+	wantDisplay := vault.SanitizeDisplayPath(pickedDir)
+	if body["path"] != wantDisplay {
+		t.Fatalf("expected path %q, got %v", wantDisplay, body["path"])
+	}
+	if capturedInitial != initialDir {
+		t.Fatalf("expected initialPath %q forwarded to picker, got %q", initialDir, capturedInitial)
+	}
+
+	// Non-existent initialPath falls back to active store dir.
+	res, _ = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/vault/pick-folder", env.hostToken, map[string]any{
+		"initialPath": filepath.Join(t.TempDir(), "does-not-exist"),
+	}, nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 when initialPath does not exist, got %d", res.StatusCode)
+	}
+	if capturedInitial != env.uploads {
+		t.Fatalf("expected fallback initialPath %q, got %q", env.uploads, capturedInitial)
+	}
+
+	// 3. Cancellation -> 200 with cancelled: true.
+	mode.Store(1)
+	res, body = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/vault/pick-folder", env.hostToken, map[string]any{}, nil)
+	if res.StatusCode != http.StatusOK || body["success"] != true || body["cancelled"] != true {
+		t.Fatalf("expected 200 cancelled response, got %d: %v", res.StatusCode, body)
+	}
+	if _, hasPath := body["path"]; hasPath {
+		t.Fatalf("expected no path field on cancel, got %v", body)
+	}
+
+	// 4. Headless / unavailable -> 501 FEATURE_UNAVAILABLE.
+	mode.Store(2)
+	res, body = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/vault/pick-folder", env.hostToken, map[string]any{}, nil)
+	if res.StatusCode != http.StatusNotImplemented || body["code"] != "FEATURE_UNAVAILABLE" {
+		t.Fatalf("expected 501 FEATURE_UNAVAILABLE, got %d: %v", res.StatusCode, body)
+	}
+
+	// 5. Concurrent picker -> 409 Conflict.
+	mode.Store(3)
+	firstDone := make(chan int, 1)
+	go func() {
+		r1, _ := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/vault/pick-folder", env.hostToken, map[string]any{}, nil)
+		firstDone <- r1.StatusCode
+	}()
+
+	select {
+	case <-blockStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for first picker request to start")
+	}
+
+	res2, body2 := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/vault/pick-folder", env.hostToken, map[string]any{}, nil)
+	if res2.StatusCode != http.StatusConflict {
+		close(blockRelease)
+		t.Fatalf("expected 409 Conflict for concurrent picker, got %d: %v", res2.StatusCode, body2)
+	}
+	close(blockRelease)
+
+	if firstStatus := <-firstDone; firstStatus != http.StatusOK {
+		t.Fatalf("expected first picker request to finish with 200, got %d", firstStatus)
+	}
+
+	// 6. Default headless Linux fallback returns 501 FEATURE_UNAVAILABLE when DISPLAY/WAYLAND_DISPLAY unset.
+	if runtime.GOOS == "linux" {
+		t.Setenv("DISPLAY", "")
+		t.Setenv("WAYLAND_DISPLAY", "")
+		headlessEnv := newDesktopTestEnv(t)
+		resHeadless, bodyHeadless := doDesktopHostJSON(t, http.MethodPost, headlessEnv.srv.URL+"/api/vault/pick-folder", headlessEnv.hostToken, map[string]any{}, nil)
+		if resHeadless.StatusCode != http.StatusNotImplemented || bodyHeadless["code"] != "FEATURE_UNAVAILABLE" {
+			t.Fatalf("expected headless Linux 501 FEATURE_UNAVAILABLE, got %d: %v", resHeadless.StatusCode, bodyHeadless)
+		}
+	}
+}
+
+func TestLinuxClipboardDiagnosticsAndCopyHost501(t *testing.T) {
+	t.Setenv("WAYLAND_DISPLAY", "")
+	t.Setenv("DISPLAY", ":99")
+	t.Setenv("PATH", t.TempDir())
+
+	clipStore, err := clipimg.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	watcher := osclip.New(osclip.Config{Platform: "linux"})
+	env := newDesktopTestEnv(t, func(o *Options) {
+		o.Clips = clipStore
+		o.OSClip = watcher
+	})
+
+	// /api/info includes hostClipboard
+	res, infoBody := doDesktopHostJSON(t, http.MethodGet, env.srv.URL+"/api/info", "", nil, nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 /api/info, got %d", res.StatusCode)
+	}
+	hcInfo, ok := infoBody["hostClipboard"].(map[string]any)
+	if !ok || hcInfo["displayServer"] != "x11" || hcInfo["status"] != "unavailable" {
+		t.Fatalf("unexpected /api/info hostClipboard: %v", infoBody["hostClipboard"])
+	}
+
+	// /api/diagnostics includes hostClipboard
+	res, diagBody := doDesktopHostJSON(t, http.MethodGet, env.srv.URL+"/api/diagnostics", "", nil, nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 /api/diagnostics, got %d", res.StatusCode)
+	}
+	hcDiag, ok := diagBody["hostClipboard"].(map[string]any)
+	if !ok || hcDiag["displayServer"] != "x11" || hcDiag["status"] != "unavailable" {
+		t.Fatalf("unexpected /api/diagnostics hostClipboard: %v", diagBody["hostClipboard"])
+	}
+
+	// POST /api/clipboard/image/{id}/copy-host returns 501 CLIPBOARD_TOOL_MISSING with hint
+	res, copyBody := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/clipboard/image/img_1/copy-host", env.hostToken, nil, nil)
+	if res.StatusCode != http.StatusNotImplemented {
+		t.Fatalf("expected 501 copy-host, got %d: %v", res.StatusCode, copyBody)
+	}
+	if copyBody["code"] != "CLIPBOARD_TOOL_MISSING" || copyBody["displayServer"] != "x11" {
+		t.Fatalf("unexpected copy-host 501 body: %v", copyBody)
+	}
+	hint, _ := copyBody["hint"].(string)
+	if !strings.Contains(hint, "xclip") {
+		t.Fatalf("expected xclip install hint in copy-host 501 body, got %q", hint)
+	}
+}
+
 func TestDiagnosticsRedactsHostBinaryPathForPeers(t *testing.T) {
 	env := newDesktopTestEnv(t)
 
@@ -597,5 +864,167 @@ func TestDiagnosticsRedactsHostBinaryPathForPeers(t *testing.T) {
 	}
 	if strings.Contains(hostCmd, "which node") {
 		t.Fatalf("host firewall command must not reference node: %s", hostCmd)
+	}
+}
+
+func TestNetworkSettingsRestartAndStopPreflightErrors(t *testing.T) {
+	// 1. Nil lifecycle manager -> 403 for unauthorized, 503 for authorized host.
+	envNoLC := newDesktopTestEnv(t)
+
+	res, body := doDesktopHostJSON(t, http.MethodPost, envNoLC.srv.URL+"/api/network-settings/restart", "", nil, nil)
+	if res.StatusCode != http.StatusForbidden || body["error"] != "Only the host machine can restart the server" {
+		t.Fatalf("expected 403 restart error, got %d: %v", res.StatusCode, body)
+	}
+	res, body = doDesktopHostJSON(t, http.MethodPost, envNoLC.srv.URL+"/api/network-settings/stop", "", nil, nil)
+	if res.StatusCode != http.StatusForbidden || body["error"] != "Only the host machine can stop the server" {
+		t.Fatalf("expected 403 stop error, got %d: %v", res.StatusCode, body)
+	}
+
+	// Simulated peer even with valid host token -> 403.
+	res, body = doDesktopHostJSON(t, http.MethodPost, envNoLC.srv.URL+"/api/network-settings/restart?simulatePeer=1", envNoLC.hostToken, nil, nil)
+	if res.StatusCode != http.StatusForbidden || body["error"] != "Only the host machine can restart the server" {
+		t.Fatalf("expected 403 for simulated peer on restart, got %d: %v", res.StatusCode, body)
+	}
+	res, body = doDesktopHostJSON(t, http.MethodPost, envNoLC.srv.URL+"/api/network-settings/stop?simulatePeer=1", envNoLC.hostToken, nil, nil)
+	if res.StatusCode != http.StatusForbidden || body["error"] != "Only the host machine can stop the server" {
+		t.Fatalf("expected 403 for simulated peer on stop, got %d: %v", res.StatusCode, body)
+	}
+
+	// Nil lifecycle -> 503.
+	for _, path := range []string{"/api/network-settings/restart", "/api/network-settings/stop"} {
+		res, body = doDesktopHostJSON(t, http.MethodPost, envNoLC.srv.URL+path, envNoLC.hostToken, nil, nil)
+		if res.StatusCode != http.StatusServiceUnavailable || body["error"] != "Server lifecycle manager is unavailable" {
+			t.Fatalf("expected 503 for %s with nil lifecycle, got %d: %v", path, res.StatusCode, body)
+		}
+	}
+
+	// 2. Rebinding or stopping conflicts -> 409 with activeRuntime.
+	p5443 := 5443
+	mockLC := &mockLifecycle{
+		runtime:   netinfo.RuntimePorts{HTTPPort: 5050, HTTPSPort: &p5443, HTTPSEnabled: true},
+		rebinding: true,
+	}
+	envConflict := newDesktopTestEnv(t, func(o *Options) {
+		o.Lifecycle = mockLC
+	})
+
+	for _, path := range []string{"/api/network-settings/restart", "/api/network-settings/stop"} {
+		res, body = doDesktopHostJSON(t, http.MethodPost, envConflict.srv.URL+path, envConflict.hostToken, nil, nil)
+		if res.StatusCode != http.StatusConflict || body["error"] != "Server is already restarting or stopping" || body["activeRuntime"] == nil {
+			t.Fatalf("expected 409 rebinding conflict for %s, got %d: %v", path, res.StatusCode, body)
+		}
+	}
+
+	mockLC.rebinding = false
+	mockLC.stopping = true
+	for _, path := range []string{"/api/network-settings/restart", "/api/network-settings/stop"} {
+		res, body = doDesktopHostJSON(t, http.MethodPost, envConflict.srv.URL+path, envConflict.hostToken, nil, nil)
+		if res.StatusCode != http.StatusConflict || body["error"] != "Server is already restarting or stopping" || body["activeRuntime"] == nil {
+			t.Fatalf("expected 409 stopping conflict for %s, got %d: %v", path, res.StatusCode, body)
+		}
+	}
+}
+
+func TestNetworkSettingsRestartStagedAndNonStagedExecution(t *testing.T) {
+	p5443 := 5443
+	p5445 := 5445
+	teardownCh := make(chan struct{}, 1)
+	rebindCh := make(chan bool, 1)
+
+	mockLC := &mockLifecycle{
+		runtime:  netinfo.RuntimePorts{HTTPPort: 5050, HTTPSPort: &p5443, HTTPSEnabled: true},
+		canStage: true,
+		rebindRes: lifecycle.RebindResult{
+			OK:            true,
+			StatusCode:    http.StatusOK,
+			ActiveRuntime: netinfo.RuntimePorts{HTTPPort: 5060, HTTPSPort: &p5445, HTTPSEnabled: true},
+			Teardown: func() {
+				teardownCh <- struct{}{}
+			},
+		},
+	}
+
+	env := newDesktopTestEnv(t, func(o *Options) {
+		o.Lifecycle = mockLC
+	})
+
+	// Configure target settings with HTTPS enabled.
+	res, _ := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/network-settings", env.hostToken, map[string]any{
+		"httpPort":     5060,
+		"httpsEnabled": true,
+		"httpsPort":    5445,
+	}, nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 updating network settings, got %d", res.StatusCode)
+	}
+
+	// 1. Staged restart with HTTPS enabled and delayed teardown callback.
+	res, body := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/network-settings/restart", env.hostToken, nil, nil)
+	if res.StatusCode != http.StatusOK || body["staged"] != true || body["bound"] != true {
+		t.Fatalf("expected staged restart 200, got %d: %v", res.StatusCode, body)
+	}
+	if body["redirectUrl"] != "http://localhost:5060" || body["primaryUrl"] != "http://192.168.1.10:5060" || body["httpsRedirectUrl"] != "https://localhost:5445" {
+		t.Fatalf("unexpected staged restart URLs: %v", body)
+	}
+	select {
+	case <-teardownCh:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("timed out waiting for delayed staged teardown execution")
+	}
+
+	// Verify audit log records "Rebound from HTTP 5050 to HTTP 5060 / HTTPS 5445".
+	foundStagedAudit := false
+	for _, ev := range env.sec.AuditLog() {
+		if ev.Action == "server_restarted" && strings.Contains(ev.Detail, "Rebound from HTTP 5050 to HTTP 5060 / HTTPS 5445") {
+			foundStagedAudit = true
+			break
+		}
+	}
+	if !foundStagedAudit {
+		t.Fatalf("expected staged restart audit entry, got %+v", env.sec.AuditLog())
+	}
+
+	// 2. Non-staged restart conflict via CheckPortsAvailable -> 409.
+	mockLC.canStage = false
+	mockLC.checkPortsFn = func(netinfo.NetworkSettings) (string, string, int, string, bool) {
+		return "EADDRINUSE", "HTTPS", 5445, "HTTPS port 5445 is already in use by another application.", false
+	}
+	res, body = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/network-settings/restart", env.hostToken, nil, nil)
+	if res.StatusCode != http.StatusConflict || body["code"] != "EADDRINUSE" || body["rolledBack"] != true {
+		t.Fatalf("expected 409 port conflict on non-staged restart, got %d: %v", res.StatusCode, body)
+	}
+
+	// 3. Non-staged restart success with delayed Rebind(settings, false).
+	mockLC.checkPortsFn = nil
+	mockLC.rebindFn = func(_ netinfo.NetworkSettings, deferTeardown bool) lifecycle.RebindResult {
+		rebindCh <- deferTeardown
+		return lifecycle.RebindResult{OK: true, StatusCode: http.StatusOK}
+	}
+	res, body = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/network-settings/restart", env.hostToken, nil, nil)
+	if res.StatusCode != http.StatusOK || body["staged"] != false || body["bound"] != false {
+		t.Fatalf("expected non-staged restart 200, got %d: %v", res.StatusCode, body)
+	}
+	if body["redirectUrl"] != "http://localhost:5060" || body["primaryUrl"] != "http://192.168.1.10:5060" || body["httpsRedirectUrl"] != "https://localhost:5445" {
+		t.Fatalf("unexpected non-staged restart URLs: %v", body)
+	}
+	select {
+	case deferred := <-rebindCh:
+		if deferred {
+			t.Fatal("expected non-staged delayed Rebind to be called with deferTeardown=false")
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("timed out waiting for delayed non-staged Rebind execution")
+	}
+
+	// Verify audit log records "Rebinding from HTTP 5050 to HTTP 5060 / HTTPS 5445".
+	foundNonStagedAudit := false
+	for _, ev := range env.sec.AuditLog() {
+		if ev.Action == "server_restarted" && strings.Contains(ev.Detail, "Rebinding from HTTP 5050 to HTTP 5060 / HTTPS 5445") {
+			foundNonStagedAudit = true
+			break
+		}
+	}
+	if !foundNonStagedAudit {
+		t.Fatalf("expected non-staged restart audit entry, got %+v", env.sec.AuditLog())
 	}
 }

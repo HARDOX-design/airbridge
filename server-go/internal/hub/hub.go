@@ -1,9 +1,10 @@
 package hub
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -143,7 +144,7 @@ func sortedDevices(byID map[string]state.DeviceInfo) []state.DeviceInfo {
 	for _, d := range byID {
 		out = append(out, d)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	slices.SortFunc(out, func(a, b state.DeviceInfo) int { return cmp.Compare(a.ID, b.ID) })
 	return out
 }
 
@@ -393,13 +394,18 @@ func (h *Hub) roomDirectoryWithLiveLocked(liveByID map[string]state.DeviceInfo) 
 			IP:            live.IP,
 		})
 	}
-	sort.Slice(merged, func(i, j int) bool {
-		a, b := merged[i], merged[j]
+	slices.SortFunc(merged, func(a, b RoomDirectoryEntry) int {
 		if a.IsPinned != b.IsPinned {
-			return a.IsPinned
+			if a.IsPinned {
+				return -1
+			}
+			return 1
 		}
 		if a.IsOnline != b.IsOnline {
-			return a.IsOnline
+			if a.IsOnline {
+				return -1
+			}
+			return 1
 		}
 		if a.IsOnline {
 			na := strings.ToLower(a.LastKnownName)
@@ -410,14 +416,14 @@ func (h *Hub) roomDirectoryWithLiveLocked(liveByID map[string]state.DeviceInfo) 
 			if b.RoomAlias != nil && *b.RoomAlias != "" {
 				nb = strings.ToLower(*b.RoomAlias)
 			}
-			if na != nb {
-				return na < nb
+			if c := cmp.Compare(na, nb); c != 0 {
+				return c
 			}
 		}
-		if a.LastSeenAt != b.LastSeenAt {
-			return a.LastSeenAt > b.LastSeenAt
+		if c := cmp.Compare(b.LastSeenAt, a.LastSeenAt); c != 0 {
+			return c
 		}
-		return a.DeviceID < b.DeviceID
+		return cmp.Compare(a.DeviceID, b.DeviceID)
 	})
 	return merged
 }
@@ -495,6 +501,26 @@ func (h *Hub) Broadcast(msg any) {
 	targets := make([]*client, 0, len(h.clients))
 	for c := range h.clients {
 		targets = append(targets, c)
+	}
+	h.mu.RUnlock()
+
+	for _, c := range targets {
+		_ = c.writeText(raw)
+	}
+}
+
+// BroadcastHostOnly delivers msg strictly to connected host WebSocket clients.
+func (h *Hub) BroadcastHostOnly(msg any) {
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		return
+	}
+	h.mu.RLock()
+	targets := make([]*client, 0, len(h.clients))
+	for c := range h.clients {
+		if c.isHost {
+			targets = append(targets, c)
+		}
 	}
 	h.mu.RUnlock()
 
@@ -604,7 +630,7 @@ func (h *Hub) ServeConn(conn *ws.Conn, initial state.DeviceInfo, isHost bool, se
 			"isPendingApproval": false,
 		}
 	}
-	_ = conn.WriteJSON(map[string]any{
+	initMsg := map[string]any{
 		"type":             "init",
 		"clientId":         c.info.ID,
 		"deviceInfo":       c.info,
@@ -616,7 +642,13 @@ func (h *Hub) ServeConn(conn *ws.Conn, initial state.DeviceInfo, isHost bool, se
 		"isHost":           isHost,
 		"roomSettings":     rs,
 		"officeSecurity":   officeSec,
-	})
+	}
+	if isHost {
+		if tok, ok := serverInfo["hostToken"].(string); ok && tok != "" {
+			initMsg["hostToken"] = tok
+		}
+	}
+	_ = conn.WriteJSON(initMsg)
 	c.initMu.Unlock()
 	if onClients != nil {
 		onClients()

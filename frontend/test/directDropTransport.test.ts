@@ -245,4 +245,141 @@ describe('directDropTransport backpressure and teardown', () => {
     assert.equal(fired, false);
     registry.teardown('tx_100');
   });
+
+  it('teardownP2P clears fallbackTimer, detaches all seven WebRTC handlers, closes dc/pc, and resets recvChunksRef without aborting transfer', () => {
+    const chunksRef = { current: [new ArrayBuffer(256)] };
+    const registry = new DirectDropTransportRegistry(chunksRef);
+    const handle = registry.getOrCreate('tx_101');
+    const dc = createMockDataChannel();
+    const pc = createMockPeerConnection();
+    let fallbackTimerFired = false;
+    let inviteTimerFired = false;
+    let xhrAborted = false;
+    let dcOnCloseCalled = false;
+
+    dc.onopen = () => {};
+    dc.onmessage = () => {};
+    dc.onclose = () => {
+      dcOnCloseCalled = true;
+    };
+    dc.onerror = () => {};
+    pc.onicecandidate = () => {};
+    pc.oniceconnectionstatechange = () => {};
+    pc.ondatachannel = () => {};
+
+    handle.dc = dc;
+    handle.pc = pc;
+    handle.fallbackTimer = setTimeout(() => {
+      fallbackTimerFired = true;
+    }, 50);
+    handle.inviteTimer = setTimeout(() => {
+      inviteTimerFired = true;
+    }, 50);
+    handle.xhr = {
+      abort() {
+        xhrAborted = true;
+      },
+    } as unknown as XMLHttpRequest;
+
+    registry.teardownP2P('tx_101');
+
+    assert.equal(handle.fallbackTimer, null);
+    assert.equal(fallbackTimerFired, false);
+    assert.equal(dc.onopen, null);
+    assert.equal(dc.onmessage, null);
+    assert.equal(dc.onclose, null);
+    assert.equal(dc.onerror, null);
+    assert.equal(dcOnCloseCalled, false);
+    assert.equal(dc.closed, true);
+    assert.equal(handle.dc, null);
+    assert.equal(pc.onicecandidate, null);
+    assert.equal(pc.oniceconnectionstatechange, null);
+    assert.equal(pc.ondatachannel, null);
+    assert.equal(pc.closed, true);
+    assert.equal(handle.pc, null);
+    assert.equal(chunksRef.current.length, 0);
+
+    // Non-P2P state remains intact for relay/pipe fallback
+    assert.equal(registry.get('tx_101'), handle);
+    assert.equal(handle.signal.aborted, false);
+    assert.notEqual(handle.inviteTimer, null);
+    assert.equal(xhrAborted, false);
+    assert.equal(inviteTimerFired, false);
+
+    // Clean up remaining timer/handle
+    registry.teardown('tx_101');
+  });
+
+  it('teardown aborts controller before closing dc, detaches all seven WebRTC handlers, and continues cleanup if close throws', async () => {
+    const chunksRef = { current: [new ArrayBuffer(128)] };
+    const registry = new DirectDropTransportRegistry(chunksRef);
+    const handle = registry.getOrCreate('tx_102');
+    const dc = createMockDataChannel(10_000);
+    const pc = createMockPeerConnection();
+    const order: string[] = [];
+    let fallbackTimerFired = false;
+    let xhrAborted = false;
+
+    handle.signal.addEventListener('abort', () => {
+      order.push('abort');
+    });
+
+    dc.onopen = () => {};
+    dc.onmessage = () => {};
+    dc.onclose = () => {};
+    dc.onerror = () => {};
+    pc.onicecandidate = () => {};
+    pc.oniceconnectionstatechange = () => {};
+    pc.ondatachannel = () => {};
+
+    const origDcClose = dc.close.bind(dc);
+    dc.close = () => {
+      order.push('dc.close');
+      origDcClose();
+      throw new Error('dc close failure');
+    };
+    const origPcClose = pc.close.bind(pc);
+    pc.close = () => {
+      order.push('pc.close');
+      origPcClose();
+      throw new Error('pc close failure');
+    };
+
+    handle.dc = dc;
+    handle.pc = pc;
+    handle.fallbackTimer = setTimeout(() => {
+      fallbackTimerFired = true;
+    }, 50);
+    handle.xhr = {
+      abort() {
+        order.push('xhr.abort');
+        xhrAborted = true;
+      },
+    } as unknown as XMLHttpRequest;
+
+    // Drain promise races signal abort against dc close; abort-before-close ensures AbortError
+    const drainPromise = waitForDataChannelDrain(dc, 1000, handle.signal);
+
+    registry.teardown('tx_102');
+
+    await assert.rejects(() => drainPromise, (err: unknown) => isAbortError(err));
+    assert.deepEqual(order, ['abort', 'dc.close', 'pc.close', 'xhr.abort']);
+    assert.equal(handle.fallbackTimer, null);
+    assert.equal(fallbackTimerFired, false);
+    assert.equal(dc.onopen, null);
+    assert.equal(dc.onmessage, null);
+    assert.equal(dc.onclose, null);
+    assert.equal(dc.onerror, null);
+    assert.equal(pc.onicecandidate, null);
+    assert.equal(pc.oniceconnectionstatechange, null);
+    assert.equal(pc.ondatachannel, null);
+    assert.equal(dc.closed, true);
+    assert.equal(pc.closed, true);
+    assert.equal(handle.dc, null);
+    assert.equal(handle.pc, null);
+    assert.equal(handle.xhr, null);
+    assert.equal(xhrAborted, true);
+    assert.equal(chunksRef.current.length, 0);
+    assert.equal(registry.get('tx_102'), undefined);
+  });
 });

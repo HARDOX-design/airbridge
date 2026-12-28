@@ -2,6 +2,10 @@ const express = require('express');
 const { isHostRequest, getClientDeviceId } = require('../middleware/auth');
 const { MAX_CLIPBOARD_IMAGE_BYTES } = require('../lib/clipboardImages');
 const {
+  probeOsClipboardCapabilities,
+  formatHostClipboardStatus,
+} = require('../lib/osClipboard');
+const {
   generateClipboardItemId,
   deleteClipboardItem,
   clearClipboardHistory,
@@ -29,6 +33,7 @@ function createClipboardRouter(options) {
     getDefaultSenderName,
     writeOsClipboard,
     writeOsClipboardImage,
+    getHostClipboardCapabilities,
     setLastSyncedOsClip,
     setLastSyncedOsClipImageHash,
     clipboardImageStore,
@@ -358,6 +363,27 @@ function createClipboardRouter(options) {
       return res
         .status(501)
         .json({ error: 'Host clipboard image copy is unavailable' });
+    }
+    const rawCaps =
+      typeof getHostClipboardCapabilities === 'function'
+        ? getHostClipboardCapabilities()
+        : probeOsClipboardCapabilities();
+    const hostClipboard = formatHostClipboardStatus(rawCaps);
+    if (!hostClipboard.canWriteImage) {
+      const isMissingLinuxTool =
+        hostClipboard.platform === 'linux' &&
+        hostClipboard.displayServer !== 'none';
+      return res.status(501).json({
+        error: isMissingLinuxTool
+          ? 'Host clipboard image copy requires wl-clipboard (Wayland) or xclip (X11)'
+          : 'Host clipboard image copy is unavailable',
+        code: isMissingLinuxTool
+          ? 'CLIPBOARD_TOOL_MISSING'
+          : 'CLIPBOARD_UNAVAILABLE',
+        hint: hostClipboard.hint,
+        displayServer: hostClipboard.displayServer,
+        hostClipboard,
+      });
     }
     const id = String(req.params.id || '').trim();
     const resolved = await clipboardImageStore.resolveImageFile(id);

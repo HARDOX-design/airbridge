@@ -4,8 +4,11 @@ import {
   directDropReducer,
   INITIAL_DIRECT_DROP_STATE,
   isActiveTransferPhase,
+  resolveDirectPipeDone,
+  resolveLiveRelayFinalSpeed,
 } from '../src/utils/directDropMachine.ts';
 import type { DirectDropState, DirectPipeOffer } from '../src/utils/directDropMachine.ts';
+import { DirectDropTransportRegistry } from '../src/utils/directDropTransport.ts';
 
 function startSend(transferId = 'tx_1', sessionId = 'dd_1'): DirectDropState {
   return directDropReducer(INITIAL_DIRECT_DROP_STATE, {
@@ -256,5 +259,266 @@ describe('directDropReducer', () => {
       source: 'client_pipe',
     });
     assert.equal(afterClient, afterServer);
+  });
+
+  it('role-scopes direct_pipe_done: completes receiver, preserves sender speed without leaving transferring_pipe', () => {
+    // 1. Receiver transitions to completed on direct_pipe_done
+    const recvPipe = directDropReducer(INITIAL_DIRECT_DROP_STATE, {
+      type: 'RECEIVE_PIPE_OFFER',
+      transferId: 'tx_recv_pipe',
+      offer: makePipeOffer('dp_recv'),
+      downloadToken: 'tok_recv',
+      autoAccept: true,
+      trusted: true,
+    });
+    assert.equal(recvPipe.phase, 'transferring_pipe');
+    assert.equal(recvPipe.role, 'receiving');
+
+    const recvResolution = resolveDirectPipeDone(recvPipe, {
+      pipeId: 'dp_recv',
+      transferred: 64 * 1024 * 1024,
+      total: 64 * 1024 * 1024,
+      speedBps: 24 * 1024 * 1024,
+    });
+    assert.equal(recvResolution.kind, 'complete_receiver');
+    const recvCompleted = directDropReducer(recvPipe, recvResolution.action);
+    assert.equal(recvCompleted.phase, 'completed');
+    assert.equal(recvCompleted.transferred, 64 * 1024 * 1024);
+    assert.equal(recvCompleted.speedBps, 24 * 1024 * 1024);
+
+    // 2. Sender records server speed without leaving transferring_pipe
+    let sendPipe = directDropReducer(startSend('tx_send_pipe', 'dd_send_pipe'), {
+      type: 'FALLBACK_TO_PIPE',
+      transferId: 'tx_send_pipe',
+    });
+    sendPipe = directDropReducer(sendPipe, {
+      type: 'SET_PIPE_ID',
+      transferId: 'tx_send_pipe',
+      pipeId: 'dp_send',
+    });
+    assert.equal(sendPipe.phase, 'transferring_pipe');
+    assert.equal(sendPipe.role, 'sending');
+
+    const sendResolution = resolveDirectPipeDone(sendPipe, {
+      pipeId: 'dp_send',
+      transferred: 1024 * 1024,
+      total: 1024 * 1024,
+      speedBps: 19 * 1024 * 1024,
+    });
+    assert.equal(sendResolution.kind, 'record_sender_speed');
+    assert.equal(sendResolution.speedBps, 19 * 1024 * 1024);
+
+    const sendAfterDone = directDropReducer(sendPipe, sendResolution.action);
+    assert.equal(sendAfterDone.phase, 'transferring_pipe');
+    assert.equal(isActiveTransferPhase(sendAfterDone.phase), true);
+    assert.equal(sendAfterDone.serverProgressSeen, true);
+    assert.equal(sendAfterDone.speedBps, 19 * 1024 * 1024);
+
+    // 3. Sender direct_pipe_done with speedBps === 0 is ignored without leaving transferring_pipe
+    const zeroSpeedResolution = resolveDirectPipeDone(sendPipe, {
+      pipeId: 'dp_send',
+      transferred: 1024 * 1024,
+      total: 1024 * 1024,
+      speedBps: 0,
+    });
+    assert.equal(zeroSpeedResolution.kind, 'ignore');
+
+    // 4. Mismatched pipeId is ignored
+    const mismatchResolution = resolveDirectPipeDone(recvPipe, {
+      pipeId: 'dp_other',
+      transferred: 100,
+      total: 100,
+      speedBps: 100,
+    });
+    assert.equal(mismatchResolution.kind, 'ignore');
+  });
+
+  it('reproduces direct_pipe_done before xhr.onload race for single-file and 3-file Live Relay batches without aborting transport', () => {
+    const chunksRef = { current: [] as ArrayBuffer[] };
+    const registry = new DirectDropTransportRegistry(chunksRef);
+
+    const runBatch = (files: Array<{ name: string; size: number; serverSpeed: number }>) => {
+      const completedNames: string[] = [];
+      let abortedCount = 0;
+
+      for (let i = 0; i < files.length; i += 1) {
+        const file = files[i];
+        const transferId = `tx_batch_${files.length}_${i + 1}`;
+        const pipeId = `dp_batch_${files.length}_${i + 1}`;
+        const handle = registry.getOrCreate(transferId);
+        let xhrAborted = false;
+        handle.xhr = {
+          abort() {
+            xhrAborted = true;
+            abortedCount += 1;
+          },
+        } as unknown as XMLHttpRequest;
+
+        let state: DirectDropState = directDropReducer(INITIAL_DIRECT_DROP_STATE, {
+          type: 'START_SEND',
+          transferId,
+          sessionId: `dd_${i + 1}`,
+          peerId: 'peer-mobile',
+          peerName: 'Pixel 9',
+          filename: file.name,
+          size: file.size,
+          mime: 'application/octet-stream',
+          batchId: files.length > 1 ? 'batch_1' : '',
+          batchIndex: files.length > 1 ? i + 1 : 0,
+          batchTotal: files.length > 1 ? files.length : 0,
+        });
+        state = directDropReducer(state, { type: 'FALLBACK_TO_PIPE', transferId });
+        state = directDropReducer(state, { type: 'SET_PIPE_ID', transferId, pipeId });
+
+        // Race: direct_pipe_done arrives BEFORE xhr.onload settles
+        let recordedSpeed: number | null = null;
+        const resolution = resolveDirectPipeDone(state, {
+          pipeId,
+          transferred: file.size,
+          total: file.size,
+          speedBps: file.serverSpeed,
+        });
+        assert.equal(resolution.kind, 'record_sender_speed');
+        recordedSpeed = resolution.speedBps;
+        state = directDropReducer(state, resolution.action);
+
+        // Phase remains active -> activeTransferId unchanged -> registry.teardown is NOT called
+        assert.equal(state.phase, 'transferring_pipe');
+        assert.equal(isActiveTransferPhase(state.phase), true);
+        assert.equal(handle.signal.aborted, false);
+        assert.equal(xhrAborted, false);
+
+        // Now xhr.onload resolves with HTTP 200 -> sender completion runs
+        const finalSpeed = resolveLiveRelayFinalSpeed(state, transferId, recordedSpeed, 1234);
+        assert.equal(finalSpeed, file.serverSpeed);
+
+        state = directDropReducer(state, {
+          type: 'COMPLETE',
+          transferId,
+          transferred: file.size,
+          total: file.size,
+          speedBps: finalSpeed,
+        });
+        assert.equal(state.phase, i < files.length - 1 ? 'advancing' : 'completed');
+        assert.equal(state.speedBps, file.serverSpeed);
+        completedNames.push(file.name);
+
+        // Post-completion cleanup tears down transport only after xhr.onload already settled
+        handle.xhr = null;
+        assert.equal(isActiveTransferPhase(state.phase), false);
+        registry.teardown(transferId);
+      }
+
+      return { completedNames, abortedCount };
+    };
+
+    // Single-file Live Relay send
+    const single = runBatch([{ name: 'solo.mp4', size: 10 * 1024 * 1024, serverSpeed: 18_500_000 }]);
+    assert.deepEqual(single.completedNames, ['solo.mp4']);
+    assert.equal(single.abortedCount, 0);
+
+    // 3-file Live Relay batch
+    const batch = runBatch([
+      { name: 'one.bin', size: 1024 * 1024, serverSpeed: 20_000_000 },
+      { name: 'two.bin', size: 2 * 1024 * 1024, serverSpeed: 25_000_000 },
+      { name: 'three.bin', size: 3 * 1024 * 1024, serverSpeed: 30_000_000 },
+    ]);
+    assert.deepEqual(batch.completedNames, ['one.bin', 'two.bin', 'three.bin']);
+    assert.equal(batch.abortedCount, 0);
+  });
+
+  it('resolves Live Relay final speed with priority: recorded ref speed > state server speed > fallback', () => {
+    let pipeState = directDropReducer(startSend('tx_spd', 'dd_spd'), {
+      type: 'FALLBACK_TO_PIPE',
+      transferId: 'tx_spd',
+    });
+    assert.equal(resolveLiveRelayFinalSpeed(pipeState, 'tx_spd', null, 5000), 5000);
+    assert.equal(resolveLiveRelayFinalSpeed(pipeState, 'tx_spd', 15000, 5000), 15000);
+
+    pipeState = directDropReducer(pipeState, {
+      type: 'PROGRESS',
+      transferId: 'tx_spd',
+      transferred: 512,
+      speedBps: 9000,
+      etaSecs: 2,
+      source: 'server_pipe',
+    });
+    assert.equal(resolveLiveRelayFinalSpeed(pipeState, 'tx_spd', null, 5000), 9000);
+    assert.equal(resolveLiveRelayFinalSpeed(pipeState, 'tx_spd', 15000, 5000), 15000);
+  });
+
+  it('transitions multi-file batch COMPLETE to non-terminal advancing when i < N and completed on file N', () => {
+    const file1Start = directDropReducer(INITIAL_DIRECT_DROP_STATE, {
+      type: 'START_SEND',
+      transferId: 'tx_b1',
+      sessionId: 'dd_b1',
+      peerId: 'peer-bob',
+      peerName: 'Bob',
+      filename: 'one.bin',
+      size: 1024,
+      mime: 'application/octet-stream',
+      batchId: 'batch_1',
+      batchIndex: 1,
+      batchTotal: 2,
+    });
+    const file1Pipe = directDropReducer(file1Start, {
+      type: 'FALLBACK_TO_PIPE',
+      transferId: 'tx_b1',
+    });
+    assert.equal(file1Pipe.phase, 'transferring_pipe');
+
+    const advancing = directDropReducer(file1Pipe, {
+      type: 'COMPLETE',
+      transferId: 'tx_b1',
+      transferred: 1024,
+      total: 1024,
+      speedBps: 2048,
+      hasMoreInBatch: true,
+    });
+    assert.equal(advancing.phase, 'advancing');
+    assert.equal(isActiveTransferPhase(advancing.phase), false);
+    assert.equal(advancing.batchIndex, 1);
+    assert.equal(advancing.batchTotal, 2);
+
+    // Canceling during advancing must still work (advancing is non-terminal)
+    const canceledWhileAdvancing = directDropReducer(advancing, {
+      type: 'USER_CANCEL',
+      transferId: 'tx_b1',
+      reason: 'user_canceled',
+    });
+    assert.equal(canceledWhileAdvancing.phase, 'canceled');
+
+    // Advancing transitions smoothly into file 2 via START_SEND and then completed on final COMPLETE
+    const file2Start = directDropReducer(advancing, {
+      type: 'START_SEND',
+      transferId: 'tx_b2',
+      sessionId: 'dd_b2',
+      peerId: 'peer-bob',
+      peerName: 'Bob',
+      filename: 'two.bin',
+      size: 2048,
+      mime: 'application/octet-stream',
+      batchId: 'batch_1',
+      batchIndex: 2,
+      batchTotal: 2,
+    });
+    assert.equal(file2Start.phase, 'negotiating');
+    assert.equal(file2Start.batchIndex, 2);
+
+    const file2Pipe = directDropReducer(file2Start, {
+      type: 'FALLBACK_TO_PIPE',
+      transferId: 'tx_b2',
+    });
+    const finalDone = directDropReducer(file2Pipe, {
+      type: 'COMPLETE',
+      transferId: 'tx_b2',
+      transferred: 2048,
+      total: 2048,
+      speedBps: 4096,
+      hasMoreInBatch: false,
+    });
+    assert.equal(finalDone.phase, 'completed');
+    assert.equal(finalDone.batchIndex, 2);
+    assert.equal(finalDone.batchTotal, 2);
   });
 });

@@ -1,6 +1,7 @@
 import type { ToastInfo } from '../hooks/useWebSocket';
 
 export const UNDO_EXPIRY_WARNING_LEAD_MS = 2000;
+export const MAX_STANDARD_TOAST_QUEUE = 3;
 
 export interface QueuedToastEntry {
   id: number;
@@ -16,18 +17,45 @@ export interface QueuedToastEntry {
 
 export interface ToastQueueState {
   standard: QueuedToastEntry | null;
+  standardQueue?: QueuedToastEntry[];
   undo: QueuedToastEntry[];
 }
 
 export function createEmptyToastQueue(): ToastQueueState {
-  return { standard: null, undo: [] };
+  return { standard: null, standardQueue: [], undo: [] };
 }
 
-export function getUndoEntryRemainingMs(entry: QueuedToastEntry, now: number): number {
+function isPriorityStandardToast(entry: QueuedToastEntry): boolean {
+  return entry.toast.type === 'error' || entry.toast.type === 'warning';
+}
+
+function getEntryRemainingMs(entry: QueuedToastEntry, now: number): number {
   if (entry.paused || entry.pinned) {
     return Math.max(0, entry.remainingMs ?? entry.expiresAt - now);
   }
   return Math.max(0, entry.expiresAt - now);
+}
+
+function activateQueuedStandardToast(
+  entry: QueuedToastEntry,
+  now: number
+): QueuedToastEntry {
+  const durationMs = entry.durationMs ?? 4500;
+  return {
+    ...entry,
+    durationMs,
+    remainingMs: durationMs,
+    expiresAt: now + durationMs,
+    paused: false,
+  };
+}
+
+export function getUndoEntryRemainingMs(entry: QueuedToastEntry, now: number): number {
+  return getEntryRemainingMs(entry, now);
+}
+
+export function getStandardEntryRemainingMs(entry: QueuedToastEntry, now: number): number {
+  return getEntryRemainingMs(entry, now);
 }
 
 export function getUndoWarningLeadMs(
@@ -40,14 +68,24 @@ export function getUndoWarningLeadMs(
 
 /**
  * Removes expired toast entries from both lanes as of `now`.
- * Paused or pinned undo entries never expire.
+ * Paused standard entries and paused or pinned undo entries never expire.
+ * When the active standard toast expires, the next queued standard toast (if any)
+ * is promoted with a fresh expiration window.
  */
 export function pruneExpiredToasts(
   state: ToastQueueState,
   now: number
 ): ToastQueueState {
-  const nextStandard =
-    state.standard && state.standard.expiresAt > now ? state.standard : null;
+  const queuedStandard = state.standardQueue ? [...state.standardQueue] : [];
+  let nextStandard: QueuedToastEntry | null =
+    state.standard && (state.standard.paused || state.standard.expiresAt > now)
+      ? state.standard
+      : null;
+
+  if (!nextStandard && queuedStandard.length > 0) {
+    const promoted = queuedStandard.shift()!;
+    nextStandard = activateQueuedStandardToast(promoted, now);
+  }
 
   let undoChanged = false;
   const nextUndo: QueuedToastEntry[] = [];
@@ -61,6 +99,7 @@ export function pruneExpiredToasts(
 
   return {
     standard: nextStandard,
+    standardQueue: queuedStandard,
     undo: undoChanged ? nextUndo : [...state.undo],
   };
 }
@@ -70,8 +109,10 @@ export function pruneExpiredToasts(
  * toasts track active items independently:
  * - Undoable toasts (with `onAction`) accumulate in LIFO order in the priority
  *   `undo` lane so rapid consecutive removals never drop earlier undo actions.
- * - Non-undoable toasts replace only the `standard` lane and never cover,
- *   delay, or displace active undoable entries.
+ * - Non-undoable toasts occupy the `standard` lane and never cover, delay, or
+ *   displace active undoable entries. If the currently visible standard toast
+ *   is an error/warning or is paused (hovered/focused), incoming standard
+ *   toasts queue briefly instead of overwriting it silently.
  */
 export function pushToastEntry(
   state: ToastQueueState,
@@ -79,6 +120,7 @@ export function pushToastEntry(
   now: number
 ): ToastQueueState {
   const active = pruneExpiredToasts(state, now);
+  const queuedStandard = active.standardQueue ? [...active.standardQueue] : [];
   if (entry.isUndoable) {
     const normalizedEntry: QueuedToastEntry = {
       ...entry,
@@ -90,18 +132,66 @@ export function pushToastEntry(
     };
     return {
       standard: active.standard,
+      standardQueue: queuedStandard,
       undo: [...active.undo, normalizedEntry],
     };
   }
+
+  const durationMs = entry.durationMs ?? Math.max(0, entry.expiresAt - now);
+  const normalizedStandard: QueuedToastEntry = {
+    ...entry,
+    durationMs,
+    remainingMs: entry.remainingMs ?? durationMs,
+    paused: Boolean(entry.paused),
+  };
+
+  if (
+    active.standard &&
+    (isPriorityStandardToast(active.standard) || active.standard.paused)
+  ) {
+    const isDuplicate =
+      (active.standard.toast.message === normalizedStandard.toast.message &&
+        active.standard.toast.type === normalizedStandard.toast.type) ||
+      queuedStandard.some(
+        (queued) =>
+          queued.toast.message === normalizedStandard.toast.message &&
+          queued.toast.type === normalizedStandard.toast.type
+      );
+    if (isDuplicate) {
+      return {
+        standard: active.standard,
+        standardQueue: queuedStandard,
+        undo: active.undo,
+      };
+    }
+
+    const nextQueued = [...queuedStandard, normalizedStandard];
+    while (nextQueued.length > MAX_STANDARD_TOAST_QUEUE) {
+      const nonPriorityIdx = nextQueued.findIndex((item) => !isPriorityStandardToast(item));
+      if (nonPriorityIdx >= 0) {
+        nextQueued.splice(nonPriorityIdx, 1);
+      } else {
+        nextQueued.shift();
+      }
+    }
+
+    return {
+      standard: active.standard,
+      standardQueue: nextQueued,
+      undo: active.undo,
+    };
+  }
+
   return {
-    standard: entry,
+    standard: normalizedStandard,
+    standardQueue: queuedStandard,
     undo: active.undo,
   };
 }
 
 /**
  * Removes a specific toast by ID from whichever lane holds it (e.g. when its
- * Undo action is clicked) and prunes expired items from both lanes.
+ * Undo or Dismiss action is clicked) and prunes expired items from both lanes.
  */
 export function dismissToastEntry(
   state: ToastQueueState,
@@ -109,9 +199,61 @@ export function dismissToastEntry(
   now: number
 ): ToastQueueState {
   const active = pruneExpiredToasts(state, now);
+  const filteredQueue = (active.standardQueue ?? []).filter((entry) => entry.id !== toastId);
+  let nextStandard = active.standard;
+
+  if (active.standard?.id === toastId) {
+    if (filteredQueue.length > 0) {
+      const promoted = filteredQueue.shift()!;
+      nextStandard = activateQueuedStandardToast(promoted, now);
+    } else {
+      nextStandard = null;
+    }
+  }
+
   return {
-    standard: active.standard?.id === toastId ? null : active.standard,
+    standard: nextStandard,
+    standardQueue: filteredQueue,
     undo: active.undo.filter((entry) => entry.id !== toastId),
+  };
+}
+
+/**
+ * Pauses the active standard toast, freezing its remaining time as of `now`.
+ */
+export function pauseStandardToast(
+  state: ToastQueueState,
+  now: number
+): ToastQueueState {
+  if (!state.standard || state.standard.paused) return state;
+  const remainingMs = getEntryRemainingMs(state.standard, now);
+  return {
+    ...state,
+    standard: {
+      ...state.standard,
+      paused: true,
+      remainingMs,
+    },
+  };
+}
+
+/**
+ * Resumes the active standard toast as of `now`, restoring its remaining time.
+ */
+export function resumeStandardToast(
+  state: ToastQueueState,
+  now: number
+): ToastQueueState {
+  if (!state.standard || !state.standard.paused) return state;
+  const remainingMs = getEntryRemainingMs(state.standard, now);
+  return {
+    ...state,
+    standard: {
+      ...state.standard,
+      paused: false,
+      remainingMs,
+      expiresAt: now + remainingMs,
+    },
   };
 }
 
@@ -124,7 +266,7 @@ export function pauseUndoToasts(
 ): ToastQueueState {
   if (state.undo.length === 0) return state;
   return {
-    standard: state.standard,
+    ...state,
     undo: state.undo.map((entry) => {
       if (entry.paused) return entry;
       const remainingMs = getUndoEntryRemainingMs(entry, now);
@@ -146,7 +288,7 @@ export function resumeUndoToasts(
 ): ToastQueueState {
   if (state.undo.length === 0) return state;
   return {
-    standard: state.standard,
+    ...state,
     undo: state.undo.map((entry) => {
       if (!entry.paused) return entry;
       if (entry.pinned) {
@@ -176,7 +318,7 @@ export function setUndoToastsPinned(
 ): ToastQueueState {
   if (state.undo.length === 0) return state;
   return {
-    standard: state.standard,
+    ...state,
     undo: state.undo.map((entry) => {
       if (pinned) {
         const remainingMs = getUndoEntryRemainingMs(entry, now);
@@ -237,7 +379,7 @@ export function markExpiringUndoToasts(
   }
   return {
     state: {
-      standard: state.standard,
+      ...state,
       undo: nextUndo,
     },
     newlyExpiring,
@@ -253,7 +395,7 @@ export function isActiveUndoExpiringSoon(
   now: number,
   warningLeadMs: number = UNDO_EXPIRY_WARNING_LEAD_MS
 ): boolean {
-  const active = getActiveUndoToastEntry(state);
+  const active = state.undo.length > 0 ? state.undo[state.undo.length - 1] : null;
   if (!active || active.paused || active.pinned) return false;
   const remaining = Math.max(0, active.expiresAt - now);
   return remaining > 0 && remaining <= getUndoWarningLeadMs(active, warningLeadMs);
@@ -289,16 +431,6 @@ export function getActiveStandardToastEntry(
 }
 
 /**
- * Returns the currently active (latest) undoable toast entry, or null if the
- * priority undo lane is empty.
- */
-export function getActiveUndoToastEntry(
-  state: ToastQueueState
-): QueuedToastEntry | null {
-  return state.undo.length > 0 ? state.undo[state.undo.length - 1] : null;
-}
-
-/**
  * Returns the delay in milliseconds until the earliest toast expiration across
  * both lanes should fire, or null if no running entries remain.
  */
@@ -307,7 +439,7 @@ export function getNextToastTimeoutMs(
   now: number
 ): number | null {
   let earliest = Infinity;
-  if (state.standard && state.standard.expiresAt < earliest) {
+  if (state.standard && !state.standard.paused && state.standard.expiresAt < earliest) {
     earliest = state.standard.expiresAt;
   }
   for (const entry of state.undo) {

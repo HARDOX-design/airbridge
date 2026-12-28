@@ -521,4 +521,80 @@ describe('clipboard utilities, delete authorization, search filtering, and histo
       );
     });
   });
+
+  describe('copyImageToClipboard host_unavailable error mapping', () => {
+    const origWindowDesc = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    const origNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const origFetchDesc = Object.getOwnPropertyDescriptor(globalThis, 'fetch');
+
+    const restoreGlobals = () => {
+      if (origWindowDesc) Object.defineProperty(globalThis, 'window', origWindowDesc);
+      else delete (globalThis as Record<string, unknown>).window;
+      if (origNavigatorDesc) Object.defineProperty(globalThis, 'navigator', origNavigatorDesc);
+      else delete (globalThis as Record<string, unknown>).navigator;
+      if (origFetchDesc) Object.defineProperty(globalThis, 'fetch', origFetchDesc);
+      else delete (globalThis as Record<string, unknown>).fetch;
+    };
+
+    it('returns host_unavailable with server hint on HTTP 501 CLIPBOARD_TOOL_MISSING', async () => {
+      try {
+        Object.defineProperty(globalThis, 'window', {
+          value: { isSecureContext: false, location: { origin: 'http://192.168.1.10:5050' } },
+          configurable: true,
+        });
+        Object.defineProperty(globalThis, 'navigator', {
+          value: {},
+          configurable: true,
+        });
+        Object.defineProperty(globalThis, 'fetch', {
+          value: async () =>
+            new Response(
+              JSON.stringify({
+                error: 'Host clipboard image copy requires wl-clipboard (Wayland) or xclip (X11)',
+                code: 'CLIPBOARD_TOOL_MISSING',
+                hint: 'xsel only supports text clipboard sync. Install xclip to enable image clipboard sync (e.g. sudo apt install xclip).',
+              }),
+              { status: 501, headers: { 'Content-Type': 'application/json' } }
+            ),
+          configurable: true,
+        });
+
+        const res = await clipboardMod.copyImageToClipboard('/api/clipboard/image/img_1', 'img_1', true);
+        assert.equal(res.ok, false);
+        assert.equal(res.method, 'host_unavailable');
+        assert.equal(res.code, 'CLIPBOARD_TOOL_MISSING');
+        assert.match(res.hint ?? '', /xclip/);
+      } finally {
+        restoreGlobals();
+      }
+    });
+
+    it('returns error with parsed message on HTTP 500 instead of falling through to unsupported', async () => {
+      try {
+        Object.defineProperty(globalThis, 'window', {
+          value: { isSecureContext: false, location: { origin: 'http://192.168.1.10:5050' } },
+          configurable: true,
+        });
+        Object.defineProperty(globalThis, 'navigator', {
+          value: {},
+          configurable: true,
+        });
+        Object.defineProperty(globalThis, 'fetch', {
+          value: async () =>
+            new Response(
+              JSON.stringify({ error: 'Could not write image to host clipboard' }),
+              { status: 500, headers: { 'Content-Type': 'application/json' } }
+            ),
+          configurable: true,
+        });
+
+        const res = await clipboardMod.copyImageToClipboard('/api/clipboard/image/img_1', 'img_1', true);
+        assert.equal(res.ok, false);
+        assert.equal(res.method, 'error');
+        assert.equal(res.error, 'Could not write image to host clipboard');
+      } finally {
+        restoreGlobals();
+      }
+    });
+  });
 });

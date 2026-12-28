@@ -755,4 +755,185 @@ describe('Dynamic host save folder, collision policies, and inline rename', () =
       fs.promises.rename = originalRename;
     }
   });
+
+  it('picks a folder via native picker, enforces host-only 403, single-flight 409, cancel, and headless 501', async () => {
+    const pickedDir = path.join(TEST_ROOT_DIR, 'picked_folder');
+    const initialDir = path.join(TEST_ROOT_DIR, 'initial_folder');
+    fs.mkdirSync(pickedDir, { recursive: true });
+    fs.mkdirSync(initialDir, { recursive: true });
+
+    const localStore = new StateStore({
+      appDataDir: path.join(TEST_ROOT_DIR, 'picker_state'),
+    });
+    const localStorage = createStorageManager({
+      defaultDir: initialDir,
+      fallbackDir: initialDir,
+      stateStore: localStore,
+    });
+
+    let mode = 'select';
+    let capturedInitial = '';
+    let releaseBlock = null;
+    let blockStartedResolve = null;
+
+    const router = createFilesRouter({
+      getUploadsDir: () => localStorage.getUploadsDir(),
+      storageManager: localStorage,
+      CHUNKS_TEMP_DIR: path.join(TEST_ROOT_DIR, 'picker_chunks'),
+      upload: {
+        array: () => (_req, _res, next) => next(),
+        single: () => (_req, _res, next) => next(),
+      },
+      broadcastFilesUploaded: () => {},
+      broadcast: () => {},
+      isMac: false,
+      isWindows: false,
+      stateStore: localStore,
+      pickFolder: async (initPath) => {
+        capturedInitial = initPath;
+        if (mode === 'cancel') return { cancelled: true };
+        if (mode === 'unavailable') return { unavailable: true };
+        if (mode === 'block') {
+          if (blockStartedResolve) blockStartedResolve();
+          await new Promise((resolve) => {
+            releaseBlock = resolve;
+          });
+          return { cancelled: false, path: pickedDir };
+        }
+        return { cancelled: false, path: `${pickedDir}${path.sep}` };
+      },
+    });
+
+    const localApp = express();
+    localApp.use(express.json());
+    localApp.use('/api', router);
+    const localServer = http.createServer(localApp);
+    await new Promise((resolve) => localServer.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${localServer.address().port}`;
+
+    try {
+      // 1. Non-host peer rejected with 403
+      const peerRes = await fetch(`${baseUrl}/api/vault/pick-folder`, {
+        method: 'POST',
+        headers: peerHeaders('dev_peer_picker', {
+          'Content-Type': 'application/json',
+        }),
+        body: JSON.stringify({}),
+      });
+      assert.equal(peerRes.status, 403);
+
+      // Missing host token rejected with 403
+      const noTokenRes = await fetch(`${baseUrl}/api/vault/pick-folder`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      assert.equal(noTokenRes.status, 403);
+
+      // 2. Folder selection returns sanitized path and forwards existing initialPath
+      const selectRes = await fetch(`${baseUrl}/api/vault/pick-folder`, {
+        method: 'POST',
+        headers: hostHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ initialPath: initialDir }),
+      });
+      assert.equal(selectRes.status, 200);
+      const selectData = await selectRes.json();
+      assert.equal(selectData.success, true);
+      assert.equal(selectData.cancelled, false);
+      assert.equal(selectData.path, pickedDir);
+      assert.equal(capturedInitial, path.resolve(initialDir));
+
+      // 3. Cancellation returns cancelled: true with no path
+      mode = 'cancel';
+      const cancelRes = await fetch(`${baseUrl}/api/vault/pick-folder`, {
+        method: 'POST',
+        headers: hostHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({}),
+      });
+      assert.equal(cancelRes.status, 200);
+      const cancelData = await cancelRes.json();
+      assert.deepEqual(cancelData, { success: true, cancelled: true });
+
+      // 4. Headless / unavailable returns HTTP 501 FEATURE_UNAVAILABLE
+      mode = 'unavailable';
+      const unavailRes = await fetch(`${baseUrl}/api/vault/pick-folder`, {
+        method: 'POST',
+        headers: hostHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({}),
+      });
+      assert.equal(unavailRes.status, 501);
+      const unavailData = await unavailRes.json();
+      assert.equal(unavailData.code, 'FEATURE_UNAVAILABLE');
+
+      // 5. Concurrent picker returns 409 Conflict
+      mode = 'block';
+      const blockStarted = new Promise((resolve) => {
+        blockStartedResolve = resolve;
+      });
+      const firstPromise = fetch(`${baseUrl}/api/vault/pick-folder`, {
+        method: 'POST',
+        headers: hostHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({}),
+      });
+      await blockStarted;
+
+      const concurrentRes = await fetch(`${baseUrl}/api/vault/pick-folder`, {
+        method: 'POST',
+        headers: hostHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({}),
+      });
+      assert.equal(concurrentRes.status, 409);
+
+      releaseBlock();
+      const firstRes = await firstPromise;
+      assert.equal(firstRes.status, 200);
+    } finally {
+      localServer.closeAllConnections?.();
+      await new Promise((resolve) => localServer.close(resolve));
+    }
+
+    // 6. Default headless Linux fallback returns 501 FEATURE_UNAVAILABLE when DISPLAY/WAYLAND_DISPLAY unset
+    const origDisplay = process.env.DISPLAY;
+    const origWayland = process.env.WAYLAND_DISPLAY;
+    delete process.env.DISPLAY;
+    delete process.env.WAYLAND_DISPLAY;
+
+    const headlessRouter = createFilesRouter({
+      getUploadsDir: () => localStorage.getUploadsDir(),
+      storageManager: localStorage,
+      CHUNKS_TEMP_DIR: path.join(TEST_ROOT_DIR, 'picker_chunks_headless'),
+      upload: {
+        array: () => (_req, _res, next) => next(),
+        single: () => (_req, _res, next) => next(),
+      },
+      broadcastFilesUploaded: () => {},
+      broadcast: () => {},
+      isMac: false,
+      isWindows: false,
+      stateStore: localStore,
+    });
+    const headlessApp = express();
+    headlessApp.use(express.json());
+    headlessApp.use('/api', headlessRouter);
+    const headlessServer = http.createServer(headlessApp);
+    await new Promise((resolve) =>
+      headlessServer.listen(0, '127.0.0.1', resolve),
+    );
+    const headlessUrl = `http://127.0.0.1:${headlessServer.address().port}`;
+    try {
+      const headlessRes = await fetch(`${headlessUrl}/api/vault/pick-folder`, {
+        method: 'POST',
+        headers: hostHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({}),
+      });
+      assert.equal(headlessRes.status, 501);
+      const headlessData = await headlessRes.json();
+      assert.equal(headlessData.code, 'FEATURE_UNAVAILABLE');
+    } finally {
+      if (origDisplay !== undefined) process.env.DISPLAY = origDisplay;
+      if (origWayland !== undefined) process.env.WAYLAND_DISPLAY = origWayland;
+      headlessServer.closeAllConnections?.();
+      await new Promise((resolve) => headlessServer.close(resolve));
+    }
+  });
 });

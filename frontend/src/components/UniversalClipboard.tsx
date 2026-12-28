@@ -13,7 +13,7 @@ import {
   Pencil,
   Pin,
 } from 'lucide-react';
-import type { ClipboardItem, RoomDirectoryEntry } from '../hooks/useWebSocket';
+import type { ClipboardItem, RoomDirectoryEntry, ServerInfo, ShowToastOptions } from '../hooks/useWebSocket';
 import { M3ClipboardIcon, M3CopyIcon, M3CheckIcon, M3SendIcon } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { ConfirmModal } from './ConfirmModal';
@@ -37,8 +37,9 @@ import {
 } from '../utils/clipboard';
 import type { PeerPreference } from '../utils/peerPreferences';
 import { requestHostAction } from '../utils/hostActions';
+import { isCapabilitySupported } from '../utils/serverCapabilities';
 import { formatByteCount } from '../utils/formatDuration';
-import { useTranslation } from '../i18n';
+import { getFallbackLang, useTranslation } from '../i18n';
 import { tokenizeTextWithLinks } from '../utils/urlLinks';
 
 const ClipboardQrModal = LazyClipboardQrModal.Component;
@@ -47,7 +48,11 @@ interface ClipboardComposerProps {
   onSendClipboard: (text: string) => boolean;
   onSendClipboardImage?: (fileOrBlob: Blob, filename?: string) => Promise<ClipboardItem | null>;
   onPasteFiles?: (clipboardData: DataTransfer | null) => boolean;
-  showToast: (msg: string, type?: 'info' | 'success' | 'error' | 'warning') => void;
+  showToast: (
+    msg: string,
+    type?: 'info' | 'success' | 'error' | 'warning',
+    options?: ShowToastOptions
+  ) => void;
   initialDraft?: string;
   onConsumeDraft?: () => void;
   editRequest?: { text: string; nonce: number } | null;
@@ -255,7 +260,7 @@ interface ClipboardHistoryCardProps {
   item: ClipboardItem;
   resolvedFrom: string;
   isCopied: boolean;
-  isHost: boolean;
+  canOpenUrlOnHost: boolean;
   canDelete: boolean;
   isDeleting: boolean;
   isPinning: boolean;
@@ -274,7 +279,7 @@ const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
   item,
   resolvedFrom,
   isCopied,
-  isHost,
+  canOpenUrlOnHost,
   canDelete,
   isDeleting,
   isPinning,
@@ -347,7 +352,9 @@ const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
             />
           </button>
           <div className="flex items-center justify-between gap-2 text-[11px] font-mono" style={{ color: 'var(--text-tertiary)' }}>
-            <span className="truncate">{item.filename || 'clipboard-image.png'}</span>
+            <span className="truncate" dir="ltr" lang={getFallbackLang(locale, !item.filename)}>
+              {item.filename || 'clipboard-image.png'}
+            </span>
             {typeof item.size === 'number' && item.size > 0 && (
               <span className="shrink-0 tabular-nums">{formatByteCount(item.size)}</span>
             )}
@@ -400,7 +407,7 @@ const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
           )}
 
           {item.kind !== 'image' && primaryUrl && (
-            isHost ? (
+            canOpenUrlOnHost ? (
               <button
                 type="button"
                 onClick={() => onOpenRemoteMacUrl(primaryUrl.href)}
@@ -509,7 +516,12 @@ interface UniversalClipboardProps {
   isWindows?: boolean;
   hostLabel?: string;
   isHost?: boolean;
-  showToast: (msg: string, type?: 'info' | 'success' | 'error' | 'warning') => void;
+  serverInfo?: ServerInfo | null;
+  showToast: (
+    msg: string,
+    type?: 'info' | 'success' | 'error' | 'warning',
+    options?: ShowToastOptions
+  ) => void;
   initialDraft?: string;
   onConsumeDraft?: () => void;
 }
@@ -529,11 +541,12 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   isWindows = false,
   hostLabel,
   isHost = false,
+  serverInfo,
   showToast,
   initialDraft,
   onConsumeDraft,
 }) => {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [deletingIds, setDeletingIds] = useState<Set<string>>(() => new Set());
   const [pinningIds, setPinningIds] = useState<Set<string>>(() => new Set());
@@ -549,6 +562,8 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const canClearClipboard = Boolean(isHost);
+  const canOpenUrlOnHost =
+    Boolean(isHost) && isCapabilitySupported(serverInfo?.capabilities, 'openUrl');
   const roomDirectoryMap = useMemo(
     () => buildRoomDirectoryMap(roomDirectory),
     [roomDirectory],
@@ -602,10 +617,12 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
           copyTimeoutRef.current = null;
           setCopiedId(null);
         }, 2000);
+      } else if (result.method === 'host_unavailable') {
+        showToast(result.hint || result.error || t('clipboard.copyImageFailed'), 'warning');
       } else if (result.method === 'unsupported') {
         showToast(t('clipboard.copyImageHttpWarning'), 'warning');
       } else {
-        showToast(t('clipboard.copyImageFailed'), 'error');
+        showToast(result.hint || result.error || t('clipboard.copyImageFailed'), 'error');
       }
       return;
     }
@@ -626,21 +643,32 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   }, [isHost, showToast, t]);
 
   const handleOpenRemoteMacUrl = useCallback(async (url: string) => {
+    const forbiddenError = t('tools.openUrlHostOnly', { host: resolvedHostLabel });
+    const fallbackError = t('tools.openOnHostFailed', { host: resolvedHostLabel });
+    const networkError = t('tools.triggerBrowserFailed');
     const result = await requestHostAction(
       '/api/open-url',
       { url },
       {
-        forbiddenError: `Only ${resolvedHostLabel} can open URLs in the host browser`,
-        fallbackError: `Failed to open on ${resolvedHostLabel}`,
-        networkError: 'Failed to trigger browser',
+        forbiddenError,
+        fallbackError,
+        networkError,
+        unavailableError: t('errors.featureUnavailable'),
       }
     );
     if (result.ok) {
-      showToast(`Opened on ${resolvedHostLabel}`);
+      showToast(t('tools.openedOnHost', { host: resolvedHostLabel }), 'success');
     } else {
-      showToast(result.error || `Failed to open on ${resolvedHostLabel}`, 'error');
+      const errMsg = result.error || fallbackError;
+      const isLocalizedFallback =
+        errMsg === forbiddenError || errMsg === fallbackError || errMsg === networkError;
+      showToast(
+        errMsg,
+        'error',
+        isLocalizedFallback ? undefined : { lang: getFallbackLang(locale, true) }
+      );
     }
-  }, [resolvedHostLabel, showToast]);
+  }, [locale, resolvedHostLabel, showToast, t]);
 
   const handleTogglePin = useCallback(async (item: ClipboardItem) => {
     if (!onTogglePinClipboardItem) return;
@@ -812,7 +840,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                     roomDirectoryMap,
                   })}
                   isCopied={copiedId === item.id}
-                  isHost={isHost}
+                  canOpenUrlOnHost={canOpenUrlOnHost}
                   canDelete={Boolean(
                     onDeleteClipboardItem && canDeleteClipboardItem(item, isHost, myDeviceId)
                   )}
@@ -952,7 +980,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                     roomDirectoryMap,
                   })}
                   isCopied={copiedId === item.id}
-                  isHost={isHost}
+                  canOpenUrlOnHost={canOpenUrlOnHost}
                   canDelete={Boolean(
                     onDeleteClipboardItem && canDeleteClipboardItem(item, isHost, myDeviceId)
                   )}

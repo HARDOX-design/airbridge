@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +29,7 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
 	"github.com/ursishant/airbridge/server-go/internal/osclip"
 	"github.com/ursishant/airbridge/server-go/internal/persist"
+	"github.com/ursishant/airbridge/server-go/internal/preflight"
 	"github.com/ursishant/airbridge/server-go/internal/ratelimit"
 	"github.com/ursishant/airbridge/server-go/internal/security"
 	"github.com/ursishant/airbridge/server-go/internal/share"
@@ -54,6 +56,7 @@ type Server struct {
 	clips           *clipimg.Store
 	hub             *hub.Hub
 	uploads         *uploads.Manager
+	preflight       *preflight.Manager
 	sec             *security.Manager
 	shares          *share.Store
 	direct          *directpipe.Manager
@@ -69,7 +72,10 @@ type Server struct {
 	autostartOpts   *autostart.Options
 	detectNetFn     func(netinfo.NetworkSettings) netinfo.Info
 	openFileManager func(targetPath string, isDir bool) (string, error)
+	openBrowserURL  func(targetURL string) (string, error)
 	openFirewall    func() (bool, string, error)
+	pickFolder      func(ctx context.Context, initialPath string) (string, bool, error)
+	pickFolderBusy  atomic.Bool
 
 	runtimeMu      sync.RWMutex
 	httpPort       int
@@ -91,6 +97,7 @@ type Options struct {
 	Clips           *clipimg.Store
 	Hub             *hub.Hub
 	Uploads         *uploads.Manager
+	Preflight       *preflight.Manager
 	Security        *security.Manager
 	Shares          *share.Store
 	DirectPipe      *directpipe.Manager
@@ -112,7 +119,9 @@ type Options struct {
 	AutostartOpts   *autostart.Options
 	DetectNet       func(netinfo.NetworkSettings) netinfo.Info
 	OpenFileManager func(targetPath string, isDir bool) (string, error)
+	OpenBrowserURL  func(targetURL string) (string, error)
 	OpenFirewall    func() (bool, string, error)
+	PickFolder      func(ctx context.Context, initialPath string) (string, bool, error)
 }
 
 func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Options) *Server {
@@ -129,6 +138,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	var cs *clipimg.Store
 	var hb *hub.Hub
 	var up *uploads.Manager
+	var pf *preflight.Manager
 	var sec *security.Manager
 	var sh *share.Store
 	var dp *directpipe.Manager
@@ -150,12 +160,15 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	var autoOpts *autostart.Options
 	var detectNet func(netinfo.NetworkSettings) netinfo.Info
 	var openFM func(string, bool) (string, error)
+	var openURL func(string) (string, error)
 	var openFW func() (bool, string, error)
+	var pickFld func(context.Context, string) (string, bool, error)
 	if len(opts) > 0 {
 		st = opts[0].State
 		cs = opts[0].Clips
 		hb = opts[0].Hub
 		up = opts[0].Uploads
+		pf = opts[0].Preflight
 		sec = opts[0].Security
 		sh = opts[0].Shares
 		dp = opts[0].DirectPipe
@@ -177,7 +190,9 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		autoOpts = opts[0].AutostartOpts
 		detectNet = opts[0].DetectNet
 		openFM = opts[0].OpenFileManager
+		openURL = opts[0].OpenBrowserURL
 		openFW = opts[0].OpenFirewall
+		pickFld = opts[0].PickFolder
 	}
 	if st == nil {
 		st = state.New()
@@ -194,6 +209,9 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	if rl == nil {
 		rl = ratelimit.New(st.NetworkSettings().TransferRateLimitBytesPerSec)
 	}
+	if pf == nil {
+		pf = preflight.New(preflight.Options{})
+	}
 
 	slot := &vaultSlot{store: store}
 	slot.refs.Store(1)
@@ -206,6 +224,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		clips:           cs,
 		hub:             hb,
 		uploads:         up,
+		preflight:       pf,
 		sec:             sec,
 		shares:          sh,
 		direct:          dp,
@@ -221,7 +240,9 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		autostartOpts:   autoOpts,
 		detectNetFn:     detectNet,
 		openFileManager: openFM,
+		openBrowserURL:  openURL,
 		openFirewall:    openFW,
+		pickFolder:      pickFld,
 		httpPort:        cfg.Port,
 		httpsPort:       httpsPort,
 		tlsCertPEM:      tlsCertPEM,
@@ -551,6 +572,7 @@ func (s *Server) serverInfoMap(isHost bool, emitHostToken bool) map[string]any {
 		"officeSecurity":       officeOut,
 		"skipClientUploadHash": true,
 		"capabilities":         s.serverCapabilities(),
+		"hostClipboard":        s.hostClipboardCapabilities(),
 	}
 	if httpsPort > 0 {
 		out["httpsPort"] = httpsPort
@@ -576,11 +598,19 @@ func (s *Server) serverInfoMap(isHost bool, emitHostToken bool) map[string]any {
 	return out
 }
 
+func (s *Server) hostClipboardCapabilities() osclip.Capabilities {
+	if s.osclip != nil {
+		return s.osclip.Capabilities()
+	}
+	return osclip.New(osclip.Config{}).Capabilities()
+}
+
 func (s *Server) serverCapabilities() map[string]bool {
 	return map[string]bool{
 		"qrJoinTickets":      true,
 		"pairingEvents":      true,
 		"roomSettings":       true,
+		"receiveReview":      true,
 		"vaultDestination":   true,
 		"updateApplyRestart": false,
 		"networkSettings":    true,
@@ -588,6 +618,8 @@ func (s *Server) serverCapabilities() map[string]bool {
 		"hostDiagnostics":    true,
 		"openFirewall":       true,
 		"openInFinder":       true,
+		"folderPicker":       true,
+		"openUrl":            true,
 	}
 }
 
@@ -706,6 +738,34 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"files": files})
 }
 
+const errOverwriteTargetedForbidden = "Forbidden: cannot overwrite another recipient's targeted file"
+
+// resolveUploadCollisionPolicy returns the effective collision policy for an upload.
+// Non-host peers cannot escalate to "overwrite" when the room policy does not allow it.
+func (s *Server) resolveUploadCollisionPolicy(r *http.Request, requested string) string {
+	roomPolicy := state.NormalizeCollisionPolicy(s.state.RoomSettings().CollisionPolicy)
+	trimmed := strings.TrimSpace(requested)
+	if trimmed == "" {
+		return roomPolicy
+	}
+	reqPolicy := state.NormalizeCollisionPolicy(trimmed)
+	if !isLoopbackRequest(r) && reqPolicy == "overwrite" {
+		return roomPolicy
+	}
+	return reqPolicy
+}
+
+func (s *Server) checkUploadOverwriteAllowed(r *http.Request, store *vault.Store, rawRel string) (int, string) {
+	normRel, err := vault.SanitizeUploadRelPath(rawRel)
+	if err != nil {
+		return http.StatusForbidden, "Forbidden"
+	}
+	if store.Exists(normRel) && !s.isFilePermitted(r, normRel) {
+		return http.StatusForbidden, errOverwriteTargetedForbidden
+	}
+	return 0, ""
+}
+
 func (s *Server) requireUploadsAllowed(w http.ResponseWriter, r *http.Request) bool {
 	if !isLoopbackRequest(r) && !s.state.RoomSettings().AllowUploads {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Uploads are disabled by the room host"})
@@ -714,8 +774,52 @@ func (s *Server) requireUploadsAllowed(w http.ResponseWriter, r *http.Request) b
 	return true
 }
 
+func (s *Server) preflightRequester(r *http.Request) preflight.Requester {
+	return preflight.Requester{
+		DeviceID: s.resolveClientDeviceID(r),
+		ClientIP: clientIP(r),
+		IsHost:   isLoopbackRequest(r),
+	}
+}
+
+func (s *Server) verifyUploadPreflight(w http.ResponseWriter, r *http.Request) (*preflight.ApprovedSession, bool) {
+	req := s.preflightRequester(r)
+	token := strings.TrimSpace(r.Header.Get("X-Airbridge-Preflight-Token"))
+	required := !req.IsHost && s.state.RoomSettings().RequireReceiveReview
+	if req.IsHost && token == "" {
+		return nil, true
+	}
+	approved, err := s.preflight.VerifyTransferToken(token, req, required)
+	if err != nil {
+		payload := map[string]any{"error": err.Message}
+		if err.Code != "" {
+			payload["errorCode"] = err.Code
+		}
+		writeJSON(w, err.Status, payload)
+		return nil, false
+	}
+	return approved, true
+}
+
+func (s *Server) acquireUploadStore(approved *preflight.ApprovedSession) (*vault.Store, func(), error) {
+	store, release := s.acquireStore()
+	if approved != nil && approved.DestinationDir != "" && approved.DestinationDir != store.Dir() {
+		release()
+		overrideStore, err := vault.Open(approved.DestinationDir)
+		if err != nil {
+			return nil, func() {}, err
+		}
+		return overrideStore, func() { _ = overrideStore.Close() }, nil
+	}
+	return store, release, nil
+}
+
 func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	if !s.requireUploadsAllowed(w, r) {
+		return
+	}
+	approved, ok := s.verifyUploadPreflight(w, r)
+	if !ok {
 		return
 	}
 	mr, err := r.MultipartReader()
@@ -733,16 +837,17 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		Name         string `json:"name"`
 		RelativePath string `json:"relativePath"`
 	}
-	store, release := s.acquireStore()
+	store, release, storeErr := s.acquireUploadStore(approved)
+	if storeErr != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Approved save folder is unavailable"})
+		return
+	}
 	defer release()
 
 	saved := make([]uploadedItem, 0)
 	skipped := make([]skippedItem, 0)
 	var pathsList []string
-	policy := strings.TrimSpace(r.URL.Query().Get("collisionPolicy"))
-	if policy == "" {
-		policy = s.state.RoomSettings().CollisionPolicy
-	}
+	requestedPolicy := strings.TrimSpace(r.URL.Query().Get("collisionPolicy"))
 	fileIdx := 0
 
 	for {
@@ -763,7 +868,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 				_ = json.Unmarshal(val, &pathsList)
 			case "collisionPolicy":
 				if p := strings.TrimSpace(string(val)); p != "" {
-					policy = p
+					requestedPolicy = p
 				}
 			}
 			continue
@@ -773,8 +878,22 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 			relCandidate = pathsList[fileIdx]
 		}
 		fileIdx++
+		effectivePolicy := s.resolveUploadCollisionPolicy(r, requestedPolicy)
+		requestedOverwrite := strings.EqualFold(strings.TrimSpace(requestedPolicy), "overwrite")
+		if approved != nil {
+			resolved := preflight.ResolveApprovedUploadFile(approved, relCandidate, effectivePolicy)
+			relCandidate = resolved.RelativePath
+			effectivePolicy = resolved.Policy
+		}
+		if effectivePolicy == "overwrite" || requestedOverwrite {
+			if status, msg := s.checkUploadOverwriteAllowed(r, store, relCandidate); status != 0 {
+				_ = part.Close()
+				writeJSON(w, status, map[string]string{"error": msg})
+				return
+			}
+		}
 		reader := s.rateLimiter.WrapReader(r.Context(), part)
-		savedRel, written, wasSkipped, saveErr := store.SaveStreamRel(relCandidate, policy, reader)
+		savedRel, written, wasSkipped, saveErr := store.SaveStreamRel(relCandidate, effectivePolicy, reader)
 		_ = part.Close()
 		if saveErr != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to save uploaded file"})
@@ -1348,8 +1467,26 @@ func (s *Server) handleClipboardImageCopyHost(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Only the host machine can copy images to the host clipboard"})
 		return
 	}
-	if s.clips == nil || s.osclip == nil || !s.osclip.Supported() {
+	if s.clips == nil || s.osclip == nil {
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Host clipboard image copy is unavailable"})
+		return
+	}
+	if !s.osclip.ImageWriteSupported() {
+		caps := s.osclip.Capabilities()
+		isMissingLinuxTool := caps.Platform == "linux" && caps.DisplayServer != "none"
+		errMsg := "Host clipboard image copy is unavailable"
+		code := "CLIPBOARD_UNAVAILABLE"
+		if isMissingLinuxTool {
+			errMsg = "Host clipboard image copy requires wl-clipboard (Wayland) or xclip (X11)"
+			code = "CLIPBOARD_TOOL_MISSING"
+		}
+		writeJSON(w, http.StatusNotImplemented, map[string]any{
+			"error":         errMsg,
+			"code":          code,
+			"hint":          caps.Hint,
+			"displayServer": caps.DisplayServer,
+			"hostClipboard": caps,
+		})
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))

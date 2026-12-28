@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,7 +37,9 @@ type LifecycleController interface {
 func (s *Server) registerDesktopSettingsRoutes() {
 	s.mux.HandleFunc("POST /api/office/room-settings", s.handleOfficeRoomSettings)
 	s.mux.HandleFunc("POST /api/vault/destination", s.handleVaultDestination)
+	s.mux.HandleFunc("POST /api/vault/pick-folder", s.handleVaultPickFolder)
 	s.mux.HandleFunc("POST /api/open-in-finder", s.handleOpenInFinder)
+	s.mux.HandleFunc("POST /api/open-url", s.handleOpenURL)
 
 	s.mux.HandleFunc("GET /api/network-settings", s.handleGetNetworkSettings)
 	s.mux.HandleFunc("POST /api/network-settings", s.handlePostNetworkSettings)
@@ -219,6 +222,196 @@ func (s *Server) handleVaultDestination(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
+// ErrFolderPickerUnavailable indicates that no native desktop folder picker
+// dialog is available on the current host (for example, headless Linux).
+var ErrFolderPickerUnavailable = errors.New("native folder picker is unavailable on this host")
+
+const folderPickerTimeout = 120 * time.Second
+
+func (s *Server) handleVaultPickFolder(w http.ResponseWriter, r *http.Request) {
+	if !s.isVerifiedHostRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "Only the host machine can pick a save folder",
+		})
+		return
+	}
+
+	var body struct {
+		InitialPath string `json:"initialPath"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+		return
+	}
+
+	if !s.pickFolderBusy.CompareAndSwap(false, true) {
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error": "A folder picker dialog is already open",
+		})
+		return
+	}
+	defer s.pickFolderBusy.Store(false)
+
+	initialDir := vault.ResolveExistingDestinationDir(body.InitialPath, s.activeStoreDir(), s.cfg.UploadsDir)
+	if initialDir == "" {
+		initialDir = vault.ResolveExistingDestinationDir(s.activeStoreDir(), s.cfg.UploadsDir)
+	}
+
+	runner := s.pickFolder
+	if runner == nil {
+		runner = defaultPickFolder
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), folderPickerTimeout)
+	defer cancel()
+
+	selectedPath, cancelled, err := runner(ctx, initialDir)
+	if err != nil {
+		if errors.Is(err, ErrFolderPickerUnavailable) {
+			writeJSON(w, http.StatusNotImplemented, map[string]string{
+				"error": "Native folder picker is unavailable on this host",
+				"code":  "FEATURE_UNAVAILABLE",
+			})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]string{
+			"error": "Failed to open native folder picker",
+		})
+		return
+	}
+
+	if cancelled || strings.TrimSpace(selectedPath) == "" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"success":   true,
+			"cancelled": true,
+		})
+		return
+	}
+
+	cleaned := strings.TrimSpace(selectedPath)
+	if len(cleaned) > 1 {
+		cleaned = strings.TrimRight(cleaned, "/\\")
+		if runtime.GOOS == "windows" && len(cleaned) == 2 && cleaned[1] == ':' {
+			cleaned += `\`
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":   true,
+		"cancelled": false,
+		"path":      vault.SanitizeDisplayPath(cleaned),
+	})
+}
+
+func defaultPickFolder(ctx context.Context, initialPath string) (string, bool, error) {
+	switch runtime.GOOS {
+	case "darwin":
+		script := `on run argv
+	if (count of argv) > 0 and item 1 of argv is not "" then
+		POSIX path of (choose folder with prompt "Select AirBridge Save Folder" default location (POSIX file (item 1 of argv)))
+	else
+		POSIX path of (choose folder with prompt "Select AirBridge Save Folder")
+	end if
+end run`
+		args := []string{"-e", script}
+		if initialPath != "" {
+			args = append(args, "--", initialPath)
+		}
+		cmd := exec.CommandContext(ctx, "osascript", args...)
+		out, err := cmd.Output()
+		if err != nil {
+			if errors.Is(err, exec.ErrNotFound) {
+				return "", false, ErrFolderPickerUnavailable
+			}
+			var exitErr *exec.ExitError
+			if errors.As(err, &exitErr) {
+				stderrText := string(exitErr.Stderr)
+				if strings.Contains(stderrText, "(-128)") || strings.Contains(strings.ToLower(stderrText), "user canceled") {
+					return "", true, nil
+				}
+			}
+			return "", false, err
+		}
+		picked := strings.TrimSpace(string(out))
+		if picked == "" {
+			return "", true, nil
+		}
+		return picked, false, nil
+
+	case "windows":
+		psScript := `Add-Type -AssemblyName System.Windows.Forms
+$dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+$dialog.Description = 'Select AirBridge Save Folder'
+$dialog.ShowNewFolderButton = $true
+$init = $env:AIRBRIDGE_PICKER_INITIAL_PATH
+if ($init -and (Test-Path -LiteralPath $init -PathType Container)) {
+	$dialog.SelectedPath = $init
+}
+$result = $dialog.ShowDialog()
+if ($result -eq [System.Windows.Forms.DialogResult]::OK -and $dialog.SelectedPath) {
+	Write-Output $dialog.SelectedPath
+}`
+		cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-STA", "-Command", psScript)
+		cmd.Env = append(os.Environ(), "AIRBRIDGE_PICKER_INITIAL_PATH="+initialPath)
+		out, err := cmd.Output()
+		if err != nil {
+			if errors.Is(err, exec.ErrNotFound) {
+				return "", false, ErrFolderPickerUnavailable
+			}
+			return "", false, err
+		}
+		picked := strings.TrimSpace(string(out))
+		if picked == "" {
+			return "", true, nil
+		}
+		return picked, false, nil
+
+	default:
+		if strings.TrimSpace(os.Getenv("DISPLAY")) == "" && strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY")) == "" {
+			return "", false, ErrFolderPickerUnavailable
+		}
+		if zenityPath, lookErr := exec.LookPath("zenity"); lookErr == nil {
+			args := []string{"--file-selection", "--directory", "--title=Select AirBridge Save Folder"}
+			if initialPath != "" {
+				args = append(args, "--filename="+strings.TrimRight(initialPath, "/")+"/")
+			}
+			out, err := exec.CommandContext(ctx, zenityPath, args...).Output()
+			if err != nil {
+				var exitErr *exec.ExitError
+				if errors.As(err, &exitErr) && (exitErr.ExitCode() == 1 || exitErr.ExitCode() == 5) {
+					return "", true, nil
+				}
+				return "", false, err
+			}
+			picked := strings.TrimSpace(string(out))
+			if picked == "" {
+				return "", true, nil
+			}
+			return picked, false, nil
+		}
+		if kdialogPath, lookErr := exec.LookPath("kdialog"); lookErr == nil {
+			startDir := initialPath
+			if startDir == "" {
+				startDir = "."
+			}
+			out, err := exec.CommandContext(ctx, kdialogPath, "--getexistingdirectory", startDir, "--title", "Select AirBridge Save Folder").Output()
+			if err != nil {
+				var exitErr *exec.ExitError
+				if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+					return "", true, nil
+				}
+				return "", false, err
+			}
+			picked := strings.TrimSpace(string(out))
+			if picked == "" {
+				return "", true, nil
+			}
+			return picked, false, nil
+		}
+		return "", false, ErrFolderPickerUnavailable
+	}
+}
+
 func (s *Server) handleOpenInFinder(w http.ResponseWriter, r *http.Request) {
 	if !s.isVerifiedHostRequest(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{
@@ -317,6 +510,82 @@ func defaultOpenInFileManager(targetPath string, isDir bool) (string, error) {
 		err := exec.CommandContext(ctx, "xdg-open", dirToOpen).Run()
 		return "linux", err
 	}
+}
+
+func (s *Server) handleOpenURL(w http.ResponseWriter, r *http.Request) {
+	if !s.isVerifiedHostRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "Only the host machine can open URLs in the host browser",
+		})
+		return
+	}
+
+	var body struct {
+		URL string `json:"url"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+		return
+	}
+
+	rawURL := strings.TrimSpace(body.URL)
+	if rawURL == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "No URL provided"})
+		return
+	}
+
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Scheme == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid URL format"})
+		return
+	}
+
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Only HTTP and HTTPS URLs are permitted"})
+		return
+	}
+	if strings.TrimSpace(parsed.Host) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid URL format"})
+		return
+	}
+
+	targetURL := parsed.String()
+	runner := s.openBrowserURL
+	if runner == nil {
+		runner = defaultOpenBrowserURL
+	}
+	platform, err := runner(targetURL)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to open URL"})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":  true,
+		"opened":   targetURL,
+		"platform": platform,
+	})
+}
+
+func browserURLCommand(goos, targetURL string) (platform, name string, args []string) {
+	switch goos {
+	case "darwin":
+		return "macos", "open", []string{"--", targetURL}
+	case "windows":
+		return "windows", "rundll32.exe", []string{"url.dll,FileProtocolHandler", targetURL}
+	default:
+		return "linux", "xdg-open", []string{targetURL}
+	}
+}
+
+func defaultOpenBrowserURL(targetURL string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	platform, name, args := browserURLCommand(runtime.GOOS, targetURL)
+	err := exec.CommandContext(ctx, name, args...).Run()
+	return platform, err
 }
 
 func (s *Server) activeRuntimePorts() netinfo.RuntimePorts {
@@ -491,18 +760,53 @@ func (s *Server) handlePostNetworkSettings(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func (s *Server) handleNetworkSettingsRestart(w http.ResponseWriter, r *http.Request) {
+const delayedLifecycleActionDelay = 25 * time.Millisecond
+
+type restartEndpoints struct {
+	redirectURL      string
+	primaryURL       string
+	httpsRedirectURL any
+	httpsLog         string
+}
+
+func formatRestartEndpoints(primaryIP string, rt netinfo.RuntimePorts) restartEndpoints {
+	ep := restartEndpoints{
+		redirectURL: fmt.Sprintf("http://localhost:%d", rt.HTTPPort),
+		primaryURL:  fmt.Sprintf("http://%s:%d", primaryIP, rt.HTTPPort),
+		httpsLog:    " (HTTPS off)",
+	}
+	if rt.HTTPSEnabled && rt.HTTPSPort != nil && *rt.HTTPSPort > 0 {
+		ep.httpsRedirectURL = fmt.Sprintf("https://localhost:%d", *rt.HTTPSPort)
+		ep.httpsLog = fmt.Sprintf(" / HTTPS %d", *rt.HTTPSPort)
+	}
+	return ep
+}
+
+func flushAndRunAfterDelay(w http.ResponseWriter, fn func()) {
+	if fl, ok := w.(http.Flusher); ok {
+		fl.Flush()
+	}
+	if fn == nil {
+		return
+	}
+	go func() {
+		time.Sleep(delayedLifecycleActionDelay)
+		fn()
+	}()
+}
+
+func (s *Server) preflightLifecycleAction(w http.ResponseWriter, r *http.Request, forbiddenMsg string) (netinfo.RuntimePorts, bool) {
 	if !s.isVerifiedHostRequest(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{
-			"error": "Only the host machine can restart the server",
+			"error": forbiddenMsg,
 		})
-		return
+		return netinfo.RuntimePorts{}, false
 	}
 	if s.lifecycle == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 			"error": "Server lifecycle manager is unavailable",
 		})
-		return
+		return netinfo.RuntimePorts{}, false
 	}
 	activeRuntime := s.activeRuntimePorts()
 	if s.lifecycle.IsRebinding() || s.lifecycle.IsStopping() {
@@ -510,6 +814,14 @@ func (s *Server) handleNetworkSettingsRestart(w http.ResponseWriter, r *http.Req
 			"error":         "Server is already restarting or stopping",
 			"activeRuntime": activeRuntime,
 		})
+		return netinfo.RuntimePorts{}, false
+	}
+	return activeRuntime, true
+}
+
+func (s *Server) handleNetworkSettingsRestart(w http.ResponseWriter, r *http.Request) {
+	activeRuntime, ok := s.preflightLifecycleAction(w, r, "Only the host machine can restart the server")
+	if !ok {
 		return
 	}
 
@@ -547,19 +859,12 @@ func (s *Server) handleNetworkSettingsRestart(w http.ResponseWriter, r *http.Req
 		}
 
 		confirmed := res.ActiveRuntime
-		redirectURL := fmt.Sprintf("http://localhost:%d", confirmed.HTTPPort)
-		primaryURL := fmt.Sprintf("http://%s:%d", info.PrimaryIP, confirmed.HTTPPort)
-		var httpsRedirectURL any = nil
-		httpsLog := " (HTTPS off)"
-		if confirmed.HTTPSEnabled && confirmed.HTTPSPort != nil && *confirmed.HTTPSPort > 0 {
-			httpsRedirectURL = fmt.Sprintf("https://localhost:%d", *confirmed.HTTPSPort)
-			httpsLog = fmt.Sprintf(" / HTTPS %d", *confirmed.HTTPSPort)
-		}
+		endpoints := formatRestartEndpoints(info.PrimaryIP, confirmed)
 
 		s.sec.LogAudit(
 			"server_restarted",
 			remoteIP,
-			fmt.Sprintf("Rebound from HTTP %d to HTTP %d%s", activeRuntime.HTTPPort, confirmed.HTTPPort, httpsLog),
+			fmt.Sprintf("Rebound from HTTP %d to HTTP %d%s", activeRuntime.HTTPPort, confirmed.HTTPPort, endpoints.httpsLog),
 		)
 
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -569,19 +874,11 @@ func (s *Server) handleNetworkSettingsRestart(w http.ResponseWriter, r *http.Req
 			"bound":            true,
 			"activeRuntime":    confirmed,
 			"targetRuntime":    confirmed,
-			"redirectUrl":      redirectURL,
-			"primaryUrl":       primaryURL,
-			"httpsRedirectUrl": httpsRedirectURL,
+			"redirectUrl":      endpoints.redirectURL,
+			"primaryUrl":       endpoints.primaryURL,
+			"httpsRedirectUrl": endpoints.httpsRedirectURL,
 		})
-		if fl, ok := w.(http.Flusher); ok {
-			fl.Flush()
-		}
-		if res.Teardown != nil {
-			go func() {
-				time.Sleep(25 * time.Millisecond)
-				res.Teardown()
-			}()
-		}
+		flushAndRunAfterDelay(w, res.Teardown)
 		return
 	}
 
@@ -601,24 +898,21 @@ func (s *Server) handleNetworkSettingsRestart(w http.ResponseWriter, r *http.Req
 	}
 
 	var targetHTTPSPtr *int
-	var httpsRedirectURL any = nil
-	httpsLog := " (HTTPS off)"
 	if settings.HTTPSEnabled {
 		p := settings.HTTPSPort
 		targetHTTPSPtr = &p
-		httpsRedirectURL = fmt.Sprintf("https://localhost:%d", settings.HTTPSPort)
-		httpsLog = fmt.Sprintf(" / HTTPS %d", settings.HTTPSPort)
 	}
 	targetRuntime := netinfo.RuntimePorts{
 		HTTPPort:     settings.HTTPPort,
 		HTTPSPort:    targetHTTPSPtr,
 		HTTPSEnabled: settings.HTTPSEnabled,
 	}
+	endpoints := formatRestartEndpoints(info.PrimaryIP, targetRuntime)
 
 	s.sec.LogAudit(
 		"server_restarted",
 		remoteIP,
-		fmt.Sprintf("Rebinding from HTTP %d to HTTP %d%s", activeRuntime.HTTPPort, settings.HTTPPort, httpsLog),
+		fmt.Sprintf("Rebinding from HTTP %d to HTTP %d%s", activeRuntime.HTTPPort, targetRuntime.HTTPPort, endpoints.httpsLog),
 	)
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -628,38 +922,18 @@ func (s *Server) handleNetworkSettingsRestart(w http.ResponseWriter, r *http.Req
 		"bound":            false,
 		"activeRuntime":    activeRuntime,
 		"targetRuntime":    targetRuntime,
-		"redirectUrl":      fmt.Sprintf("http://localhost:%d", settings.HTTPPort),
-		"primaryUrl":       fmt.Sprintf("http://%s:%d", info.PrimaryIP, settings.HTTPPort),
-		"httpsRedirectUrl": httpsRedirectURL,
+		"redirectUrl":      endpoints.redirectURL,
+		"primaryUrl":       endpoints.primaryURL,
+		"httpsRedirectUrl": endpoints.httpsRedirectURL,
 	})
-	if fl, ok := w.(http.Flusher); ok {
-		fl.Flush()
-	}
-	go func() {
-		time.Sleep(25 * time.Millisecond)
+	flushAndRunAfterDelay(w, func() {
 		_ = s.lifecycle.Rebind(settings, false)
-	}()
+	})
 }
 
 func (s *Server) handleNetworkSettingsStop(w http.ResponseWriter, r *http.Request) {
-	if !s.isVerifiedHostRequest(r) {
-		writeJSON(w, http.StatusForbidden, map[string]string{
-			"error": "Only the host machine can stop the server",
-		})
-		return
-	}
-	if s.lifecycle == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-			"error": "Server lifecycle manager is unavailable",
-		})
-		return
-	}
-	activeRuntime := s.activeRuntimePorts()
-	if s.lifecycle.IsRebinding() || s.lifecycle.IsStopping() {
-		writeJSON(w, http.StatusConflict, map[string]any{
-			"error":         "Server is already restarting or stopping",
-			"activeRuntime": activeRuntime,
-		})
+	activeRuntime, ok := s.preflightLifecycleAction(w, r, "Only the host machine can stop the server")
+	if !ok {
 		return
 	}
 
@@ -674,13 +948,9 @@ func (s *Server) handleNetworkSettingsStop(w http.ResponseWriter, r *http.Reques
 		"stopping":      true,
 		"activeRuntime": activeRuntime,
 	})
-	if fl, ok := w.(http.Flusher); ok {
-		fl.Flush()
-	}
-	go func() {
-		time.Sleep(25 * time.Millisecond)
+	flushAndRunAfterDelay(w, func() {
 		_ = s.lifecycle.Stop()
-	}()
+	})
 }
 
 func (s *Server) autostartOptions() autostart.Options {
@@ -883,6 +1153,7 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 			"hostOs":   hostOS,
 			"commands": buildFirewallCommands(rt.HTTPPort, httpsPortInt, isHost),
 		},
+		"hostClipboard": s.hostClipboardCapabilities(),
 	})
 }
 

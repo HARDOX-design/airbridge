@@ -1,0 +1,92 @@
+# Local composite action for smoke-testing built AirBridge binaries.
+# Note: Inline bash inside action.yml is not covered by `git ls-files -z '*.sh'`
+# in `.github/workflows/ci.yml` or `.githooks/pre-commit`, and cannot be run
+# directly outside GitHub Actions without a local runner tool.
+name: Smoke Test Binary
+description: Launch a built AirBridge binary on loopback HTTP and verify core endpoints.
+
+inputs:
+  binary-path:
+    description: Path to the AirBridge binary to execute
+    required: true
+  expected-version:
+    description: Optional exact currentVersion to assert on /api/update/status (asserts key presence when omitted)
+    required: false
+    default: ''
+  target-label:
+    description: Human-readable target label for smoke-test log output
+    required: false
+    default: 'binary'
+  port:
+    description: Loopback TCP port to bind during the smoke test
+    required: false
+    default: '5059'
+  work-dir:
+    description: Temporary working directory for uploads, data, and server.log
+    required: false
+    default: '${{ runner.temp }}/airbridge-smoke'
+
+runs:
+  using: composite
+  steps:
+    - name: Smoke test binary
+      shell: bash
+      env:
+        BIN_PATH: ${{ inputs.binary-path }}
+        EXPECTED_VERSION: ${{ inputs.expected-version }}
+        TARGET_LABEL: ${{ inputs.target-label }}
+        PORT: ${{ inputs.port }}
+        TEST_DIR: ${{ inputs.work-dir }}
+      run: |
+        set -euo pipefail
+        if [ -z "$TEST_DIR" ]; then
+          TEST_DIR="${RUNNER_TEMP}/airbridge-smoke"
+        fi
+        rm -rf "$TEST_DIR"
+        mkdir -p "${TEST_DIR}/uploads" "${TEST_DIR}/data"
+
+        PORT="$PORT" DISABLE_HTTPS=1 AUTO_OPEN=false AIRBRIDGE_DISABLE_AUTO_UPDATE=1 \
+          AIRBRIDGE_UPLOADS_DIR="${TEST_DIR}/uploads" \
+          AIRBRIDGE_DATA_DIR="${TEST_DIR}/data" \
+          "$BIN_PATH" > "${TEST_DIR}/server.log" 2>&1 &
+        PID=$!
+        cleanup() {
+          kill "$PID" >/dev/null 2>&1 || true
+          wait "$PID" >/dev/null 2>&1 || true
+        }
+        trap cleanup EXIT
+
+        READY=0
+        for _ in $(seq 1 60); do
+          if ! kill -0 "$PID" >/dev/null 2>&1; then
+            echo "Binary exited early (${TARGET_LABEL})!" >&2
+            break
+          fi
+          if curl -sf "http://127.0.0.1:${PORT}/api/info" >/dev/null 2>&1; then
+            READY=1
+            break
+          fi
+          sleep 0.25
+        done
+        if [ "$READY" -ne 1 ]; then
+          echo "=== SERVER LOG ===" >&2
+          cat "${TEST_DIR}/server.log" >&2 || true
+          exit 1
+        fi
+
+        INFO_BODY="$(curl -sf "http://127.0.0.1:${PORT}/api/info")" || { cat "${TEST_DIR}/server.log" >&2 || true; exit 1; }
+        grep -Fq "\"port\":${PORT}" <<< "$INFO_BODY" || { cat "${TEST_DIR}/server.log" >&2 || true; exit 1; }
+
+        INDEX_BODY="$(curl -sf "http://127.0.0.1:${PORT}/")" || { cat "${TEST_DIR}/server.log" >&2 || true; exit 1; }
+        grep -qi 'AirBridge' <<< "$INDEX_BODY" || { cat "${TEST_DIR}/server.log" >&2 || true; exit 1; }
+
+        curl -sf "http://127.0.0.1:${PORT}/join" >/dev/null || { cat "${TEST_DIR}/server.log" >&2 || true; exit 1; }
+
+        UPDATE_BODY="$(curl -sf "http://127.0.0.1:${PORT}/api/update/status")" || { cat "${TEST_DIR}/server.log" >&2 || true; exit 1; }
+        if [ -n "$EXPECTED_VERSION" ]; then
+          grep -Fq "\"currentVersion\":\"${EXPECTED_VERSION}\"" <<< "$UPDATE_BODY" || { cat "${TEST_DIR}/server.log" >&2 || true; exit 1; }
+          echo "Smoke test passed for ${TARGET_LABEL} (version ${EXPECTED_VERSION})"
+        else
+          grep -Fq '"currentVersion"' <<< "$UPDATE_BODY" || { cat "${TEST_DIR}/server.log" >&2 || true; exit 1; }
+          echo "Smoke test passed for ${TARGET_LABEL}"
+        fi

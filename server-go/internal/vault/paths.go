@@ -113,6 +113,13 @@ func validateStrictUploadRelPath(raw string) (string, error) {
 	return strings.Join(clean, "/"), nil
 }
 
+// SanitizeUploadRelPath normalizes an uploaded relative path using the same
+// sanitizer as SaveStreamRel so callers can perform ACL/existence checks on
+// the exact canonical vault path that SaveStreamRel will write.
+func SanitizeUploadRelPath(raw string) (string, error) {
+	return sanitizeUploadRelPath(raw)
+}
+
 func sanitizeUploadRelPath(raw string) (string, error) {
 	if strings.ContainsRune(raw, '\x00') {
 		return "", ErrForbidden

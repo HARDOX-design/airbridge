@@ -442,14 +442,37 @@ function extractSharePinAccess(req, linkId) {
   return cookieVal || '';
 }
 
-const createShareLinkRateLimitStores = new Set();
+const shareLinkRateLimitStores = new Set();
 
 function resetShareLinkRateLimiters() {
-  for (const store of createShareLinkRateLimitStores) {
+  for (const store of shareLinkRateLimitStores) {
     if (typeof store.resetAll === 'function') {
       store.resetAll();
     }
   }
+}
+
+function createShareLinkRateLimiter({ limit, handler }) {
+  const store = new rateLimit.MemoryStore();
+  shareLinkRateLimitStores.add(store);
+
+  const options = {
+    windowMs: 60 * 1000,
+    limit,
+    store,
+    standardHeaders: true,
+    legacyHeaders: false,
+    validate: { trustProxy: false },
+    skip: (req) =>
+      isHostRequest(req) &&
+      !(req.headers && req.headers['x-airbridge-simulated-peer']),
+  };
+
+  if (typeof handler === 'function') {
+    options.handler = handler;
+  }
+
+  return rateLimit(options);
 }
 
 function extractShareApproval(req) {
@@ -490,19 +513,8 @@ function createShareLinksManagementRouter({
   const router = express.Router();
   const resolveUploadsDir =
     typeof getUploadsDir === 'function' ? getUploadsDir : () => UPLOADS_DIR;
-  const createShareLinkStore = new rateLimit.MemoryStore();
-  createShareLinkRateLimitStores.add(createShareLinkStore);
-
-  const createShareLinkLimiter = rateLimit({
-    windowMs: 60 * 1000,
+  const createShareLinkLimiter = createShareLinkRateLimiter({
     limit: 30,
-    store: createShareLinkStore,
-    standardHeaders: true,
-    legacyHeaders: false,
-    validate: { trustProxy: false },
-    skip: (req) =>
-      isHostRequest(req) &&
-      !(req.headers && req.headers['x-airbridge-simulated-peer']),
     handler: (req, res) => {
       recordSecurityEvent('share_link_rate_limited', {
         ip: getNormalizedRemoteAddress(req),
@@ -1166,50 +1178,9 @@ function createShareLinksPublicRouter({
     next();
   });
 
-  const verifyPinStore = new rateLimit.MemoryStore();
-  createShareLinkRateLimitStores.add(verifyPinStore);
-
-  const verifyPinLimiter = rateLimit({
-    windowMs: 60 * 1000,
-    limit: 20,
-    store: verifyPinStore,
-    standardHeaders: true,
-    legacyHeaders: false,
-    validate: { trustProxy: false },
-    skip: (req) =>
-      isHostRequest(req) &&
-      !(req.headers && req.headers['x-airbridge-simulated-peer']),
-  });
-
-  const requestAccessStore = new rateLimit.MemoryStore();
-  createShareLinkRateLimitStores.add(requestAccessStore);
-
-  const requestAccessLimiter = rateLimit({
-    windowMs: 60 * 1000,
-    limit: 60,
-    store: requestAccessStore,
-    standardHeaders: true,
-    legacyHeaders: false,
-    validate: { trustProxy: false },
-    skip: (req) =>
-      isHostRequest(req) &&
-      !(req.headers && req.headers['x-airbridge-simulated-peer']),
-  });
-
-  const encryptedHeaderStore = new rateLimit.MemoryStore();
-  createShareLinkRateLimitStores.add(encryptedHeaderStore);
-
-  const encryptedHeaderLimiter = rateLimit({
-    windowMs: 60 * 1000,
-    limit: 30,
-    store: encryptedHeaderStore,
-    standardHeaders: true,
-    legacyHeaders: false,
-    validate: { trustProxy: false },
-    skip: (req) =>
-      isHostRequest(req) &&
-      !(req.headers && req.headers['x-airbridge-simulated-peer']),
-  });
+  const verifyPinLimiter = createShareLinkRateLimiter({ limit: 20 });
+  const requestAccessLimiter = createShareLinkRateLimiter({ limit: 60 });
+  const encryptedHeaderLimiter = createShareLinkRateLimiter({ limit: 30 });
 
   const shareDropStorage = multer.diskStorage({
     destination: async function (req, file, cb) {

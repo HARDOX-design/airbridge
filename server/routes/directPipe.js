@@ -65,6 +65,9 @@ function writeDirectPipeErr(res, err) {
       case DIRECT_PIPE_ERROR_CODES.BUSY:
         res.status(409).json({ error: err.message });
         return;
+      case DIRECT_PIPE_ERROR_CODES.ABORTED:
+        res.status(502).json({ error: err.message });
+        return;
       default:
         break;
     }
@@ -182,12 +185,18 @@ function createDirectPipeRouter(options) {
       typeof req.params.pipeId === 'string' ? req.params.pipeId.trim() : '';
     const callerId = resolveCallerDeviceId(req);
 
+    const pipe = directPipeManager.get(pipeId);
+
     try {
       const bytes = await directPipeManager.streamUpload(pipeId, callerId, req);
+      const stats = await directPipeManager.waitForDownload(pipe, res);
       if (!res.headersSent && !res.destroyed) {
         return res.status(200).json({
           success: true,
           bytes,
+          transferred: stats.transferred,
+          total: stats.total,
+          speedBps: stats.speedBps,
         });
       }
       return undefined;
@@ -245,7 +254,7 @@ function createDirectPipeRouter(options) {
       const emitErrorOnce = (errMsg) => {
         if (finalized) return;
         finalized = true;
-        cleanup(new Error(errMsg));
+        cleanup(new DirectPipeError(DIRECT_PIPE_ERROR_CODES.ABORTED, errMsg));
         emitParticipants(offer, {
           type: 'direct_pipe_error',
           pipeId: offer.pipeId,
@@ -301,15 +310,22 @@ function createDirectPipeRouter(options) {
         }
 
         finalized = true;
-        cleanup();
         const elapsedSec = Math.max(0.001, (now() - startedAt) / 1000);
-        emitParticipants(offer, {
-          type: 'direct_pipe_done',
-          pipeId: offer.pipeId,
+        const speedBps = transferred / elapsedSec;
+        cleanup(null, {
           transferred,
           total: offer.size,
-          speedBps: transferred / elapsedSec,
+          speedBps,
         });
+        if (offer.targetId) {
+          sendToDevice(offer.targetId, {
+            type: 'direct_pipe_done',
+            pipeId: offer.pipeId,
+            transferred,
+            total: offer.size,
+            speedBps,
+          });
+        }
       });
     };
 

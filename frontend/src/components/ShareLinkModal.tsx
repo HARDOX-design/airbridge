@@ -22,6 +22,7 @@ import {
   getFallbackLang,
   translateShareError,
   useTranslation,
+  type SupportedLocale,
   type TranslationKey,
   type TranslationParams,
 } from '../i18n';
@@ -31,8 +32,10 @@ import {
   buildShareQrUrl,
   countEncryptedShareTargets,
   createShareLinkSyncController,
+  didShareLinkMaxDownloadsApply,
   mergeShareLinkRecord,
   parseCustomDownloadLimit,
+  resolveShareLinkMaxDownloads,
   shouldWarnEncryptedBundleDownloadLimit,
 } from '../utils/shareLinkSync';
 
@@ -49,6 +52,49 @@ export type ShareLinkModalConfig =
   | { mode: 'receive'; linkId?: string };
 
 type ExpiryOption = '15m' | '1h' | '24h' | '3d' | '7d';
+
+type ShareLinkSettingsUpdate = {
+  expiresIn: ExpiryOption;
+  requirePin: boolean;
+  maxDownloads: number | null;
+  autoAccept: boolean;
+  regeneratePin?: boolean;
+};
+
+type FailedShareAction =
+  | { type: 'load' }
+  | { type: 'create' }
+  | { type: 'update'; next: ShareLinkSettingsUpdate };
+
+interface ShareApiErrorPayload {
+  errorCode?: string | null;
+  waitSeconds?: number | string | null;
+  error?: string | null;
+}
+
+async function fetchShareJson<T>(
+  url: string,
+  init: RequestInit,
+  locale: SupportedLocale,
+  fallbackKey: TranslationKey
+): Promise<T> {
+  const res = await fetch(url, init);
+  if (!res.ok) {
+    const rawErrData: unknown = await res.json().catch(() => ({}));
+    const errData: ShareApiErrorPayload =
+      rawErrData && typeof rawErrData === 'object' ? (rawErrData as ShareApiErrorPayload) : {};
+    const resolved = translateShareError(
+      locale,
+      errData.errorCode,
+      { waitSeconds: errData.waitSeconds ?? '' },
+      errData.error,
+      fallbackKey
+    );
+    throw Object.assign(new Error(resolved.text), { isFallback: resolved.isFallback });
+  }
+  return (await res.json()) as T;
+}
+
 interface ShareLinkModalProps {
   target?: ShareLinkTarget | null;
   config?: ShareLinkModalConfig | null;
@@ -79,10 +125,7 @@ function isExpiryOption(value: unknown): value is ExpiryOption {
 }
 
 function resolveRecordMaxDownloads(record: ShareLinkRecord): number | null {
-  if (typeof record.maxDownloads === 'number' && Number.isInteger(record.maxDownloads) && record.maxDownloads >= 1) {
-    return record.maxDownloads;
-  }
-  return record.singleUse ? 1 : null;
+  return resolveShareLinkMaxDownloads(record);
 }
 
 function buildConfigKey(cfg: ShareLinkModalConfig | null): string | null {
@@ -181,21 +224,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   const [embedPinInQr, setEmbedPinInQr] = useState(true);
   const [qrZoomOpen, setQrZoomOpen] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
-  const [failedAction, setFailedAction] = useState<
-    | { type: 'load' }
-    | { type: 'create' }
-    | {
-        type: 'update';
-        next: {
-          expiresIn: ExpiryOption;
-          requirePin: boolean;
-          maxDownloads: number | null;
-          autoAccept: boolean;
-          regeneratePin?: boolean;
-        };
-      }
-    | null
-  >(null);
+  const [failedAction, setFailedAction] = useState<FailedShareAction | null>(null);
 
   const useHttps = hasHttps && protocol === 'https';
 
@@ -217,7 +246,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   const [prevConfigKey, setPrevConfigKey] = useState<string | null>(configKey);
   if (configKey !== prevConfigKey) {
     setPrevConfigKey(configKey);
-    if (!configKey) {
+    const resetCommonState = () => {
       setLink(null);
       setExpiresIn('1h');
       setRequirePin(false);
@@ -230,28 +259,34 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       setCopied(false);
       setEmbedPinInQr(true);
       setQrZoomOpen(false);
+      setFailedAction(null);
+    };
+    if (!configKey) {
+      resetCommonState();
       setIsLoading(false);
       setIsCreating(false);
       setIsUpdating(false);
-      setFailedAction(null);
     } else {
       setProtocol(isEncryptedTarget && hasHttps ? 'https' : 'http');
-      setLink(null);
-      setExpiresIn('1h');
-      setRequirePin(false);
-      setMaxDownloads(null);
-      setCustomLimitOpen(false);
-      setCustomLimitInput(String(DEFAULT_CUSTOM_DOWNLOAD_LIMIT));
-      setAutoAccept(false);
+      resetCommonState();
       setIsLoading(true);
-      setError('');
-      setErrorIsFallback(false);
-      setCopied(false);
-      setEmbedPinInQr(true);
-      setQrZoomOpen(false);
-      setFailedAction(null);
     }
   }
+
+  const applyActionError = useCallback(
+    (err: unknown, fallbackKey: TranslationKey, action: FailedShareAction) => {
+      const isFallback = Boolean(
+        err &&
+          typeof err === 'object' &&
+          'isFallback' in err &&
+          (err as { isFallback?: boolean }).isFallback
+      );
+      setError(err instanceof Error ? err.message : t(fallbackKey));
+      setErrorIsFallback(isFallback);
+      setFailedAction(action);
+    },
+    [t]
+  );
 
   const syncFromLink = useCallback(
     (record: ShareLinkRecord, options?: { preserveCustomLimitDraft?: boolean }) => {
@@ -294,82 +329,48 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
         let existing: ShareLinkRecord | null = null;
         if (resolvedConfig.mode === 'receive') {
           if (resolvedConfig.linkId) {
-            const singleRes = await fetch(
+            existing = await fetchShareJson<ShareLinkRecord>(
               serverUrl(`/api/share-links/${encodeURIComponent(resolvedConfig.linkId)}`),
               {
                 headers: getAuthHeaders({ Accept: 'application/json' }),
                 signal: controller.signal,
-              }
+              },
+              locale,
+              'shareLink.loadError'
             );
-            if (!singleRes.ok) {
-              const errData = await singleRes.json().catch(() => ({}));
-              const resolved = translateShareError(
-                locale,
-                errData.errorCode,
-                { waitSeconds: errData.waitSeconds ?? '' },
-                errData.error,
-                'shareLink.loadError'
-              );
-              throw Object.assign(new Error(resolved.text), { isFallback: resolved.isFallback });
-            }
-            existing = (await singleRes.json()) as ShareLinkRecord;
           } else {
-            const listRes = await fetch(serverUrl('/api/share-links?mode=receive'), {
-              headers: getAuthHeaders({ Accept: 'application/json' }),
-              signal: controller.signal,
-            });
-            if (!listRes.ok) {
-              const errData = await listRes.json().catch(() => ({}));
-              const resolved = translateShareError(
-                locale,
-                errData.errorCode,
-                { waitSeconds: errData.waitSeconds ?? '' },
-                errData.error,
-                'shareLink.loadManyError'
-              );
-              throw Object.assign(new Error(resolved.text), { isFallback: resolved.isFallback });
-            }
-            const data = (await listRes.json()) as { links?: ShareLinkRecord[] };
+            const data = await fetchShareJson<{ links?: ShareLinkRecord[] }>(
+              serverUrl('/api/share-links?mode=receive'),
+              {
+                headers: getAuthHeaders({ Accept: 'application/json' }),
+                signal: controller.signal,
+              },
+              locale,
+              'shareLink.loadManyError'
+            );
             existing = Array.isArray(data.links) && data.links.length > 0 ? data.links[0] : null;
           }
         } else if (resolvedConfig.items.length === 1) {
-          const listRes = await fetch(
+          const data = await fetchShareJson<{ links?: ShareLinkRecord[] }>(
             serverUrl(`/api/share-links?path=${encodeURIComponent(resolvedConfig.items[0].relPath)}`),
             {
               headers: getAuthHeaders({ Accept: 'application/json' }),
               signal: controller.signal,
-            }
+            },
+            locale,
+            'shareLink.loadError'
           );
-          if (!listRes.ok) {
-            const errData = await listRes.json().catch(() => ({}));
-            const resolved = translateShareError(
-              locale,
-              errData.errorCode,
-              { waitSeconds: errData.waitSeconds ?? '' },
-              errData.error,
-              'shareLink.loadError'
-            );
-            throw Object.assign(new Error(resolved.text), { isFallback: resolved.isFallback });
-          }
-          const data = (await listRes.json()) as { links?: ShareLinkRecord[] };
           existing = Array.isArray(data.links) && data.links.length > 0 ? data.links[0] : null;
         } else {
-          const listRes = await fetch(serverUrl('/api/share-links?mode=send'), {
-            headers: getAuthHeaders({ Accept: 'application/json' }),
-            signal: controller.signal,
-          });
-          if (!listRes.ok) {
-            const errData = await listRes.json().catch(() => ({}));
-            const resolved = translateShareError(
-              locale,
-              errData.errorCode,
-              { waitSeconds: errData.waitSeconds ?? '' },
-              errData.error,
-              'shareLink.loadManyError'
-            );
-            throw Object.assign(new Error(resolved.text), { isFallback: resolved.isFallback });
-          }
-          const data = (await listRes.json()) as { links?: ShareLinkRecord[] };
+          const data = await fetchShareJson<{ links?: ShareLinkRecord[] }>(
+            serverUrl('/api/share-links?mode=send'),
+            {
+              headers: getAuthHeaders({ Accept: 'application/json' }),
+              signal: controller.signal,
+            },
+            locale,
+            'shareLink.loadManyError'
+          );
           const targetKey = resolvedConfig.items.map((item) => item.relPath).sort().join('|');
           existing = (data.links || []).find((candidate) => {
             if (!candidate.isBundle || !Array.isArray(candidate.items)) return false;
@@ -393,10 +394,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
         if (isAbortError(err)) {
           return;
         }
-        const isFallback = Boolean(err && typeof err === 'object' && 'isFallback' in err && (err as { isFallback?: boolean }).isFallback);
-        setError(err instanceof Error ? err.message : t('shareLink.loadError'));
-        setErrorIsFallback(isFallback);
-        setFailedAction({ type: 'load' });
+        applyActionError(err, 'shareLink.loadError', { type: 'load' });
       } finally {
         if (!cancelled) {
           setIsLoading(false);
@@ -408,7 +406,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       cancelled = true;
       controller.abort();
     };
-  }, [configKey, locale, resolvedConfig, reloadNonce, syncFromLink, t]);
+  }, [applyActionError, configKey, locale, resolvedConfig, reloadNonce, syncFromLink]);
 
   // Sync live incoming guest requests and link updates via WebSocket push with guarded fallback polling
   const activeLinkId = link?.id ?? null;
@@ -503,37 +501,28 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
               autoAccept,
             };
 
-      const res = await fetch(serverUrl('/api/share-links'), {
-        method: 'POST',
-        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify(payload),
-      });
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        const resolved = translateShareError(
-          locale,
-          errData.errorCode,
-          { waitSeconds: errData.waitSeconds ?? '' },
-          errData.error,
-          'shareLink.createError'
-        );
-        throw Object.assign(new Error(resolved.text), { isFallback: resolved.isFallback });
-      }
-      const created = (await res.json()) as ShareLinkRecord;
+      const created = await fetchShareJson<ShareLinkRecord>(
+        serverUrl('/api/share-links'),
+        {
+          method: 'POST',
+          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify(payload),
+        },
+        locale,
+        'shareLink.createError'
+      );
       syncFromLink(created);
       if (created.requirePin && created.pin) {
         setPinStatusMessage(t('shareLink.pinEnabledStatus', { pin: created.pin }));
       }
       showToast?.(t('shareLink.createdToast'));
     } catch (err) {
-      const isFallback = Boolean(err && typeof err === 'object' && 'isFallback' in err && (err as { isFallback?: boolean }).isFallback);
-      setError(err instanceof Error ? err.message : t('shareLink.createError'));
-      setErrorIsFallback(isFallback);
-      setFailedAction({ type: 'create' });
+      applyActionError(err, 'shareLink.createError', { type: 'create' });
     } finally {
       setIsCreating(false);
     }
   }, [
+    applyActionError,
     resolvedConfig,
     customLimitOpen,
     parsedCustomLimit,
@@ -548,13 +537,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   ]);
 
   const applySettings = useCallback(
-    async (next: {
-      expiresIn: ExpiryOption;
-      requirePin: boolean;
-      maxDownloads: number | null;
-      autoAccept: boolean;
-      regeneratePin?: boolean;
-    }) => {
+    async (next: ShareLinkSettingsUpdate) => {
       if (!resolvedConfig) return;
 
       // Configure-Before-Create mode: update draft settings locally without creating a link
@@ -585,30 +568,26 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       setFailedAction(null);
 
       try {
-        const res = await fetch(serverUrl(`/api/share-links/${encodeURIComponent(link.id)}`), {
-          method: 'PATCH',
-          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify({
-            expiresIn: next.expiresIn,
-            requirePin: next.requirePin,
-            maxDownloads: next.maxDownloads,
-            singleUse: next.maxDownloads === 1,
-            autoAccept: next.autoAccept,
-            regeneratePin: Boolean(next.regeneratePin),
-          }),
-        });
-        if (!res.ok) {
-          const errData = await res.json().catch(() => ({}));
-          const resolved = translateShareError(
-            locale,
-            errData.errorCode,
-            { waitSeconds: errData.waitSeconds ?? '' },
-            errData.error,
-            'shareLink.updateError'
-          );
-          throw Object.assign(new Error(resolved.text), { isFallback: resolved.isFallback });
+        const updated = await fetchShareJson<ShareLinkRecord>(
+          serverUrl(`/api/share-links/${encodeURIComponent(link.id)}`),
+          {
+            method: 'PATCH',
+            headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({
+              expiresIn: next.expiresIn,
+              requirePin: next.requirePin,
+              maxDownloads: next.maxDownloads,
+              singleUse: next.maxDownloads === 1,
+              autoAccept: next.autoAccept,
+              regeneratePin: Boolean(next.regeneratePin),
+            }),
+          },
+          locale,
+          'shareLink.updateError'
+        );
+        if (!didShareLinkMaxDownloadsApply(next.maxDownloads, updated)) {
+          throw new Error(t('shareLink.updateError'));
         }
-        const updated = (await res.json()) as ShareLinkRecord;
         const preserveCustomLimitDraft = next.maxDownloads === previous.maxDownloads;
         syncFromLink(updated, { preserveCustomLimitDraft });
         if (next.requirePin && updated.pin) {
@@ -631,15 +610,24 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
         setRequirePin(previous.requirePin);
         setMaxDownloads(previous.maxDownloads);
         setAutoAccept(previous.autoAccept);
-        const isFallback = Boolean(err && typeof err === 'object' && 'isFallback' in err && (err as { isFallback?: boolean }).isFallback);
-        setError(err instanceof Error ? err.message : t('shareLink.updateError'));
-        setErrorIsFallback(isFallback);
-        setFailedAction({ type: 'update', next });
+        applyActionError(err, 'shareLink.updateError', { type: 'update', next });
       } finally {
         setIsUpdating(false);
       }
     },
-    [resolvedConfig, link, expiresIn, requirePin, maxDownloads, autoAccept, locale, syncFromLink, showToast, t]
+    [
+      applyActionError,
+      resolvedConfig,
+      link,
+      expiresIn,
+      requirePin,
+      maxDownloads,
+      autoAccept,
+      locale,
+      syncFromLink,
+      showToast,
+      t,
+    ]
   );
 
   const handleSaveLiveCustomLimit = () => {

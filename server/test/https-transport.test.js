@@ -8,7 +8,7 @@ const tls = require('node:tls');
 const { ensureSelfSignedCert } = require('../security');
 
 describe('HTTPS transport tuning (TLS 1.3, session resumption, keep-alive)', () => {
-  it('configures TLS 1.3, TLS 1.2 minimum, sessionTimeout, and tuned TCP socket options in server/index.js and serverLifecycle.js', () => {
+  it('configures TLS 1.3, TLS 1.2 minimum, sessionTimeout, and tuned TCP socket options via shared serverLifecycle factories', () => {
     const serverIndex = fs.readFileSync(
       path.resolve(__dirname, '../index.js'),
       'utf8',
@@ -18,41 +18,52 @@ describe('HTTPS transport tuning (TLS 1.3, session resumption, keep-alive)', () 
       'utf8',
     );
 
-    for (const [label, src] of [
-      ['server/index.js', serverIndex],
-      ['server/lib/serverLifecycle.js', lifecycleSrc],
-    ]) {
-      assert.match(
-        src,
-        /minVersion:\s*'TLSv1\.2'/,
-        `${label} should set minVersion: 'TLSv1.2'`,
-      );
-      assert.match(
-        src,
-        /maxVersion:\s*'TLSv1\.3'/,
-        `${label} should set maxVersion: 'TLSv1.3'`,
-      );
-      assert.match(
-        src,
-        /sessionTimeout:\s*300/,
-        `${label} should set sessionTimeout: 300`,
-      );
-      assert.match(
-        src,
-        /highWaterMark:\s*2\s*\*\s*1024\s*\*\s*1024/,
-        `${label} should configure 2 MiB socket highWaterMark`,
-      );
-      assert.match(
-        src,
-        /keepAlive:\s*true/,
-        `${label} should enable TCP keepAlive`,
-      );
-      assert.match(
-        src,
-        /noDelay:\s*true/,
-        `${label} should enable TCP_NODELAY`,
-      );
-    }
+    assert.match(
+      lifecycleSrc,
+      /minVersion:\s*'TLSv1\.2'/,
+      "server/lib/serverLifecycle.js should set minVersion: 'TLSv1.2'",
+    );
+    assert.match(
+      lifecycleSrc,
+      /maxVersion:\s*'TLSv1\.3'/,
+      "server/lib/serverLifecycle.js should set maxVersion: 'TLSv1.3'",
+    );
+    assert.match(
+      lifecycleSrc,
+      /sessionTimeout:\s*300/,
+      'server/lib/serverLifecycle.js should set sessionTimeout: 300',
+    );
+    assert.match(
+      lifecycleSrc,
+      /highWaterMark:\s*2\s*\*\s*1024\s*\*\s*1024/,
+      'server/lib/serverLifecycle.js should configure 2 MiB socket highWaterMark',
+    );
+    assert.match(
+      lifecycleSrc,
+      /keepAlive:\s*true/,
+      'server/lib/serverLifecycle.js should enable TCP keepAlive',
+    );
+    assert.match(
+      lifecycleSrc,
+      /noDelay:\s*true/,
+      'server/lib/serverLifecycle.js should enable TCP_NODELAY',
+    );
+
+    assert.match(
+      serverIndex,
+      /createConfiguredHttpServer\(/,
+      'server/index.js should delegate HTTP server creation to createConfiguredHttpServer',
+    );
+    assert.match(
+      serverIndex,
+      /createConfiguredHttpsServer\(/,
+      'server/index.js should delegate HTTPS server creation to createConfiguredHttpsServer',
+    );
+    assert.doesNotMatch(
+      serverIndex,
+      /\bhttps\.createServer\(/,
+      'server/index.js should not duplicate https.createServer calls',
+    );
   });
 
   it('negotiates TLS 1.3 over https.createServer with tuned options and supports session resumption', async () => {

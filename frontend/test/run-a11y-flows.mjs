@@ -14,6 +14,7 @@ export const A11Y_FLOW_SUITES = [
   'test/colocatedLiveRegions.test.mjs',
   'test/activeLinksDrawer.test.mjs',
   'test/incomingTransferModalEscape.test.mjs',
+  'test/vaultInlineRenameFocus.test.mjs',
   'test/dynamicIslandKeyboard.test.mjs',
   'test/clipboardLightboxA11y.test.mjs',
   'test/peerChatAndBadgesA11y.test.mjs',
@@ -67,12 +68,10 @@ function formatFailureDetail(result) {
 export function runSuite(suite, options = {}) {
   const cwd = options.cwd ?? FRONTEND_ROOT;
   const baseEnv = options.env ?? process.env;
-  const ownedCacheDir = baseEnv.VITE_CACHE_DIR
+  const tempCacheDir = baseEnv.VITE_CACHE_DIR
     ? null
-    : fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-a11y-vite-'));
-  const env = ownedCacheDir
-    ? { ...baseEnv, VITE_CACHE_DIR: ownedCacheDir }
-    : baseEnv;
+    : fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-vite-a11y-'));
+  const env = tempCacheDir ? { ...baseEnv, VITE_CACHE_DIR: tempCacheDir } : baseEnv;
   const startedAt = Date.now();
 
   return new Promise((resolve) => {
@@ -85,9 +84,9 @@ export function runSuite(suite, options = {}) {
         return;
       }
       settled = true;
-      if (ownedCacheDir) {
+      if (tempCacheDir) {
         try {
-          fs.rmSync(ownedCacheDir, { recursive: true, force: true });
+          fs.rmSync(tempCacheDir, { recursive: true, force: true });
         } catch {
           // Best-effort cleanup of per-suite temporary Vite cache directory.
         }
@@ -180,25 +179,41 @@ export async function runSuites(suites = A11Y_FLOW_SUITES, options = {}) {
     );
   }
 
+  const cacheBase = fs.existsSync(path.join(cwd, 'node_modules'))
+    ? path.join(cwd, 'node_modules')
+    : os.tmpdir();
+  const hasExplicitCacheDir = Boolean(env.VITE_CACHE_DIR && String(env.VITE_CACHE_DIR).trim());
+
   let nextIndex = 0;
   let completedCount = 0;
 
   async function worker() {
-    while (nextIndex < totalCount) {
-      const currentIndex = nextIndex;
-      nextIndex += 1;
-      const suite = suites[currentIndex];
+    const workerCacheDir = hasExplicitCacheDir
+      ? null
+      : fs.mkdtempSync(path.join(cacheBase, '.vite-a11y-'));
+    const workerEnv = workerCacheDir ? { ...env, VITE_CACHE_DIR: workerCacheDir } : env;
 
-      if (!quiet) {
-        process.stdout.write(`[START] ${suite}\n`);
+    try {
+      while (nextIndex < totalCount) {
+        const currentIndex = nextIndex;
+        nextIndex += 1;
+        const suite = suites[currentIndex];
+
+        if (!quiet) {
+          process.stdout.write(`[START] ${suite}\n`);
+        }
+
+        const result = await runSuite(suite, { cwd, env: workerEnv });
+        results[currentIndex] = result;
+        completedCount += 1;
+
+        if (!quiet) {
+          printSuiteResult(result, completedCount, totalCount);
+        }
       }
-
-      const result = await runSuite(suite, { cwd, env });
-      results[currentIndex] = result;
-      completedCount += 1;
-
-      if (!quiet) {
-        printSuiteResult(result, completedCount, totalCount);
+    } finally {
+      if (workerCacheDir) {
+        fs.rmSync(workerCacheDir, { recursive: true, force: true });
       }
     }
   }

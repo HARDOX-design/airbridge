@@ -901,3 +901,104 @@ func TestHeadlessLinuxStartSpawnsZeroSubprocesses(t *testing.T) {
 		t.Fatalf("expected watcherRunning=false on headless Linux")
 	}
 }
+
+func TestCapabilitiesAndXselImageRejection(t *testing.T) {
+	makeLook := func(bins map[string]string) func(string) (string, error) {
+		return func(name string) (string, error) {
+			if p, ok := bins[name]; ok {
+				return p, nil
+			}
+			return "", errors.New("not found")
+		}
+	}
+
+	// Wayland ready
+	wl := New(Config{
+		Platform: "linux",
+		getenv: func(k string) string {
+			if k == "WAYLAND_DISPLAY" {
+				return "wayland-0"
+			}
+			return ""
+		},
+		lookPath: makeLook(map[string]string{
+			"wl-paste": "/usr/bin/wl-paste",
+			"wl-copy":  "/usr/bin/wl-copy",
+		}),
+	})
+	wlCaps := wl.Capabilities()
+	if wlCaps.DisplayServer != "wayland" || wlCaps.Status != "ready" || wlCaps.Hint != "" || !wl.ImageWriteSupported() {
+		t.Fatalf("unexpected Wayland ready capabilities: %+v", wlCaps)
+	}
+
+	// X11 xsel-only: partial, ImageWriteSupported=false, WriteImageFile returns ErrImageClipboardUnsupported
+	xsel := New(Config{
+		Platform: "linux",
+		getenv: func(k string) string {
+			if k == "DISPLAY" {
+				return ":0"
+			}
+			return ""
+		},
+		lookPath: makeLook(map[string]string{
+			"xsel": "/usr/bin/xsel",
+		}),
+	})
+	xselCaps := xsel.Capabilities()
+	if xselCaps.DisplayServer != "x11" || xselCaps.Status != "partial" || !xselCaps.CanRead || !xselCaps.CanWrite || xselCaps.CanReadImage || xselCaps.CanWriteImage {
+		t.Fatalf("unexpected xsel capabilities: %+v", xselCaps)
+	}
+	if !strings.Contains(xselCaps.Hint, "xclip") {
+		t.Fatalf("expected xclip install hint for xsel-only host, got %q", xselCaps.Hint)
+	}
+	if xsel.ImageWriteSupported() {
+		t.Fatalf("expected ImageWriteSupported=false for xsel-only host")
+	}
+	imgFile := filepath.Join(t.TempDir(), "test.png")
+	if err := os.WriteFile(imgFile, []byte{0x89, 0x50, 0x4E, 0x47}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := xsel.WriteImageFile(imgFile, "image/png", ""); !errors.Is(err, ErrImageClipboardUnsupported) {
+		t.Fatalf("expected ErrImageClipboardUnsupported for xsel WriteImageFile, got %v", err)
+	}
+
+	// Wayland missing tools
+	wlMissing := New(Config{
+		Platform: "linux",
+		getenv: func(k string) string {
+			if k == "WAYLAND_DISPLAY" {
+				return "wayland-0"
+			}
+			return ""
+		},
+		lookPath: makeLook(map[string]string{}),
+	})
+	wlMissingCaps := wlMissing.Capabilities()
+	if wlMissingCaps.DisplayServer != "wayland" || wlMissingCaps.Status != "unavailable" || !strings.Contains(wlMissingCaps.Hint, "wl-clipboard") {
+		t.Fatalf("unexpected Wayland missing capabilities: %+v", wlMissingCaps)
+	}
+	if err := wlMissing.WriteImageFile(imgFile, "image/png", ""); !errors.Is(err, ErrImageClipboardUnsupported) {
+		t.Fatalf("expected ErrImageClipboardUnsupported for missing tools, got %v", err)
+	}
+
+	// Headless Linux: displayServer=none, empty hint
+	headless := New(Config{
+		Platform: "linux",
+		getenv:   func(string) string { return "" },
+		lookPath: makeLook(map[string]string{"wl-paste": "/usr/bin/wl-paste"}),
+	})
+	headlessCaps := headless.Capabilities()
+	if headlessCaps.DisplayServer != "none" || headlessCaps.Status != "unavailable" || headlessCaps.Hint != "" {
+		t.Fatalf("unexpected headless Linux capabilities: %+v", headlessCaps)
+	}
+
+	// macOS & Windows remain native/ready
+	macCaps := New(Config{Platform: "darwin"}).Capabilities()
+	if macCaps.DisplayServer != "native" || macCaps.Status != "ready" || macCaps.Platform != "darwin" {
+		t.Fatalf("unexpected darwin capabilities: %+v", macCaps)
+	}
+	winCaps := New(Config{Platform: "windows"}).Capabilities()
+	if winCaps.DisplayServer != "native" || winCaps.Status != "ready" || winCaps.Platform != "win32" {
+		t.Fatalf("unexpected windows capabilities: %+v", winCaps)
+	}
+}

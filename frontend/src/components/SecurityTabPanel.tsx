@@ -23,6 +23,13 @@ import { ScrollableRegion } from './ScrollableRegion';
 import { translateSecurityAuditEventType, useTranslation } from '../i18n';
 import type { SecurityAuditState, AuditLogViewState } from '../utils/securityAuditHelpers';
 
+const DEFAULT_SAVE_FOLDER_PRESETS = [
+  '~/Downloads/AirBridge',
+  '~/Downloads',
+  '~/Desktop',
+  '~/Documents',
+] as const;
+
 export interface SecurityTabPanelProps {
   tabPanelProps?: TabPanelProps;
   shouldReduceMotion: boolean;
@@ -36,6 +43,7 @@ export interface SecurityTabPanelProps {
   localRequireReceiveReview: boolean;
   defaultFolderInput: string;
   isSavingDefaultFolder: boolean;
+  isPickingDefaultFolder?: boolean;
   defaultFolderError: string;
   customLimit: string;
   approvingId: string | null;
@@ -48,11 +56,14 @@ export interface SecurityTabPanelProps {
   expandedAuditIds: Set<string>;
   installedVersionTag: string;
   hasUpdateVaultDestination: boolean;
+  hasPickVaultFolder?: boolean;
   hasUpdateRoomSettings: boolean;
   hasApproveDevice: boolean;
   onToggleProtection: () => void;
   onDefaultFolderInputChange: (value: string) => void;
   onSaveDefaultFolder: (e: React.SubmitEvent<HTMLFormElement>) => void;
+  onBrowseDefaultFolder?: () => void;
+  onSelectFolderPreset?: (presetPath: string) => void;
   onToggleReceiveReview: () => void;
   onCustomLimitChange: (value: string) => void;
   onCustomLimitBlur: () => void;
@@ -80,6 +91,7 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
   localRequireReceiveReview,
   defaultFolderInput,
   isSavingDefaultFolder,
+  isPickingDefaultFolder = false,
   defaultFolderError,
   customLimit,
   approvingId,
@@ -92,11 +104,14 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
   expandedAuditIds,
   installedVersionTag,
   hasUpdateVaultDestination,
+  hasPickVaultFolder = false,
   hasUpdateRoomSettings,
   hasApproveDevice,
   onToggleProtection,
   onDefaultFolderInputChange,
   onSaveDefaultFolder,
+  onBrowseDefaultFolder,
+  onSelectFolderPreset,
   onToggleReceiveReview,
   onCustomLimitChange,
   onCustomLimitBlur,
@@ -174,15 +189,64 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
                   value={defaultFolderInput}
                   onChange={(e) => onDefaultFolderInputChange(e.target.value)}
                   placeholder="~/Downloads/AirBridge"
-                  className="ab-input flex-1 py-1.5 px-2.5 text-xs font-mono text-start"
+                  className="ab-input flex-1 min-w-0 py-1.5 px-2.5 text-xs font-mono text-start"
                 />
+                {hasPickVaultFolder && onBrowseDefaultFolder && (
+                  <button
+                    type="button"
+                    onClick={onBrowseDefaultFolder}
+                    disabled={isSavingDefaultFolder || isPickingDefaultFolder}
+                    aria-label={t('officeSecurity.browseFolderAria')}
+                    className="ab-btn ab-btn-ghost px-2.5 py-1.5 rounded-xl text-xs shrink-0 inline-flex items-center gap-1.5 border border-black/[0.1] dark:border-white/[0.12] disabled:opacity-60 cursor-pointer"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>
+                      {isPickingDefaultFolder
+                        ? t('officeSecurity.browsingFolder')
+                        : t('officeSecurity.browseFolder')}
+                    </span>
+                  </button>
+                )}
                 <button
                   type="submit"
-                  disabled={isSavingDefaultFolder}
+                  disabled={isSavingDefaultFolder || isPickingDefaultFolder}
                   className="ab-btn ab-btn-primary px-3 py-1.5 rounded-xl text-xs shrink-0 disabled:opacity-60 cursor-pointer"
                 >
                   {isSavingDefaultFolder ? t('officeSecurity.saving') : t('common.save')}
                 </button>
+              </div>
+              <div
+                role="group"
+                aria-label={t('officeSecurity.saveFolderPresetsAria')}
+                className="flex flex-wrap items-center gap-1.5"
+              >
+                {DEFAULT_SAVE_FOLDER_PRESETS.map((presetPath) => {
+                  const normalizedCurrent = defaultFolderInput.trim().replace(/[/\\]+$/, '');
+                  const active = normalizedCurrent === presetPath;
+                  return (
+                    <button
+                      key={presetPath}
+                      type="button"
+                      dir="ltr"
+                      aria-pressed={active}
+                      disabled={isSavingDefaultFolder || isPickingDefaultFolder}
+                      onClick={() => {
+                        if (onSelectFolderPreset) {
+                          onSelectFolderPreset(presetPath);
+                        } else {
+                          onDefaultFolderInputChange(presetPath);
+                        }
+                      }}
+                      className={`apple-press px-2.5 py-1 rounded-full text-[11px] font-mono border transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
+                        active
+                          ? 'bg-[#111827] text-white dark:bg-[#FAFAFA] dark:text-[#111113] border-transparent font-semibold'
+                          : 'border-ab-inputBorder text-[var(--text-tertiary)] dark:text-[#94A3B8] hover:text-[#0F1115] dark:hover:text-white'
+                      }`}
+                    >
+                      {presetPath}
+                    </button>
+                  );
+                })}
               </div>
               <LiveStatusRegion
                 id={defaultFolderErrorId}

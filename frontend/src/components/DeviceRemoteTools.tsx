@@ -1,13 +1,13 @@
-import { serverUrl } from '../utils/serverUrl';
 import React, { useState } from 'react';
 import { ExternalLink, Globe, QrCode, WifiOff } from 'lucide-react';
 import type { ConnectedDevice, RoomDirectoryEntry, ServerInfo, ShowToastOptions } from '../hooks/useWebSocket';
 import { deduplicateDevices } from '../hooks/useWebSocket';
-import { getAuthHeaders } from '../utils/device';
+import { requestHostAction } from '../utils/hostActions';
+import { isCapabilitySupported } from '../utils/serverCapabilities';
 import { M3VolumeIcon, M3VibrateIcon } from './M3Icons';
 import { RoomDirectoryCard } from './RoomDirectoryCard';
 import { getHostLabel } from '../utils/deviceOs';
-import { useTranslation } from '../i18n';
+import { getFallbackLang, useTranslation } from '../i18n';
 import type { PeerPreference } from '../utils/peerPreferences';
 import type { PeerIdentityInput } from '../hooks/usePeerPreferences';
 
@@ -57,13 +57,15 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   onOpenPairing,
   onOpenDiagnostics,
 }) => {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const [remoteUrl, setRemoteUrl] = useState('');
   const [isRingingLocal, setIsRingingLocal] = useState(false);
   const [fallbackConnectedAt] = useState(() => Date.now());
 
   const hostLabel = getHostLabel(serverInfo);
   const isHost = Boolean(serverInfo?.isHost);
+  const canOpenUrlOnHost =
+    isHost && isCapabilitySupported(serverInfo?.capabilities, 'openUrl');
 
   const handleOpenRemoteUrl = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -74,24 +76,36 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
       formattedUrl = 'https://' + formattedUrl;
     }
 
-    try {
-      const res = await fetch(serverUrl('/api/open-url'), {
-        method: 'POST',
-        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ url: formattedUrl }),
-      });
-
-      if (res.ok) {
-        showToast(`Opened on ${hostLabel}`);
-        setRemoteUrl('');
-      } else if (res.status === 403) {
-        const data = await res.json().catch(() => null);
-        showToast(data?.error || `Only ${hostLabel} can open URLs in the host browser`);
-      } else {
-        showToast('Failed to open URL');
+    const forbiddenError = t('tools.openUrlHostOnly', { host: hostLabel });
+    const fallbackError = t('tools.openUrlFailed');
+    const networkError = t('tools.openUrlError');
+    const unavailableError = t('errors.featureUnavailable');
+    const result = await requestHostAction(
+      '/api/open-url',
+      { url: formattedUrl },
+      {
+        forbiddenError,
+        fallbackError,
+        networkError,
+        unavailableError,
       }
-    } catch {
-      showToast('Error sending URL');
+    );
+
+    if (result.ok) {
+      showToast(t('tools.openedOnHost', { host: hostLabel }), 'success');
+      setRemoteUrl('');
+    } else {
+      const errMsg = result.error || fallbackError;
+      const isLocalized =
+        errMsg === forbiddenError ||
+        errMsg === fallbackError ||
+        errMsg === networkError ||
+        errMsg === unavailableError;
+      showToast(
+        errMsg,
+        'error',
+        isLocalized ? undefined : { lang: getFallbackLang(locale, true) }
+      );
     }
   };
 
@@ -99,14 +113,14 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
     if (!isConnected) return;
     setIsRingingLocal(true);
     onRingPhone();
-    showToast('Ringing paired phones...');
+    showToast(t('tools.ringingPairedPhones'), 'info');
     setTimeout(() => setIsRingingLocal(false), 5000);
   };
 
   const triggerPingMac = () => {
     if (!isConnected) return;
     onPingMac();
-    showToast(`Chime played on ${hostLabel}`);
+    showToast(t('tools.chimePlayedOnHost', { host: hostLabel }), 'info');
   };
 
   const cleanDevices = deduplicateDevices(devices);
@@ -279,7 +293,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
             </button>
           </div>
 
-          {isHost && (
+          {canOpenUrlOnHost && (
             <div className="p-4 space-y-3" style={{ borderColor: 'var(--border)' }}>
               <div className="flex items-center gap-3 min-w-0">
                 <Globe className="w-5 h-5 shrink-0" style={{ color: isConnected ? 'var(--accent)' : 'var(--text-tertiary)' }} />

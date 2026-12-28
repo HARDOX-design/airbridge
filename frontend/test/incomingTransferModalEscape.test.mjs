@@ -343,6 +343,151 @@ async function testUseModalFocusTrapDefaultPreventedGuard(browser, baseUrl) {
   }
 }
 
+async function resolveCssColor(page, varName) {
+  return page.evaluate((name) => {
+    const probe = document.createElement('div');
+    probe.style.color = `var(${name})`;
+    document.body.appendChild(probe);
+    const resolved = getComputedStyle(probe).color;
+    probe.remove();
+    return resolved;
+  }, varName);
+}
+
+async function readFocusMetrics(locator) {
+  return locator.evaluate(async (el) => {
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    void getComputedStyle(el).borderTopColor;
+    if (typeof el.getAnimations === 'function') {
+      await Promise.all(
+        el
+          .getAnimations()
+          .filter((anim) => anim.effect?.getTiming?.().iterations !== Infinity)
+          .map((anim) => anim.finished.catch(() => {}))
+      );
+    }
+    await new Promise((r) => requestAnimationFrame(r));
+    const cs = getComputedStyle(el);
+    const rect = el.getBoundingClientRect();
+    const ringPad = 4; // 2px outline + 2px outline-offset
+    let clipped = false;
+    let clippingAncestor = null;
+    let parent = el.parentElement;
+    while (parent && parent !== document.documentElement) {
+      const pcs = getComputedStyle(parent);
+      const clipsX = ['hidden', 'clip', 'scroll', 'auto'].includes(pcs.overflowX);
+      const clipsY = ['hidden', 'clip', 'scroll', 'auto'].includes(pcs.overflowY);
+      if (clipsX || clipsY) {
+        const prect = parent.getBoundingClientRect();
+        if (
+          (clipsX && (rect.left - ringPad < prect.left - 0.5 || rect.right + ringPad > prect.right + 0.5)) ||
+          (clipsY && (rect.top - ringPad < prect.top - 0.5 || rect.bottom + ringPad > prect.bottom + 0.5))
+        ) {
+          clipped = true;
+          clippingAncestor = parent.className || parent.tagName;
+          break;
+        }
+      }
+      parent = parent.parentElement;
+    }
+    return {
+      isFocusVisible: el.matches(':focus-visible'),
+      outlineStyle: cs.outlineStyle,
+      outlineWidth: cs.outlineWidth,
+      outlineColor: cs.outlineColor,
+      borderTopColor: cs.borderTopColor,
+      boxShadow: cs.boxShadow,
+      clipped,
+      clippingAncestor,
+    };
+  });
+}
+
+async function testIncomingTransferModalKeyboardFocusRing(browser, baseUrl) {
+  console.log('Testing IncomingTransferModal inline input :focus-visible rings (light/dark, desktop/mobile)...');
+  const configs = [
+    { theme: 'light', viewport: { width: 1280, height: 900 }, label: 'light-desktop' },
+    { theme: 'dark', viewport: { width: 1280, height: 900 }, label: 'dark-desktop' },
+    { theme: 'light', viewport: { width: 390, height: 844 }, label: 'light-mobile' },
+  ];
+
+  for (const cfg of configs) {
+    const context = await browser.newContext({ viewport: cfg.viewport, reducedMotion: 'reduce' });
+    try {
+      const page = await context.newPage();
+      await page.goto(`${baseUrl}/incoming-transfer-escape.html?mode=incoming`);
+      await page.waitForSelector('[role="dialog"]', { timeout: 5000 });
+
+      if (cfg.theme === 'dark') {
+        await page.evaluate(() => document.documentElement.classList.add('dark'));
+      } else {
+        await page.evaluate(() => document.documentElement.classList.remove('dark'));
+      }
+
+      const expectedFocusRing = await resolveCssColor(page, '--focus-ring');
+      const expectedBorder = await resolveCssColor(page, '--border');
+
+      // 1. Folder override input: compare blurred vs keyboard-focused (:focus-visible)
+      const overrideBtn = page.getByRole('button', { name: 'Override folder' });
+      await overrideBtn.click();
+      const folderInput = page.getByLabel('Session destination folder override');
+      await folderInput.waitFor({ state: 'visible' });
+
+      // Ensure blurred state first (focus Reset button)
+      const resetBtn = page.getByRole('button', { name: 'Reset' });
+      await resetBtn.focus();
+      const folderBlurred = await readFocusMetrics(folderInput);
+      assert.equal(folderBlurred.isFocusVisible, false, `[${cfg.label}] folder input should not be :focus-visible when blurred`);
+      assert.equal(folderBlurred.outlineStyle, 'none', `[${cfg.label}] blurred folder input should have outlineStyle none`);
+      assert.equal(folderBlurred.borderTopColor, expectedBorder, `[${cfg.label}] blurred folder input should use neutral --border`);
+
+      // Keyboard-focus folder input via Shift+Tab from Apply button
+      const applyBtn = page.getByRole('button', { name: 'Apply' });
+      await applyBtn.focus();
+      await page.keyboard.press('Shift+Tab');
+      await page.waitForFunction(
+        () => document.activeElement?.getAttribute('aria-label') === 'Session destination folder override'
+      );
+
+      const folderFocused = await readFocusMetrics(folderInput);
+      assert.equal(folderFocused.isFocusVisible, true, `[${cfg.label}] folder input must match :focus-visible on keyboard Tab`);
+      assert.equal(folderFocused.outlineStyle, 'solid', `[${cfg.label}] focused folder input must have solid outline`);
+      assert.equal(folderFocused.outlineWidth, '2px', `[${cfg.label}] focused folder input must have 2px outlineWidth`);
+      assert.equal(folderFocused.outlineColor, expectedFocusRing, `[${cfg.label}] focused folder input outlineColor must match --focus-ring`);
+      assert.equal(folderFocused.borderTopColor, expectedFocusRing, `[${cfg.label}] focused folder input borderColor must match --focus-ring`);
+      assert.notEqual(folderFocused.borderTopColor, folderBlurred.borderTopColor, `[${cfg.label}] folder input borderColor must change on focus`);
+      assert.notEqual(folderFocused.boxShadow, 'none', `[${cfg.label}] focused folder input must render offset halo boxShadow`);
+      assert.equal(folderFocused.clipped, false, `[${cfg.label}] folder input focus ring must not be clipped (ancestor: ${folderFocused.clippingAncestor})`);
+
+      // 2. Inline file rename input: keep folder input visible (unfocused) while keyboard-focusing inline rename input
+      const renameBtn = page.getByRole('button', { name: 'Rename proposal.pdf' });
+      await renameBtn.focus();
+      await page.keyboard.press('Enter');
+      const renameInput = page.getByLabel('Edit filename for proposal.pdf');
+      await renameInput.waitFor({ state: 'visible' });
+      await page.waitForFunction(
+        () => document.activeElement?.getAttribute('aria-label') === 'Edit filename for proposal.pdf'
+      );
+
+      const renameFocused = await readFocusMetrics(renameInput);
+      assert.equal(renameFocused.isFocusVisible, true, `[${cfg.label}] inline rename input must match :focus-visible`);
+      assert.equal(renameFocused.outlineStyle, 'solid', `[${cfg.label}] focused inline rename input must have solid outline`);
+      assert.equal(renameFocused.outlineWidth, '2px', `[${cfg.label}] focused inline rename input must have 2px outlineWidth`);
+      assert.equal(renameFocused.outlineColor, expectedFocusRing, `[${cfg.label}] focused inline rename input outlineColor must match --focus-ring`);
+      assert.equal(renameFocused.borderTopColor, expectedFocusRing, `[${cfg.label}] focused inline rename input borderColor must match --focus-ring`);
+      assert.notEqual(renameFocused.borderTopColor, expectedBorder, `[${cfg.label}] focused inline rename input borderColor must differ from resting --border`);
+      assert.notEqual(renameFocused.boxShadow, 'none', `[${cfg.label}] focused inline rename input must render offset halo boxShadow`);
+      assert.equal(renameFocused.clipped, false, `[${cfg.label}] inline rename input focus ring must not be clipped (ancestor: ${renameFocused.clippingAncestor})`);
+
+      await maybeScreenshot(page, `incoming-modal-focus-ring-${cfg.label}.png`);
+    } finally {
+      await context.close();
+    }
+  }
+
+  console.log('  [PASS] IncomingTransferModal inline input :focus-visible rings');
+}
+
 async function main() {
   const server = await createServer({
     root: frontendRoot,
@@ -392,6 +537,7 @@ async function main() {
 
   try {
     await testIncomingTransferModalEscapeAndFocus(browser, baseUrl);
+    await testIncomingTransferModalKeyboardFocusRing(browser, baseUrl);
     await testUseModalFocusTrapDefaultPreventedGuard(browser, baseUrl);
   } finally {
     await browser.close();

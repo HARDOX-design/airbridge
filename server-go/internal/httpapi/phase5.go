@@ -7,11 +7,11 @@ import (
 	"io/fs"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
-	"time"
 
 	"github.com/ursishant/airbridge/server-go/internal/diskinfo"
-	"github.com/ursishant/airbridge/server-go/internal/state"
+	"github.com/ursishant/airbridge/server-go/internal/preflight"
 )
 
 func (s *Server) registerPhase5Routes() {
@@ -22,7 +22,21 @@ func (s *Server) registerPhase5Routes() {
 	s.mux.HandleFunc("DELETE /api/office/room-directory/{deviceId}", s.handleRoomDirectoryDelete)
 	s.mux.HandleFunc("POST /api/upload-preflight", s.handleUploadPreflight)
 	s.mux.HandleFunc("GET /api/upload-preflight/{sessionId}/status", s.handleUploadPreflightStatus)
+	s.mux.HandleFunc("POST /api/upload-preflight/{sessionId}/preview", s.handleUploadPreflightPreview)
+	s.mux.HandleFunc("POST /api/upload-preflight/{sessionId}/decision", s.handleUploadPreflightDecision)
 	s.mux.HandleFunc("POST /api/upload-snap", s.handleUploadSnap)
+}
+
+func writePreflightErr(w http.ResponseWriter, err *preflight.Error) {
+	status := err.Status
+	if status == 0 {
+		status = http.StatusBadRequest
+	}
+	payload := map[string]any{"error": err.Message}
+	if err.Code != "" {
+		payload["errorCode"] = err.Code
+	}
+	writeJSON(w, status, payload)
 }
 
 func (s *Server) handleUploadPreflight(w http.ResponseWriter, r *http.Request) {
@@ -33,12 +47,8 @@ func (s *Server) handleUploadPreflight(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Sender string `json:"sender"`
-		Files  []struct {
-			RelativePath string `json:"relativePath"`
-			Name         string `json:"name"`
-			Size         int64  `json:"size"`
-		} `json:"files"`
+		Sender string                   `json:"sender"`
+		Files  []preflight.ManifestFile `json:"files"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4*1024*1024)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
@@ -50,14 +60,6 @@ func (s *Server) handleUploadPreflight(w http.ResponseWriter, r *http.Request) {
 
 	var totalBytes uint64
 	overflow := false
-	collisionCount := 0
-	type fileOut struct {
-		RelativePath string `json:"relativePath"`
-		Name         string `json:"name"`
-		Size         int64  `json:"size"`
-		Collision    bool   `json:"collision"`
-	}
-	filesOut := make([]fileOut, 0, len(body.Files))
 	for _, f := range body.Files {
 		if f.Size > 0 {
 			add := uint64(f.Size)
@@ -67,42 +69,58 @@ func (s *Server) handleUploadPreflight(w http.ResponseWriter, r *http.Request) {
 				totalBytes += add
 			}
 		}
-		rel := strings.TrimSpace(f.RelativePath)
-		if rel == "" {
-			rel = strings.TrimSpace(f.Name)
-		}
-		coll := rel != "" && store.Exists(rel)
-		if coll {
-			collisionCount++
-		}
-		filesOut = append(filesOut, fileOut{
-			RelativePath: rel,
-			Name:         f.Name,
-			Size:         f.Size,
-			Collision:    coll,
+	}
+
+	sp, hasDisk := diskinfo.Stat(store.Dir())
+	if hasDisk && (overflow || (totalBytes > 0 && totalBytes > sp.AvailableBytes)) {
+		writeJSON(w, http.StatusInsufficientStorage, map[string]any{
+			"error":                "Insufficient disk space on host storage",
+			"freeDiskBytes":        sp.FreeBytes,
+			"availableUploadBytes": sp.AvailableBytes,
+			"requiredBytes":        totalBytes,
+		})
+		return
+	}
+
+	res, pfErr := s.preflight.CreateSession(preflight.CreateParams{
+		Files:                body.Files,
+		Sender:               body.Sender,
+		Requester:            s.preflightRequester(r),
+		DestinationDir:       store.Dir(),
+		RequireReceiveReview: s.state.RoomSettings().RequireReceiveReview,
+	})
+	if pfErr != nil {
+		writePreflightErr(w, pfErr)
+		return
+	}
+
+	if res.Status == "pending" && res.ReviewPayload != nil {
+		s.hub.BroadcastHostOnly(map[string]any{
+			"type":    "incoming_transfer_review",
+			"session": res.ReviewPayload,
 		})
 	}
 
 	resp := map[string]any{
 		"success":        true,
-		"status":         "approved",
-		"sessionId":      state.GenerateID("pf"),
-		"expiresAt":      time.Now().Add(15 * time.Minute).UnixMilli(),
-		"collisionCount": collisionCount,
-		"files":          filesOut,
+		"status":         res.Status,
+		"sessionId":      res.SessionID,
+		"expiresAt":      res.ExpiresAt,
+		"collisionCount": res.CollisionCount,
+		"files":          res.Files,
 	}
-	if sp, ok := diskinfo.Stat(store.Dir()); ok {
+	if res.TransferToken != "" {
+		resp["transferToken"] = res.TransferToken
+	}
+	if res.DestinationDisplay != "" {
+		resp["destinationDisplay"] = res.DestinationDisplay
+	}
+	if res.TimeoutMs > 0 {
+		resp["timeoutMs"] = res.TimeoutMs
+	}
+	if hasDisk {
 		resp["freeDiskBytes"] = sp.FreeBytes
 		resp["availableUploadBytes"] = sp.AvailableBytes
-		if overflow || (totalBytes > 0 && totalBytes > sp.AvailableBytes) {
-			writeJSON(w, http.StatusInsufficientStorage, map[string]any{
-				"error":                "Insufficient disk space on host storage",
-				"freeDiskBytes":        sp.FreeBytes,
-				"availableUploadBytes": sp.AvailableBytes,
-				"requiredBytes":        totalBytes,
-			})
-			return
-		}
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -113,15 +131,161 @@ func (s *Server) handleUploadPreflightStatus(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Missing sessionId"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	var waitMs int64
+	if raw := strings.TrimSpace(r.URL.Query().Get("waitMs")); raw != "" {
+		if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed > 0 {
+			waitMs = parsed
+		}
+	}
+	res, pfErr := s.preflight.GetSessionStatus(r.Context(), sessionID, s.preflightRequester(r), waitMs)
+	if pfErr != nil {
+		writePreflightErr(w, pfErr)
+		return
+	}
+	out := map[string]any{
 		"success":   true,
-		"status":    "approved",
-		"sessionId": sessionID,
+		"status":    res.Status,
+		"sessionId": res.SessionID,
+	}
+	if res.TransferToken != "" {
+		out["transferToken"] = res.TransferToken
+	}
+	if res.DestinationDisplay != "" {
+		out["destinationDisplay"] = res.DestinationDisplay
+	}
+	if res.Renames != nil {
+		out["renames"] = res.Renames
+	}
+	if res.ConflictActions != nil {
+		out["conflictActions"] = res.ConflictActions
+	}
+	if res.ExpiresAt > 0 {
+		out["expiresAt"] = res.ExpiresAt
+	}
+	if res.ErrorCode != "" {
+		out["errorCode"] = res.ErrorCode
+	}
+	if res.Error != "" {
+		out["error"] = res.Error
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleUploadPreflightPreview(w http.ResponseWriter, r *http.Request) {
+	if !s.isVerifiedHostRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "Only the host machine can preview incoming transfer collisions",
+		})
+		return
+	}
+	sessionID := strings.TrimSpace(r.PathValue("sessionId"))
+	if sessionID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Missing sessionId"})
+		return
+	}
+	var body struct {
+		DestinationOverride string            `json:"destinationOverride"`
+		Renames             map[string]string `json:"renames"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 256*1024)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+		return
+	}
+
+	res, pfErr := s.preflight.PreviewSession(
+		sessionID,
+		strings.TrimSpace(body.DestinationOverride),
+		body.Renames,
+		s.activeStoreDir(),
+		s.cfg.UploadsDir,
+	)
+	if pfErr != nil {
+		writePreflightErr(w, pfErr)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":            true,
+		"sessionId":          res.SessionID,
+		"destinationDisplay": res.DestinationDisplay,
+		"collisionCount":     res.CollisionCount,
+		"files":              res.Files,
+		"renames":            res.Renames,
 	})
+}
+
+func (s *Server) handleUploadPreflightDecision(w http.ResponseWriter, r *http.Request) {
+	if !s.isVerifiedHostRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"errorCode": preflight.ErrCodeHostOnlyDecision,
+			"error":     "Only the host machine can approve or decline incoming transfers",
+		})
+		return
+	}
+	sessionID := strings.TrimSpace(r.PathValue("sessionId"))
+	if sessionID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Missing sessionId"})
+		return
+	}
+	var body struct {
+		Approved            bool              `json:"approved"`
+		DestinationOverride string            `json:"destinationOverride"`
+		Renames             map[string]string `json:"renames"`
+		ConflictActions     map[string]string `json:"conflictActions"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 256*1024)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+		return
+	}
+
+	res, pfErr := s.preflight.ResolveSession(
+		sessionID,
+		body.Approved,
+		strings.TrimSpace(body.DestinationOverride),
+		body.Renames,
+		body.ConflictActions,
+		s.activeStoreDir(),
+		s.cfg.UploadsDir,
+	)
+	if pfErr != nil {
+		writePreflightErr(w, pfErr)
+		return
+	}
+
+	s.hub.BroadcastHostOnly(map[string]any{
+		"type":      "incoming_transfer_review_resolved",
+		"sessionId": sessionID,
+		"status":    res.Status,
+	})
+
+	out := map[string]any{
+		"success":   true,
+		"status":    res.Status,
+		"sessionId": res.SessionID,
+	}
+	if res.TransferToken != "" {
+		out["transferToken"] = res.TransferToken
+	}
+	if res.DestinationDisplay != "" {
+		out["destinationDisplay"] = res.DestinationDisplay
+	}
+	if res.Renames != nil {
+		out["renames"] = res.Renames
+	}
+	if res.ConflictActions != nil {
+		out["conflictActions"] = res.ConflictActions
+	}
+	if res.ExpiresAt > 0 {
+		out["expiresAt"] = res.ExpiresAt
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleUploadSnap(w http.ResponseWriter, r *http.Request) {
 	if !s.requireUploadsAllowed(w, r) {
+		return
+	}
+	approved, ok := s.verifyUploadPreflight(w, r)
+	if !ok {
 		return
 	}
 	mr, err := r.MultipartReader()
@@ -142,16 +306,35 @@ func (s *Server) handleUploadSnap(w http.ResponseWriter, r *http.Request) {
 			_ = part.Close()
 			continue
 		}
-		store, release := s.acquireStore()
+		store, release, storeErr := s.acquireUploadStore(approved)
+		if storeErr != nil {
+			_ = part.Close()
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Approved save folder is unavailable"})
+			return
+		}
 		defer release()
+		relName := part.FileName()
+		effectivePolicy := s.resolveUploadCollisionPolicy(r, "")
+		if approved != nil {
+			resolved := preflight.ResolveApprovedUploadFile(approved, relName, effectivePolicy)
+			relName = resolved.RelativePath
+			effectivePolicy = resolved.Policy
+		}
+		if effectivePolicy == "overwrite" {
+			if status, msg := s.checkUploadOverwriteAllowed(r, store, relName); status != 0 {
+				_ = part.Close()
+				writeJSON(w, status, map[string]string{"error": msg})
+				return
+			}
+		}
 		reader := s.rateLimiter.WrapReader(r.Context(), part)
-		savedName, written, _, saveErr := store.SaveStreamRel(part.FileName(), s.state.RoomSettings().CollisionPolicy, reader)
+		savedName, written, _, saveErr := store.SaveStreamRel(relName, effectivePolicy, reader)
 		_ = part.Close()
 		if saveErr != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to save snap"})
 			return
 		}
-		item := map[string]any{"name": savedName, "relativePath": savedName, "size": written}
+		item := map[string]any{"name": path.Base(savedName), "relativePath": savedName, "size": written}
 		s.hub.Broadcast(map[string]any{"type": "files_uploaded", "files": []map[string]any{item}})
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "success": true, "file": item, "files": []map[string]any{item}})
 		return

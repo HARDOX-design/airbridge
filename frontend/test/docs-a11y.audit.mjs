@@ -170,10 +170,14 @@ async function run() {
           failures.push(`[target-size][${label}/drawer-open] Undersized controls (<${MIN_TARGET_PX}px): ${JSON.stringify(undersizedDrawer)}`);
         }
 
-        // 5. At 320px, verify zero horizontal overflow, drawer nav links, and Pair modal trigger
+        // 5. At 320px, verify zero horizontal overflow, retired drawer nav, single mobile dock nav, and Pair modal trigger
         if (vp.width === 320) {
+          const drawerNavCount = await page.evaluate(() => document.querySelectorAll('#drawer-nav, .drawer-nav, .drawer-nav-link').length);
+          if (drawerNavCount !== 0) {
+            failures.push(`[reflow][${label}] Expected retired #drawer-nav to have 0 elements, found ${drawerNavCount}`);
+          }
           const mobileNavHrefs = await page.evaluate(() =>
-            Array.from(document.querySelectorAll('#drawer-nav a[href]'))
+            Array.from(document.querySelectorAll('#mobile-dock a[href]'))
               .filter((a) => {
                 const r = a.getBoundingClientRect();
                 return r.width > 0 && r.height > 0;
@@ -182,7 +186,7 @@ async function run() {
           );
           for (const expectedHref of ['#demo', '#features', '#downloads', '#quickstart', '#faq']) {
             if (!mobileNavHrefs.includes(expectedHref)) {
-              failures.push(`[reflow][${label}] Missing visible mobile drawer nav link ${expectedHref}; found ${JSON.stringify(mobileNavHrefs)}`);
+              failures.push(`[reflow][${label}] Missing visible #mobile-dock nav link ${expectedHref}; found ${JSON.stringify(mobileNavHrefs)}`);
             }
           }
 

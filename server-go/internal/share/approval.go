@@ -1,11 +1,12 @@
 package share
 
 import (
+	"cmp"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
@@ -102,9 +103,8 @@ func NormalizeUploadManifest(fileNames []string, fileCount *int, totalSize int64
 	if fileCount != nil && *fileCount != len(normalized) {
 		return nil, ErrManifestInvalid
 	}
-	sorted := make([]string, len(normalized))
-	copy(sorted, normalized)
-	sort.Strings(sorted)
+	sorted := slices.Clone(normalized)
+	slices.Sort(sorted)
 	rawCanon, _ := json.Marshal(struct {
 		Files     []string `json:"files"`
 		FileCount int      `json:"fileCount"`
@@ -301,6 +301,10 @@ func (s *Store) approveAllPendingLocked(l *Link, now int64) {
 }
 
 func (s *Store) CreateAccessRequest(token, clientIP, deviceLabel, action string, itemIndex *int, summary string, manifest *UploadManifest) (GuestAccessRequest, Link, error) {
+	return s.CreateAccessRequestWithPolicy(token, clientIP, deviceLabel, action, itemIndex, summary, manifest, false)
+}
+
+func (s *Store) CreateAccessRequestWithPolicy(token, clientIP, deviceLabel, action string, itemIndex *int, summary string, manifest *UploadManifest, forceApproval bool) (GuestAccessRequest, Link, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	l, err := s.validateActiveLocked(token)
@@ -347,7 +351,7 @@ func (s *Store) CreateAccessRequest(token, clientIP, deviceLabel, action string,
 		s.requestsByLink[l.ID] = reqs
 	}
 
-	if l.AutoAccept {
+	if l.AutoAccept && !forceApproval {
 		s.approveRequestLocked(l, rec, now)
 		if normAction == "upload" {
 			reqs[reqID] = rec
@@ -482,8 +486,8 @@ func (s *Store) PendingRequestsForOwner(linkID string) []OwnerAccessRequest {
 			})
 		}
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].CreatedAt < out[j].CreatedAt
+	slices.SortFunc(out, func(a, b OwnerAccessRequest) int {
+		return cmp.Compare(a.CreatedAt, b.CreatedAt)
 	})
 	return out
 }

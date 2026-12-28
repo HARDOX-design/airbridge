@@ -3,10 +3,11 @@ package vault
 import (
 	"archive/zip"
 	"bufio"
+	"cmp"
 	"io"
 	"io/fs"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -89,8 +90,8 @@ func (s *Store) PlanFolderZipFiltered(relDir string, permit func(relPath string)
 		})
 		return nil
 	})
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].ArchiveName < entries[j].ArchiveName
+	slices.SortFunc(entries, func(a, b StoreZipEntry) int {
+		return cmp.Compare(a.ArchiveName, b.ArchiveName)
 	})
 	return StoreZipPlan{
 		Entries:   entries,
@@ -135,8 +136,8 @@ func (s *Store) PlanBatchPathsFiltered(rawPaths []string, permit func(relPath st
 				})
 				return nil
 			})
-			sort.Slice(dirEntries, func(i, j int) bool {
-				return dirEntries[i].ArchiveName < dirEntries[j].ArchiveName
+			slices.SortFunc(dirEntries, func(a, b StoreZipEntry) int {
+				return cmp.Compare(a.ArchiveName, b.ArchiveName)
 			})
 			entries = append(entries, dirEntries...)
 			continue
@@ -268,15 +269,6 @@ func calcStoreZipSize(entries []StoreZipEntry) int64 {
 	}
 	total += directoryEndLen
 	return int64(total)
-}
-
-// StreamFolderZip writes a store-only ZIP of relDir (or vault root if empty) directly to w.
-func (s *Store) StreamFolderZip(w io.Writer, relDir string) error {
-	plan, err := s.PlanFolderZip(relDir)
-	if err != nil {
-		return err
-	}
-	return s.StreamPlannedZip(w, plan)
 }
 
 // ValidateBatchPaths validates a list of vault relative paths and returns normalized paths.

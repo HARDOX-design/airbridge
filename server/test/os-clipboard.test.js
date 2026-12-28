@@ -11,6 +11,7 @@ const {
   buildMacUtf8Env,
   probeLinuxClipboardTools,
   probeOsClipboardCapabilities,
+  formatHostClipboardStatus,
   parseLinuxClipboardTargets,
   parseLinuxImageSignature,
   parseMacClipboardImageSignature,
@@ -920,6 +921,82 @@ describe('osClipboard Linux Wayland, X11, and headless support', () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('reports displayServer, status, and actionable install hints for Linux, headless, macOS, and Windows', () => {
+    const makeLookPath = (bins) => (name) => bins[name] || '';
+
+    const waylandReady = probeOsClipboardCapabilities({
+      platform: 'linux',
+      env: { WAYLAND_DISPLAY: 'wayland-0' },
+      lookPath: makeLookPath({
+        'wl-paste': '/usr/bin/wl-paste',
+        'wl-copy': '/usr/bin/wl-copy',
+      }),
+    });
+    assert.equal(waylandReady.displayServer, 'wayland');
+    assert.equal(waylandReady.status, 'ready');
+    assert.equal(waylandReady.hint, '');
+    assert.equal(waylandReady.canReadImage, true);
+    assert.equal(waylandReady.canWriteImage, true);
+
+    const waylandMissing = probeOsClipboardCapabilities({
+      platform: 'linux',
+      env: { WAYLAND_DISPLAY: 'wayland-0' },
+      lookPath: makeLookPath({}),
+    });
+    assert.equal(waylandMissing.displayServer, 'wayland');
+    assert.equal(waylandMissing.status, 'unavailable');
+    assert.match(waylandMissing.hint, /wl-clipboard/);
+
+    const x11XselOnly = probeOsClipboardCapabilities({
+      platform: 'linux',
+      env: { DISPLAY: ':0' },
+      lookPath: makeLookPath({ xsel: '/usr/bin/xsel' }),
+    });
+    assert.equal(x11XselOnly.displayServer, 'x11');
+    assert.equal(x11XselOnly.status, 'partial');
+    assert.equal(x11XselOnly.canRead, true);
+    assert.equal(x11XselOnly.canWrite, true);
+    assert.equal(x11XselOnly.canReadImage, false);
+    assert.equal(x11XselOnly.canWriteImage, false);
+    assert.match(x11XselOnly.hint, /xclip/);
+
+    const x11Missing = probeOsClipboardCapabilities({
+      platform: 'linux',
+      env: { DISPLAY: ':0' },
+      lookPath: makeLookPath({}),
+    });
+    assert.equal(x11Missing.displayServer, 'x11');
+    assert.equal(x11Missing.status, 'unavailable');
+    assert.match(x11Missing.hint, /xclip/);
+
+    const headless = probeOsClipboardCapabilities({
+      platform: 'linux',
+      env: {},
+      lookPath: makeLookPath({ 'wl-paste': '/usr/bin/wl-paste' }),
+    });
+    assert.equal(headless.displayServer, 'none');
+    assert.equal(headless.status, 'unavailable');
+    assert.equal(headless.hint, '');
+
+    const formatted = formatHostClipboardStatus(waylandReady);
+    assert.equal(formatted.displayServer, 'wayland');
+    assert.equal(formatted.status, 'ready');
+    assert.equal(formatted.readTool, 'wl-paste');
+    assert.equal(formatted.writeTool, 'wl-copy');
+    assert.equal('readPath' in formatted, false);
+    assert.equal('writePath' in formatted, false);
+
+    const macCaps = probeOsClipboardCapabilities({ platform: 'darwin' });
+    assert.equal(macCaps.displayServer, 'native');
+    assert.equal(macCaps.status, 'ready');
+    assert.equal(macCaps.hint, '');
+
+    const winCaps = probeOsClipboardCapabilities({ platform: 'win32' });
+    assert.equal(winCaps.displayServer, 'native');
+    assert.equal(winCaps.status, 'ready');
+    assert.equal(winCaps.hint, '');
   });
 });
 

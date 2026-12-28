@@ -198,52 +198,12 @@ jobs:
           )
 
       - name: Smoke test Go binary
-        shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-          BIN_NAME: ${{ matrix.bin_name }}
-          BUILD_VERSION: ${{ needs.verify.outputs.version }}
-        run: |
-          set -euo pipefail
-          BIN_PATH="${PWD}/dist/go/work-${TARGET}/${BIN_NAME}"
-          TEST_DIR="${RUNNER_TEMP}/airbridge-go-smoke"
-          rm -rf "$TEST_DIR"
-          mkdir -p "${TEST_DIR}/uploads" "${TEST_DIR}/data"
-
-          PORT=5059 DISABLE_HTTPS=1 AUTO_OPEN=false AIRBRIDGE_DISABLE_AUTO_UPDATE=1 \
-            AIRBRIDGE_UPLOADS_DIR="${TEST_DIR}/uploads" \
-            AIRBRIDGE_DATA_DIR="${TEST_DIR}/data" \
-            "$BIN_PATH" > "${TEST_DIR}/server.log" 2>&1 &
-          PID=$!
-          cleanup() {
-            kill "$PID" >/dev/null 2>&1 || true
-            wait "$PID" >/dev/null 2>&1 || true
-          }
-          trap cleanup EXIT
-
-          READY=0
-          for _ in $(seq 1 60); do
-            if ! kill -0 "$PID" >/dev/null 2>&1; then
-              echo "Go binary exited early!" >&2
-              break
-            fi
-            if curl -sf "http://127.0.0.1:5059/api/info" >/dev/null 2>&1; then
-              READY=1
-              break
-            fi
-            sleep 0.25
-          done
-          if [ "$READY" -ne 1 ]; then
-            echo "=== SERVER LOG ==="
-            cat "${TEST_DIR}/server.log" || true
-            exit 1
-          fi
-
-          curl -sf "http://127.0.0.1:5059/api/info" | grep -q '"port":5059' || { cat "${TEST_DIR}/server.log"; exit 1; }
-          curl -sf "http://127.0.0.1:5059/" | grep -qi 'AirBridge' || { cat "${TEST_DIR}/server.log"; exit 1; }
-          curl -sf "http://127.0.0.1:5059/join" >/dev/null || { cat "${TEST_DIR}/server.log"; exit 1; }
-          curl -sf "http://127.0.0.1:5059/api/update/status" | grep -q "\"currentVersion\":\"${BUILD_VERSION}\"" || { cat "${TEST_DIR}/server.log"; exit 1; }
-          echo "Smoke test passed for ${TARGET} (version ${BUILD_VERSION})"
+        uses: ./.github/actions/smoke-test-binary # zizmor: ignore[self-repository]
+        with:
+          binary-path: ./dist/go/work-${{ matrix.target }}/${{ matrix.bin_name }}
+          expected-version: ${{ needs.verify.outputs.version }}
+          target-label: ${{ matrix.target }}
+          work-dir: ${{ runner.temp }}/airbridge-go-smoke
 
       - name: Package archive and checksum
         shell: bash

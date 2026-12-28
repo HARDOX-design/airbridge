@@ -830,10 +830,12 @@ describe('i18n core locale resolution & typed catalogs', () => {
     assert.ok(liveAnnouncerSrc.includes('lang={assertiveEntry.lang}'));
 
     const headerSrc = readSrc('../src/components/Header.tsx');
-    assert.ok(headerSrc.includes('lang={toast.lang}'));
     assert.ok(headerSrc.includes("t('header.sendingFiles')"));
     assert.ok(headerSrc.includes("t('header.loadingPairingQr')"));
     assert.ok(headerSrc.includes('H58_DEFERRED_EN'));
+
+    const dockedToastPillSrc = readSrc('../src/components/DockedToastPill.tsx');
+    assert.ok(dockedToastPillSrc.includes('lang={toast.lang}'));
 
     const deferredHelperSrc = readSrc('../src/components/DeferredEnglishText.tsx');
     assert.ok(deferredHelperSrc.includes('getDeferredEnglishLang(locale)'));
@@ -843,18 +845,21 @@ describe('i18n core locale resolution & typed catalogs', () => {
     assert.ok(roomSrc.includes("t('app.roomCapacityReached'"));
     assert.ok(roomSrc.includes("t('app.connectionRequestAnnouncement'"));
     assert.ok(roomSrc.includes('announce(toast.message, politeness, toast.lang)'));
-    assert.ok(roomSrc.includes('DeferredEnglishText'));
-    assert.ok(roomSrc.includes('H58_DEFERRED_EN'));
+    assert.ok(roomSrc.includes('getFallbackLang'));
+    assert.ok(!roomSrc.includes('DeferredEnglishText'));
+    assert.ok(!roomSrc.includes('H58_DEFERRED_EN'));
 
     const folderSrc = readSrc('../src/components/FolderBrowser.tsx');
     assert.ok(folderSrc.includes("folderBrowser.searchClearedSingle"));
     assert.ok(folderSrc.includes("folderBrowser.searchNoMatches"));
-    assert.ok(folderSrc.includes('DeferredEnglishText'));
+    assert.ok(folderSrc.includes('getFallbackLang'));
+    assert.ok(!folderSrc.includes('DeferredEnglishText'));
 
     const fileTransferSrc = readSrc('../src/components/FileTransfer.tsx');
     assert.ok(fileTransferSrc.includes("t('fileTransfer.filterAll'"));
     assert.ok(fileTransferSrc.includes("t('fileTransfer.deleteFolderTitle')"));
-    assert.ok(fileTransferSrc.includes('DeferredEnglishText'));
+    assert.ok(fileTransferSrc.includes('getFallbackLang'));
+    assert.ok(!fileTransferSrc.includes('DeferredEnglishText'));
 
     const vaultActionSrc = readSrc('../src/components/VaultItemActionBar.tsx');
     assert.ok(vaultActionSrc.includes("t('vaultItem.decryptAndSave')"));
@@ -1013,6 +1018,13 @@ describe('i18n core locale resolution & typed catalogs', () => {
   it('guards localized components and showToast calls against untagged hardcoded English regressions', () => {
     const testDir = path.dirname(fileURLToPath(import.meta.url));
     const componentsDir = path.resolve(testDir, '../src/components');
+    const enCatalogKeys = new Set(
+      Object.keys(
+        JSON.parse(
+          fs.readFileSync(path.resolve(testDir, '../src/i18n/locales/en.json'), 'utf8')
+        ) as Record<string, string>
+      )
+    );
 
     const TECHNICAL_TOKENS = new Set([
       'HTTP', 'HTTPS', 'ZIP', 'PIN', 'QR', 'IP', 'LAN', 'Wi-Fi', 'AirBridge',
@@ -1160,8 +1172,11 @@ describe('i18n core locale resolution & typed catalogs', () => {
             j++;
           }
           const literal = expr.slice(i + 1, j);
+          const isKnownTranslationKey =
+            enCatalogKeys.has(literal) && /\b(?:t(?:Ref\.current)?|translate)\s*\(/.test(expr);
           if (
             !isTranslationKey &&
+            !isKnownTranslationKey &&
             !isComparison &&
             !isNonUiMethodArg &&
             !isObjectProp &&
@@ -1177,10 +1192,28 @@ describe('i18n core locale resolution & typed catalogs', () => {
 
     const scanUntaggedEnglish = (
       content: string,
-      options: { checkJsx: boolean; checkToast: boolean }
+      options: {
+        checkJsx: boolean;
+        checkToast: boolean;
+        requireToastSeverity?: boolean;
+        forbidDeferredEnglish?: boolean;
+      }
     ): string[] => {
       const issues: string[] = [];
       const lineAt = (idx: number) => content.slice(0, idx).split('\n').length;
+
+      if (options.forbidDeferredEnglish) {
+        for (const forbidden of [
+          { re: /\bDeferredEnglishText\b/g, label: 'DeferredEnglishText' },
+          { re: /\bshowDeferredToast\b/g, label: 'showDeferredToast' },
+          { re: /\bH58_DEFERRED_EN\b/g, label: 'H58_DEFERRED_EN' },
+        ]) {
+          let fm: RegExpExecArray | null;
+          while ((fm = forbidden.re.exec(content)) !== null) {
+            issues.push(`L${lineAt(fm.index)} forbidden ${forbidden.label}`);
+          }
+        }
+      }
 
       const noComments = content
         .replace(/\/\*[\s\S]*?\*\//g, (s) => s.replace(/[^\n]/g, ' '))
@@ -1195,10 +1228,16 @@ describe('i18n core locale resolution & typed catalogs', () => {
           const args = splitTopLevelArgs(argsStr);
           if (args.length === 0) continue;
           const firstArg = args[0];
+          const secondArg = (args[1] || '').trim();
           const thirdArg = args[2] || '';
           const hasLangTag = /\blang\s*:|getDeferredEnglishLang|getFallbackLang/.test(thirdArg);
           if (!hasLangTag && exprHasUntaggedEnglishLiteral(firstArg)) {
             issues.push(`L${lineAt(m.index)} showToast: ${firstArg.replace(/\s+/g, ' ').slice(0, 70)}`);
+          }
+          if (options.requireToastSeverity && (!secondArg || secondArg === 'undefined')) {
+            issues.push(
+              `L${lineAt(m.index)} showToast missing explicit severity: ${firstArg.replace(/\s+/g, ' ').slice(0, 70)}`
+            );
           }
         }
       }
@@ -1209,7 +1248,7 @@ describe('i18n core locale resolution & typed catalogs', () => {
             s.replace(/[^\n]/g, ' ')
           )
           .replace(
-            /<([A-Za-z][A-Za-z0-9]*)[^>]*\blang\s*=\s*(?:"en"|'en'|\{[^}]*getDeferredEnglishLang[^}]*\})[^>]*>[\s\S]*?<\/\1>/g,
+            /<([A-Za-z][A-Za-z0-9]*)[^>]*\blang\s*=\s*(?:"en"|'en'|\{[^}]*(?:getDeferredEnglishLang|getFallbackLang)[^}]*\})[^>]*>[\s\S]*?<\/\1>/g,
             (s) => s.replace(/[^\n]/g, ' ')
           );
 
@@ -1284,38 +1323,116 @@ describe('i18n core locale resolution & typed catalogs', () => {
     assert.deepEqual(
       scanUntaggedEnglish(
         "showToast(error.message, 'error', { lang: getDeferredEnglishLang(locale) });",
-        { checkJsx: true, checkToast: true }
+        { checkJsx: true, checkToast: true, requireToastSeverity: true }
       ),
       [],
-      'Guard must allow showToast calls tagged with getDeferredEnglishLang(locale)'
+      'Guard must allow showToast calls tagged with getDeferredEnglishLang(locale) and explicit severity'
+    );
+    assert.ok(
+      scanUntaggedEnglish("showToast(t('ws.chatHistoryCleared'));", {
+        checkJsx: false,
+        checkToast: true,
+        requireToastSeverity: true,
+      }).length > 0,
+      'Guard must flag showToast calls missing explicit severity when requireToastSeverity is enabled'
+    );
+    assert.ok(
+      scanUntaggedEnglish(
+        'return <DeferredEnglishText>Deferred copy</DeferredEnglishText>;',
+        { checkJsx: true, checkToast: true, forbidDeferredEnglish: true }
+      ).length > 0,
+      'Guard must flag DeferredEnglishText when forbidDeferredEnglish is enabled'
+    );
+    assert.ok(
+      scanUntaggedEnglish("showDeferredToast('Saved', 'success');", {
+        checkJsx: false,
+        checkToast: true,
+        forbidDeferredEnglish: true,
+      }).length > 0,
+      'Guard must flag showDeferredToast when forbidDeferredEnglish is enabled'
+    );
+    assert.ok(
+      scanUntaggedEnglish('// H58_DEFERRED_EN bypass\nshowToast(t("a.b"), "info");', {
+        checkJsx: false,
+        checkToast: true,
+        forbidDeferredEnglish: true,
+      }).length > 0,
+      'Guard must flag H58_DEFERRED_EN markers when forbidDeferredEnglish is enabled'
     );
 
-    // 1. Strict zero-tolerance check on localized components
-    const strictlyLocalizedComponents = [
-      'DirectDropManager.tsx',
-      'AirDropRadar.tsx',
-      'RoomDirectoryCard.tsx',
+    // 1. Strict zero-tolerance check on localized components and core operational files
+    const srcDir = path.resolve(componentsDir, '..');
+    const strictlyLocalizedFiles: Array<{
+      relPath: string;
+      checkJsx: boolean;
+      checkToast: boolean;
+      requireToastSeverity?: boolean;
+      forbidDeferredEnglish?: boolean;
+    }> = [
+      { relPath: 'components/DirectDropManager.tsx', checkJsx: true, checkToast: true },
+      { relPath: 'components/AirDropRadar.tsx', checkJsx: true, checkToast: true },
+      { relPath: 'components/RoomDirectoryCard.tsx', checkJsx: true, checkToast: true },
+      {
+        relPath: 'hooks/useWebSocket.ts',
+        checkJsx: false,
+        checkToast: true,
+        requireToastSeverity: true,
+        forbidDeferredEnglish: true,
+      },
+      {
+        relPath: 'RoomDashboardApp.tsx',
+        checkJsx: true,
+        checkToast: true,
+        requireToastSeverity: true,
+        forbidDeferredEnglish: true,
+      },
+      {
+        relPath: 'components/FileTransfer.tsx',
+        checkJsx: true,
+        checkToast: true,
+        requireToastSeverity: true,
+        forbidDeferredEnglish: true,
+      },
+      {
+        relPath: 'components/FolderBrowser.tsx',
+        checkJsx: true,
+        checkToast: true,
+        requireToastSeverity: true,
+        forbidDeferredEnglish: true,
+      },
+      {
+        relPath: 'components/DeviceRemoteTools.tsx',
+        checkJsx: true,
+        checkToast: true,
+        requireToastSeverity: true,
+        forbidDeferredEnglish: true,
+      },
+      {
+        relPath: 'components/UniversalClipboard.tsx',
+        checkJsx: true,
+        checkToast: true,
+        requireToastSeverity: true,
+        forbidDeferredEnglish: true,
+      },
     ];
     const strictViolations: string[] = [];
-    for (const file of strictlyLocalizedComponents) {
-      const content = fs.readFileSync(path.join(componentsDir, file), 'utf8');
-      for (const issue of scanUntaggedEnglish(content, { checkJsx: true, checkToast: true })) {
-        strictViolations.push(`${file}:${issue}`);
+    for (const target of strictlyLocalizedFiles) {
+      const content = fs.readFileSync(path.join(srcDir, target.relPath), 'utf8');
+      for (const issue of scanUntaggedEnglish(content, target)) {
+        strictViolations.push(`${target.relPath}:${issue}`);
       }
     }
     assert.deepEqual(
       strictViolations,
       [],
-      `Found untagged hardcoded English in localized components:\n${strictViolations.join('\n')}`
+      `Found i18n guard violations in strictly localized files:\n${strictViolations.join('\n')}`
     );
 
     // 2. Component-wide showToast regression guard across frontend/src/components/
     // Explicit allowlist for pre-existing legacy components (do not expand; localize instead).
     const legacyToastAllowlist = new Set([
       'CameraRapidSnap.tsx',
-      'DeviceRemoteTools.tsx',
       'NetworkTroubleshooterModal.tsx',
-      'UniversalClipboard.tsx',
     ]);
     const toastViolations: string[] = [];
     for (const entry of fs.readdirSync(componentsDir, { withFileTypes: true })) {

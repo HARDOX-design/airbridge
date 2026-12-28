@@ -127,18 +127,62 @@ function probeLinuxClipboardTools({ env = process.env, lookPath = null } = {}) {
     }
   }
 
+  const canRead = readTool !== '';
+  const canWrite = writeTool !== '';
+  const canReadImage = readTool === 'wl-paste' || readTool === 'xclip';
+  const canWriteImage = writeTool === 'wl-copy' || writeTool === 'xclip';
+  const canWatch = readTool === 'wl-paste';
+  const displayServer = hasWayland ? 'wayland' : hasX11 ? 'x11' : 'none';
+
+  let status;
+  let hint;
+  if (displayServer === 'none') {
+    status = 'unavailable';
+    hint = '';
+  } else if (canRead && canWrite && canReadImage && canWriteImage) {
+    status = 'ready';
+    hint = '';
+  } else if (canRead || canWrite) {
+    status = 'partial';
+    const usesXsel = readTool === 'xsel' || writeTool === 'xsel';
+    if (hasWayland) {
+      hint = usesXsel
+        ? 'xsel only supports text clipboard sync. Install wl-clipboard (Wayland) or xclip (X11) to enable image clipboard sync (e.g. sudo apt install wl-clipboard).'
+        : 'Install wl-clipboard for full Wayland clipboard text and image sync (e.g. sudo apt install wl-clipboard).';
+    } else {
+      hint = usesXsel
+        ? 'xsel only supports text clipboard sync. Install xclip to enable image clipboard sync (e.g. sudo apt install xclip).'
+        : 'Install xclip for full X11 clipboard text and image sync (e.g. sudo apt install xclip).';
+    }
+  } else {
+    status = 'unavailable';
+    if (hasWayland && hasX11) {
+      hint =
+        'Install wl-clipboard (Wayland) or xclip (X11) to enable host clipboard sync (e.g. sudo apt install wl-clipboard).';
+    } else if (hasWayland) {
+      hint =
+        'Install wl-clipboard to enable Wayland host clipboard sync (e.g. sudo apt install wl-clipboard).';
+    } else {
+      hint =
+        'Install xclip to enable X11 host clipboard sync (e.g. sudo apt install xclip).';
+    }
+  }
+
   const result = {
     hasWayland,
     hasX11,
+    displayServer,
+    status,
     readTool,
     readPath,
     writeTool,
     writePath,
-    canRead: readTool !== '',
-    canWrite: writeTool !== '',
-    canReadImage: readTool === 'wl-paste' || readTool === 'xclip',
-    canWriteImage: writeTool === 'wl-copy' || writeTool === 'xclip',
-    canWatch: readTool === 'wl-paste',
+    canRead,
+    canWrite,
+    canReadImage,
+    canWriteImage,
+    canWatch,
+    hint,
   };
 
   if (useDefaultCache) {
@@ -155,11 +199,16 @@ function probeOsClipboardCapabilities({
   if (platform === 'darwin' || platform === 'win32') {
     return {
       platform,
+      displayServer: 'native',
+      status: 'ready',
       canRead: true,
       canWrite: true,
       canReadImage: true,
       canWriteImage: true,
       canWatch: true,
+      readTool: '',
+      writeTool: '',
+      hint: '',
     };
   }
   if (platform === 'linux') {
@@ -170,11 +219,42 @@ function probeOsClipboardCapabilities({
   }
   return {
     platform,
+    displayServer: 'none',
+    status: 'unavailable',
     canRead: false,
     canWrite: false,
     canReadImage: false,
     canWriteImage: false,
     canWatch: false,
+    readTool: '',
+    writeTool: '',
+    hint: '',
+  };
+}
+
+function formatHostClipboardStatus(caps = null) {
+  const src =
+    caps && typeof caps === 'object' ? caps : probeOsClipboardCapabilities();
+  const status =
+    src.status === 'ready' ||
+    src.status === 'partial' ||
+    src.status === 'unavailable'
+      ? src.status
+      : 'unavailable';
+  return {
+    platform:
+      typeof src.platform === 'string' ? src.platform : process.platform,
+    displayServer:
+      typeof src.displayServer === 'string' ? src.displayServer : 'none',
+    status,
+    canRead: Boolean(src.canRead),
+    canWrite: Boolean(src.canWrite),
+    canReadImage: Boolean(src.canReadImage),
+    canWriteImage: Boolean(src.canWriteImage),
+    canWatch: Boolean(src.canWatch),
+    readTool: typeof src.readTool === 'string' ? src.readTool : '',
+    writeTool: typeof src.writeTool === 'string' ? src.writeTool : '',
+    hint: typeof src.hint === 'string' ? src.hint : '',
   };
 }
 
@@ -1335,6 +1415,7 @@ module.exports = {
   findExecutableInPath,
   probeLinuxClipboardTools,
   probeOsClipboardCapabilities,
+  formatHostClipboardStatus,
   parseLinuxClipboardTargets,
   parseLinuxImageSignature,
   parseMacClipboardImageClass,

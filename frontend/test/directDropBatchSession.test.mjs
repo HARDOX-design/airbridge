@@ -291,11 +291,11 @@ async function testPartialFailureAndPerFileRetry(browser, baseUrl) {
     });
 
     await page.goto(`${baseUrl}/direct-drop-batch.html`, { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => typeof window.__startPendingSend === 'function');
+    await page.waitForFunction(() => typeof window.__openComposer === 'function');
 
     await page.evaluate(() => {
       window.__sentSignals = [];
-      window.__startPendingSend('peer-pixel', 'Pixel 9 Pro', [
+      window.__openComposer('peer-pixel', 'Pixel 9 Pro', [
         { name: 'logo.svg', size: 2048, mime: 'image/svg+xml' },
         { name: 'deck.pdf', size: 4096, mime: 'application/pdf' },
         { name: 'readme.md', size: 1024, mime: 'text/markdown' },
@@ -304,6 +304,7 @@ async function testPartialFailureAndPerFileRetry(browser, baseUrl) {
 
     const dialog = page.locator('[role="dialog"]');
     await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    await dialog.locator('[data-testid="direct-composer-submit"]').click();
 
     // Grab the batchId from the emitted batch_offer and reply with batch_accept (mobile: true -> live relay)
     const offerSig = await page.evaluate(() => window.__sentSignals.find((s) => s.signal.kind === 'batch_offer'));

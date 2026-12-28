@@ -19,6 +19,7 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/embedui"
 	"github.com/ursishant/airbridge/server-go/internal/httpapi"
 	"github.com/ursishant/airbridge/server-go/internal/hub"
+	"github.com/ursishant/airbridge/server-go/internal/installer"
 	"github.com/ursishant/airbridge/server-go/internal/lifecycle"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
 	"github.com/ursishant/airbridge/server-go/internal/osclip"
@@ -33,7 +34,55 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/vault"
 )
 
+func runCLI(args []string, opts installer.Options) (bool, error) {
+	if len(args) == 0 {
+		return false, nil
+	}
+	switch args[0] {
+	case "install":
+		return true, installer.RunInstall(args[1:], opts)
+	case "uninstall":
+		return true, installer.RunUninstall(args[1:], opts)
+	case "autostart":
+		return true, installer.RunAutostart(args[1:], opts)
+	default:
+		return false, nil
+	}
+}
+
+func resolveStartupConfig(cfg config.Config, snap persist.Snapshot, hasSnap bool, getenv func(string) string, st *state.Store) config.Config {
+	if hasSnap && snap.NetworkSettings != nil {
+		st.SetNetworkSettings(*snap.NetworkSettings)
+	} else {
+		ns := st.NetworkSettings()
+		ns.HTTPPort = cfg.Port
+		ns.HTTPSPort = cfg.HTTPSPort
+		st.SetNetworkSettings(ns)
+	}
+
+	// Resolve startup HTTP/HTTPS ports from persisted networkSettings (or config.json) unless env vars override.
+	startupNet := netinfo.ResolveStartupNetworkConfig(getenv, st.NetworkSettings())
+	if strings.TrimSpace(getenv("PORT")) == "" {
+		cfg.Port = startupNet.HTTPPort
+	}
+	if strings.TrimSpace(getenv("HTTPS_PORT")) == "" {
+		cfg.HTTPSPort = startupNet.HTTPSPort
+	}
+	if strings.TrimSpace(getenv("DISABLE_HTTPS")) == "" {
+		cfg.DisableTLS = !startupNet.HTTPSEnabled
+	}
+	return cfg
+}
+
 func main() {
+	if handled, err := runCLI(os.Args[1:], installer.Options{}); handled {
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	updater.CleanupOldBinary()
 
 	cfg := config.Load()
@@ -42,16 +91,14 @@ func main() {
 	sec := security.New()
 	sh := share.New()
 	dp := directpipe.New()
-	if snap, ok, err := persist.Load(cfg.DataDir); err == nil && ok {
+	snap, hasSnap, snapErr := persist.Load(cfg.DataDir)
+	if snapErr == nil && hasSnap {
 		st.Restore(snap.Clipboard, snap.Chat)
 		sec.RestoreOffice(snap.OfficeSecurity, snap.ApprovedDevices, snap.TargetedFiles)
 		sec.PruneExpiredTargeted(time.Now().UnixMilli())
 		sh.Restore(snap.ShareLinks)
 		if snap.RoomSettings != nil {
 			st.SetRoomSettings(*snap.RoomSettings)
-		}
-		if snap.NetworkSettings != nil {
-			st.SetNetworkSettings(*snap.NetworkSettings)
 		}
 		if strings.TrimSpace(snap.VaultDestination) != "" {
 			st.SetVaultDestination(snap.VaultDestination)
@@ -66,17 +113,7 @@ func main() {
 		}
 	}
 
-	// Resolve startup HTTP/HTTPS ports from persisted networkSettings unless env vars override.
-	startupNet := netinfo.ResolveStartupNetworkConfig(os.Getenv, st.NetworkSettings())
-	if strings.TrimSpace(os.Getenv("PORT")) == "" {
-		cfg.Port = startupNet.HTTPPort
-	}
-	if strings.TrimSpace(os.Getenv("HTTPS_PORT")) == "" {
-		cfg.HTTPSPort = startupNet.HTTPSPort
-	}
-	if strings.TrimSpace(os.Getenv("DISABLE_HTTPS")) == "" {
-		cfg.DisableTLS = !startupNet.HTTPSEnabled
-	}
+	cfg = resolveStartupConfig(cfg, snap, snapErr == nil && hasSnap, os.Getenv, st)
 
 	store, err := vault.Open(uploadsDir)
 	if err != nil {
@@ -178,6 +215,14 @@ func main() {
 			})
 		},
 	})
+	clipCaps := clipWatcher.Capabilities()
+	if clipCaps.Platform == "linux" && clipCaps.DisplayServer != "none" {
+		if !clipCaps.CanRead {
+			log.Printf("warning: host clipboard sync disabled on Linux (%s): no clipboard tool found. %s", clipCaps.DisplayServer, clipCaps.Hint)
+		} else if !clipCaps.CanReadImage {
+			log.Printf("warning: host clipboard image sync unavailable on Linux (%s, using %s): %s", clipCaps.DisplayServer, clipCaps.ReadTool, clipCaps.Hint)
+		}
+	}
 	hb.SetClipboardHooks(
 		clipWatcher.NotifyStateChanged,
 		func(text string) {
@@ -319,9 +364,10 @@ func main() {
 	tunedHTTPLn := &tunedListener{Listener: httpLn}
 
 	lc := lifecycle.New(lifecycle.Config{
-		Host:    cfg.Host,
-		DataDir: cfg.DataDir,
-		Handler: api.Handler(),
+		Host:      cfg.Host,
+		DataDir:   cfg.DataDir,
+		HostToken: sec.HostSecret(),
+		Handler:   api.Handler(),
 		GetHostname: func() string {
 			return info.Hostname
 		},
@@ -397,6 +443,7 @@ func main() {
 	select {
 	case err := <-errCh:
 		if err != nil {
+			_ = lc.Stop()
 			log.Fatalf("server error: %v", err)
 		}
 	case <-lc.StopChan():

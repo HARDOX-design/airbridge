@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -519,9 +520,7 @@ func parseExifTiffForThumbnail(tiff []byte) []byte {
 				thumbLength <= len(tiff)-thumbOffset {
 				slice := tiff[thumbOffset : thumbOffset+thumbLength]
 				if hasValidJpegMarkers(slice) {
-					out := make([]byte, len(slice))
-					copy(out, slice)
-					return out
+					return slices.Clone(slice)
 				}
 			}
 		}

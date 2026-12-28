@@ -2,6 +2,7 @@ export interface ServerCapabilities {
   qrJoinTickets?: boolean;
   pairingEvents?: boolean;
   roomSettings?: boolean;
+  receiveReview?: boolean;
   vaultDestination?: boolean;
   updateApplyRestart?: boolean;
   networkSettings?: boolean;
@@ -9,6 +10,8 @@ export interface ServerCapabilities {
   hostDiagnostics?: boolean;
   openFirewall?: boolean;
   openInFinder?: boolean;
+  folderPicker?: boolean;
+  openUrl?: boolean;
 }
 
 export type ServerCapabilityKey = keyof ServerCapabilities;

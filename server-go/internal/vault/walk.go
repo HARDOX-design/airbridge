@@ -1,11 +1,12 @@
 package vault
 
 import (
+	"cmp"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -75,15 +76,10 @@ func (s *Store) ListFiltered(permit func(relPath string) bool) ([]Entry, error) 
 		}
 	}
 
-	sort.Slice(items, func(i, j int) bool {
-		return items[i].ModifiedAt > items[j].ModifiedAt
+	slices.SortFunc(items, func(a, b Entry) int {
+		return cmp.Compare(b.ModifiedAt, a.ModifiedAt)
 	})
 	return items, nil
-}
-
-func (s *Store) dirStats(dirName string) (int, int64) {
-	count, total, _ := s.dirStatsFiltered(dirName, nil)
-	return count, total
 }
 
 func (s *Store) dirStatsFiltered(dirName string, permit func(relPath string) bool) (int, int64, int) {
@@ -146,8 +142,8 @@ func (s *Store) FolderManifestFiltered(relDir string, permit func(relPath string
 		totalBytes += info.Size()
 		return nil
 	})
-	sort.Slice(files, func(i, j int) bool {
-		return files[i].RelativePath < files[j].RelativePath
+	slices.SortFunc(files, func(a, b ManifestFile) int {
+		return cmp.Compare(a.RelativePath, b.RelativePath)
 	})
 	return Manifest{
 		FolderName: folderName,

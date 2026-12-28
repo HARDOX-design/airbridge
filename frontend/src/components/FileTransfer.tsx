@@ -96,9 +96,8 @@ import {
 import type { TransferEncryptedSource } from '../utils/transferManager';
 import { useActiveDownloadForKey, useTransferActions } from '../hooks/useTransferManager';
 import { formatDurationMs, formatByteCount } from '../utils/formatDuration';
-import { getDeferredEnglishLang, useTranslation } from '../i18n';
+import { getFallbackLang, useTranslation } from '../i18n';
 import type { ShowToastOptions } from '../hooks/useWebSocket';
-import { DeferredEnglishText } from './DeferredEnglishText';
 
 export interface TransferTimingRecord {
   kind: 'upload' | 'download';
@@ -122,7 +121,6 @@ interface FileTransferProps {
   onToggleAutoReceiveDrops: () => void;
   mobileTurboParallel: boolean;
   onToggleMobileTurboParallel: () => void;
-  encryptEnabled?: boolean;
   showToast: (msg: string, type?: 'info' | 'success' | 'error' | 'warning', options?: ShowToastOptions) => void;
   decryptTarget?: TransferEncryptedSource | null;
   onDecryptTargetChange?: (target: TransferEncryptedSource | null) => void;
@@ -258,9 +256,11 @@ function useVaultItemBindings(
   }: VaultItemBaseProps,
   { variant, layout }: UseVaultItemBindingsOptions
 ) {
+  const { t, locale } = useTranslation();
   const { file, isDirectory, isEncrypted, canPreview, downloadKey } = entry;
   const activeDownload = useActiveDownloadForKey(downloadKey);
   const isThisDownloading = Boolean(activeDownload);
+  const renameFallbackError = t('fileTransfer.renameItemFailed');
 
   const handleToggleSelect = useCallback(() => {
     onToggleSelect(file.name);
@@ -279,9 +279,13 @@ function useVaultItemBindings(
 
   const handleRenameError = useCallback(
     (msg: string) => {
-      showToast(msg, 'error');
+      showToast(
+        msg,
+        'error',
+        msg === renameFallbackError ? undefined : { lang: getFallbackLang(locale, true) }
+      );
     },
-    [showToast]
+    [locale, renameFallbackError, showToast]
   );
 
   const handleOpenFolder = useCallback(() => {
@@ -328,7 +332,7 @@ function useVaultItemBindings(
     isDirectory,
     variant,
     testIdPrefix: 'inline-rename',
-    fallbackError: 'Failed to rename item',
+    fallbackError: renameFallbackError,
     onRenamed: handleRenamed,
     onError: handleRenameError,
     onCancel: onCancelRename,
@@ -446,11 +450,24 @@ const VaultTableRow = React.memo<VaultTableRowProps>((props) => {
             <div className="min-w-0 flex-1 space-y-1">
               <VaultInlineRenameForm {...renameFormProps} />
               <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
-                <DeferredEnglishText>{isEncrypted ? 'Encrypted' : classification.label}</DeferredEnglishText>
+                <span>
+                  {isEncrypted
+                    ? t('fileTransfer.encryptedLabel')
+                    : classification.kind === 'folder'
+                      ? t('fileTransfer.typeFolder')
+                      : classification.label === 'FILE'
+                        ? t('fileTransfer.typeFile')
+                        : classification.label}
+                </span>
                 <span>·</span>
                 {isDirectory ? (
                   <span className="truncate">
-                    <DeferredEnglishText>{file.fileCount || 0} items</DeferredEnglishText> · {formatByteCount(file.size)}
+                    <span>
+                      {t((file.fileCount || 0) === 1 ? 'fileTransfer.itemCountOne' : 'fileTransfer.itemCountMany', {
+                        count: file.fileCount || 0,
+                      })}
+                    </span>{' '}
+                    · {formatByteCount(file.size)}
                   </span>
                 ) : (
                   <span>{formatByteCount(file.size)}</span>
@@ -483,15 +500,26 @@ const VaultTableRow = React.memo<VaultTableRowProps>((props) => {
                   <>
                     <span>{formatByteCount(file.size)}</span>
                     <span>·</span>
-                    <DeferredEnglishText style={{ color: 'var(--success)', fontWeight: 600 }}>Encrypted</DeferredEnglishText>
+                    <span style={{ color: 'var(--success)', fontWeight: 600 }}>{t('fileTransfer.encryptedLabel')}</span>
                   </>
                 ) : (
                   <>
-                    <DeferredEnglishText>{classification.label}</DeferredEnglishText>
+                    <span>
+                      {classification.kind === 'folder'
+                        ? t('fileTransfer.typeFolder')
+                        : classification.label === 'FILE'
+                          ? t('fileTransfer.typeFile')
+                          : classification.label}
+                    </span>
                     <span>·</span>
                     {isDirectory ? (
                       <span className="truncate">
-                        <DeferredEnglishText>{file.fileCount || 0} items</DeferredEnglishText> · {formatByteCount(file.size)}
+                        <span>
+                          {t((file.fileCount || 0) === 1 ? 'fileTransfer.itemCountOne' : 'fileTransfer.itemCountMany', {
+                            count: file.fileCount || 0,
+                          })}
+                        </span>{' '}
+                        · {formatByteCount(file.size)}
                       </span>
                     ) : (
                       <span>{formatByteCount(file.size)}</span>
@@ -502,7 +530,8 @@ const VaultTableRow = React.memo<VaultTableRowProps>((props) => {
                   <>
                     <span>·</span>
                     <span style={{ color: 'var(--success)' }}>
-                      <DeferredEnglishText>{timing.kind === 'upload' ? 'Up' : 'Down'}</DeferredEnglishText> {formatDurationMs(timing.durationMs)}
+                      <span>{timing.kind === 'upload' ? t('fileTransfer.directionUp') : t('fileTransfer.directionDown')}</span>{' '}
+                      {formatDurationMs(timing.durationMs)}
                       {timing.speedMBs ? ` (${timing.speedMBs} MB/s)` : ''}
                     </span>
                   </>
@@ -719,7 +748,11 @@ const VaultGridCard = React.memo<VaultGridCardProps>((props) => {
             className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full"
             style={{ background: 'var(--surface)', color: 'var(--text-tertiary)', border: '1px solid var(--border)' }}
           >
-            {classification.label}
+            {classification.kind === 'folder'
+              ? t('fileTransfer.typeFolder')
+              : classification.label === 'FILE'
+                ? t('fileTransfer.typeFile')
+                : classification.label}
           </span>
         </div>
       )}
@@ -745,10 +778,22 @@ const VaultGridCard = React.memo<VaultGridCardProps>((props) => {
             </p>
           )}
           <p className="text-[11px] font-mono tabular-nums mt-0.5 truncate" style={{ color: 'var(--text-tertiary)' }}>
-            <DeferredEnglishText>{classification.label}</DeferredEnglishText> ·{' '}
+            <span>
+              {classification.kind === 'folder'
+                ? t('fileTransfer.typeFolder')
+                : classification.label === 'FILE'
+                  ? t('fileTransfer.typeFile')
+                  : classification.label}
+            </span>{' '}
+            ·{' '}
             {isDirectory ? (
               <>
-                <DeferredEnglishText>{file.fileCount || 0} items</DeferredEnglishText> · {formatByteCount(file.size)}
+                <span>
+                  {t((file.fileCount || 0) === 1 ? 'fileTransfer.itemCountOne' : 'fileTransfer.itemCountMany', {
+                    count: file.fileCount || 0,
+                  })}
+                </span>{' '}
+                · {formatByteCount(file.size)}
               </>
             ) : (
               formatByteCount(file.size)
@@ -756,7 +801,7 @@ const VaultGridCard = React.memo<VaultGridCardProps>((props) => {
             {timing ? (
               <>
                 {' · '}
-                <DeferredEnglishText>{timing.kind === 'upload' ? 'Up' : 'Down'}</DeferredEnglishText>{' '}
+                <span>{timing.kind === 'upload' ? t('fileTransfer.directionUp') : t('fileTransfer.directionDown')}</span>{' '}
                 {formatDurationMs(timing.durationMs)}
               </>
             ) : (
@@ -801,13 +846,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   defaultFileView = 'table',
 }) => {
   const { t, locale } = useTranslation();
-  const deferredEnLang = getDeferredEnglishLang(locale);
-  // H58_DEFERRED_EN: tags deferred English toasts with lang="en" in non-English locales
-  const showDeferredToast = useCallback(
-    (msg: string, type?: 'info' | 'success' | 'error' | 'warning') =>
-      showToast(msg, type, { lang: deferredEnLang }),
-    [showToast, deferredEnLang]
-  );
   const { enqueueDownload, recordCompletedDownload } = useTransferActions();
   const shareLinksContext = useShareLinksContext({ standaloneFetch: true });
   const {
@@ -1021,10 +1059,15 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     try {
       const ok = await onUpdateRoomSettings({ collisionPolicy: nextPolicy });
       if (ok) {
-        const label = nextPolicy === 'auto_suffix' ? 'Auto-Suffix' : nextPolicy === 'overwrite' ? 'Overwrite' : 'Skip';
-        showDeferredToast(`Collision policy set to ${label}`);
+        const label =
+          nextPolicy === 'auto_suffix'
+            ? t('fileTransfer.collisionAutoSuffix')
+            : nextPolicy === 'overwrite'
+              ? t('fileTransfer.collisionOverwrite')
+              : t('fileTransfer.collisionSkip');
+        showToast(t('fileTransfer.collisionPolicyUpdated', { policy: label }), 'success');
       } else {
-        showDeferredToast('Failed to update collision policy');
+        showToast(t('fileTransfer.collisionPolicyUpdateFailed'), 'error');
       }
     } finally {
       setIsUpdatingPolicy(false);
@@ -1041,7 +1084,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
   const handleCloseFolder = useCallback(() => {
     setOpenedFolder(null);
-  }, []);
+  }, [setOpenedFolder]);
 
   const handleRequestDelete = useCallback(
     (target: { name: string; isDirectory?: boolean }) => {
@@ -1085,14 +1128,14 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         next.add(updatedName);
         return next;
       });
-      showDeferredToast(`Renamed to ${updatedName}`);
+      showToast(t('fileTransfer.renamedTo', { name: updatedName }), 'success');
       onRefreshFiles();
     },
-    [showDeferredToast, onRefreshFiles]
+    [showToast, onRefreshFiles, t]
   );
 
   const executeDelete = async (filename: string): Promise<boolean> => {
-    const fallbackError = 'Failed to delete file';
+    const fallbackError = t('fileTransfer.deleteFileFailed');
     try {
       const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
       let res = await fetch(serverUrl('/api/files/delete'), {
@@ -1109,20 +1152,21 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       }
 
       if (res.ok) {
-        showDeferredToast(`Removed ${filename}`);
+        showToast(t('fileTransfer.removedItem', { name: filename }), 'info');
         onOptimisticRemove(filename);
         onRefreshFiles();
         return true;
       }
       const data = await res.json().catch(() => ({}));
-      const errorMsg = data.error || fallbackError;
-      showDeferredToast(errorMsg);
+      const serverError = typeof data.error === 'string' && data.error.trim() ? data.error.trim() : '';
+      const errorMsg = serverError || fallbackError;
+      showToast(errorMsg, 'error', serverError ? { lang: getFallbackLang(locale, true) } : undefined);
       throw new Error(errorMsg);
     } catch (err) {
       if (err instanceof Error && err.message) {
         throw err;
       }
-      showDeferredToast(fallbackError);
+      showToast(fallbackError, 'error');
       throw new Error(fallbackError);
     }
   };
@@ -1151,6 +1195,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     let totalDeleted = 0;
     const deletedNames: string[] = [];
     let failedError: string | null = null;
+    let failedErrorIsServer = false;
     const pruneDeletedSelection = () => {
       onOptimisticRemove(deletedNames);
       setSelectedFiles((prev) => {
@@ -1176,7 +1221,9 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           totalDeleted += typeof data.deletedCount === 'number' ? data.deletedCount : chunkDeleted.length;
         } else {
           const data = await res.json().catch(() => ({}));
-          failedError = data.error || 'Failed to bulk delete items';
+          const serverError = typeof data.error === 'string' && data.error.trim() ? data.error.trim() : '';
+          failedErrorIsServer = Boolean(serverError);
+          failedError = serverError || t('fileTransfer.bulkDeleteFailed');
           break;
         }
       }
@@ -1192,13 +1239,23 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       if (failedError) {
         const errorMessage =
           totalDeleted > 0
-            ? `Deleted ${totalDeleted} item(s), then failed: ${failedError}`
+            ? t('fileTransfer.bulkDeletePartialError', { count: totalDeleted, error: failedError })
             : failedError;
-        showDeferredToast(errorMessage);
+        showToast(
+          errorMessage,
+          'error',
+          totalDeleted === 0 && failedErrorIsServer ? { lang: getFallbackLang(locale, true) } : undefined
+        );
         throw new Error(errorMessage);
       }
 
-      showDeferredToast(`Deleted ${totalDeleted || toDelete.length} item(s)`);
+      const deletedCount = totalDeleted || toDelete.length;
+      showToast(
+        t(deletedCount === 1 ? 'fileTransfer.bulkDeletedOne' : 'fileTransfer.bulkDeletedMany', {
+          count: deletedCount,
+        }),
+        'info'
+      );
       setSelectedFiles(new Set());
       return true;
     } catch (err) {
@@ -1209,8 +1266,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       if (failedError && err instanceof Error) {
         throw err;
       }
-      const fallbackError = 'Error during bulk deletion';
-      showDeferredToast(fallbackError);
+      const fallbackError = t('fileTransfer.bulkDeleteError');
+      showToast(fallbackError, 'error');
       throw new Error(fallbackError);
     } finally {
       setIsBulkDeleting(false);
@@ -1234,22 +1291,41 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const handleOpenInFinder = useCallback(async (filename?: string) => {
     if (!canRevealInFileManager) return;
     const isWin = isWindows || serverInfo?.isWindows || serverInfo?.platform === 'win32';
+    const forbiddenError = t('fileTransfer.revealHostOnly');
+    const fallbackError = isWin
+      ? t('fileTransfer.revealInExplorerFailed')
+      : t('fileTransfer.revealInFinderFailed');
+    const networkError = t('fileTransfer.openFileManagerFailed');
+    const unavailableError = t('errors.featureUnavailable');
     const result = await requestHostAction(
       '/api/open-in-finder',
       filename ? { filename } : {},
       {
-        forbiddenError: 'Only the host machine can reveal files in local file manager',
-        fallbackError: isWin ? 'Failed to reveal in Explorer' : 'Failed to reveal in Finder',
-        networkError: 'Failed to open file manager',
-        unavailableError: t('errors.featureUnavailable'),
+        forbiddenError,
+        fallbackError,
+        networkError,
+        unavailableError,
       }
     );
     if (result.ok) {
-      showDeferredToast(isWin ? 'Revealed in Explorer' : 'Revealed in Finder');
+      showToast(
+        isWin ? t('fileTransfer.revealedInExplorer') : t('fileTransfer.revealedInFinder'),
+        'info'
+      );
     } else {
-      showDeferredToast(result.error || 'Failed to open file manager', 'error');
+      const errMsg = result.error || networkError;
+      const isLocalizedFallback =
+        errMsg === forbiddenError ||
+        errMsg === fallbackError ||
+        errMsg === networkError ||
+        errMsg === unavailableError;
+      showToast(
+        errMsg,
+        'error',
+        isLocalizedFallback ? undefined : { lang: getFallbackLang(locale, true) }
+      );
     }
-  }, [canRevealInFileManager, isWindows, serverInfo?.isWindows, serverInfo?.platform, showDeferredToast, t]);
+  }, [canRevealInFileManager, isWindows, locale, serverInfo?.isWindows, serverInfo?.platform, showToast, t]);
 
   const activeOpenedFolder =
     openedFolder && allFiles.some((f) => f.isDirectory && f.name === openedFolder.name)
@@ -1265,7 +1341,12 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         if (isCancelled?.()) return null;
         if (!res.ok) {
           const errData = await res.json().catch(() => ({}));
-          showDeferredToast(errData.error || 'Could not open folder');
+          const serverError = typeof errData.error === 'string' && errData.error.trim() ? errData.error.trim() : '';
+          showToast(
+            serverError || t('fileTransfer.openFolderFailed'),
+            'error',
+            serverError ? { lang: getFallbackLang(locale, true) } : undefined
+          );
           return null;
         }
         const data = (await res.json()) as {
@@ -1287,12 +1368,12 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         };
       } catch {
         if (!isCancelled?.()) {
-          showDeferredToast('Could not load folder contents');
+          showToast(t('fileTransfer.loadFolderFailed'), 'error');
         }
         return null;
       }
     },
-    [showDeferredToast]
+    [locale, showToast, t]
   );
 
   const handleOpenFolder = useCallback(
@@ -1310,7 +1391,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         setLoadingFolderName(null);
       }
     },
-    [fetchFolderManifest]
+    [fetchFolderManifest, setOpenedFolder]
   );
 
   useEffect(() => {
@@ -1392,7 +1473,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             size: target.size,
           },
         });
-        showDeferredToast(`Unlocked & saved ${decrypted.name}`);
+        showToast(t('shareDownload.unlockedAndSaved', { name: decrypted.name }), 'success');
         resetDecrypt();
         setDecryptTarget(null);
       },
@@ -1402,15 +1483,11 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const vaultFileIndex = useMemo(() => {
     const baseIndex = indexVaultFiles(allFiles);
     const entries: VaultRowEntry[] = new Array(baseIndex.entries.length);
-    let hasEncrypted = false;
     for (let i = 0; i < baseIndex.entries.length; i += 1) {
       const base = baseIndex.entries[i];
       const { file, classification, nameLower } = base;
       const isDirectory = !!file.isDirectory;
       const isEncrypted = !isDirectory && isEncryptedPayloadFilename(file.name);
-      if (isEncrypted) {
-        hasEncrypted = true;
-      }
       const canPreview = isPreviewableFile(file.name, isDirectory);
       const downloadKey = isDirectory ? `${file.name}.zip` : file.name;
       const gridImageKey = getGridImageKey(file.name, file.modifiedAt, file.size);
@@ -1432,7 +1509,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       folderCount: baseIndex.folderCount,
       mediaCount: baseIndex.mediaCount,
       docCount: baseIndex.docCount,
-      hasEncryptedFiles: hasEncrypted,
     };
   }, [allFiles]);
   const { folderCount, mediaCount, docCount } = vaultFileIndex;
@@ -1542,9 +1618,9 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             </span>
           )}
           {isMobile && (
-            <DeferredEnglishText className="w-full text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
-              Saves to: {mobileSaveHint}
-            </DeferredEnglishText>
+            <span className="w-full text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
+              {t('fileTransfer.savesTo', { hint: mobileSaveHint })}
+            </span>
           )}
         </div>
 
@@ -1578,7 +1654,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             />
             <span>{t('fileTransfer.activeLinks')} ({activeShareLinks.length})</span>
             {pendingShareRequestCount > 0 && (
-              <DeferredEnglishText
+              <span
                 className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold leading-none"
                 style={{
                   background: 'rgba(245, 158, 11, 0.16)',
@@ -1586,8 +1662,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                   color: 'var(--status-warning-text)',
                 }}
               >
-                {pendingShareRequestCount} pending
-              </DeferredEnglishText>
+                {t('fileTransfer.pendingCount', { count: pendingShareRequestCount })}
+              </span>
             )}
           </button>
 
@@ -1691,7 +1767,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                         title={isWindows || serverInfo?.isWindows ? t('fileTransfer.revealInExplorer') : t('fileTransfer.revealInFinder')}
                       >
                         <FolderOpen className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-tertiary)' }} />
-                        <DeferredEnglishText>{isWindows || serverInfo?.isWindows ? 'Explorer' : 'Finder'}</DeferredEnglishText>
+                        <span>{isWindows || serverInfo?.isWindows ? t('fileTransfer.explorer') : t('fileTransfer.finder')}</span>
                       </button>
                     )}
                   </div>
@@ -1755,12 +1831,11 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                     {isMobile && !isIos && (() => {
                       const canSwStream = supportsServiceWorkerStream();
                       const modeTooltip = canSwStream
-                        ? 'Switch between fast parallel downloads (streamed via Service Worker) and your browser download manager'
-                        : 'Switch between fast parallel downloads (up to 128 MB) and your browser download manager';
+                        ? t('fileTransfer.mobileDownloadModeSwTitle')
+                        : t('fileTransfer.mobileDownloadModeBlobTitle');
                       return (
                         <button
                           type="button"
-                          lang={/* H58_DEFERRED_EN */ deferredEnLang}
                           onClick={onToggleMobileTurboParallel}
                           aria-pressed={mobileTurboParallel}
                           className={VAULT_MENU_BETWEEN_CLASS}
@@ -1769,7 +1844,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                         >
                           <span className="inline-flex items-center gap-2.5">
                             <Zap className="w-3.5 h-3.5 shrink-0" />
-                            <span>{mobileTurboParallel ? 'Fast downloads' : 'Browser download'}</span>
+                            <span>{mobileTurboParallel ? t('fileTransfer.fastDownloads') : t('fileTransfer.browserDownload')}</span>
                           </span>
                           {mobileTurboParallel && <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
                         </button>
@@ -1780,7 +1855,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                       <button
                         type="button"
                         data-testid="vault-switch-to-https-btn"
-                        lang={/* H58_DEFERRED_EN */ deferredEnLang}
                         disabled={hasActiveTransfers}
                         onClick={() => {
                           if (getActiveTransferCount() > 0) return;
@@ -1791,13 +1865,13 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                         style={{ color: 'var(--accent)' }}
                         title={
                           hasActiveTransfers
-                            ? 'Finish active transfers before switching to HTTPS'
-                            : 'Switch to HTTPS (reloads your session on the secure origin)'
+                            ? t('fileTransfer.finishTransfersBeforeHttps')
+                            : t('fileTransfer.switchToHttpsTooltip')
                         }
                       >
                         <span className="inline-flex items-center gap-2.5 min-w-0">
                           <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                          <span className="truncate">Switch to HTTPS</span>
+                          <span className="truncate">{t('shareDownload.switchToHttps')}</span>
                         </span>
                       </button>
                     )}
@@ -1970,22 +2044,21 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         >
           <div className="flex items-center gap-2 min-w-0">
             <Lock className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
-            <DeferredEnglishText style={{ color: 'var(--text-secondary)' }}>
-              Connected over plain HTTP. Switching to HTTPS reloads your session on the secure origin.
-            </DeferredEnglishText>
+            <span style={{ color: 'var(--text-secondary)' }}>
+              {t('fileTransfer.httpUpgradeBanner')}
+            </span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               data-testid="banner-switch-to-https-btn"
-              lang={/* H58_DEFERRED_EN */ deferredEnLang}
               onClick={() => {
                 if (getActiveTransferCount() > 0) return;
                 setShowHttpsSwitchConfirm(true);
               }}
               className="font-semibold text-ab-accent hover:underline px-1.5 min-h-6 inline-flex items-center rounded-md"
             >
-              Switch to HTTPS
+              {t('shareDownload.switchToHttps')}
             </button>
             <button
               type="button"
@@ -2105,7 +2178,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 onShare={openSingleShareModal}
                 onReveal={handleOpenInFinder}
                 onDelete={handleRequestDelete}
-                showToast={showDeferredToast}
+                showToast={showToast}
               />
             );
           })}
@@ -2145,7 +2218,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 onShare={openSingleShareModal}
                 onDelete={handleRequestDelete}
                 onGridImageError={handleGridImageError}
-                showToast={showDeferredToast}
+                showToast={showToast}
               />
             );
           })}
@@ -2250,9 +2323,9 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
       <ConfirmModal
         isOpen={showHttpsSwitchConfirm && Boolean(idleHttpsSwitchUrl)}
-        title="Switch to HTTPS?"
-        message="Switching to HTTPS reloads your session on the secure origin. Any unsaved state on this HTTP tab will be reset."
-        confirmLabel="Switch to HTTPS"
+        title={t('fileTransfer.switchToHttpsConfirmTitle')}
+        message={t('fileTransfer.switchToHttpsConfirmMessage')}
+        confirmLabel={t('shareDownload.switchToHttps')}
         isDestructive={false}
         onConfirm={() => {
           if (!idleHttpsSwitchUrl || getActiveTransferCount() > 0) return false;
@@ -2325,7 +2398,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               setShowFolderModal(false);
               setOpenedFolder(null);
               setSelectedFiles(new Set());
-              showDeferredToast(`Save folder updated to ${downloadsDir}`);
+              showToast(t('ws.saveFolderUpdated', { folder: downloadsDir }), 'success');
               onRefreshFiles();
             }}
             onClose={() => setShowFolderModal(false)}

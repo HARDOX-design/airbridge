@@ -22,6 +22,7 @@ export type DirectDropPhase =
   | 'negotiating'
   | 'transferring_p2p'
   | 'transferring_pipe'
+  | 'advancing'
   | 'completed'
   | 'failed'
   | 'canceled';
@@ -55,6 +56,7 @@ export type DirectDropState =
   | ({ phase: 'negotiating' } & DirectDropTransferMeta)
   | ({ phase: 'transferring_p2p' } & DirectDropTransferMeta)
   | ({ phase: 'transferring_pipe' } & DirectDropTransferMeta)
+  | ({ phase: 'advancing'; transport: 'p2p' | 'pipe' } & DirectDropTransferMeta)
   | ({ phase: 'completed'; transport: 'p2p' | 'pipe' } & DirectDropTransferMeta)
   | ({ phase: 'failed'; error: string } & DirectDropTransferMeta)
   | ({ phase: 'canceled'; reason?: string } & DirectDropTransferMeta);
@@ -138,6 +140,7 @@ export type DirectDropAction =
       transferred?: number;
       total?: number;
       speedBps?: number;
+      hasMoreInBatch?: boolean;
     }
   | {
       type: 'TRANSPORT_ERROR';
@@ -176,6 +179,80 @@ export function isActiveTransferPhase(phase: DirectDropPhase): boolean {
 
 export function isTerminalPhase(phase: DirectDropPhase): boolean {
   return phase === 'completed' || phase === 'failed' || phase === 'canceled';
+}
+
+export type DirectPipeDoneResolution =
+  | { kind: 'ignore' }
+  | {
+      kind: 'complete_receiver';
+      action: Extract<DirectDropAction, { type: 'COMPLETE' }>;
+    }
+  | {
+      kind: 'record_sender_speed';
+      speedBps: number;
+      action: Extract<DirectDropAction, { type: 'PROGRESS' }>;
+    };
+
+export function resolveDirectPipeDone(
+  state: DirectDropState,
+  event: { pipeId: string; transferred: number; total: number; speedBps: number }
+): DirectPipeDoneResolution {
+  if (!event.pipeId || state.phase !== 'transferring_pipe' || state.pipeId !== event.pipeId) {
+    return { kind: 'ignore' };
+  }
+  if (state.role === 'receiving') {
+    return {
+      kind: 'complete_receiver',
+      action: {
+        type: 'COMPLETE',
+        transferId: state.transferId,
+        transferred: event.transferred,
+        total: event.total > 0 ? event.total : undefined,
+        speedBps: event.speedBps > 0 ? event.speedBps : undefined,
+      },
+    };
+  }
+  if (event.speedBps > 0) {
+    return {
+      kind: 'record_sender_speed',
+      speedBps: event.speedBps,
+      action: {
+        type: 'PROGRESS',
+        transferId: state.transferId,
+        transferred:
+          event.transferred > 0
+            ? event.transferred
+            : event.total > 0
+              ? event.total
+              : state.transferred,
+        total: event.total > 0 ? event.total : undefined,
+        speedBps: event.speedBps,
+        etaSecs: 0,
+        source: 'server_pipe',
+      },
+    };
+  }
+  return { kind: 'ignore' };
+}
+
+export function resolveLiveRelayFinalSpeed(
+  state: DirectDropState,
+  transferId: string,
+  recordedServerSpeedBps: number | null,
+  fallbackSpeedBps: number
+): number {
+  if (recordedServerSpeedBps !== null && recordedServerSpeedBps > 0) {
+    return recordedServerSpeedBps;
+  }
+  if (
+    state.phase === 'transferring_pipe' &&
+    state.transferId === transferId &&
+    state.serverProgressSeen &&
+    state.speedBps > 0
+  ) {
+    return state.speedBps;
+  }
+  return fallbackSpeedBps;
 }
 
 function matchesTransfer(state: DirectDropState, transferId: string): boolean {
@@ -411,8 +488,11 @@ export function directDropReducer(state: DirectDropState, action: DirectDropActi
             : nextSize;
       const nextSpeed =
         action.speedBps !== undefined && action.speedBps > 0 ? action.speedBps : state.speedBps;
+      const hasMoreInBatch =
+        action.hasMoreInBatch ??
+        (state.batchTotal > 1 && state.batchIndex > 0 && state.batchIndex < state.batchTotal);
       return {
-        phase: 'completed',
+        phase: hasMoreInBatch ? 'advancing' : 'completed',
         transport,
         ...extractMeta(state),
         size: nextSize,

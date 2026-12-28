@@ -1,6 +1,7 @@
 package state
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 )
@@ -55,5 +56,36 @@ func TestClipboardImageIDs(t *testing.T) {
 				t.Fatalf("ClipboardImageIDs() = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestCloneClipsNonNilEmptyJSON(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		in   []ClipboardItem
+	}{
+		{name: "nil input", in: nil},
+		{name: "empty non-nil input", in: []ClipboardItem{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := cloneClips(tc.in)
+			if got == nil {
+				t.Fatalf("cloneClips(%v) returned nil, want non-nil empty slice", tc.in)
+			}
+			raw, err := json.Marshal(got)
+			if err != nil {
+				t.Fatalf("json.Marshal failed: %v", err)
+			}
+			if string(raw) != "[]" {
+				t.Fatalf("json.Marshal(cloneClips(%v)) = %s, want []", tc.in, string(raw))
+			}
+		})
+	}
+
+	orig := []ClipboardItem{{ID: "c1", Kind: "text", Text: "hello"}}
+	cloned := cloneClips(orig)
+	cloned[0].Text = "mutated"
+	if orig[0].Text != "hello" {
+		t.Fatalf("expected cloneClips to return an independent copy")
 	}
 }

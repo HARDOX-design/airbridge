@@ -1,6 +1,7 @@
 package share
 
 import (
+	"cmp"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/binary"
@@ -9,7 +10,7 @@ import (
 	"fmt"
 	"io"
 	"path"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -210,6 +211,7 @@ type PublicMeta struct {
 	Expired            bool       `json:"expired"`
 	Exhausted          bool       `json:"exhausted"`
 	Revoked            bool       `json:"revoked"`
+	HTTPSPort          *int       `json:"httpsPort"`
 }
 
 type CreateOptions struct {
@@ -226,14 +228,15 @@ type CreateOptions struct {
 }
 
 type UpdateParams struct {
-	Revoked       *bool
-	ExpiresIn     *string
-	RequirePIN    *bool
-	PIN           *string
-	RegeneratePIN bool
-	MaxDownloads  *int
-	SingleUse     *bool
-	AutoAccept    *bool
+	Revoked           *bool
+	ExpiresIn         *string
+	RequirePIN        *bool
+	PIN               *string
+	RegeneratePIN     bool
+	MaxDownloads      *int
+	ClearMaxDownloads bool
+	SingleUse         *bool
+	AutoAccept        *bool
 }
 
 type UpdateResult struct {
@@ -319,51 +322,6 @@ func generateFourDigitPIN() string {
 	var b [4]byte
 	_, _ = rand.Read(b[:])
 	return fmt.Sprintf("%04d", binary.BigEndian.Uint32(b[:])%10000)
-}
-
-func (s *Store) CreateWithOptions(relPath, name string, isDir bool, size int64, pin string, requirePIN bool, maxDownloads int, singleUse, autoAccept bool, expiresIn string, expiresMinutes int) *Link {
-	itemName := name
-	if itemName == "" {
-		itemName = path.Base(NormalizeCanonicalRelPath(relPath))
-	}
-	l, err := s.CreateFromOptions(CreateOptions{
-		Mode: "send",
-		Items: []LinkItem{{
-			RelPath:     relPath,
-			Name:        itemName,
-			IsDirectory: isDir,
-			Size:        size,
-		}},
-		Name:           name,
-		PIN:            pin,
-		RequirePIN:     requirePIN,
-		MaxDownloads:   maxDownloads,
-		SingleUse:      singleUse,
-		AutoAccept:     autoAccept,
-		ExpiresIn:      expiresIn,
-		ExpiresMinutes: expiresMinutes,
-	})
-	if err != nil {
-		// Preserve legacy CreateWithOptions non-error signature for tests with arbitrary PIN strings.
-		l, _ = s.CreateFromOptions(CreateOptions{
-			Mode: "send",
-			Items: []LinkItem{{
-				RelPath:     relPath,
-				Name:        itemName,
-				IsDirectory: isDir,
-				Size:        size,
-			}},
-			Name:           name,
-			PIN:            "",
-			RequirePIN:     requirePIN,
-			MaxDownloads:   maxDownloads,
-			SingleUse:      singleUse,
-			AutoAccept:     autoAccept,
-			ExpiresIn:      expiresIn,
-			ExpiresMinutes: expiresMinutes,
-		})
-	}
-	return l
 }
 
 func (s *Store) CreateFromOptions(opts CreateOptions) (*Link, error) {
@@ -526,14 +484,6 @@ func (s *Store) CreateFromOptions(opts CreateOptions) (*Link, error) {
 	return &cp, nil
 }
 
-func (s *Store) Update(id string, p UpdateParams) (Link, bool) {
-	res, ok := s.UpdateWithMeta(id, p)
-	if !ok {
-		return Link{}, false
-	}
-	return res.Link, true
-}
-
 func (s *Store) UpdateWithMeta(id string, p UpdateParams) (UpdateResult, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -594,10 +544,13 @@ func (s *Store) UpdateWithMeta(id string, p UpdateParams) (UpdateResult, bool) {
 	if res.PINChanged {
 		l.PINVersion++
 	}
-	if p.MaxDownloads != nil {
-		nextMax := *p.MaxDownloads
-		if nextMax < 0 {
-			nextMax = 0
+	if p.ClearMaxDownloads || p.MaxDownloads != nil {
+		nextMax := 0
+		if !p.ClearMaxDownloads && p.MaxDownloads != nil {
+			nextMax = *p.MaxDownloads
+			if nextMax < 0 {
+				nextMax = 0
+			}
 		}
 		if l.MaxDownloads != nextMax {
 			l.MaxDownloads = nextMax
@@ -617,7 +570,7 @@ func (s *Store) UpdateWithMeta(id string, p UpdateParams) (UpdateResult, bool) {
 		if *p.SingleUse && l.MaxDownloads != 1 {
 			l.MaxDownloads = 1
 			res.MaxDownloadsChanged = true
-		} else if !*p.SingleUse && p.MaxDownloads == nil && l.MaxDownloads == 1 {
+		} else if !*p.SingleUse && !p.ClearMaxDownloads && p.MaxDownloads == nil && l.MaxDownloads == 1 {
 			l.MaxDownloads = 0
 			res.MaxDownloadsChanged = true
 		}
@@ -634,19 +587,6 @@ func (s *Store) UpdateWithMeta(id string, p UpdateParams) (UpdateResult, bool) {
 
 	res.Link = l.clone()
 	return res, true
-}
-
-func (s *Store) List() []Link {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]Link, 0, len(s.byID))
-	for _, l := range s.byID {
-		out = append(out, l.clone())
-	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].CreatedAt > out[j].CreatedAt
-	})
-	return out
 }
 
 // ListFiltered returns active (non-revoked, non-expired, non-exhausted) links matching
@@ -682,8 +622,8 @@ func (s *Store) ListFiltered(mode, relPath string) []Link {
 		}
 		out = append(out, l.clone())
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].CreatedAt > out[j].CreatedAt
+	slices.SortFunc(out, func(a, b Link) int {
+		return cmp.Compare(b.CreatedAt, a.CreatedAt)
 	})
 	return out
 }
@@ -875,8 +815,8 @@ func (s *Store) Snapshot() []PersistedLink {
 			CreatedAt:     l.CreatedAt,
 		})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].CreatedAt > out[j].CreatedAt
+	slices.SortFunc(out, func(a, b PersistedLink) int {
+		return cmp.Compare(b.CreatedAt, a.CreatedAt)
 	})
 	return out
 }
@@ -949,12 +889,6 @@ func (s *Store) Restore(links []PersistedLink) {
 		s.byID[l.ID] = l
 		s.byToken[l.Token] = l
 	}
-}
-
-// ReadABENC2HeaderPrefix reads strictly the authenticated ABENC2 prefix (capped at 65594 bytes)
-// without touching data chunks or consuming share link download quota.
-func ReadABENC2HeaderPrefix(store *vault.Store, link Link) ([]byte, error) {
-	return ReadABENC2HeaderPrefixForPath(store, link.Path, link.Name, link.IsDirectory)
 }
 
 // ReadABENC2HeaderPrefixForPath reads strictly the authenticated ABENC2 prefix for a specific
