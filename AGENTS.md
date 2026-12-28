@@ -148,14 +148,15 @@ node tools/tray-helper/build.mjs --target windows-x64 --out "$(mktemp -d)/airbri
 
 ### Workflow Lint
 
-If modifying `.github/workflows/`:
+If modifying `.github/workflows/` or `.github/actions/`:
 
 ```bash
 actionlint
-zizmor --strict-collection --collect=workflows .
+zizmor --strict-collection --collect=all .
 ```
 
-- Matches the `workflow-lint` CI job (`raven-actions/actionlint` and `zizmorcore/zizmor-action` with `collect: workflows` and `strict-collection: true`); both commands must exit 0 with zero errors or warnings.
+- Matches the `workflow-lint` CI job (`raven-actions/actionlint` and `zizmorcore/zizmor-action` with `collect: all` and `strict-collection: true`); both commands must exit 0 with zero errors or warnings.
+- Note: Inline bash inside `.github/actions/*/action.yml` is not covered by `git ls-files -z '*.sh'` in `.github/workflows/ci.yml` or `.githooks/pre-commit`, and cannot be run directly outside GitHub Actions without a local runner tool.
 
 ### Standalone Toolchain
 
