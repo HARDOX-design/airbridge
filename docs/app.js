@@ -1934,20 +1934,27 @@
     }
     return null;
   }
-  const islandCta = document.getElementById('island-cta') || document.querySelector('.island-cta');
+  const islandCta =
+    document.getElementById('island-cta') ||
+    document.querySelector('.island-cta');
   const islandCtaLabel = document.getElementById('island-cta-label');
   islandCta?.addEventListener('click', (e) => {
     if (html.getAttribute('data-device-mode') !== 'mobile') return;
     if (!mobileHandoffCard || mobileHandoffCard.hidden) return;
     e.preventDefault();
     if (shell?.classList.contains('is-expanded')) setDrawerOpen(false);
-    mobileHandoffCard.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
+    mobileHandoffCard.scrollIntoView({
+      behavior: reduced ? 'auto' : 'smooth',
+      block: 'center',
+    });
   });
 
   detectVisitorOs().then((osKey) => {
     const heroBtn = document.getElementById('hero-dl-btn');
     const heroLbl = document.getElementById('hero-dl-label');
-    const heroAllPlatformsBtn = document.getElementById('hero-all-platforms-btn');
+    const heroAllPlatformsBtn = document.getElementById(
+      'hero-all-platforms-btn',
+    );
     const ctaBtn = document.getElementById('cta-dl-btn');
     const ctaLbl = document.getElementById('cta-dl-label');
     if (osKey === 'mobile') {

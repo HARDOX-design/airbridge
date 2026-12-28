@@ -79,7 +79,6 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
     const forbiddenError = t('tools.openUrlHostOnly', { host: hostLabel });
     const fallbackError = t('tools.openUrlFailed');
     const networkError = t('tools.openUrlError');
-    const unavailableError = t('errors.featureUnavailable');
     const result = await requestHostAction(
       '/api/open-url',
       { url: formattedUrl },
@@ -87,7 +86,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
         forbiddenError,
         fallbackError,
         networkError,
-        unavailableError,
+        unavailableError: t('errors.featureUnavailable'),
       }
     );
 
@@ -100,7 +99,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
         errMsg === forbiddenError ||
         errMsg === fallbackError ||
         errMsg === networkError ||
-        errMsg === unavailableError;
+        errMsg === t('errors.featureUnavailable');
       showToast(
         errMsg,
         'error',

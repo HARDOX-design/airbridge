@@ -134,7 +134,7 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
     return () => {
       if (!vid) return;
       try {
-        vid.pause();
+        if (!vid.paused) vid.pause();
       } catch {
         // Ignore teardown errors on detached media elements
       }
@@ -146,7 +146,7 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
     return () => {
       if (!vid) return;
       try {
-        vid.pause();
+        if (!vid.paused) vid.pause();
         if (!vid.isConnected) {
           vid.muted = true;
           vid.removeAttribute('src');
@@ -749,7 +749,7 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
     return () => {
       if (!audio) return;
       try {
-        audio.pause();
+        if (!audio.paused) audio.pause();
       } catch {
         // Ignore teardown errors on detached media elements
       }
@@ -762,7 +762,7 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
     return () => {
       if (!audio) return;
       try {
-        audio.pause();
+        if (!audio.paused) audio.pause();
         if (!audio.isConnected) {
           audio.muted = true;
           audio.removeAttribute('src');
