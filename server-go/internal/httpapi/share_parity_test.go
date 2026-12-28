@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -165,7 +166,7 @@ func TestShareReceiveDropboxUploadQuotaAndTraversalBlock(t *testing.T) {
 	if badRes.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 for traversal upload, got %d", badRes.StatusCode)
 	}
-	if _, statErr := os.Stat(filepath.Join(upDir, "escape.txt")); !os.IsNotExist(statErr) {
+	if _, statErr := os.Stat(filepath.Join(upDir, "escape.txt")); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatal("traversal upload must not write outside drop folder")
 	}
 
@@ -528,7 +529,7 @@ func TestShareLinksPersistAcrossRestartWith0600StateFile(t *testing.T) {
 	if perm := fi.Mode().Perm(); perm != 0o600 {
 		t.Fatalf("expected config.json permissions 0600, got %04o", perm)
 	}
-	if _, err := os.Stat(persist.HistoryPath(dataDir)); !os.IsNotExist(err) {
+	if _, err := os.Stat(persist.HistoryPath(dataDir)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected history.json not to be written by share-link mutations")
 	}
 

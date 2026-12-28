@@ -1,12 +1,13 @@
 package netinfo
 
 import (
+	"cmp"
 	"fmt"
 	"net"
 	"os"
 	"regexp"
 	"runtime"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -442,8 +443,8 @@ func EvaluateInterfaces(raw []RawInterfaceAddr, settings NetworkSettings) (prima
 		scored = append(scored, scoredEntry{entry: cand, score: score})
 	}
 
-	sort.SliceStable(scored, func(i, j int) bool {
-		return scored[i].score > scored[j].score
+	slices.SortStableFunc(scored, func(a, b scoredEntry) int {
+		return cmp.Compare(b.score, a.score)
 	})
 
 	entries = make([]InterfaceEntry, len(scored))

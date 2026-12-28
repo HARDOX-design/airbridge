@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -332,14 +333,14 @@ func TestParallelUploadEnforcesAllowUploadsPolicy(t *testing.T) {
 	// 3. Peer single-chunk upload is rejected with 403 and writes no file.
 	res, body = sendChunk(true, "probe1", "probe.txt", 0, 1, "blocked-content")
 	assertDisabled403("POST /api/upload-parallel (single chunk)", res, body)
-	if _, statErr := os.Stat(filepath.Join(env.uploads, "probe.txt")); !os.IsNotExist(statErr) {
+	if _, statErr := os.Stat(filepath.Join(env.uploads, "probe.txt")); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("expected probe.txt not to be written when allowUploads=false, statErr=%v", statErr)
 	}
 
 	// 4. Subsequent chunk of an in-progress peer upload is rejected with 403 and must not finalize.
 	res, body = sendChunk(true, "peer_multi", "inprogress.txt", 1, 2, "PART2")
 	assertDisabled403("POST /api/upload-parallel (in-progress chunk)", res, body)
-	if _, statErr := os.Stat(filepath.Join(env.uploads, "inprogress.txt")); !os.IsNotExist(statErr) {
+	if _, statErr := os.Stat(filepath.Join(env.uploads, "inprogress.txt")); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("expected inprogress.txt not to finalize when allowUploads=false, statErr=%v", statErr)
 	}
 
@@ -410,5 +411,53 @@ func TestParallelUploadEnforcesAllowUploadsPolicy(t *testing.T) {
 	peerBytes, err := os.ReadFile(filepath.Join(env.uploads, "allowed_again.txt"))
 	if err != nil || string(peerBytes) != "ok-now" {
 		t.Fatalf("expected allowed_again.txt in vault, err=%v data=%q", err, string(peerBytes))
+	}
+}
+
+func TestBulkDeleteDepthOrdering(t *testing.T) {
+	srv, upDir := newPhase3TestServer(t)
+
+	if err := os.MkdirAll(filepath.Join(upDir, "parent", "child"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(upDir, "parent", "sibling.txt"), []byte("sib"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(upDir, "parent", "child", "grandchild.txt"), []byte("gc"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pass shallowest paths first to verify bulk-delete sorts deepest-first.
+	payload := `{"paths":["parent","parent/child","parent/sibling.txt","parent/child/grandchild.txt"]}`
+	res, err := http.Post(srv.URL+"/api/files/bulk-delete", "application/json", strings.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for bulk-delete, got %d", res.StatusCode)
+	}
+
+	var out struct {
+		Deleted []string            `json:"deleted"`
+		Errors  []map[string]string `json:"errors"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Errors) != 0 {
+		t.Fatalf("expected zero bulk-delete errors, got %+v", out.Errors)
+	}
+	if len(out.Deleted) != 4 {
+		t.Fatalf("expected 4 deleted entries, got %+v", out.Deleted)
+	}
+	if out.Deleted[0] != "parent/child/grandchild.txt" {
+		t.Fatalf("expected deepest path deleted first, got order %+v", out.Deleted)
+	}
+	if out.Deleted[len(out.Deleted)-1] != "parent" {
+		t.Fatalf("expected parent directory deleted last, got order %+v", out.Deleted)
+	}
+	if _, err := os.Stat(filepath.Join(upDir, "parent")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected parent directory removed, stat err=%v", err)
 	}
 }

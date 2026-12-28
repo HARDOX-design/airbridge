@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -525,9 +526,10 @@ func GenerateID(prefix string) string {
 }
 
 func cloneClips(in []ClipboardItem) []ClipboardItem {
-	out := make([]ClipboardItem, len(in))
-	copy(out, in)
-	return out
+	if len(in) == 0 {
+		return []ClipboardItem{}
+	}
+	return slices.Clone(in)
 }
 
 func truncateRunes(s string, max int) string {

@@ -1,11 +1,12 @@
 package share
 
 import (
+	"cmp"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
@@ -102,9 +103,8 @@ func NormalizeUploadManifest(fileNames []string, fileCount *int, totalSize int64
 	if fileCount != nil && *fileCount != len(normalized) {
 		return nil, ErrManifestInvalid
 	}
-	sorted := make([]string, len(normalized))
-	copy(sorted, normalized)
-	sort.Strings(sorted)
+	sorted := slices.Clone(normalized)
+	slices.Sort(sorted)
 	rawCanon, _ := json.Marshal(struct {
 		Files     []string `json:"files"`
 		FileCount int      `json:"fileCount"`
@@ -482,8 +482,8 @@ func (s *Store) PendingRequestsForOwner(linkID string) []OwnerAccessRequest {
 			})
 		}
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].CreatedAt < out[j].CreatedAt
+	slices.SortFunc(out, func(a, b OwnerAccessRequest) int {
+		return cmp.Compare(a.CreatedAt, b.CreatedAt)
 	})
 	return out
 }

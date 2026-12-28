@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -204,7 +205,7 @@ func TestRoomSettingsUpdatePersistBroadcastAndEnforce(t *testing.T) {
 	} else if perm := fi.Mode().Perm(); perm != 0o600 {
 		t.Fatalf("expected config.json permissions 0600, got %04o", perm)
 	}
-	if _, statErr := os.Stat(persist.HistoryPath(env.dataDir)); !os.IsNotExist(statErr) {
+	if _, statErr := os.Stat(persist.HistoryPath(env.dataDir)); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("expected history.json not to be written by roomSettings update")
 	}
 	snap, ok, err := persist.Load(env.dataDir)
@@ -302,7 +303,7 @@ func TestVaultDestinationSwitchPersistAndInFlightSafety(t *testing.T) {
 	releaseOld()
 
 	// Verify persisted in config.json without touching history.json.
-	if _, statErr := os.Stat(persist.HistoryPath(env.dataDir)); !os.IsNotExist(statErr) {
+	if _, statErr := os.Stat(persist.HistoryPath(env.dataDir)); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("expected history.json not to be written by vaultDestination update")
 	}
 	snap, ok, err := persist.Load(env.dataDir)

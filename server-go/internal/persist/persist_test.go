@@ -2,6 +2,7 @@ package persist
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"sync"
@@ -116,7 +117,7 @@ func TestSplitSaveAndLoad(t *testing.T) {
 	}
 
 	// Verify legacy state.json was not created.
-	if _, err := os.Stat(StatePath(dir)); !os.IsNotExist(err) {
+	if _, err := os.Stat(StatePath(dir)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected legacy state.json not to be created by split saves")
 	}
 

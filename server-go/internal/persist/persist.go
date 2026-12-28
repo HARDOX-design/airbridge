@@ -3,6 +3,7 @@ package persist
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -124,7 +125,7 @@ func normalizeSettingsFromRawMap(rawMap map[string]json.RawMessage, roomOut **st
 func loadConfigFile(dataDir string) (ConfigSnapshot, bool, error) {
 	raw, err := os.ReadFile(ConfigPath(dataDir))
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			return ConfigSnapshot{}, false, nil
 		}
 		return ConfigSnapshot{}, false, err
@@ -150,7 +151,7 @@ func loadConfigFile(dataDir string) (ConfigSnapshot, bool, error) {
 func loadHistoryFile(dataDir string) (HistorySnapshot, bool, error) {
 	raw, err := os.ReadFile(HistoryPath(dataDir))
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			return HistorySnapshot{}, false, nil
 		}
 		return HistorySnapshot{}, false, err
@@ -166,7 +167,7 @@ func loadHistoryFile(dataDir string) (HistorySnapshot, bool, error) {
 func loadLegacyStateFile(dataDir string) (Snapshot, bool, error) {
 	raw, err := os.ReadFile(StatePath(dataDir))
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			return Snapshot{}, false, nil
 		}
 		return Snapshot{}, false, err

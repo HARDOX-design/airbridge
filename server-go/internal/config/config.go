@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
@@ -145,7 +146,7 @@ func loadFileConfig(dataDir string) (fileConfig, bool) {
 	cfgPath := filepath.Join(dataDir, "config.json")
 	raw, err := os.ReadFile(cfgPath)
 	if err != nil {
-		if !os.IsNotExist(err) {
+		if !errors.Is(err, os.ErrNotExist) {
 			log.Printf("warning: failed to read %s: %v", cfgPath, err)
 		}
 		return fileConfig{}, false

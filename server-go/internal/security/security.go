@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"net/http"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -652,9 +653,10 @@ func (m *Manager) LogAudit(action, ip, detail string) {
 func (m *Manager) AuditLog() []AuditEvent {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	out := make([]AuditEvent, len(m.audit))
-	copy(out, m.audit)
-	return out
+	if len(m.audit) == 0 {
+		return []AuditEvent{}
+	}
+	return slices.Clone(m.audit)
 }
 
 func normalizeTargetedKey(relPath string) string {

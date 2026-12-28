@@ -1,12 +1,14 @@
 package httpapi
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -228,15 +230,10 @@ func (s *Server) handleBulkDelete(w http.ResponseWriter, r *http.Request) {
 	errs := make([]map[string]string, 0)
 
 	// Delete deepest paths first so child entries clear cleanly before parent folders.
-	sorted := make([]string, len(targets))
-	copy(sorted, targets)
-	for i := 0; i < len(sorted); i++ {
-		for j := i + 1; j < len(sorted); j++ {
-			if strings.Count(sorted[j], "/") > strings.Count(sorted[i], "/") {
-				sorted[i], sorted[j] = sorted[j], sorted[i]
-			}
-		}
-	}
+	sorted := slices.Clone(targets)
+	slices.SortFunc(sorted, func(a, b string) int {
+		return cmp.Compare(strings.Count(b, "/"), strings.Count(a, "/"))
+	})
 
 	for _, raw := range sorted {
 		name := strings.TrimSpace(raw)
