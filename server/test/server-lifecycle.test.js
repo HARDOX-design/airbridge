@@ -18,6 +18,8 @@ process.env.DISABLE_HTTPS = '1';
 
 const { WebSocketServer, WebSocket } = require('ws');
 const {
+  createConfiguredHttpServer,
+  createConfiguredHttpsServer,
   createServerLifecycleManager,
   WS_CLOSE_SERVER_RESTARTING,
   WS_CLOSE_SERVER_STOPPING,
@@ -1092,5 +1094,125 @@ describe('Host-only lifecycle and autostart API endpoints', () => {
       await closeServer(lifecycle.getHttpServer());
       await closeServer(httpServer);
     }
+  });
+});
+
+describe('configured server factory helpers', () => {
+  it('configures HTTP socket options, timeouts, and optional upgrade listener', () => {
+    const app = (_req, _res) => {};
+    const handleUpgradeRequest = () => {};
+    const calls = [];
+    const fakeHttpModule = {
+      createServer(options, handler) {
+        const listeners = [];
+        const srv = {
+          on(event, fn) {
+            listeners.push({ event, fn });
+          },
+          _listeners: listeners,
+        };
+        calls.push({ options, handler, srv });
+        return srv;
+      },
+    };
+
+    const withUpgrade = createConfiguredHttpServer({
+      app,
+      handleUpgradeRequest,
+      httpModule: fakeHttpModule,
+    });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].handler, app);
+    assert.deepEqual(calls[0].options, {
+      highWaterMark: 2 * 1024 * 1024,
+      noDelay: true,
+      keepAlive: true,
+      keepAliveInitialDelay: 60000,
+    });
+    assert.equal(withUpgrade.requestTimeout, 0);
+    assert.equal(withUpgrade.headersTimeout, 0);
+    assert.equal(withUpgrade.keepAliveTimeout, 300000);
+    assert.equal(withUpgrade.maxRequestsPerSocket, 0);
+    assert.equal(withUpgrade.timeout, 0);
+    assert.deepEqual(withUpgrade._listeners, [
+      { event: 'upgrade', fn: handleUpgradeRequest },
+    ]);
+
+    const withoutUpgrade = createConfiguredHttpServer({
+      app,
+      httpModule: fakeHttpModule,
+    });
+    assert.equal(calls.length, 2);
+    assert.equal(withoutUpgrade.requestTimeout, 0);
+    assert.equal(withoutUpgrade.headersTimeout, 0);
+    assert.equal(withoutUpgrade.keepAliveTimeout, 300000);
+    assert.equal(withoutUpgrade.maxRequestsPerSocket, 0);
+    assert.equal(withoutUpgrade.timeout, 0);
+    assert.deepEqual(withoutUpgrade._listeners, []);
+  });
+
+  it('configures HTTPS TLS defaults, socket options, timeouts, and optional upgrade listener without mutating creds', () => {
+    const app = (_req, _res) => {};
+    const handleUpgradeRequest = () => {};
+    const creds = { key: 'test-key', cert: 'test-cert', ca: 'test-ca' };
+    const credsSnapshot = { ...creds };
+    const calls = [];
+    const fakeHttpsModule = {
+      createServer(options, handler) {
+        const listeners = [];
+        const srv = {
+          on(event, fn) {
+            listeners.push({ event, fn });
+          },
+          _listeners: listeners,
+        };
+        calls.push({ options, handler, srv });
+        return srv;
+      },
+    };
+
+    const withUpgrade = createConfiguredHttpsServer({
+      app,
+      creds,
+      handleUpgradeRequest,
+      httpsModule: fakeHttpsModule,
+    });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].handler, app);
+    assert.deepEqual(calls[0].options, {
+      key: 'test-key',
+      cert: 'test-cert',
+      ca: 'test-ca',
+      minVersion: 'TLSv1.2',
+      maxVersion: 'TLSv1.3',
+      sessionTimeout: 300,
+      highWaterMark: 2 * 1024 * 1024,
+      noDelay: true,
+      keepAlive: true,
+      keepAliveInitialDelay: 60000,
+    });
+    assert.deepEqual(creds, credsSnapshot);
+    assert.equal(withUpgrade.requestTimeout, 0);
+    assert.equal(withUpgrade.headersTimeout, 0);
+    assert.equal(withUpgrade.keepAliveTimeout, 300000);
+    assert.equal(withUpgrade.maxRequestsPerSocket, 0);
+    assert.equal(withUpgrade.timeout, 0);
+    assert.deepEqual(withUpgrade._listeners, [
+      { event: 'upgrade', fn: handleUpgradeRequest },
+    ]);
+
+    const withoutUpgrade = createConfiguredHttpsServer({
+      app,
+      creds,
+      httpsModule: fakeHttpsModule,
+    });
+    assert.equal(calls.length, 2);
+    assert.deepEqual(creds, credsSnapshot);
+    assert.equal(withoutUpgrade.requestTimeout, 0);
+    assert.equal(withoutUpgrade.headersTimeout, 0);
+    assert.equal(withoutUpgrade.keepAliveTimeout, 300000);
+    assert.equal(withoutUpgrade.maxRequestsPerSocket, 0);
+    assert.equal(withoutUpgrade.timeout, 0);
+    assert.deepEqual(withoutUpgrade._listeners, []);
   });
 });

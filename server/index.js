@@ -6,7 +6,6 @@ if (!process.env.UV_THREADPOOL_SIZE) {
 }
 const express = require('express');
 const http = require('http');
-const https = require('https');
 const { WebSocketServer, WebSocket } = require('ws');
 const path = require('path');
 const fs = require('fs');
@@ -61,7 +60,11 @@ const {
   clearClipboardHistory,
 } = require('./lib/clipboardMutations');
 const { createMdnsResponder } = require('./lib/mdnsResponder');
-const { createServerLifecycleManager } = require('./lib/serverLifecycle');
+const {
+  createConfiguredHttpServer,
+  createConfiguredHttpsServer,
+  createServerLifecycleManager,
+} = require('./lib/serverLifecycle');
 const { createHostBatteryProvider } = require('./lib/hostBattery');
 const {
   createTrayController,
@@ -872,20 +875,10 @@ const upload = multer({
 });
 
 // Create HTTP server with high-throughput socket buffers and disabled timeouts for LAN transfers
-let server = http.createServer(
-  {
-    highWaterMark: 2 * 1024 * 1024,
-    noDelay: true,
-    keepAlive: true,
-    keepAliveInitialDelay: 60000,
-  },
+let server = createConfiguredHttpServer({
   app,
-);
-server.requestTimeout = 0;
-server.headersTimeout = 0;
-server.keepAliveTimeout = 300000;
-server.maxRequestsPerSocket = 0;
-server.timeout = 0;
+  handleUpgradeRequest,
+});
 
 // WebSocket Server (noServer: true so upgrade requests can be authenticated strictly; 512KB frame cap)
 const wss = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024 });
@@ -1670,8 +1663,6 @@ function handleUpgradeRequest(req, socket, head) {
     wss.emit('connection', ws, req, wsAuthContext);
   });
 }
-
-server.on('upgrade', handleUpgradeRequest);
 
 function rejectDeviceIdConflict(
   ws,
@@ -4108,25 +4099,11 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
       }
       if (creds && REQUESTED_HTTPS_PORT > 0 && REQUESTED_HTTPS_PORT <= 65535) {
         try {
-          httpsServer = https.createServer(
-            {
-              ...creds,
-              minVersion: 'TLSv1.2',
-              maxVersion: 'TLSv1.3',
-              sessionTimeout: 300,
-              highWaterMark: 2 * 1024 * 1024,
-              noDelay: true,
-              keepAlive: true,
-              keepAliveInitialDelay: 60000,
-            },
+          httpsServer = createConfiguredHttpsServer({
             app,
-          );
-          httpsServer.requestTimeout = 0;
-          httpsServer.headersTimeout = 0;
-          httpsServer.keepAliveTimeout = 300000;
-          httpsServer.maxRequestsPerSocket = 0;
-          httpsServer.timeout = 0;
-          httpsServer.on('upgrade', handleUpgradeRequest);
+            creds,
+            handleUpgradeRequest,
+          });
           httpsServer.on('error', (httpsErr) => {
             console.warn(
               `[TLS] HTTPS listener failed on port ${REQUESTED_HTTPS_PORT}: ${httpsErr && httpsErr.code ? httpsErr.code : 'UNKNOWN'} - ${httpsErr && httpsErr.message ? httpsErr.message : String(httpsErr)}`,
