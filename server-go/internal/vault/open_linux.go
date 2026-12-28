@@ -101,5 +101,5 @@ func (s *Store) openPlannedFile(rawRel string) (*os.File, error) {
 		_ = syscall.Close(leafFD)
 		return nil, ErrForbidden
 	}
-	return os.NewFile(uintptr(leafFD), filepath.Join(s.dir, clean)), nil
+	return os.NewFile(uintptr(leafFD), "vault-entry"), nil
 }
