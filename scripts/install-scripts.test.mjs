@@ -1,0 +1,769 @@
+import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, '..');
+const INSTALL_SH = path.join(REPO_ROOT, 'server-go', 'install.sh');
+const INSTALL_PS1 = path.join(REPO_ROOT, 'server-go', 'install.ps1');
+
+const UNIX_ASSET_NAME = 'AirBridge-2.0.0-linux-x64.tar.xz';
+const UNIX_BIN_NAME = 'AirBridge-2.0.0-linux-x64';
+const WIN_ASSET_NAME = 'AirBridge-2.0.0-windows-x64.zip';
+const WIN_BIN_NAME = 'AirBridge-2.0.0-windows-x64.exe';
+
+const HAS_PWSH =
+  spawnSync('pwsh', ['--version'], { encoding: 'utf8' }).status === 0;
+
+function sha256File(filePath) {
+  const hash = crypto.createHash('sha256');
+  hash.update(fs.readFileSync(filePath));
+  return hash.digest('hex');
+}
+
+function findExecutable(name) {
+  const pathDirs = (process.env.PATH || '').split(path.delimiter);
+  for (const dir of pathDirs) {
+    if (!dir) continue;
+    const candidate = path.join(dir, name);
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      return candidate;
+    } catch {
+      // continue searching PATH
+    }
+  }
+  return null;
+}
+
+function writeExecutable(filePath, content) {
+  fs.writeFileSync(filePath, content, { mode: 0o755 });
+  fs.chmodSync(filePath, 0o755);
+}
+
+function createUnixFixture(options = {}) {
+  const {
+    includeSumsAsset = true,
+    sumsContent = null,
+    sumsBuilder = null,
+    hashTool = 'sha256sum',
+    failHash = false,
+    includeDownloadTools = true,
+  } = options;
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-install-sh-'));
+  const homeDir = path.join(root, 'home');
+  const binDir = path.join(root, 'bin');
+  const dataDir = path.join(root, 'data');
+  const uploadsDir = path.join(root, 'uploads');
+  const fixtureDir = path.join(root, 'fixtures');
+  const stageDir = path.join(root, 'stage');
+  const stubBinDir = path.join(root, 'stub-bin');
+
+  for (const dir of [
+    homeDir,
+    binDir,
+    dataDir,
+    uploadsDir,
+    fixtureDir,
+    stageDir,
+    stubBinDir,
+  ]) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+
+  const dummyBinPath = path.join(stageDir, UNIX_BIN_NAME);
+  writeExecutable(dummyBinPath, '#!/bin/sh\necho "airbridge-stub"\n');
+
+  const archivePath = path.join(fixtureDir, UNIX_ASSET_NAME);
+  const tarResult = spawnSync(
+    'tar',
+    ['-cJf', archivePath, '-C', stageDir, UNIX_BIN_NAME],
+    { encoding: 'utf8' },
+  );
+  assert.equal(
+    tarResult.status,
+    0,
+    `Failed to build test archive: ${tarResult.stderr || tarResult.stdout}`,
+  );
+
+  const archiveDigest = sha256File(archivePath);
+  const resolvedSums = sumsBuilder
+    ? sumsBuilder(archiveDigest)
+    : sumsContent !== null
+      ? sumsContent
+      : `${archiveDigest}  ${UNIX_ASSET_NAME}\n`;
+  const sumsPath = path.join(fixtureDir, 'SHA256SUMS.txt');
+  fs.writeFileSync(sumsPath, resolvedSums);
+
+  const assetUrl = `https://example.invalid/downloads/${UNIX_ASSET_NAME}`;
+  const sumsUrl = 'https://example.invalid/downloads/SHA256SUMS.txt';
+  const assets = [{ name: UNIX_ASSET_NAME, browser_download_url: assetUrl }];
+  if (includeSumsAsset) {
+    assets.push({ name: 'SHA256SUMS.txt', browser_download_url: sumsUrl });
+  }
+  const releaseJsonPath = path.join(fixtureDir, 'releases.json');
+  fs.writeFileSync(
+    releaseJsonPath,
+    JSON.stringify([{ draft: false, assets }], null, 2),
+  );
+
+  // Symlink only the specific commands needed for an isolated PATH.
+  const baseTools = [
+    'bash',
+    'mktemp',
+    'rm',
+    'mkdir',
+    'cp',
+    'chmod',
+    'find',
+    'head',
+    'tr',
+    'cat',
+    'dirname',
+  ];
+  const downloadTools = includeDownloadTools ? ['tar', 'xz', 'awk'] : [];
+  for (const tool of [...baseTools, ...downloadTools]) {
+    const resolved = findExecutable(tool);
+    if (resolved) {
+      fs.symlinkSync(resolved, path.join(stubBinDir, tool));
+    }
+  }
+
+  if (failHash) {
+    writeExecutable(
+      path.join(stubBinDir, 'sha256sum'),
+      '#!/bin/sh\necho "simulated hash failure" >&2\nexit 1\n',
+    );
+  } else if (hashTool === 'sha256sum' || hashTool === 'shasum') {
+    const resolved = findExecutable(hashTool);
+    assert.ok(resolved, `Expected ${hashTool} to exist on test host`);
+    fs.symlinkSync(resolved, path.join(stubBinDir, hashTool));
+  }
+
+  // Deterministic Linux x86_64 uname stub so tests behave identically on macOS/Linux.
+  writeExecutable(
+    path.join(stubBinDir, 'uname'),
+    `#!/bin/sh
+if [ "$1" = "-s" ]; then
+  echo "Linux"
+elif [ "$1" = "-m" ]; then
+  echo "x86_64"
+else
+  echo "Linux"
+fi
+`,
+  );
+
+  if (includeDownloadTools) {
+    writeExecutable(
+      path.join(stubBinDir, 'curl'),
+      `#!/bin/sh
+set -eu
+url=""
+out=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o)
+      out="$2"
+      shift 2
+      ;;
+    -*)
+      shift
+      ;;
+    *)
+      url="$1"
+      shift
+      ;;
+  esac
+done
+case "$url" in
+  https://api.github.com/repos/*/releases*)
+    src="${releaseJsonPath}"
+    ;;
+  "${assetUrl}")
+    src="${archivePath}"
+    ;;
+  "${sumsUrl}")
+    src="${sumsPath}"
+    ;;
+  *)
+    echo "unexpected curl url: $url" >&2
+    exit 1
+    ;;
+esac
+if [ -n "$out" ]; then
+  cp "$src" "$out"
+else
+  cat "$src"
+fi
+`,
+    );
+  }
+
+  return {
+    root,
+    homeDir,
+    binDir,
+    dataDir,
+    uploadsDir,
+    stubBinDir,
+    dummyBinPath,
+    archiveDigest,
+    installedBinPath: path.join(binDir, 'airbridge'),
+  };
+}
+
+function runUnixInstall(fixture, extraArgs = [], { piped = false } = {}) {
+  const bashPath = findExecutable('bash');
+  assert.ok(bashPath, 'Expected bash to exist on test host');
+  const env = {
+    HOME: fixture.homeDir,
+    PATH: fixture.stubBinDir,
+    AIRBRIDGE_BIN_DIR: fixture.binDir,
+    AIRBRIDGE_DATA_DIR: fixture.dataDir,
+    AIRBRIDGE_UPLOADS_DIR: fixture.uploadsDir,
+  };
+  const args = piped
+    ? ['-s', '--', '--no-autostart', '--no-open', ...extraArgs]
+    : [INSTALL_SH, '--no-autostart', '--no-open', ...extraArgs];
+  const input = piped ? fs.readFileSync(INSTALL_SH, 'utf8') : undefined;
+  return spawnSync(bashPath, args, {
+    encoding: 'utf8',
+    env,
+    input,
+  });
+}
+
+test('install.sh installs archive when LF SHA256SUMS.txt matches', () => {
+  const fixture = createUnixFixture();
+  try {
+    const result = runUnixInstall(fixture);
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.match(result.stdout, /SHA-256 verified\./);
+    assert.equal(fs.existsSync(fixture.installedBinPath), true);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('install.sh handles CRLF, uppercase hex digests, and *filename binary prefix', () => {
+  const fixture = createUnixFixture({
+    sumsBuilder: (digest) =>
+      `# release checksums\r\n${digest.toUpperCase()} *${UNIX_ASSET_NAME}\r\n`,
+  });
+  try {
+    const result = runUnixInstall(fixture);
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.match(result.stdout, /SHA-256 verified\./);
+    assert.equal(fs.existsSync(fixture.installedBinPath), true);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test(
+  'install.sh verifies checksums with shasum when sha256sum is absent',
+  {
+    skip: !findExecutable('shasum') && 'shasum is not available',
+  },
+  () => {
+    const fixture = createUnixFixture({ hashTool: 'shasum' });
+    try {
+      const result = runUnixInstall(fixture);
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      assert.match(result.stdout, /SHA-256 verified\./);
+      assert.equal(fs.existsSync(fixture.installedBinPath), true);
+    } finally {
+      fs.rmSync(fixture.root, { recursive: true, force: true });
+    }
+  },
+);
+
+test('install.sh fails closed when hash tool exits non-zero', () => {
+  const fixture = createUnixFixture({ failHash: true });
+  try {
+    const result = runUnixInstall(fixture);
+    assert.notEqual(
+      result.status,
+      0,
+      'Expected non-zero exit when hash tool fails',
+    );
+    assert.match(result.stderr, /failed to compute SHA-256 digest/i);
+    assert.equal(fs.existsSync(fixture.installedBinPath), false);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('install.sh fails closed when SHA256SUMS.txt asset is missing from release', () => {
+  const fixture = createUnixFixture({ includeSumsAsset: false });
+  try {
+    const result = runUnixInstall(fixture);
+    assert.notEqual(
+      result.status,
+      0,
+      'Expected non-zero exit without SHA256SUMS.txt',
+    );
+    assert.match(result.stderr, /missing SHA256SUMS\.txt/i);
+    assert.equal(fs.existsSync(fixture.installedBinPath), false);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('install.sh fails closed when archive entry is missing from SHA256SUMS.txt', () => {
+  const fixture = createUnixFixture({
+    sumsContent: `${'a'.repeat(64)}  AirBridge-2.0.0-macos-arm64.tar.xz\n`,
+  });
+  try {
+    const result = runUnixInstall(fixture);
+    assert.notEqual(
+      result.status,
+      0,
+      'Expected non-zero exit when entry is missing',
+    );
+    assert.match(result.stderr, /does not contain an entry/i);
+    assert.equal(fs.existsSync(fixture.installedBinPath), false);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('install.sh rejects substring and regex-metacharacter filename collisions', () => {
+  const fixture = createUnixFixture();
+  try {
+    const regexDotVariant = UNIX_ASSET_NAME.replaceAll('.', 'X');
+    fs.writeFileSync(
+      path.join(fixture.root, 'fixtures', 'SHA256SUMS.txt'),
+      [
+        `${fixture.archiveDigest}  extra-${UNIX_ASSET_NAME}`,
+        `${fixture.archiveDigest}  ${UNIX_ASSET_NAME}.sig`,
+        `${fixture.archiveDigest}  ${regexDotVariant}`,
+        '',
+      ].join('\n'),
+    );
+    const result = runUnixInstall(fixture);
+    assert.notEqual(
+      result.status,
+      0,
+      'Expected non-zero exit on filename collision',
+    );
+    assert.match(result.stderr, /does not contain an entry/i);
+    assert.equal(fs.existsSync(fixture.installedBinPath), false);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('install.sh fails closed on digest mismatch', () => {
+  const fixture = createUnixFixture({
+    sumsContent: `${'0'.repeat(64)}  ${UNIX_ASSET_NAME}\n`,
+  });
+  try {
+    const result = runUnixInstall(fixture);
+    assert.notEqual(
+      result.status,
+      0,
+      'Expected non-zero exit on digest mismatch',
+    );
+    assert.match(result.stderr, /SHA-256 verification failed/i);
+    assert.equal(fs.existsSync(fixture.installedBinPath), false);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('install.sh fails closed on malformed digest in SHA256SUMS.txt', () => {
+  const fixture = createUnixFixture({
+    sumsContent: `not-a-valid-digest  ${UNIX_ASSET_NAME}\n`,
+  });
+  try {
+    const result = runUnixInstall(fixture);
+    assert.notEqual(
+      result.status,
+      0,
+      'Expected non-zero exit on malformed digest',
+    );
+    assert.match(result.stderr, /invalid SHA-256 digest/i);
+    assert.equal(fs.existsSync(fixture.installedBinPath), false);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('install.sh fails closed when neither shasum nor sha256sum is installed', () => {
+  const fixture = createUnixFixture({ hashTool: null });
+  try {
+    const result = runUnixInstall(fixture);
+    assert.notEqual(
+      result.status,
+      0,
+      'Expected non-zero exit without hash tools',
+    );
+    assert.match(result.stderr, /shasum or sha256sum/i);
+    assert.equal(fs.existsSync(fixture.installedBinPath), false);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('install.sh preserves --from local installs without download or hash tools', () => {
+  const fixture = createUnixFixture({
+    hashTool: null,
+    includeDownloadTools: false,
+  });
+  try {
+    const result = runUnixInstall(fixture, ['--from', fixture.dummyBinPath]);
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.equal(fs.existsSync(fixture.installedBinPath), true);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('install.sh supports piped curl | bash execution with unset BASH_SOURCE', () => {
+  const fixture = createUnixFixture();
+  try {
+    const result = runUnixInstall(fixture, [], { piped: true });
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.match(result.stdout, /SHA-256 verified\./);
+    assert.equal(fs.existsSync(fixture.installedBinPath), true);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+function createPsFixture(options = {}) {
+  const {
+    includeSumsAsset = true,
+    sumsBuilder = null,
+    failHash = false,
+  } = options;
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-install-ps1-'));
+  const homeDir = path.join(root, 'home');
+  const localAppData = path.join(root, 'localappdata');
+  const appData = path.join(root, 'appdata');
+  const tempDir = path.join(root, 'temp');
+  const fixtureDir = path.join(root, 'fixtures');
+  const stageDir = path.join(root, 'stage');
+
+  for (const dir of [
+    homeDir,
+    localAppData,
+    appData,
+    tempDir,
+    fixtureDir,
+    stageDir,
+  ]) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+
+  const dummyExePath = path.join(stageDir, WIN_BIN_NAME);
+  fs.writeFileSync(dummyExePath, 'dummy-windows-exe\n');
+
+  const zipPath = path.join(fixtureDir, WIN_ASSET_NAME);
+  const zipResult = spawnSync(
+    'pwsh',
+    [
+      '-NoProfile',
+      '-Command',
+      `Compress-Archive -Path '${dummyExePath.replaceAll("'", "''")}' -DestinationPath '${zipPath.replaceAll("'", "''")}' -Force`,
+    ],
+    { encoding: 'utf8' },
+  );
+  assert.equal(
+    zipResult.status,
+    0,
+    `Failed to build test zip: ${zipResult.stderr || zipResult.stdout}`,
+  );
+
+  const archiveDigest = sha256File(zipPath);
+  const sumsContent = sumsBuilder
+    ? sumsBuilder(archiveDigest)
+    : `${archiveDigest}  ${WIN_ASSET_NAME}\n`;
+  const sumsPath = path.join(fixtureDir, 'SHA256SUMS.txt');
+  fs.writeFileSync(sumsPath, sumsContent);
+
+  const assetUrl = `https://example.invalid/downloads/${WIN_ASSET_NAME}`;
+  const sumsUrl = 'https://example.invalid/downloads/SHA256SUMS.txt';
+  const assets = [{ name: WIN_ASSET_NAME, browser_download_url: assetUrl }];
+  if (includeSumsAsset) {
+    assets.push({ name: 'SHA256SUMS.txt', browser_download_url: sumsUrl });
+  }
+  const releaseJsonPath = path.join(fixtureDir, 'releases.json');
+  fs.writeFileSync(
+    releaseJsonPath,
+    JSON.stringify([{ draft: false, assets }], null, 2),
+  );
+
+  const hashOverride = failHash
+    ? `
+function Get-FileHash {
+  param([string]$Algorithm, [string]$Path)
+  throw "Simulated Get-FileHash failure"
+}
+`
+    : '';
+
+  const psEscape = (value) => value.replaceAll("'", "''");
+  const harnessPath = path.join(root, 'run-install.ps1');
+  fs.writeFileSync(
+    harnessPath,
+    `param([string]$FromPath = '')
+$ErrorActionPreference = 'Stop'
+
+function Get-Process {
+  param([string]$Name, [string]$ErrorAction)
+  return @()
+}
+
+function Invoke-RestMethod {
+  param([string]$Uri, [hashtable]$Headers)
+  return (Get-Content -Raw -Path '${psEscape(releaseJsonPath)}' | ConvertFrom-Json)
+}
+
+function Invoke-WebRequest {
+  param([string]$Uri, [string]$OutFile)
+  if ($Uri -eq '${assetUrl}') {
+    Copy-Item -Force '${psEscape(zipPath)}' $OutFile
+  } elseif ($Uri -eq '${sumsUrl}') {
+    Copy-Item -Force '${psEscape(sumsPath)}' $OutFile
+  } else {
+    throw "Unexpected URL: $Uri"
+  }
+}
+
+function New-Object {
+  param([string]$ComObject, [string]$TypeName)
+  if ($ComObject -eq 'WScript.Shell') {
+    $shell = [PSCustomObject]@{}
+    $shell | Add-Member -MemberType ScriptMethod -Name CreateShortcut -Value {
+      param($ShortcutPath)
+      $shortcut = [PSCustomObject]@{
+        TargetPath = ''
+        WorkingDirectory = ''
+        Description = ''
+        Arguments = ''
+        IconLocation = ''
+        WindowStyle = 0
+      }
+      $shortcut | Add-Member -MemberType ScriptMethod -Name Save -Value {}
+      return $shortcut
+    }
+    return $shell
+  }
+  Microsoft.PowerShell.Utility\\New-Object @PSBoundParameters
+}
+${hashOverride}
+if ($FromPath -ne '') {
+  & '${psEscape(INSTALL_PS1)}' -From $FromPath -NoAutoStart -NoOpen
+} else {
+  & '${psEscape(INSTALL_PS1)}' -NoAutoStart -NoOpen
+}
+`,
+  );
+
+  return {
+    root,
+    homeDir,
+    localAppData,
+    appData,
+    tempDir,
+    dummyExePath,
+    harnessPath,
+    installedBinPath: path.join(localAppData, 'AirBridge', 'AirBridge.exe'),
+  };
+}
+
+function runPsInstall(fixture, { fromPath = '' } = {}) {
+  const args = ['-NoProfile', '-File', fixture.harnessPath];
+  if (fromPath) {
+    args.push('-FromPath', fromPath);
+  }
+  return spawnSync('pwsh', args, {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      HOME: fixture.homeDir,
+      LOCALAPPDATA: fixture.localAppData,
+      APPDATA: fixture.appData,
+      TEMP: fixture.tempDir,
+    },
+  });
+}
+
+const psTestOptions = HAS_PWSH ? {} : { skip: 'pwsh is not available' };
+
+test(
+  'install.ps1 installs archive when LF SHA256SUMS.txt matches',
+  psTestOptions,
+  () => {
+    const fixture = createPsFixture();
+    try {
+      const result = runPsInstall(fixture);
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      assert.match(result.stdout, /SHA-256 verified\./);
+      assert.equal(fs.existsSync(fixture.installedBinPath), true);
+    } finally {
+      fs.rmSync(fixture.root, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'install.ps1 handles CRLF, uppercase hex digests, and *filename binary prefix',
+  psTestOptions,
+  () => {
+    const fixture = createPsFixture({
+      sumsBuilder: (digest) =>
+        `# release checksums\r\n${digest.toUpperCase()} *${WIN_ASSET_NAME}\r\n`,
+    });
+    try {
+      const result = runPsInstall(fixture);
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      assert.match(result.stdout, /SHA-256 verified\./);
+      assert.equal(fs.existsSync(fixture.installedBinPath), true);
+    } finally {
+      fs.rmSync(fixture.root, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'install.ps1 fails closed when SHA256SUMS.txt asset is missing from release',
+  psTestOptions,
+  () => {
+    const fixture = createPsFixture({ includeSumsAsset: false });
+    try {
+      const result = runPsInstall(fixture);
+      assert.notEqual(
+        result.status,
+        0,
+        'Expected non-zero exit without SHA256SUMS.txt',
+      );
+      assert.match(result.stderr, /missing SHA256SUMS\.txt/i);
+      assert.equal(fs.existsSync(fixture.installedBinPath), false);
+    } finally {
+      fs.rmSync(fixture.root, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'install.ps1 fails closed when archive entry is missing from SHA256SUMS.txt',
+  psTestOptions,
+  () => {
+    const fixture = createPsFixture({
+      sumsBuilder: () =>
+        `${'a'.repeat(64)}  AirBridge-2.0.0-linux-x64.tar.xz\n`,
+    });
+    try {
+      const result = runPsInstall(fixture);
+      assert.notEqual(
+        result.status,
+        0,
+        'Expected non-zero exit when entry is missing',
+      );
+      assert.match(result.stderr, /does not contain an entry/i);
+      assert.equal(fs.existsSync(fixture.installedBinPath), false);
+    } finally {
+      fs.rmSync(fixture.root, { recursive: true, force: true });
+    }
+  },
+);
+
+test('install.ps1 rejects substring filename collisions', psTestOptions, () => {
+  const fixture = createPsFixture({
+    sumsBuilder: (digest) =>
+      [
+        `${digest}  extra-${WIN_ASSET_NAME}`,
+        `${digest}  ${WIN_ASSET_NAME}.sig`,
+        '',
+      ].join('\n'),
+  });
+  try {
+    const result = runPsInstall(fixture);
+    assert.notEqual(
+      result.status,
+      0,
+      'Expected non-zero exit on substring collision',
+    );
+    assert.match(result.stderr, /does not contain an entry/i);
+    assert.equal(fs.existsSync(fixture.installedBinPath), false);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('install.ps1 fails closed on digest mismatch', psTestOptions, () => {
+  const fixture = createPsFixture({
+    sumsBuilder: () => `${'0'.repeat(64)}  ${WIN_ASSET_NAME}\n`,
+  });
+  try {
+    const result = runPsInstall(fixture);
+    assert.notEqual(
+      result.status,
+      0,
+      'Expected non-zero exit on digest mismatch',
+    );
+    assert.match(result.stderr, /SHA-256 verification failed/i);
+    assert.equal(fs.existsSync(fixture.installedBinPath), false);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('install.ps1 fails closed on malformed digest', psTestOptions, () => {
+  const fixture = createPsFixture({
+    sumsBuilder: () => `invalid-digest  ${WIN_ASSET_NAME}\n`,
+  });
+  try {
+    const result = runPsInstall(fixture);
+    assert.notEqual(
+      result.status,
+      0,
+      'Expected non-zero exit on malformed digest',
+    );
+    assert.match(result.stderr, /Invalid SHA-256 digest/i);
+    assert.equal(fs.existsSync(fixture.installedBinPath), false);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('install.ps1 fails closed when Get-FileHash fails', psTestOptions, () => {
+  const fixture = createPsFixture({ failHash: true });
+  try {
+    const result = runPsInstall(fixture);
+    assert.notEqual(
+      result.status,
+      0,
+      'Expected non-zero exit when Get-FileHash fails',
+    );
+    assert.equal(fs.existsSync(fixture.installedBinPath), false);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test(
+  'install.ps1 preserves -From local installs without release downloads',
+  psTestOptions,
+  () => {
+    const fixture = createPsFixture({ includeSumsAsset: false });
+    try {
+      const result = runPsInstall(fixture, { fromPath: fixture.dummyExePath });
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      assert.equal(fs.existsSync(fixture.installedBinPath), true);
+    } finally {
+      fs.rmSync(fixture.root, { recursive: true, force: true });
+    }
+  },
+);

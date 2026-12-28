@@ -264,6 +264,9 @@ jobs:
       - name: Run standalone entry tests
         run: node --test scripts/standalone-entry.test.mjs
 
+      - name: Run installer script tests
+        run: node --test scripts/install-scripts.test.mjs
+
       - name: Compile Linux tray helper
         env:
           TRAY_HELPER_OUT: ${{ runner.temp }}/airbridge-tray
