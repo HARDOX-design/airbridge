@@ -1,6 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
 import {
-  DEFAULT_FEATURE_UNAVAILABLE_MESSAGE,
   formatApiError,
   isCapabilitySupported,
   isFeatureUnavailableResponse,
@@ -64,6 +63,7 @@ import {
 } from '../utils/toastQueue';
 import {
   getBrowserLanguages,
+  getFallbackLang,
   getSavedLanguagePreference,
   resolveLocale,
   translate,
@@ -81,7 +81,6 @@ import {
   type RoomDirectoryEntry,
 } from '../utils/roomDirectory';
 import {
-  formatRingToastMessage,
   resolveRingDeviceOs,
   shouldRingCurrentDevice,
   type RingTarget,
@@ -110,6 +109,34 @@ export interface PickVaultFolderResult {
 
 const RECENT_UPLOADED_FILES_LIMIT = 100;
 const RECONNECT_BACKOFF_MS = [1500, 3000, 6000, 12000, 15000] as const;
+
+function getActiveLocale() {
+  return resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
+}
+
+function formatLocalizedRingToastMessage(
+  locale: ReturnType<typeof resolveLocale>,
+  target: RingTarget,
+  targetLabel?: string
+): string {
+  const label = typeof targetLabel === 'string' ? targetLabel.trim() : '';
+  if (label) {
+    return translate(locale, 'ws.ringingNamed', { target: label });
+  }
+  switch (target) {
+    case 'mobile':
+      return translate(locale, 'ws.ringingMobile');
+    case 'android':
+      return translate(locale, 'ws.ringingAndroid');
+    case 'ios':
+      return translate(locale, 'ws.ringingIos');
+    case 'all':
+      return translate(locale, 'ws.ringingAll');
+    case 'mac':
+    default:
+      return translate(locale, 'ws.ringingHost');
+  }
+}
 
 export type ConnectionState =
   | 'connected'
@@ -1310,7 +1337,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               setIsAuthenticated(false);
               setDownloadToken('');
               setSessionAuthToken('');
-              showToast('Incorrect Office Room PIN');
+              showToast(translate(getActiveLocale(), 'ws.incorrectOfficePin'), 'warning');
               break;
             }
 
@@ -1479,7 +1506,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 currentCount: Number(data.currentCount) || 0,
                 message: reason,
               });
-              showToast(reason, 'error');
+              showToast(reason, 'error', { lang: getFallbackLang(getActiveLocale(), true) });
               break;
             }
 
@@ -1489,7 +1516,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               setConnectionState('kicked');
               setKickedInfo({ message: reason, timestamp: Date.now() });
               setLastCloseEvent({ code: 4004, reason, timestamp: Date.now() });
-              showToast(reason, 'warning');
+              showToast(reason, 'warning', { lang: getFallbackLang(getActiveLocale(), true) });
               break;
             }
 
@@ -1661,9 +1688,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 navigator.clipboard.writeText(incoming.text).catch(() => {});
               }
               showToast(
-                incoming.kind === 'image'
-                  ? `Synced image from ${incoming.from}`
-                  : `Synced clipboard from ${incoming.from}`
+                translate(
+                  getActiveLocale(),
+                  incoming.kind === 'image' ? 'ws.syncedImageFrom' : 'ws.syncedClipboardFrom',
+                  { from: incoming.from }
+                ),
+                'success'
               );
               clipboardItemsRef.current = capClipboardItems([incoming, ...clipboardItemsRef.current]);
               setClipboardItems((prev) => {
@@ -1698,7 +1728,14 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 ? !isSelfUpload
                 : Boolean(data.sender && data.sender.toLowerCase() !== deviceNameRef.current.toLowerCase());
               if (isFromOtherPeer && data.sender) {
-                showToast(`Received ${files.length} file(s) from ${data.sender}!`);
+                showToast(
+                  translate(
+                    getActiveLocale(),
+                    files.length === 1 ? 'ws.receivedFilesFromOne' : 'ws.receivedFilesFromMany',
+                    { count: files.length, sender: data.sender }
+                  ),
+                  'success'
+                );
                 notifyIfHidden({
                   enabled: desktopNotificationsEnabledRef.current,
                   title: `Files received from ${data.sender}`,
@@ -1835,7 +1872,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 break;
               }
               if (data.message) {
-                showToast(data.message, data.toastType === 'error' ? 'error' : 'info');
+                showToast(data.message, data.toastType === 'error' ? 'error' : 'info', {
+                  lang: getFallbackLang(getActiveLocale(), true),
+                });
               }
               break;
             }
@@ -1851,7 +1890,10 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                     pendingApprovalRequests: [...currentPending, data.device],
                   };
                 });
-                showToast(`Access requested by ${data.device.name}`);
+                showToast(
+                  translate(getActiveLocale(), 'ws.accessRequestedBy', { name: data.device.name }),
+                  'info'
+                );
                 if (
                   shouldNotifyPeerEvent({
                     myDeviceId: myDeviceIdRef.current,
@@ -1948,13 +1990,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                     if (hasLiveDevicesRef.current && devicesRef.current.length > 0) {
                       flushOutboxForDevices(devicesRef.current);
                     }
-                    showToast('Host Approved Access! Workspace Unlocked');
+                    showToast(translate(getActiveLocale(), 'officeLock.hostApproved'), 'success');
                   } else {
                     isOfficeLockedRef.current = true;
                     setIsOfficeLocked(true);
                     setIsAuthenticated(false);
                     setDownloadToken('');
-                    showToast('Host Denied Access to this Workspace');
+                    showToast(translate(getActiveLocale(), 'ws.hostDeniedAccess'), 'error');
                   }
                 }
               }
@@ -1973,7 +2015,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 if (data.deviceId === myDeviceIdRef.current) {
                   setIsOfficeLocked(true);
                   setIsAuthenticated(false);
-                  showToast('Access revoked by host');
+                  showToast(translate(getActiveLocale(), 'ws.accessRevokedByHost'), 'warning');
                 }
               }
               break;
@@ -2028,7 +2070,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 (m) => m.targetId === resolvedTargetId && m.id !== rejectedId
               ).length;
               if (currentPeerCount >= OUTBOX_LIMIT_PER_PEER && !existingOutbox) {
-                showToast('Outbox is full for this peer', 'error');
+                showToast(translate(getActiveLocale(), 'ws.outboxFullForPeer'), 'error');
                 break;
               }
 
@@ -2108,7 +2150,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 setChatMessages([]);
                 void clearChatHistory();
               }
-              showToast('Chat history cleared');
+              showToast(translate(getActiveLocale(), 'ws.chatHistoryCleared'), 'info');
               break;
             }
 
@@ -2187,10 +2229,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 void clearClipboardHistory();
               }
               showToast(
-                translate(
-                  resolveLocale(getSavedLanguagePreference(), getBrowserLanguages()),
-                  'clipboard.cleared'
-                )
+                translate(getActiveLocale(), 'clipboard.cleared'),
+                'info'
               );
               break;
             }
@@ -2397,20 +2437,29 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             if (data.downloadToken) setDownloadToken(data.downloadToken, 120000);
             if (data.pendingApproval) {
               setIsOfficeLocked(true);
-              showToast('Ticket verified. Waiting for host approval...');
+              showToast(translate(getActiveLocale(), 'ws.ticketVerifiedWaiting'), 'info');
             }
           } else {
+            const activeLocale = getActiveLocale();
+            const fallbackMsg = translate(activeLocale, 'ws.qrTicketExpired');
+            const unavailableMsg = translate(activeLocale, 'errors.featureUnavailable');
+            const errMsg = formatApiError({
+              status: res.status,
+              data,
+              fallback: fallbackMsg,
+              unavailableMessage: unavailableMsg,
+            });
             showToast(
-              formatApiError({
-                status: res.status,
-                data,
-                fallback: 'QR join ticket expired or already used. Enter Room PIN.',
-              })
+              errMsg,
+              'error',
+              errMsg === fallbackMsg || errMsg === unavailableMsg
+                ? undefined
+                : { lang: getFallbackLang(activeLocale, true) }
             );
           }
         })
         .catch(() => {
-          showToast('Could not verify QR join ticket.');
+          showToast(translate(getActiveLocale(), 'ws.qrTicketVerifyFailed'), 'error');
         })
         .finally(startRealtime);
     } else if (shouldVerifyQueryPin) {
@@ -2568,7 +2617,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
         if (data.pendingApproval) {
           setIsOfficeLocked(true);
-          showToast('Request sent! Waiting for host approval...');
+          showToast(translate(getActiveLocale(), 'ws.approvalRequestSent'), 'info');
           return { success: true, pendingApproval: true, message: data.message };
         }
 
@@ -2588,14 +2637,20 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         } else {
           connect();
         }
-        showToast('Office Workspace Unlocked');
+        showToast(translate(getActiveLocale(), 'ws.officeWorkspaceUnlocked'), 'success');
         return { success: true, pendingApproval: false };
       }
 
-      showToast(data.error || 'Incorrect Office PIN');
+      const activeLocale = getActiveLocale();
+      const serverError = typeof data.error === 'string' && data.error.trim() ? data.error.trim() : '';
+      showToast(
+        serverError || translate(activeLocale, 'ws.incorrectPinShort'),
+        'warning',
+        serverError ? { lang: getFallbackLang(activeLocale, true) } : undefined
+      );
       return { success: false, message: data.error };
     } catch {
-      showToast('PIN Verification Failed');
+      showToast(translate(getActiveLocale(), 'ws.pinVerificationFailed'), 'error');
       return { success: false, message: 'Connection error' };
     }
   }, [connect, flushOutboxForDevices, showToast]);
@@ -2640,18 +2695,30 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             approvedDevices: data.approvedDevices || prev.approvedDevices || [],
           };
         });
-        showToast(enabled ? 'Office Security & Space Configured' : 'Office Security Disabled');
+        showToast(
+          translate(
+            getActiveLocale(),
+            enabled ? 'ws.officeSecurityConfigured' : 'ws.officeSecurityDisabled'
+          ),
+          'success'
+        );
         return true;
       }
+      const activeLocale = getActiveLocale();
       const errData = await res.json().catch(() => ({}));
+      const serverError =
+        typeof errData?.error === 'string' && errData.error.trim() ? errData.error.trim() : '';
       const errMessage =
-        typeof errData?.error === 'string' && errData.error.trim()
-          ? errData.error.trim()
-          : `Failed to update office security (${res.status})`;
-      showToast(errMessage, 'error');
+        serverError ||
+        translate(activeLocale, 'ws.officeSecurityUpdateFailedStatus', { status: res.status });
+      showToast(
+        errMessage,
+        'error',
+        serverError ? { lang: getFallbackLang(activeLocale, true) } : undefined
+      );
       return false;
     } catch {
-      showToast('Failed to update office security', 'error');
+      showToast(translate(getActiveLocale(), 'ws.officeSecurityUpdateFailed'), 'error');
       return false;
     }
   }, [showToast]);
@@ -2682,13 +2749,25 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             approvedDevices: approvedList,
           };
         });
-        showToast(approved ? 'Colleague Approved! Access Granted' : 'Device Access Denied');
+        showToast(
+          translate(
+            getActiveLocale(),
+            approved ? 'ws.colleagueApproved' : 'ws.deviceAccessDenied'
+          ),
+          approved ? 'success' : 'info'
+        );
         return true;
       }
-      showToast(data.error || 'Failed to approve device');
+      const activeLocale = getActiveLocale();
+      const serverError = typeof data.error === 'string' && data.error.trim() ? data.error.trim() : '';
+      showToast(
+        serverError || translate(activeLocale, 'ws.approveDeviceFailed'),
+        'error',
+        serverError ? { lang: getFallbackLang(activeLocale, true) } : undefined
+      );
       return false;
     } catch {
-      showToast('Error connecting to server');
+      showToast(translate(getActiveLocale(), 'ws.serverConnectionError'), 'error');
       return false;
     }
   }, [showToast]);
@@ -2697,11 +2776,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   const sendClipboard = useCallback((text: string) => {
     if (!text.trim()) return false;
     if (!serverInfo?.isHost && !roomSettings.allowClipboard) {
-      showToast('Clipboard sync is disabled by the room host', 'error');
+      showToast(translate(getActiveLocale(), 'ws.clipboardDisabledByHost'), 'error');
       return false;
     }
     if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-      showToast('Not connected to the room', 'error');
+      showToast(translate(getActiveLocale(), 'ws.notConnectedToRoom'), 'error');
       return false;
     }
     const isUrl = /^https?:\/\//i.test(text.trim());
@@ -2723,15 +2802,15 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
   const sendClipboardImage = useCallback(async (fileOrBlob: Blob, filename?: string): Promise<ClipboardItem | null> => {
     if (!serverInfo?.isHost && !roomSettings.allowClipboard) {
-      showToast('Clipboard sync is disabled by the room host', 'error');
+      showToast(translate(getActiveLocale(), 'ws.clipboardDisabledByHost'), 'error');
       return null;
     }
     if (isOfficeLocked) {
-      showToast('Room is locked. Unlock to sync images.', 'error');
+      showToast(translate(getActiveLocale(), 'ws.roomLockedSyncImages'), 'error');
       return null;
     }
     if (fileOrBlob.size > 10 * 1024 * 1024) {
-      showToast('Clipboard image exceeds the 10 MB limit', 'error');
+      showToast(translate(getActiveLocale(), 'ws.clipboardImageTooLarge'), 'error');
       return null;
     }
     try {
@@ -2751,7 +2830,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.item) {
-        showToast(data.error || 'Failed to sync clipboard image', 'error');
+        const activeLocale = getActiveLocale();
+        const serverError = typeof data.error === 'string' && data.error.trim() ? data.error.trim() : '';
+        showToast(
+          serverError || translate(activeLocale, 'ws.clipboardImageSyncFailed'),
+          'error',
+          serverError ? { lang: getFallbackLang(activeLocale, true) } : undefined
+        );
         return null;
       }
       const synced: ClipboardItem = data.item;
@@ -2765,7 +2850,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       void putClipboardItem(synced);
       return synced;
     } catch {
-      showToast('Failed to sync clipboard image', 'error');
+      showToast(translate(getActiveLocale(), 'ws.clipboardImageSyncFailed'), 'error');
       return null;
     }
   }, [deviceName, isOfficeLocked, roomSettings.allowClipboard, serverInfo?.isHost, showToast]);
@@ -2795,10 +2880,16 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         void putClipboardItem(updated);
         return true;
       }
-      showToast(data.error || 'Failed to update pin state', 'error');
+      const activeLocale = getActiveLocale();
+      const serverError = typeof data.error === 'string' && data.error.trim() ? data.error.trim() : '';
+      showToast(
+        serverError || translate(activeLocale, 'ws.clipboardPinUpdateFailed'),
+        'error',
+        serverError ? { lang: getFallbackLang(activeLocale, true) } : undefined
+      );
       return false;
     } catch {
-      showToast('Failed to update pin state', 'error');
+      showToast(translate(getActiveLocale(), 'ws.clipboardPinUpdateFailed'), 'error');
       return false;
     }
   }, [showToast]);
@@ -2820,10 +2911,16 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         void deleteCachedClipboardItem(id);
         return true;
       }
-      showToast(data.error || 'Failed to delete clipboard item', 'error');
+      const activeLocale = getActiveLocale();
+      const serverError = typeof data.error === 'string' && data.error.trim() ? data.error.trim() : '';
+      showToast(
+        serverError || translate(activeLocale, 'ws.clipboardDeleteFailed'),
+        'error',
+        serverError ? { lang: getFallbackLang(activeLocale, true) } : undefined
+      );
       return false;
     } catch {
-      showToast('Failed to delete clipboard item', 'error');
+      showToast(translate(getActiveLocale(), 'ws.clipboardDeleteFailed'), 'error');
       return false;
     }
   }, [showToast]);
@@ -2851,10 +2948,16 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         }
         return true;
       }
-      showToast(data.error || 'Failed to clear clipboard history', 'error');
+      const activeLocale = getActiveLocale();
+      const serverError = typeof data.error === 'string' && data.error.trim() ? data.error.trim() : '';
+      showToast(
+        serverError || translate(activeLocale, 'ws.clipboardClearFailed'),
+        'error',
+        serverError ? { lang: getFallbackLang(activeLocale, true) } : undefined
+      );
       return false;
     } catch {
-      showToast('Failed to clear clipboard history', 'error');
+      showToast(translate(getActiveLocale(), 'ws.clipboardClearFailed'), 'error');
       return false;
     } finally {
       isClearingClipboardRef.current = false;
@@ -2881,7 +2984,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         payload.targetDeviceId = normalizedDeviceId;
       }
       wsRef.current.send(JSON.stringify(payload));
-      showToast(formatRingToastMessage(target, targetLabel));
+      showToast(formatLocalizedRingToastMessage(getActiveLocale(), target, targetLabel), 'info');
     }
   }, [showToast]);
 
@@ -2895,7 +2998,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       wsRef.current.send(JSON.stringify({
         type: 'ping_mac',
       }));
-      showToast('Ping sent to host speakers');
+      showToast(translate(getActiveLocale(), 'ws.pingSentToHost'), 'info');
     }
   }, [showToast]);
 
@@ -2920,11 +3023,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     const cleanAttachments = Array.isArray(attachments) && attachments.length > 0 ? attachments : undefined;
     if (!trimmedText && !cleanAttachments) return false;
     if (!serverInfo?.isHost && !roomSettings.allowChat) {
-      showToast('Peer chat is disabled by the room host', 'error');
+      showToast(translate(getActiveLocale(), 'ws.chatDisabledByHost'), 'error');
       return false;
     }
     if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-      showToast('Not connected to the room', 'error');
+      showToast(translate(getActiveLocale(), 'ws.notConnectedToRoom'), 'error');
       return false;
     }
     const cleanTargetId = typeof targetId === 'string' && targetId.trim().length > 0 ? targetId.trim() : undefined;
@@ -2959,13 +3062,16 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     const cleanTargetId = typeof targetId === 'string' ? targetId.trim() : '';
     if (!trimmed || !cleanTargetId) return false;
     if (!serverInfo?.isHost && !roomSettings.allowChat) {
-      showToast('Peer chat is disabled by the room host', 'error');
+      showToast(translate(getActiveLocale(), 'ws.chatDisabledByHost'), 'error');
       return false;
     }
 
     const peerCount = outboxMessagesRef.current.filter((m) => m.targetId === cleanTargetId).length;
     if (peerCount >= OUTBOX_LIMIT_PER_PEER) {
-      showToast(`Outbox limit reached (${OUTBOX_LIMIT_PER_PEER} queued messages for this peer)`, 'error');
+      showToast(
+        translate(getActiveLocale(), 'ws.outboxLimitReached', { limit: OUTBOX_LIMIT_PER_PEER }),
+        'error'
+      );
       return false;
     }
 
@@ -3029,7 +3135,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     const item = outboxMessagesRef.current.find((m) => m.id === id);
     if (!item) return false;
     if (!serverInfo?.isHost && !roomSettings.allowChat) {
-      showToast('Peer chat is disabled by the room host', 'error');
+      showToast(translate(getActiveLocale(), 'ws.chatDisabledByHost'), 'error');
       return false;
     }
 
@@ -3107,10 +3213,16 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         void clearBroadcastChatHistory();
         return true;
       }
-      showToast(data.error || 'Failed to clear chat history', 'error');
+      const activeLocale = getActiveLocale();
+      const serverError = typeof data.error === 'string' && data.error.trim() ? data.error.trim() : '';
+      showToast(
+        serverError || translate(activeLocale, 'ws.chatClearFailed'),
+        'error',
+        serverError ? { lang: getFallbackLang(activeLocale, true) } : undefined
+      );
       return false;
     } catch {
-      showToast('Failed to clear chat history', 'error');
+      showToast(translate(getActiveLocale(), 'ws.chatClearFailed'), 'error');
       return false;
     } finally {
       isClearingChatRef.current = false;
@@ -3120,7 +3232,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   // Customizable Room Settings (Room Name, Member Limit, Permissions)
   const updateRoomSettings = useCallback(async (patch: Partial<RoomSettings>): Promise<boolean> => {
     if (!isCapabilitySupported(serverInfoRef.current?.capabilities, 'roomSettings')) {
-      showToast(DEFAULT_FEATURE_UNAVAILABLE_MESSAGE, 'info');
+      showToast(translate(getActiveLocale(), 'errors.featureUnavailable'), 'info');
       return false;
     }
     const requestSeq = ++roomSettingsRequestSeqRef.current;
@@ -3147,15 +3259,23 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         return true;
       }
       if (requestSeq === roomSettingsRequestSeqRef.current) {
+        const activeLocale = getActiveLocale();
+        const fallbackMsg = translate(activeLocale, 'ws.roomSettingsUpdateFailed');
+        const unavailableMsg = translate(activeLocale, 'errors.featureUnavailable');
+        const errMsg = formatApiError({
+          status: res.status,
+          data,
+          fallback: fallbackMsg,
+          unavailableMessage: unavailableMsg,
+        });
         setRoomSettings(confirmedRoomSettingsRef.current);
         setServerInfo((prev) => (prev ? { ...prev, roomSettings: confirmedRoomSettingsRef.current } : prev));
         showToast(
-          formatApiError({
-            status: res.status,
-            data,
-            fallback: 'Failed to update room settings',
-          }),
-          'error'
+          errMsg,
+          'error',
+          errMsg === fallbackMsg || errMsg === unavailableMsg
+            ? undefined
+            : { lang: getFallbackLang(activeLocale, true) }
         );
       }
       return false;
@@ -3163,7 +3283,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       if (requestSeq === roomSettingsRequestSeqRef.current) {
         setRoomSettings(confirmedRoomSettingsRef.current);
         setServerInfo((prev) => (prev ? { ...prev, roomSettings: confirmedRoomSettingsRef.current } : prev));
-        showToast('Failed to update room settings', 'error');
+        showToast(translate(getActiveLocale(), 'ws.roomSettingsUpdateFailed'), 'error');
       }
       return false;
     } finally {
@@ -3174,8 +3294,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   // Switch active host save folder at runtime (Host-only)
   const updateVaultDestination = useCallback(async (destination: string): Promise<{ ok: boolean; downloadsDir?: string; error?: string }> => {
     if (!isCapabilitySupported(serverInfoRef.current?.capabilities, 'vaultDestination')) {
-      showToast(DEFAULT_FEATURE_UNAVAILABLE_MESSAGE, 'info');
-      return { ok: false, error: DEFAULT_FEATURE_UNAVAILABLE_MESSAGE };
+      const unavailableMsg = translate(getActiveLocale(), 'errors.featureUnavailable');
+      showToast(unavailableMsg, 'info');
+      return { ok: false, error: unavailableMsg };
     }
     try {
       const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
@@ -3190,18 +3311,33 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           const nextDir = data.downloadsDir.trim();
           setServerInfo((prev) => (prev ? { ...prev, downloadsDir: nextDir } : prev));
         }
-        showToast(`Save folder updated to ${data.downloadsDir || destination}`, 'success');
+        showToast(
+          translate(getActiveLocale(), 'ws.saveFolderUpdated', {
+            folder: data.downloadsDir || destination,
+          }),
+          'success'
+        );
         return { ok: true, downloadsDir: data.downloadsDir };
       }
+      const activeLocale = getActiveLocale();
+      const fallbackMsg = translate(activeLocale, 'ws.saveFolderUpdateFailed');
+      const unavailableMsg = translate(activeLocale, 'errors.featureUnavailable');
       const errMsg = formatApiError({
         status: res.status,
         data,
-        fallback: 'Failed to update save folder',
+        fallback: fallbackMsg,
+        unavailableMessage: unavailableMsg,
       });
-      showToast(errMsg, 'error');
+      showToast(
+        errMsg,
+        'error',
+        errMsg === fallbackMsg || errMsg === unavailableMsg
+          ? undefined
+          : { lang: getFallbackLang(activeLocale, true) }
+      );
       return { ok: false, error: errMsg };
     } catch {
-      const errMsg = 'Failed to update save folder';
+      const errMsg = translate(getActiveLocale(), 'ws.saveFolderUpdateFailed');
       showToast(errMsg, 'error');
       return { ok: false, error: errMsg };
     }
@@ -3212,11 +3348,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     initialPath?: string
   ): Promise<PickVaultFolderResult> => {
     if (!isCapabilitySupported(serverInfoRef.current?.capabilities, 'folderPicker')) {
-      showToast(DEFAULT_FEATURE_UNAVAILABLE_MESSAGE, 'info');
+      const unavailableMsg = translate(getActiveLocale(), 'errors.featureUnavailable');
+      showToast(unavailableMsg, 'info');
       return {
         ok: false,
         unavailable: true,
-        error: DEFAULT_FEATURE_UNAVAILABLE_MESSAGE,
+        error: unavailableMsg,
       };
     }
     try {
@@ -3348,14 +3485,20 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         body: JSON.stringify({ deviceId }),
       });
       if (res.ok) {
-        showToast('Participant removed from room', 'info');
+        showToast(translate(getActiveLocale(), 'ws.participantRemoved'), 'info');
         return true;
       }
+      const activeLocale = getActiveLocale();
       const data = await res.json().catch(() => ({}));
-      showToast(data.error || 'Failed to remove participant', 'error');
+      const serverError = typeof data.error === 'string' && data.error.trim() ? data.error.trim() : '';
+      showToast(
+        serverError || translate(activeLocale, 'ws.participantRemoveFailed'),
+        'error',
+        serverError ? { lang: getFallbackLang(activeLocale, true) } : undefined
+      );
       return false;
     } catch {
-      showToast('Failed to remove participant', 'error');
+      showToast(translate(getActiveLocale(), 'ws.participantRemoveFailed'), 'error');
       return false;
     }
   }, [showToast]);
@@ -3401,7 +3544,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           }
           return true;
         }
-        showToast(data.error || translate(activeLocale, 'roomDirectory.toastUpdateFailed'), 'error');
+        const serverError = typeof data.error === 'string' && data.error.trim() ? data.error.trim() : '';
+        showToast(
+          serverError || translate(activeLocale, 'roomDirectory.toastUpdateFailed'),
+          'error',
+          serverError ? { lang: getFallbackLang(activeLocale, true) } : undefined
+        );
         return false;
       } catch {
         showToast(translate(activeLocale, 'roomDirectory.toastUpdateFailed'), 'error');
@@ -3438,7 +3586,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             return next;
           });
         }
-        showToast(data.error || translate(activeLocale, 'roomDirectory.toastRemoveFailed'), 'error');
+        const serverError = typeof data.error === 'string' && data.error.trim() ? data.error.trim() : '';
+        showToast(
+          serverError || translate(activeLocale, 'roomDirectory.toastRemoveFailed'),
+          'error',
+          serverError ? { lang: getFallbackLang(activeLocale, true) } : undefined
+        );
         return false;
       } catch {
         if (removedEntry) {

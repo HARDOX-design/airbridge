@@ -7,7 +7,7 @@ import { isCapabilitySupported } from '../utils/serverCapabilities';
 import { M3VolumeIcon, M3VibrateIcon } from './M3Icons';
 import { RoomDirectoryCard } from './RoomDirectoryCard';
 import { getHostLabel } from '../utils/deviceOs';
-import { useTranslation } from '../i18n';
+import { getFallbackLang, useTranslation } from '../i18n';
 import type { PeerPreference } from '../utils/peerPreferences';
 import type { PeerIdentityInput } from '../hooks/usePeerPreferences';
 
@@ -57,7 +57,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   onOpenPairing,
   onOpenDiagnostics,
 }) => {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const [remoteUrl, setRemoteUrl] = useState('');
   const [isRingingLocal, setIsRingingLocal] = useState(false);
   const [fallbackConnectedAt] = useState(() => Date.now());
@@ -76,22 +76,36 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
       formattedUrl = 'https://' + formattedUrl;
     }
 
+    const forbiddenError = t('tools.openUrlHostOnly', { host: hostLabel });
+    const fallbackError = t('tools.openUrlFailed');
+    const networkError = t('tools.openUrlError');
+    const unavailableError = t('errors.featureUnavailable');
     const result = await requestHostAction(
       '/api/open-url',
       { url: formattedUrl },
       {
-        forbiddenError: `Only ${hostLabel} can open URLs in the host browser`,
-        fallbackError: 'Failed to open URL',
-        networkError: 'Error sending URL',
-        unavailableError: t('errors.featureUnavailable'),
+        forbiddenError,
+        fallbackError,
+        networkError,
+        unavailableError,
       }
     );
 
     if (result.ok) {
-      showToast(`Opened on ${hostLabel}`);
+      showToast(t('tools.openedOnHost', { host: hostLabel }), 'success');
       setRemoteUrl('');
     } else {
-      showToast(result.error || 'Failed to open URL', 'error');
+      const errMsg = result.error || fallbackError;
+      const isLocalized =
+        errMsg === forbiddenError ||
+        errMsg === fallbackError ||
+        errMsg === networkError ||
+        errMsg === unavailableError;
+      showToast(
+        errMsg,
+        'error',
+        isLocalized ? undefined : { lang: getFallbackLang(locale, true) }
+      );
     }
   };
 
@@ -99,14 +113,14 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
     if (!isConnected) return;
     setIsRingingLocal(true);
     onRingPhone();
-    showToast('Ringing paired phones...');
+    showToast(t('tools.ringingPairedPhones'), 'info');
     setTimeout(() => setIsRingingLocal(false), 5000);
   };
 
   const triggerPingMac = () => {
     if (!isConnected) return;
     onPingMac();
-    showToast(`Chime played on ${hostLabel}`);
+    showToast(t('tools.chimePlayedOnHost', { host: hostLabel }), 'info');
   };
 
   const cleanDevices = deduplicateDevices(devices);
