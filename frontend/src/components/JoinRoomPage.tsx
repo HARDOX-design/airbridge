@@ -12,10 +12,9 @@ import { isCapabilitySupported, type ServerCapabilities } from '../utils/serverC
 import { serverUrl } from '../utils/serverUrl';
 import { AirBridgeEmblem } from './AirBridgeLogo';
 import { LiveStatusRegion } from './LiveStatusRegion';
+import { PinCodeInput } from './PinCodeInput';
 
 const DIGIT_COUNT = 6;
-const FIRST_HALF_INDICES = [0, 1, 2] as const;
-const SECOND_HALF_INDICES = [3, 4, 5] as const;
 const APPROVAL_POLL_INTERVAL_MS = 2000;
 
 type StatusTone = 'neutral' | 'success' | 'error';
@@ -77,7 +76,7 @@ export const JoinRoomPage: React.FC = () => {
   const [statusIsFallback, setStatusIsFallback] = useState(false);
   const [statusTone, setStatusTone] = useState<StatusTone>('neutral');
 
-  const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const firstDigitInputRef = useRef<HTMLInputElement | null>(null);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const eventSourceRef = useRef<EventSource | null>(null);
   const pollGenerationRef = useRef(0);
@@ -96,7 +95,7 @@ export const JoinRoomPage: React.FC = () => {
     resolveTarget: (disabled, wasDisabled) => {
       if (wasDisabled && !disabled && pendingFirstDigitFocusRef.current) {
         pendingFirstDigitFocusRef.current = false;
-        return inputRefs.current[0];
+        return firstDigitInputRef.current;
       }
       return null;
     },
@@ -284,77 +283,6 @@ export const JoinRoomPage: React.FC = () => {
     setStatusTone('neutral');
   }, [stopApprovalWatch]);
 
-  const fillFromString = useCallback((raw: string, startIndex: number) => {
-    const cleaned = String(raw || '').replace(/[^0-9]/g, '');
-    if (!cleaned) return;
-
-    setDigits((prev) => {
-      const next = [...prev];
-      let cursor = startIndex;
-      for (let i = 0; i < cleaned.length && cursor < DIGIT_COUNT; i += 1) {
-        next[cursor] = cleaned.charAt(i);
-        cursor += 1;
-      }
-      return next;
-    });
-
-    const nextFocus = Math.min(startIndex + cleaned.length, DIGIT_COUNT - 1);
-    inputRefs.current[nextFocus]?.focus();
-  }, []);
-
-  const handleDigitChange = useCallback(
-    (index: number, rawValue: string) => {
-      const cleaned = rawValue.replace(/[^0-9]/g, '');
-      if (cleaned.length > 1) {
-        fillFromString(cleaned, index);
-        return;
-      }
-
-      setDigits((prev) => {
-        const next = [...prev];
-        next[index] = cleaned;
-        return next;
-      });
-
-      if (cleaned && index < DIGIT_COUNT - 1) {
-        inputRefs.current[index + 1]?.focus();
-      }
-    },
-    [fillFromString]
-  );
-
-  const handleDigitKeyDown = useCallback(
-    (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
-      if (e.key === 'Backspace' && !digits[index] && index > 0) {
-        e.preventDefault();
-        setDigits((prev) => {
-          const next = [...prev];
-          next[index - 1] = '';
-          return next;
-        });
-        inputRefs.current[index - 1]?.focus();
-      } else if (e.key === 'ArrowLeft' && index > 0) {
-        e.preventDefault();
-        inputRefs.current[index - 1]?.focus();
-      } else if (e.key === 'ArrowRight' && index < DIGIT_COUNT - 1) {
-        e.preventDefault();
-        inputRefs.current[index + 1]?.focus();
-      }
-    },
-    [digits]
-  );
-
-  const handleDigitPaste = useCallback(
-    (index: number, e: React.ClipboardEvent<HTMLInputElement>) => {
-      const text = e.clipboardData?.getData('text');
-      if (text) {
-        e.preventDefault();
-        fillFromString(text, index);
-      }
-    },
-    [fillFromString]
-  );
-
   const redeemCode = useCallback(
     async (pairingCode: string) => {
       if (submitting || pendingApproval || pairingCode.length !== DIGIT_COUNT) return;
@@ -470,29 +398,7 @@ export const JoinRoomPage: React.FC = () => {
       : statusTone === 'success'
         ? 'var(--status-success-text)'
         : 'var(--text-secondary)';
-
-  const renderDigitInput = (index: number) => (
-    <input
-      key={index}
-      ref={(el) => {
-        inputRefs.current[index] = el;
-      }}
-      className="digit-input w-full min-w-0 h-12 sm:h-[54px] rounded-xl font-mono text-xl sm:text-2xl font-bold text-center tabular-nums"
-      type="text"
-      inputMode="numeric"
-      pattern="[0-9]*"
-      maxLength={1}
-      autoComplete={index === 0 ? 'one-time-code' : 'off'}
-      aria-label={t('joinRoom.digitLabel', { index: index + 1 })}
-      data-index={index}
-      value={digits[index]}
-      disabled={inputsDisabled}
-      autoFocus={index === 0}
-      onChange={(e) => handleDigitChange(index, e.target.value)}
-      onKeyDown={(e) => handleDigitKeyDown(index, e)}
-      onPaste={(e) => handleDigitPaste(index, e)}
-    />
-  );
+  const isStatusError = statusTone === 'error' && Boolean(statusMessage);
 
   return (
     <div
@@ -525,22 +431,21 @@ export const JoinRoomPage: React.FC = () => {
         </p>
 
         <form id="join-form" onSubmit={handleSubmit} noValidate>
-          <div
-            className="grid grid-cols-[repeat(3,minmax(0,1fr))_auto_repeat(3,minmax(0,1fr))] items-center gap-1.5 sm:gap-2 mb-5"
-            role="group"
-            dir="ltr"
-            aria-label={t('joinRoom.codeGroupLabel')}
-          >
-            {FIRST_HALF_INDICES.map(renderDigitInput)}
-            <span
-              className="font-bold text-lg select-none px-0.5"
-              style={{ color: 'var(--text-secondary)' }}
-              aria-hidden="true"
-            >
-              -
-            </span>
-            {SECOND_HALF_INDICES.map(renderDigitInput)}
-          </div>
+          <PinCodeInput
+            mode="segmented"
+            digits={digits}
+            onDigitsChange={setDigits}
+            length={DIGIT_COUNT}
+            separatorAfter={3}
+            disabled={inputsDisabled}
+            autoFocus
+            groupAriaLabel={t('joinRoom.codeGroupLabel')}
+            getDigitAriaLabel={(index) => t('joinRoom.digitLabel', { index: index + 1 })}
+            isError={isStatusError}
+            errorId="join-status"
+            renderErrorRegion={false}
+            firstInputRef={firstDigitInputRef}
+          />
 
           <button
             id="join-submit"

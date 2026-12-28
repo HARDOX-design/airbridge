@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useId } from 'react';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { PassphraseInput } from './PassphraseInput';
 import { ProgressBar } from './ProgressBar';
@@ -78,6 +78,7 @@ export const EncryptedDecryptPanel: React.FC<EncryptedDecryptPanelProps> = ({
   formFooter,
 }) => {
   const { t } = useTranslation();
+  const errorId = useId();
   const isCompact = layout === 'compact';
 
   if (!webCryptoReady) {
@@ -115,6 +116,9 @@ export const EncryptedDecryptPanel: React.FC<EncryptedDecryptPanelProps> = ({
       aria-label={inputAriaLabel}
       autoFocus
       disabled={inputDisabled ?? isDecrypting}
+      errorMessage={errorMessage}
+      errorId={errorId}
+      renderErrorRegion={false}
       data-testid={inputTestId}
     />
   );
@@ -209,6 +213,7 @@ export const EncryptedDecryptPanel: React.FC<EncryptedDecryptPanelProps> = ({
       )}
 
       <LiveStatusRegion
+        id={errorId}
         politeness="assertive"
         active={Boolean(errorMessage)}
         lang={errorLang}

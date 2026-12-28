@@ -151,13 +151,45 @@ if [[ "$DO_UNINSTALL" -eq 1 ]]; then
 fi
 
 sha256_file() {
+  local output digest
   if command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$1" | awk '{print $1}'
+    output="$(shasum -a 256 "$1")" || return 1
   elif command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | awk '{print $1}'
+    output="$(sha256sum "$1")" || return 1
   else
-    echo ""
+    echo "error: shasum or sha256sum is required to verify download integrity" >&2
+    return 1
   fi
+  read -r digest _ <<< "$output"
+  printf '%s\n' "$digest" | tr '[:upper:]' '[:lower:]'
+}
+
+lookup_sha256_entry() {
+  local sums_file="$1"
+  local target="$2"
+  local line digest fname
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
+    line="${line#"${line%%[![:space:]]*}"}"
+    if [[ -z "$line" || "$line" == \#* ]]; then
+      continue
+    fi
+    digest="${line%%[[:space:]]*}"
+    fname="${line#"$digest"}"
+    if [[ "$fname" == "$line" || -z "$fname" ]]; then
+      continue
+    fi
+    fname="${fname#"${fname%%[![:space:]]*}"}"
+    fname="${fname%"${fname##*[![:space:]]}"}"
+    if [[ "$fname" == \** ]]; then
+      fname="${fname#\*}"
+    fi
+    if [[ "$fname" == "$target" ]]; then
+      printf '%s\n' "$digest" | tr '[:upper:]' '[:lower:]'
+      return 0
+    fi
+  done < "$sums_file"
+  return 1
 }
 
 parse_release_assets() {
@@ -284,6 +316,10 @@ else
     echo "error: jq, python3, or awk is required to parse GitHub release metadata" >&2
     exit 1
   fi
+  if ! command -v shasum >/dev/null 2>&1 && ! command -v sha256sum >/dev/null 2>&1; then
+    echo "error: shasum or sha256sum is required to verify AirBridge downloads" >&2
+    exit 1
+  fi
 
   API_URL="https://api.github.com/repos/$REPO/releases"
   if [[ -n "$RELEASE_TAG" ]]; then
@@ -299,22 +335,33 @@ else
     echo "error: could not find release asset ending in $ASSET_SUFFIX" >&2
     exit 1
   fi
+  if [[ -z "${SUMS_URL:-}" || "${SUMS_URL:-}" == "-" ]]; then
+    echo "error: release is missing SHA256SUMS.txt; refusing to install unverified archive" >&2
+    exit 1
+  fi
 
   echo "Downloading $ASSET_NAME..."
   curl -fsSL "$ASSET_URL" -o "$TMP_DIR/$ASSET_NAME"
+  curl -fsSL "$SUMS_URL" -o "$TMP_DIR/SHA256SUMS.txt"
 
-  if [[ "${SUMS_URL:-}" != "-" && -n "${SUMS_URL:-}" ]]; then
-    curl -fsSL "$SUMS_URL" -o "$TMP_DIR/SHA256SUMS.txt"
-    EXPECTED="$(grep "  $ASSET_NAME$" "$TMP_DIR/SHA256SUMS.txt" | awk '{print $1}' | head -n 1 || true)"
-    ACTUAL="$(sha256_file "$TMP_DIR/$ASSET_NAME")"
-    if [[ -n "$EXPECTED" && -n "$ACTUAL" && "$EXPECTED" != "$ACTUAL" ]]; then
-      echo "error: SHA-256 verification failed for $ASSET_NAME" >&2
-      exit 1
-    fi
-    if [[ -n "$EXPECTED" && -n "$ACTUAL" ]]; then
-      echo "SHA-256 verified."
-    fi
+  EXPECTED="$(lookup_sha256_entry "$TMP_DIR/SHA256SUMS.txt" "$ASSET_NAME" || true)"
+  if [[ -z "$EXPECTED" ]]; then
+    echo "error: SHA256SUMS.txt does not contain an entry for $ASSET_NAME" >&2
+    exit 1
   fi
+  if [[ ! "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "error: invalid SHA-256 digest for $ASSET_NAME in SHA256SUMS.txt" >&2
+    exit 1
+  fi
+  if ! ACTUAL="$(sha256_file "$TMP_DIR/$ASSET_NAME")" || [[ ! "$ACTUAL" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "error: failed to compute SHA-256 digest for $ASSET_NAME" >&2
+    exit 1
+  fi
+  if [[ "$EXPECTED" != "$ACTUAL" ]]; then
+    echo "error: SHA-256 verification failed for $ASSET_NAME (expected $EXPECTED, got $ACTUAL)" >&2
+    exit 1
+  fi
+  echo "SHA-256 verified."
 
   tar -xJf "$TMP_DIR/$ASSET_NAME" -C "$TMP_DIR"
   SOURCE_BIN="$(find "$TMP_DIR" -maxdepth 2 -type f -name 'AirBridge-*' ! -name '*.tar.xz' ! -name '*.zip' | head -n 1)"

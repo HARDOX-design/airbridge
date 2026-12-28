@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useId, useRef } from 'react';
+import React, { lazy, useState, useEffect, useId, useRef } from 'react';
 import { m, AnimatePresence } from 'framer-motion';
 import {
   Check,
@@ -49,7 +49,6 @@ import {
   M3BatteryPill,
 } from './M3Icons';
 import { AirBridgeEmblem } from './AirBridgeLogo';
-import { CompactButton } from './CompactButton';
 import { SlidingIndicator } from './SlidingIndicator';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { getHostLabel } from '../utils/deviceOs';
@@ -73,6 +72,7 @@ import { useSuspenseLoadingState } from '../utils/suspenseProgress';
 const HeaderQuickQr = LazyHeaderQuickQr.Component;
 const HeaderCustomizeTab = LazyHeaderCustomizeTab.Component;
 const PeerRenamePopover = LazyPeerRenamePopover.Component;
+const DockedUndoPill = lazy(() => import('./DockedUndoPill'));
 export type { AccentPreset, TabType, UiPreferences } from '../utils/uiPreferences';
 import {
   copyToClipboard,
@@ -121,6 +121,12 @@ interface HeaderProps {
   transferElapsedSecs?: number;
   activeToast?: ToastInfo | string | null;
   undoToasts?: ToastInfo[];
+  isUndoPaused?: boolean;
+  isUndoPinned?: boolean;
+  isUndoExpiringSoon?: boolean;
+  onPauseUndoTimers?: () => void;
+  onResumeUndoTimers?: () => void;
+  onSetUndoPinned?: (pinned: boolean) => void;
   onToggleTheme: () => void;
   onOpenQR: () => void;
   onOpenDiagnostics?: () => void;
@@ -166,6 +172,12 @@ export const Header: React.FC<HeaderProps> = ({
   transferElapsedSecs,
   activeToast = null,
   undoToasts = [],
+  isUndoPaused = false,
+  isUndoPinned = false,
+  isUndoExpiringSoon = false,
+  onPauseUndoTimers,
+  onResumeUndoTimers,
+  onSetUndoPinned,
   onToggleTheme,
   onOpenQR,
   onOpenDiagnostics,
@@ -195,7 +207,9 @@ export const Header: React.FC<HeaderProps> = ({
   const rightToggleRef = useRef<HTMLButtonElement | null>(null);
   const lastToggleTriggerRef = useRef<HTMLButtonElement | null>(null);
   const editNameButtonRef = useRef<HTMLButtonElement | null>(null);
+  const headerRef = useRef<HTMLElement | null>(null);
   const undoPillRef = useRef<HTMLDivElement | null>(null);
+  const [hasRenderedUndoPill, setHasRenderedUndoPill] = useState(false);
   const { scheduleFocus } = useFocusTransition();
   const islandPanelId = `${idPrefix}-island-panel`;
   const islandQrPanelId = `${idPrefix}-island-qr-panel`;
@@ -414,6 +428,40 @@ export const Header: React.FC<HeaderProps> = ({
     effectiveUndoToasts.length > 0 ? effectiveUndoToasts[effectiveUndoToasts.length - 1] : null;
   const pendingUndoCount = effectiveUndoToasts.length;
 
+  if (activeUndoToast && !hasRenderedUndoPill) {
+    setHasRenderedUndoPill(true);
+  }
+
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el || typeof document === 'undefined') return;
+
+    const updateHeaderHeight = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.height > 0) {
+        document.documentElement.style.setProperty(
+          '--ab-header-height',
+          `${Math.ceil(rect.bottom + 8)}px`
+        );
+      }
+    };
+
+    updateHeaderHeight();
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(updateHeaderHeight);
+      observer.observe(el);
+    }
+    window.addEventListener('resize', updateHeaderHeight);
+
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', updateHeaderHeight);
+      document.documentElement.style.removeProperty('--ab-header-height');
+    };
+  }, []);
+
   const hasLiveActivity = isTransferring || (!!toast && !isExpanded);
   const brandTitle =
     roomSettings?.roomName && roomSettings.roomName !== 'AirBridge Room' ? roomSettings.roomName : t('header.brand');
@@ -478,7 +526,7 @@ export const Header: React.FC<HeaderProps> = ({
       </AnimatePresence>
 
       {/* Floating Dynamic Island (Theme-Adaptive: Light in Light Mode, Obsidian in Dark Mode) */}
-      <header className="fixed top-3 inset-x-0 z-40 flex flex-col items-center pointer-events-none px-3 sm:px-4">
+      <header ref={headerRef} className="fixed top-3 inset-x-0 z-40 flex flex-col items-center pointer-events-none px-3 sm:px-4">
         <m.div
           initial={false}
           onBlur={(e) => {
@@ -1582,36 +1630,30 @@ export const Header: React.FC<HeaderProps> = ({
           data-testid="docked-undo-pill-live-region"
           className="pointer-events-none flex justify-center w-full"
         >
-          {activeUndoToast && (
-            <div
-              ref={undoPillRef}
-              data-testid="docked-undo-pill"
-              className={`ab-undo-pill ${islandText}`}
-              style={{ ...islandSurfaceStyle, boxShadow: islandCompactShadow }}
+          {hasRenderedUndoPill && (
+            <LazyBoundary
+              label={t('common.undo')}
+              visualFallback={<span className="sr-only">{t('common.loading')}</span>}
             >
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="ab-undo-pill-icon" aria-hidden="true">
-                  <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
-                </span>
-                <span className="text-xs font-medium truncate" lang={activeUndoToast.lang}>
-                  {activeUndoToast.message}
-                </span>
-                {pendingUndoCount > 1 && (
-                  <span data-testid="docked-undo-pill-count" className={`ab-undo-pill-count ${islandSoftBg}`}>
-                    +{pendingUndoCount - 1}
-                  </span>
-                )}
-              </div>
-              {activeUndoToast.onAction && (
-                <CompactButton
-                  variant="pill"
-                  onClick={activeUndoToast.onAction}
-                  className={`apple-press ab-undo-pill-btn ${islandPillActive}`}
-                >
-                  {activeUndoToast.actionLabel || t('common.undo')}
-                </CompactButton>
-              )}
-            </div>
+              <DockedUndoPill
+                activeUndoToast={activeUndoToast}
+                pendingUndoCount={pendingUndoCount}
+                isDark={isDark}
+                isUndoPaused={isUndoPaused}
+                isUndoPinned={isUndoPinned}
+                isUndoExpiringSoon={isUndoExpiringSoon}
+                islandText={islandText}
+                islandMuted={islandMuted}
+                islandSoftBg={islandSoftBg}
+                islandPillActive={islandPillActive}
+                islandSurfaceStyle={islandSurfaceStyle}
+                islandCompactShadow={islandCompactShadow}
+                undoPillRef={undoPillRef}
+                onPauseUndoTimers={onPauseUndoTimers}
+                onResumeUndoTimers={onResumeUndoTimers}
+                onSetUndoPinned={onSetUndoPinned}
+              />
+            </LazyBoundary>
           )}
         </div>
       </header>

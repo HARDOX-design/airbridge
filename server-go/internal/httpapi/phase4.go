@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ursishant/airbridge/server-go/internal/persist"
 	"github.com/ursishant/airbridge/server-go/internal/security"
 	"github.com/ursishant/airbridge/server-go/internal/share"
 	"github.com/ursishant/airbridge/server-go/internal/state"
@@ -71,25 +70,6 @@ func (s *Server) requiresAuthPath(p string) bool {
 	return true
 }
 
-func (s *Server) savePersistentState() {
-	if s.cfg.DataDir == "" {
-		return
-	}
-	rs := s.state.RoomSettings()
-	ns := s.state.NetworkSettings()
-	_ = persist.Save(s.cfg.DataDir, persist.Snapshot{
-		OfficeSecurity:   s.sec.OfficeStatus(),
-		ApprovedDevices:  s.sec.ApprovedList(),
-		TargetedFiles:    s.sec.TargetedSnapshot(),
-		Clipboard:        s.state.ClipboardHistory(),
-		Chat:             s.state.AllChatHistory(),
-		ShareLinks:       s.shares.Snapshot(),
-		RoomSettings:     &rs,
-		NetworkSettings:  &ns,
-		VaultDestination: s.state.VaultDestination(),
-	})
-}
-
 func (s *Server) isSecureCookie(r *http.Request) bool {
 	return r.TLS != nil
 }
@@ -115,7 +95,7 @@ func (s *Server) handleOfficeConfigure(w http.ResponseWriter, r *http.Request) {
 	cfg := s.sec.ConfigureOffice(body.Enabled, body.RequireApproval, body.PIN)
 	peerCfg := s.sec.OfficeStatusPublic()
 	s.sec.LogAudit("office_configured", clientIP(r), "Office security updated")
-	s.savePersistentState()
+	s.saveConfigState()
 	s.hub.BroadcastOfficeSecurity(cfg, peerCfg)
 	if cfg.Enabled && cfg.SessionVersion != prevCfg.SessionVersion {
 		s.hub.DisconnectNonHostPeers("office_security_updated")
@@ -250,7 +230,7 @@ func (s *Server) handleOfficeApproveDevice(w http.ResponseWriter, r *http.Reques
 	devID := strings.TrimSpace(body.DeviceID)
 	s.sec.DecideApproval(devID, approve)
 	s.sec.LogAudit("approval_decision", clientIP(r), devID)
-	s.savePersistentState()
+	s.saveConfigState()
 	status := "denied"
 	if approve {
 		status = "approved"
@@ -286,7 +266,7 @@ func (s *Server) handleOfficeKickDevice(w http.ResponseWriter, r *http.Request) 
 	devID := strings.TrimSpace(body.DeviceID)
 	s.sec.RevokeDevice(devID)
 	s.sec.LogAudit("device_kicked", clientIP(r), devID)
-	s.savePersistentState()
+	s.saveConfigState()
 	s.hub.KickDevice(devID)
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "deviceId": devID})
 }
@@ -355,7 +335,7 @@ func (s *Server) handleOfficeRedeemCode(w http.ResponseWriter, r *http.Request) 
 	// A host-issued single-use 6-digit pairing code grants session approval directly (matching Node).
 	s.sec.ApproveSession(sid)
 	s.sec.DecideApproval(devID, true)
-	s.savePersistentState()
+	s.saveConfigState()
 	s.sec.LogAudit("pairing_code_redeemed", ip, devID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":           true,
@@ -514,22 +494,8 @@ func (b *pairingSSEBroker) emitApprovalResolved(deviceID string, approved bool) 
 	}
 }
 
-func (s *Server) isPairingHostRequest(r *http.Request) bool {
-	if tok := strings.TrimSpace(r.Header.Get("x-airbridge-host-token")); tok != "" {
-		if s.sec.VerifyHostToken(tok) {
-			return true
-		}
-	}
-	if tok := strings.TrimSpace(r.URL.Query().Get("hostToken")); tok != "" {
-		if s.sec.VerifyHostToken(tok) {
-			return true
-		}
-	}
-	return isLoopbackRequest(r)
-}
-
 func (s *Server) handleOfficeJoinTicket(w http.ResponseWriter, r *http.Request) {
-	if !s.isPairingHostRequest(r) {
+	if !s.isHostAuthorized(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Only the host machine can generate QR join tickets"})
 		return
 	}
@@ -660,7 +626,7 @@ func (s *Server) handleOfficeRedeemTicket(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleOfficePairingEvents(w http.ResponseWriter, r *http.Request) {
-	isHost := s.isPairingHostRequest(r)
+	isHost := s.isVerifiedHostRequest(r)
 	devID := ""
 	if !isHost {
 		devID = s.resolveClientDeviceID(r)
@@ -843,7 +809,7 @@ func (s *Server) handleShareCreate(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to create drop folder"})
 			return
 		}
-		s.savePersistentState()
+		s.saveConfigState()
 		s.hub.Broadcast(map[string]any{
 			"type":   "share_links_updated",
 			"action": "created",
@@ -936,7 +902,7 @@ func (s *Server) handleShareCreate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	s.savePersistentState()
+	s.saveConfigState()
 	s.hub.Broadcast(map[string]any{
 		"type":   "share_links_updated",
 		"action": "created",
@@ -1048,7 +1014,7 @@ func (s *Server) handleSharePatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	updated := res.Link
-	s.savePersistentState()
+	s.saveConfigState()
 	s.hub.Broadcast(map[string]any{
 		"type":   "share_links_updated",
 		"action": "updated",
@@ -1092,7 +1058,7 @@ func (s *Server) handleShareDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Share link not found"})
 		return
 	}
-	s.savePersistentState()
+	s.saveConfigState()
 	s.hub.Broadcast(map[string]any{
 		"type":   "share_links_updated",
 		"action": "revoked",
@@ -1695,13 +1661,12 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 		for _, it := range items {
 			rawPaths = append(rawPaths, it.RelPath)
 		}
-		validated, err := store.ValidateBatchPaths(rawPaths)
+		plan, err := store.PlanBatchPaths(rawPaths)
 		if err != nil {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "The shared item is no longer available"})
 			return
 		}
-		plan, err := store.PlanBatchZip(validated)
-		if err != nil || len(plan.Entries) == 0 {
+		if len(plan.Entries) == 0 {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "No files available in shared bundle"})
 			return
 		}
@@ -1716,7 +1681,7 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 			writeShareErr(w, err)
 			return
 		}
-		s.savePersistentState()
+		s.saveConfigState()
 		s.hub.Broadcast(map[string]any{
 			"type":          "share_links_updated",
 			"action":        "consumed",
@@ -1759,7 +1724,7 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 			writeShareErr(w, err)
 			return
 		}
-		s.savePersistentState()
+		s.saveConfigState()
 		s.hub.Broadcast(map[string]any{
 			"type":          "share_links_updated",
 			"action":        "consumed",
@@ -1792,7 +1757,7 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 		writeShareErr(w, err)
 		return
 	}
-	s.savePersistentState()
+	s.saveConfigState()
 	s.hub.Broadcast(map[string]any{
 		"type":          "share_links_updated",
 		"action":        "consumed",
@@ -1974,7 +1939,7 @@ func (s *Server) handleShareUpload(w http.ResponseWriter, r *http.Request) {
 		claim.Consume()
 	}
 
-	s.savePersistentState()
+	s.saveConfigState()
 	s.hub.Broadcast(map[string]any{
 		"type":  "files_uploaded",
 		"files": savedFiles,

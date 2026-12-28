@@ -1,4 +1,5 @@
 import { createAbortError } from './download';
+import { isMobileDevice } from './downloadCapabilities';
 import { isWebCryptoAvailable } from './e2ee';
 
 const WEBCRYPTO_SHA256_MAX_BYTES = 16 * 1024 * 1024; // 16 MB
@@ -183,15 +184,11 @@ export interface ComputeSha256Options {
 const DESKTOP_MAX_SHA256_WORKERS = 2;
 const MOBILE_MAX_SHA256_WORKERS = 1;
 
-function isMobileSha256Device(): boolean {
-  return typeof navigator !== 'undefined' && /android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent);
-}
-
 /**
  * Returns the maximum number of SHA-256 Web Workers allowed for the current device.
  */
 export function getSha256WorkerPoolConcurrency(): number {
-  return isMobileSha256Device() ? MOBILE_MAX_SHA256_WORKERS : DESKTOP_MAX_SHA256_WORKERS;
+  return isMobileDevice() ? MOBILE_MAX_SHA256_WORKERS : DESKTOP_MAX_SHA256_WORKERS;
 }
 
 type WorkerResponseMessage =
@@ -696,7 +693,7 @@ export function createStreamingSha256Session(
 
   const maxInFlight = Math.max(
     1,
-    options?.maxInFlightChunks ?? (isMobileSha256Device() ? 1 : 2)
+    options?.maxInFlightChunks ?? (isMobileDevice() ? 1 : 2)
   );
   const sessionId = nextWorkerTaskId++;
   let activeSlot: PoolWorkerSlot | null = slot;

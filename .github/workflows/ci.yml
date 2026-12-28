@@ -264,6 +264,9 @@ jobs:
       - name: Run standalone entry tests
         run: node --test scripts/standalone-entry.test.mjs
 
+      - name: Run installer script tests
+        run: node --test scripts/install-scripts.test.mjs
+
       - name: Compile Linux tray helper
         env:
           TRAY_HELPER_OUT: ${{ runner.temp }}/airbridge-tray
@@ -372,7 +375,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        audit: [contrast, scrollable, a11y-flows, incoming-modal, target-size, command-palette, pairing-stage, drag-drop, docs-a11y]
+        audit: [contrast, scrollable, a11y-flows, incoming-modal, target-size, command-palette, pairing-stage, drag-drop, docs-a11y, undo-flows]
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

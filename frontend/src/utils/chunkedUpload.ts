@@ -9,6 +9,7 @@ import {
   isAbortError,
   sleepWithSignal,
 } from './download';
+import { isMobileDevice } from './downloadCapabilities';
 import {
   createAbenc2EncryptionSession,
   encryptAbenc2Range,
@@ -91,8 +92,7 @@ export interface UploadResult {
   error?: string;
 }
 
-const isMobileUpload =
-  typeof navigator !== 'undefined' && /android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent);
+const isMobileUpload = isMobileDevice();
 
 /**
  * Adaptive chunk sizing for maximum LAN Wi-Fi throughput.

@@ -587,6 +587,79 @@ async function verifyMobileChatScrollable(page, theme, failures, screenshotDir) 
   console.log(`  [PASS] ${label}: #chat-messages focus-visible & keyboard scroll`);
 }
 
+async function verifyMobileDockFocusNotObscured(page, label, failures, screenshotDir) {
+  const scrollPaddingBottom = await page.evaluate(() =>
+    Number.parseFloat(window.getComputedStyle(document.documentElement).scrollPaddingBottom || '0')
+  );
+  if (Number.isNaN(scrollPaddingBottom) || scrollPaddingBottom < 88) {
+    failures.push({
+      label,
+      reason: `Expected html scroll-padding-bottom >= 88px on mobile, got ${scrollPaddingBottom}px`,
+    });
+    return;
+  }
+
+  // Start near the bottom of #quickstart and Tab through lower-page controls (#faq, CTA, footer)
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.focus('#copy-term');
+
+  let checkedLowerControls = 0;
+  let capturedScreenshot = false;
+  for (let i = 0; i < 32; i += 1) {
+    await page.keyboard.press('Tab');
+    const state = await page.evaluate(() => {
+      const active = document.activeElement;
+      const dock = document.getElementById('mobile-dock');
+      if (!active || !dock) return null;
+      const inLowerPage = Boolean(active.closest('#faq, .cta-banner, footer'));
+      const inDock = Boolean(active.closest('#mobile-dock'));
+      const aRect = active.getBoundingClientRect();
+      const dRect = dock.getBoundingClientRect();
+      const overlapPx = Math.max(0, Math.min(aRect.bottom, dRect.bottom) - Math.max(aRect.top, dRect.top));
+      return {
+        inLowerPage,
+        inDock,
+        tag: active.tagName.toLowerCase(),
+        id: active.id || '',
+        cls: typeof active.className === 'string' ? active.className : '',
+        activeTop: Number(aRect.top.toFixed(1)),
+        activeBottom: Number(aRect.bottom.toFixed(1)),
+        dockTop: Number(dRect.top.toFixed(1)),
+        dockBottom: Number(dRect.bottom.toFixed(1)),
+        overlapPx: Number(overlapPx.toFixed(1)),
+      };
+    });
+    if (!state || state.inDock) continue;
+    if (state.inLowerPage) {
+      checkedLowerControls += 1;
+      if (state.overlapPx > 0.5) {
+        failures.push({
+          label,
+          reason: `Focused lower-page control overlapped #mobile-dock by ${state.overlapPx}px: ${JSON.stringify(state)}`,
+        });
+        return;
+      }
+      if (screenshotDir && !capturedScreenshot && state.id === 'chat-input') {
+        fs.mkdirSync(screenshotDir, { recursive: true });
+        await page.screenshot({
+          path: path.join(screenshotDir, `docs-mobile-dock-focus-${label}.png`),
+        });
+        capturedScreenshot = true;
+      }
+    }
+  }
+
+  if (checkedLowerControls < 6) {
+    failures.push({
+      label,
+      reason: `Expected to keyboard-focus at least 6 lower-page controls in #faq/CTA/footer, checked ${checkedLowerControls}`,
+    });
+    return;
+  }
+
+  console.log(`  [PASS] ${label}: scroll-padding-bottom=${scrollPaddingBottom}px, 0px #mobile-dock overlap across ${checkedLowerControls} lower-page controls`);
+}
+
 async function runSuiteForTheme(browser, baseUrl, theme, failures, screenshotDir) {
   console.log(`\nAuditing docs/index.html (${theme} theme):`);
 
@@ -668,9 +741,31 @@ async function runSuiteForTheme(browser, baseUrl, theme, failures, screenshotDir
     }
 
     await verifyDrawerInertAndEscape(page, `mobile-${theme}`, failures);
+    await verifyMobileDockFocusNotObscured(page, `mobile-375-${theme}`, failures, screenshotDir);
     await verifyMobileChatScrollable(page, theme, failures, screenshotDir);
   } finally {
     await mobileContext.close();
+  }
+
+  // Mobile viewport (390x844) for dock scroll-padding focus check
+  const mobile390Context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    serviceWorkers: 'block',
+    reducedMotion: 'reduce',
+  });
+  await mobile390Context.addInitScript((selectedTheme) => {
+    localStorage.setItem('airbridge_site_prefs_v1', JSON.stringify({ theme: selectedTheme }));
+  }, theme);
+
+  try {
+    const page = await mobile390Context.newPage();
+    await setupOfflineRoutes(page);
+    await page.goto(`${baseUrl}/index.html`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#chat-messages', { timeout: 10000 });
+
+    await verifyMobileDockFocusNotObscured(page, `mobile-390-${theme}`, failures, screenshotDir);
+  } finally {
+    await mobile390Context.close();
   }
 }
 

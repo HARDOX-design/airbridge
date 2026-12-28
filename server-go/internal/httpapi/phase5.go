@@ -26,8 +26,7 @@ func (s *Server) registerPhase5Routes() {
 }
 
 func (s *Server) handleUploadPreflight(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) && !s.state.RoomSettings().AllowUploads {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Uploads are disabled by the room host"})
+	if !s.requireUploadsAllowed(w, r) {
 		return
 	}
 	if !requireJSONContentType(w, r) {
@@ -122,8 +121,7 @@ func (s *Server) handleUploadPreflightStatus(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) handleUploadSnap(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) && !s.state.RoomSettings().AllowUploads {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Uploads are disabled by the room host"})
+	if !s.requireUploadsAllowed(w, r) {
 		return
 	}
 	mr, err := r.MultipartReader()

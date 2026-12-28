@@ -4,7 +4,9 @@ import (
 	"archive/zip"
 	"bufio"
 	"io"
+	"io/fs"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +40,7 @@ type StoreZipEntry struct {
 	VaultRel    string
 	ArchiveName string
 	Size        int64
+	Mode        fs.FileMode
 	ModTime     time.Time
 }
 
@@ -54,31 +57,105 @@ func (s *Store) PlanFolderZip(relDir string) (StoreZipPlan, error) {
 }
 
 // PlanFolderZipFiltered enumerates permitted files under relDir (or vault root
-// if empty) and computes the exact store-only ZIP size.
+// if empty) and computes the exact store-only ZIP size in a single walk.
 func (s *Store) PlanFolderZipFiltered(relDir string, permit func(relPath string) bool) (StoreZipPlan, error) {
-	manifest, err := s.FolderManifestFiltered(relDir, permit)
-	if err != nil {
-		return StoreZipPlan{}, err
-	}
-	basePrefix := ""
+	walkRoot := "."
+	prefixStrip := ""
+
 	if strings.TrimSpace(relDir) != "" {
-		clean, err := normalizeRelPath(relDir)
+		clean, info, err := s.resolveSafeEntry(relDir)
 		if err != nil {
 			return StoreZipPlan{}, err
 		}
-		basePrefix = filepath.ToSlash(clean) + "/"
+		if !info.IsDir() {
+			return StoreZipPlan{}, ErrForbidden
+		}
+		walkRoot = filepath.ToSlash(clean)
+		prefixStrip = walkRoot + "/"
 	}
-	entries := make([]StoreZipEntry, 0, len(manifest.Files))
-	for _, mf := range manifest.Files {
-		vaultRel := basePrefix + mf.RelativePath
-		_, info, err := s.resolveSafeEntry(vaultRel)
-		if err != nil || !info.Mode().IsRegular() {
+
+	entries := make([]StoreZipEntry, 0)
+	_ = s.walkRegularFiles(walkRoot, func(p string, info fs.FileInfo) error {
+		if permit != nil && !permit(p) {
+			return nil
+		}
+		archiveName := strings.TrimPrefix(strings.TrimPrefix(p, prefixStrip), "/")
+		entries = append(entries, StoreZipEntry{
+			VaultRel:    p,
+			ArchiveName: archiveName,
+			Size:        info.Size(),
+			Mode:        info.Mode(),
+			ModTime:     info.ModTime().UTC(),
+		})
+		return nil
+	})
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].ArchiveName < entries[j].ArchiveName
+	})
+	return StoreZipPlan{
+		Entries:   entries,
+		TotalSize: calcStoreZipSize(entries),
+	}, nil
+}
+
+// PlanBatchPaths validates rawPaths, expands directories, deduplicates entries,
+// and computes the exact store-only ZIP plan in a single pass.
+func (s *Store) PlanBatchPaths(rawPaths []string) (StoreZipPlan, error) {
+	return s.PlanBatchPathsFiltered(rawPaths, nil)
+}
+
+// PlanBatchPathsFiltered validates rawPaths, expands directories filtering
+// descendants through permit when non-nil, deduplicates entries, and computes
+// the exact store-only ZIP plan in a single pass.
+func (s *Store) PlanBatchPathsFiltered(rawPaths []string, permit func(relPath string) bool) (StoreZipPlan, error) {
+	entries := make([]StoreZipEntry, 0, len(rawPaths))
+	seen := make(map[string]struct{}, len(rawPaths))
+	for _, raw := range rawPaths {
+		clean, info, err := s.resolveSafeEntry(strings.TrimSpace(raw))
+		if err != nil {
+			return StoreZipPlan{}, err
+		}
+		slash := filepath.ToSlash(clean)
+		if info.IsDir() {
+			var dirEntries []StoreZipEntry
+			_ = s.walkRegularFiles(slash, func(p string, fi fs.FileInfo) error {
+				if permit != nil && !permit(p) {
+					return nil
+				}
+				if _, dup := seen[p]; dup {
+					return nil
+				}
+				seen[p] = struct{}{}
+				dirEntries = append(dirEntries, StoreZipEntry{
+					VaultRel:    p,
+					ArchiveName: strings.TrimPrefix(p, "/"),
+					Size:        fi.Size(),
+					Mode:        fi.Mode(),
+					ModTime:     fi.ModTime().UTC(),
+				})
+				return nil
+			})
+			sort.Slice(dirEntries, func(i, j int) bool {
+				return dirEntries[i].ArchiveName < dirEntries[j].ArchiveName
+			})
+			entries = append(entries, dirEntries...)
 			continue
 		}
+		if !info.Mode().IsRegular() {
+			return StoreZipPlan{}, ErrForbidden
+		}
+		if permit != nil && !permit(slash) {
+			continue
+		}
+		if _, dup := seen[slash]; dup {
+			continue
+		}
+		seen[slash] = struct{}{}
 		entries = append(entries, StoreZipEntry{
-			VaultRel:    vaultRel,
-			ArchiveName: strings.TrimPrefix(mf.RelativePath, "/"),
+			VaultRel:    slash,
+			ArchiveName: strings.TrimPrefix(slash, "/"),
 			Size:        info.Size(),
+			Mode:        info.Mode(),
 			ModTime:     info.ModTime().UTC(),
 		})
 	}
@@ -103,6 +180,7 @@ func (s *Store) PlanBatchZip(validated []string) (StoreZipPlan, error) {
 			VaultRel:    rel,
 			ArchiveName: strings.TrimPrefix(rel, "/"),
 			Size:        info.Size(),
+			Mode:        info.Mode(),
 			ModTime:     info.ModTime().UTC(),
 		})
 	}
@@ -243,19 +321,18 @@ func (s *Store) ValidateBatchPathsFiltered(rawPaths []string, permit func(relPat
 }
 
 func (s *Store) writePlannedZipEntry(zw *zip.Writer, entry StoreZipEntry) error {
-	f, info, _, err := s.OpenFile(entry.VaultRel)
+	f, err := s.openPlannedFile(entry.VaultRel)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 
-	hdr, err := zip.FileInfoHeader(info)
-	if err != nil {
-		return err
+	hdr := &zip.FileHeader{
+		Name:     entry.ArchiveName,
+		Method:   zip.Store,
+		Modified: entry.ModTime,
 	}
-	hdr.Name = entry.ArchiveName
-	hdr.Method = zip.Store
-	hdr.Modified = entry.ModTime
+	hdr.SetMode(entry.Mode)
 	ew, err := zw.CreateHeader(hdr)
 	if err != nil {
 		return err
