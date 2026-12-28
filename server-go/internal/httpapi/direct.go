@@ -137,9 +137,21 @@ func (s *Server) handleDirectPipeUpload(w http.ResponseWriter, r *http.Request) 
 		writeDirectPipeErr(w, err)
 		return
 	}
+	dlRes, waitErr := pipe.WaitDownload(r.Context(), directpipe.DownloadFinishWait)
+	if waitErr != nil {
+		writeDirectPipeErr(w, waitErr)
+		return
+	}
+	if dlRes.Err != nil {
+		writeDirectPipeErr(w, dlRes.Err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"success": true,
-		"bytes":   n,
+		"success":     true,
+		"bytes":       n,
+		"transferred": dlRes.Transferred,
+		"total":       dlRes.Total,
+		"speedBps":    dlRes.SpeedBps,
 	})
 }
 
@@ -155,6 +167,7 @@ func (s *Server) handleDirectPipeDownload(w http.ResponseWriter, r *http.Request
 			callerID = subj
 		}
 	}
+	pipe, _ := s.direct.Get(pipeID)
 	offer, rc, err := s.direct.BeginDownload(pipeID, callerID)
 	if err != nil {
 		writeDirectPipeErr(w, err)
@@ -217,14 +230,28 @@ func (s *Server) handleDirectPipeDownload(w http.ResponseWriter, r *http.Request
 	_, copyErr := io.CopyBuffer(pw, rc, *bufPtr)
 	directpipe.PutStreamBuf(bufPtr)
 
+	var flushErr error
+	if copyErr == nil {
+		if err := http.NewResponseController(w).Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			flushErr = err
+		}
+	}
+
 	elapsed := time.Since(startedAt).Seconds()
 	if elapsed <= 0.001 {
 		elapsed = 0.001
 	}
-	if copyErr != nil || (offer.Size > 0 && transferred < offer.Size) {
+	if copyErr != nil || flushErr != nil || (offer.Size > 0 && transferred < offer.Size) {
 		errMsg := "Transfer interrupted"
-		if copyErr != nil {
+		if copyErr != nil || flushErr != nil {
 			errMsg = "Connection closed during transfer"
+		}
+		if pipe != nil {
+			pipe.FinishDownload(directpipe.DownloadResult{
+				Transferred: transferred,
+				Total:       offer.Size,
+				Err:         fmt.Errorf("%w: %s", directpipe.ErrAborted, errMsg),
+			})
 		}
 		emitParticipants(map[string]any{
 			"type":        "direct_pipe_error",
@@ -235,13 +262,23 @@ func (s *Server) handleDirectPipeDownload(w http.ResponseWriter, r *http.Request
 		})
 		return
 	}
-	emitParticipants(map[string]any{
-		"type":        "direct_pipe_done",
-		"pipeId":      offer.PipeID,
-		"transferred": transferred,
-		"total":       offer.Size,
-		"speedBps":    float64(transferred) / elapsed,
-	})
+	speedBps := float64(transferred) / elapsed
+	if pipe != nil {
+		pipe.FinishDownload(directpipe.DownloadResult{
+			Transferred: transferred,
+			Total:       offer.Size,
+			SpeedBps:    speedBps,
+		})
+	}
+	if offer.TargetID != "" {
+		s.hub.SendToDevice(offer.TargetID, map[string]any{
+			"type":        "direct_pipe_done",
+			"pipeId":      offer.PipeID,
+			"transferred": transferred,
+			"total":       offer.Size,
+			"speedBps":    speedBps,
+		})
+	}
 }
 
 type pipeProgressWriter struct {
@@ -294,6 +331,8 @@ func writeDirectPipeErr(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 	case errors.Is(err, directpipe.ErrTooManyPipes):
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": err.Error()})
+	case errors.Is(err, directpipe.ErrAborted):
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 	default:
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Direct pipe error"})
 	}

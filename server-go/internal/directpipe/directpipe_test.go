@@ -264,3 +264,25 @@ func TestCreateConcurrentCapSafety(t *testing.T) {
 		t.Fatalf("expected exactly %d concurrent offers to succeed, got %d", MaxPipesPerSender, got)
 	}
 }
+
+func TestWaitDownloadTimesOutWhenReceiverStalls(t *testing.T) {
+	m := New()
+	offer, err := m.Create("alice", "Alice", "bob", "stalled.bin", "application/octet-stream", 16)
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+	pipe, ok := m.Get(offer.PipeID)
+	if !ok {
+		t.Fatal("expected pipe to exist")
+	}
+	_, rc, err := m.BeginDownload(offer.PipeID, "bob")
+	if err != nil {
+		t.Fatalf("BeginDownload failed: %v", err)
+	}
+	defer rc.Close()
+
+	_, waitErr := pipe.WaitDownload(context.Background(), 50*time.Millisecond)
+	if !errors.Is(waitErr, ErrTimeout) {
+		t.Fatalf("expected ErrTimeout, got %v", waitErr)
+	}
+}

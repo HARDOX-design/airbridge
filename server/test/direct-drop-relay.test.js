@@ -194,6 +194,64 @@ describe('DirectPipeManager unit lifecycle', () => {
     );
     assert.equal(mgr.size(), 0);
   });
+
+  it('rejects waitForDownload with TIMEOUT when receiver stalls past downloadFinishWaitMs', async () => {
+    const mgr = createDirectPipeManager({
+      pipeTtlMs: 5000,
+      connectWaitMs: 5000,
+      downloadFinishWaitMs: 60,
+    });
+    const offer = mgr.create({
+      senderId: 'alice',
+      senderName: 'Alice',
+      targetId: 'bob',
+      filename: 'stalled.bin',
+      size: 16,
+    });
+    const pipe = mgr.get(offer.pipeId);
+    const dl = mgr.beginDownload(offer.pipeId, 'bob');
+    const src = new PassThrough();
+    const uploadPromise = mgr.streamUpload(offer.pipeId, 'alice', src);
+    // End upload into the 1 MiB PassThrough buffer without draining dl.stream
+    src.end(Buffer.from('0123456789abcdef'));
+    const bytes = await uploadPromise;
+    assert.equal(bytes, 16);
+
+    await assert.rejects(
+      () => mgr.waitForDownload(pipe),
+      (err) => err && err.code === DIRECT_PIPE_ERROR_CODES.TIMEOUT,
+    );
+    dl.cleanup();
+  });
+
+  it('rejects waitForDownload with ABORTED when receiver disconnects after upload finishes into buffer', async () => {
+    const mgr = createDirectPipeManager({
+      pipeTtlMs: 5000,
+      connectWaitMs: 5000,
+      downloadFinishWaitMs: 5000,
+    });
+    const offer = mgr.create({
+      senderId: 'alice',
+      senderName: 'Alice',
+      targetId: 'bob',
+      filename: 'buffered-drop.bin',
+      size: 16,
+    });
+    const pipe = mgr.get(offer.pipeId);
+    const dl = mgr.beginDownload(offer.pipeId, 'bob');
+    const src = new PassThrough();
+    const uploadPromise = mgr.streamUpload(offer.pipeId, 'alice', src);
+    // Upload finishes completely into the 1 MiB PassThrough buffer before receiver drains
+    src.end(Buffer.from('0123456789abcdef'));
+    assert.equal(await uploadPromise, 16);
+
+    const waitPromise = mgr.waitForDownload(pipe);
+    dl.cleanup(new Error('Connection closed during transfer'));
+    await assert.rejects(
+      () => waitPromise,
+      (err) => err && err.code === DIRECT_PIPE_ERROR_CODES.ABORTED,
+    );
+  });
 });
 
 describe('Direct Drop signaling and Live Relay HTTP/WS integration', () => {
@@ -421,6 +479,11 @@ describe('Direct Drop signaling and Live Relay HTTP/WS integration', () => {
       assert.equal(upRes.statusCode, 200);
       assert.equal(upRes.json.success, true);
       assert.equal(upRes.json.bytes, jsonPayload.length);
+      assert.equal(upRes.json.transferred, jsonPayload.length);
+      assert.equal(upRes.json.total, jsonPayload.length);
+      assert.ok(
+        typeof upRes.json.speedBps === 'number' && upRes.json.speedBps > 0,
+      );
       assert.equal(dlRes.statusCode, 200);
       assert.equal(dlRes.headers['content-type'], 'application/json');
       assert.equal(
@@ -452,12 +515,195 @@ describe('Direct Drop signaling and Live Relay HTTP/WS integration', () => {
       );
       assert.equal(bobDone.transferred, jsonPayload.length);
 
-      const aliceDone = await aliceConn.waitForMessage(
+      // Sender (Alice) must NOT receive direct_pipe_done; upload 200 OK is authoritative
+      await new Promise((r) => setTimeout(r, 80));
+      const aliceDoneMsg = aliceConn.messages.find(
         (m) => m.type === 'direct_pipe_done' && m.pipeId === pipeId,
-        4000,
-        'alice direct_pipe_done',
       );
-      assert.equal(aliceDone.transferred, jsonPayload.length);
+      assert.equal(aliceDoneMsg, undefined);
+
+      // 4b. Multi-file Live Relay batch delivers files 1..3 sequentially with upload waiting for receiver flush
+      const batchPayloads = [
+        Buffer.alloc(64 * 1024, 0x31),
+        Buffer.alloc(96 * 1024, 0x32),
+        Buffer.alloc(32 * 1024, 0x33),
+      ];
+      for (let i = 0; i < batchPayloads.length; i++) {
+        const payload = batchPayloads[i];
+        const bOfferRes = await httpRequest({
+          port,
+          method: 'POST',
+          reqPath: '/api/direct-pipe/offer',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-simulated-peer': '1',
+            'x-airbridge-device-token': aliceDeviceToken,
+          },
+          body: JSON.stringify({
+            targetId: bobId,
+            filename: `batch-${i + 1}.bin`,
+            size: payload.length,
+            contentType: 'application/octet-stream',
+            senderName: 'Alice',
+            batchId: 'batch_e2e_sync',
+            batchIndex: i + 1,
+            batchTotal: batchPayloads.length,
+          }),
+        });
+        assert.equal(bOfferRes.statusCode, 201);
+        const bPipeId = bOfferRes.json.offer.pipeId;
+        const bTok = bOfferRes.json.downloadToken;
+
+        const bUpPromise = httpRequest({
+          port,
+          method: 'POST',
+          reqPath: `/api/direct-pipe/${bPipeId}/upload`,
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'x-airbridge-simulated-peer': '1',
+            'x-airbridge-device-token': aliceDeviceToken,
+          },
+          body: payload,
+        });
+
+        const bDlPromise = new Promise((resolve, reject) => {
+          setTimeout(() => {
+            const req = http.get(
+              {
+                hostname: '127.0.0.1',
+                port,
+                path: `/api/direct-pipe/${bPipeId}/download?tok=${encodeURIComponent(bTok)}`,
+                headers: { 'x-airbridge-simulated-peer': '1' },
+              },
+              (res) => {
+                const chunks = [];
+                res.pause();
+                setTimeout(() => {
+                  res.on('data', (c) => chunks.push(c));
+                  res.on('end', () => {
+                    resolve({
+                      statusCode: res.statusCode,
+                      buffer: Buffer.concat(chunks),
+                    });
+                  });
+                  res.resume();
+                }, 40);
+              },
+            );
+            req.on('error', reject);
+          }, 15);
+        });
+
+        const [bUp, bDl] = await Promise.all([bUpPromise, bDlPromise]);
+        assert.equal(bUp.statusCode, 200);
+        assert.equal(bUp.json.transferred, payload.length);
+        assert.equal(bUp.json.total, payload.length);
+        assert.ok(bUp.json.speedBps > 0);
+        assert.equal(bDl.statusCode, 200);
+        assert.equal(Buffer.compare(bDl.buffer, payload), 0);
+
+        const bBobDone = await bobConn.waitForMessage(
+          (m) => m.type === 'direct_pipe_done' && m.pipeId === bPipeId,
+          4000,
+          `bob direct_pipe_done batch ${i + 1}`,
+        );
+        assert.equal(bBobDone.transferred, payload.length);
+        assert.equal(bBobDone.total, payload.length);
+        assert.equal(
+          aliceConn.messages.find(
+            (m) => m.type === 'direct_pipe_done' && m.pipeId === bPipeId,
+          ),
+          undefined,
+        );
+      }
+
+      // 4c. Receiver disconnecting mid-transfer causes upload to fail (502) instead of 200 OK
+      const dropFirstChunk = Buffer.alloc(64 * 1024, 0x5a);
+      const dropSecondChunk = Buffer.alloc(64 * 1024, 0x5b);
+      const dropTotalSize = dropFirstChunk.length + dropSecondChunk.length;
+      const dropOfferRes = await httpRequest({
+        port,
+        method: 'POST',
+        reqPath: '/api/direct-pipe/offer',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-token': aliceDeviceToken,
+        },
+        body: JSON.stringify({
+          targetId: bobId,
+          filename: 'drop-near-end.bin',
+          size: dropTotalSize,
+          contentType: 'application/octet-stream',
+          senderName: 'Alice',
+        }),
+      });
+      assert.equal(dropOfferRes.statusCode, 201);
+      const dropPipeId = dropOfferRes.json.offer.pipeId;
+      const dropTok = dropOfferRes.json.downloadToken;
+
+      const dropUpPromise = new Promise((resolve, reject) => {
+        const upReq = http.request(
+          {
+            hostname: '127.0.0.1',
+            port,
+            method: 'POST',
+            path: `/api/direct-pipe/${dropPipeId}/upload`,
+            headers: {
+              'Content-Type': 'application/octet-stream',
+              'Content-Length': String(dropTotalSize),
+              'x-airbridge-simulated-peer': '1',
+              'x-airbridge-device-token': aliceDeviceToken,
+            },
+          },
+          (res) => {
+            const chunks = [];
+            res.on('data', (c) => chunks.push(c));
+            res.on('end', () => {
+              let json = null;
+              try {
+                json = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+              } catch {}
+              resolve({ statusCode: res.statusCode, json });
+            });
+          },
+        );
+        upReq.on('error', reject);
+        upReq.write(dropFirstChunk);
+        setTimeout(() => {
+          if (!upReq.destroyed && !upReq.writableEnded) {
+            upReq.end(dropSecondChunk);
+          }
+        }, 120);
+      });
+
+      await new Promise((resolve) => {
+        setTimeout(() => {
+          const dlReq = http.get(
+            {
+              hostname: '127.0.0.1',
+              port,
+              path: `/api/direct-pipe/${dropPipeId}/download?tok=${encodeURIComponent(dropTok)}`,
+              headers: { 'x-airbridge-simulated-peer': '1' },
+            },
+            (res) => {
+              res.once('data', () => {
+                // Disconnect receiver before the second half arrives
+                dlReq.destroy();
+                resolve();
+              });
+            },
+          );
+          dlReq.on('error', () => {});
+        }, 20);
+      });
+
+      const dropUpRes = await dropUpPromise;
+      assert.equal(dropUpRes.statusCode, 502);
+      assert.ok(
+        typeof dropUpRes.json?.error === 'string' &&
+          dropUpRes.json.error.length > 0,
+      );
 
       // 5. Decline flow notifies sender and cleans up pipe
       const declineOfferRes = await httpRequest({

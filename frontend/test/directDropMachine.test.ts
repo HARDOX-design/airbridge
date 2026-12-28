@@ -257,4 +257,79 @@ describe('directDropReducer', () => {
     });
     assert.equal(afterClient, afterServer);
   });
+
+  it('transitions multi-file batch COMPLETE to non-terminal advancing when i < N and completed on file N', () => {
+    const file1Start = directDropReducer(INITIAL_DIRECT_DROP_STATE, {
+      type: 'START_SEND',
+      transferId: 'tx_b1',
+      sessionId: 'dd_b1',
+      peerId: 'peer-bob',
+      peerName: 'Bob',
+      filename: 'one.bin',
+      size: 1024,
+      mime: 'application/octet-stream',
+      batchId: 'batch_1',
+      batchIndex: 1,
+      batchTotal: 2,
+    });
+    const file1Pipe = directDropReducer(file1Start, {
+      type: 'FALLBACK_TO_PIPE',
+      transferId: 'tx_b1',
+    });
+    assert.equal(file1Pipe.phase, 'transferring_pipe');
+
+    const advancing = directDropReducer(file1Pipe, {
+      type: 'COMPLETE',
+      transferId: 'tx_b1',
+      transferred: 1024,
+      total: 1024,
+      speedBps: 2048,
+      hasMoreInBatch: true,
+    });
+    assert.equal(advancing.phase, 'advancing');
+    assert.equal(isActiveTransferPhase(advancing.phase), false);
+    assert.equal(advancing.batchIndex, 1);
+    assert.equal(advancing.batchTotal, 2);
+
+    // Canceling during advancing must still work (advancing is non-terminal)
+    const canceledWhileAdvancing = directDropReducer(advancing, {
+      type: 'USER_CANCEL',
+      transferId: 'tx_b1',
+      reason: 'user_canceled',
+    });
+    assert.equal(canceledWhileAdvancing.phase, 'canceled');
+
+    // Advancing transitions smoothly into file 2 via START_SEND and then completed on final COMPLETE
+    const file2Start = directDropReducer(advancing, {
+      type: 'START_SEND',
+      transferId: 'tx_b2',
+      sessionId: 'dd_b2',
+      peerId: 'peer-bob',
+      peerName: 'Bob',
+      filename: 'two.bin',
+      size: 2048,
+      mime: 'application/octet-stream',
+      batchId: 'batch_1',
+      batchIndex: 2,
+      batchTotal: 2,
+    });
+    assert.equal(file2Start.phase, 'negotiating');
+    assert.equal(file2Start.batchIndex, 2);
+
+    const file2Pipe = directDropReducer(file2Start, {
+      type: 'FALLBACK_TO_PIPE',
+      transferId: 'tx_b2',
+    });
+    const finalDone = directDropReducer(file2Pipe, {
+      type: 'COMPLETE',
+      transferId: 'tx_b2',
+      transferred: 2048,
+      total: 2048,
+      speedBps: 4096,
+      hasMoreInBatch: false,
+    });
+    assert.equal(finalDone.phase, 'completed');
+    assert.equal(finalDone.batchIndex, 2);
+    assert.equal(finalDone.batchTotal, 2);
+  });
 });

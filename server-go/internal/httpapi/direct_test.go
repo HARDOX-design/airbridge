@@ -186,6 +186,13 @@ func TestDirectPipeStreamsZeroDiskAndEnforcesAuth(t *testing.T) {
 	// Stream concurrently from Alice -> Bob.
 	var wg sync.WaitGroup
 	var upStatus int
+	var upBody struct {
+		Success     bool    `json:"success"`
+		Bytes       int64   `json:"bytes"`
+		Transferred int64   `json:"transferred"`
+		Total       int64   `json:"total"`
+		SpeedBps    float64 `json:"speedBps"`
+	}
 	var gotBytes []byte
 	var dlErr error
 	wg.Add(2)
@@ -198,6 +205,7 @@ func TestDirectPipeStreamsZeroDiskAndEnforcesAuth(t *testing.T) {
 		uRes, err := http.DefaultClient.Do(uReq)
 		if err == nil {
 			upStatus = uRes.StatusCode
+			_ = json.NewDecoder(uRes.Body).Decode(&upBody)
 			uRes.Body.Close()
 		}
 	}()
@@ -220,6 +228,9 @@ func TestDirectPipeStreamsZeroDiskAndEnforcesAuth(t *testing.T) {
 
 	if upStatus != http.StatusOK || dlErr != nil || !bytes.Equal(gotBytes, payload) {
 		t.Fatalf("stream mismatch: upStatus=%d dlErr=%v gotLen=%d wantLen=%d", upStatus, dlErr, len(gotBytes), len(payload))
+	}
+	if !upBody.Success || upBody.Bytes != int64(len(payload)) || upBody.Transferred != int64(len(payload)) || upBody.Total != int64(len(payload)) || upBody.SpeedBps <= 0 {
+		t.Fatalf("unexpected upload response stats: %+v", upBody)
 	}
 
 	// Zero files written to host vault directory.
@@ -614,14 +625,109 @@ func TestDirectPipeBatchTransferWithinLimits(t *testing.T) {
 	const batchTotal = 3
 	for i := 0; i < batchTotal; i++ {
 		payload := []byte(fmt.Sprintf("batch-item-%d-payload", i))
-		extra := fmt.Sprintf(`,"batchId":"batch-1","batchIndex":%d,"batchTotal":%d`, i, batchTotal)
+		extra := fmt.Sprintf(`,"batchId":"batch-1","batchIndex":%d,"batchTotal":%d`, i+1, batchTotal)
 		status, offer := postDirectOffer(t, sec, srv.URL, "alice", bobID, fmt.Sprintf("item-%d.txt", i), len(payload), true, extra)
 		if status != http.StatusCreated || offer.PipeID == "" {
 			t.Fatalf("batch offer %d expected 201, got %d", i, status)
 		}
-		if offer.BatchID != "batch-1" || offer.BatchIndex != i || offer.BatchTotal != batchTotal {
+		if offer.BatchID != "batch-1" || offer.BatchIndex != i+1 || offer.BatchTotal != batchTotal {
 			t.Fatalf("unexpected batch metadata: %+v", offer)
 		}
 		completeDirectPipeTransfer(t, sec, srv.URL, offer.PipeID, "alice", bobID, payload)
+	}
+}
+
+func TestDirectPipeDoneScopedToTargetAndUploadReturnsErrorOnReceiverDisconnect(t *testing.T) {
+	srv, _, sec := newDirectTestServerWithSec(t)
+	alice := dialTestWS(t, srv.URL, "?name=Alice")
+	bob := dialTestWS(t, srv.URL, "?name=Bob")
+	initA := alice.waitForType(t, "init")
+	initB := bob.waitForType(t, "init")
+	aliceID, _ := initA["clientId"].(string)
+	bobID, _ := initB["clientId"].(string)
+
+	// 1. Completed transfer sends direct_pipe_done ONLY to Bob (targetId), NOT Alice (senderId).
+	payload := bytes.Repeat([]byte("SYNC-TEST-"), 4096)
+	status, offer := postDirectOffer(t, sec, srv.URL, aliceID, bobID, "ok.bin", len(payload), false, "")
+	if status != http.StatusCreated || offer.PipeID == "" {
+		t.Fatalf("expected 201 offer, got %d", status)
+	}
+	completeDirectPipeTransfer(t, sec, srv.URL, offer.PipeID, aliceID, bobID, payload)
+
+	var bobSawDone bool
+	for i := 0; i < 8; i++ {
+		msg := bob.readJSON(t)
+		if msg["type"] == "direct_pipe_done" && msg["pipeId"] == offer.PipeID {
+			bobSawDone = true
+			break
+		}
+	}
+	if !bobSawDone {
+		t.Fatal("expected bob to receive direct_pipe_done")
+	}
+
+	// Send a sentinel direct_signal to Alice so we can drain Alice's WS messages up to the sentinel
+	// and prove direct_pipe_done was never sent to Alice.
+	bob.writeJSON(t, map[string]any{
+		"type": "direct_signal",
+		"payload": map[string]any{
+			"targetId": aliceID,
+			"signal":   map[string]any{"kind": "sentinel"},
+		},
+	})
+	for i := 0; i < 10; i++ {
+		msg := alice.readJSON(t)
+		if msg["type"] == "direct_pipe_done" && msg["pipeId"] == offer.PipeID {
+			t.Fatal("sender alice must not receive direct_pipe_done")
+		}
+		if msg["type"] == "direct_signal" {
+			break
+		}
+	}
+
+	// 2. Receiver disconnecting mid-transfer causes POST /upload to return 502 instead of 200 OK.
+	bigPayload := bytes.Repeat([]byte("DROP-TEST-"), 256*1024) // ~2.5 MiB
+	status, dropOffer := postDirectOffer(t, sec, srv.URL, aliceID, bobID, "drop.bin", len(bigPayload), false, "")
+	if status != http.StatusCreated || dropOffer.PipeID == "" {
+		t.Fatalf("expected 201 offer, got %d", status)
+	}
+
+	upStatusCh := make(chan int, 1)
+	go func() {
+		uReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/direct-pipe/"+dropOffer.PipeID+"/upload", bytes.NewReader(bigPayload))
+		uReq.AddCookie(&http.Cookie{Name: security.DeviceCookieName, Value: sec.SignDeviceToken(aliceID)})
+		uRes, err := http.DefaultClient.Do(uReq)
+		if err != nil {
+			upStatusCh <- -1
+			return
+		}
+		defer uRes.Body.Close()
+		upStatusCh <- uRes.StatusCode
+	}()
+
+	time.Sleep(20 * time.Millisecond)
+	dlCtx, cancelDl := context.WithCancel(context.Background())
+	dReq, _ := http.NewRequestWithContext(dlCtx, http.MethodGet, srv.URL+"/api/direct-pipe/"+dropOffer.PipeID+"/download", nil)
+	dReq.AddCookie(&http.Cookie{Name: security.DeviceCookieName, Value: sec.SignDeviceToken(bobID)})
+	dRes, err := http.DefaultClient.Do(dReq)
+	if err != nil {
+		t.Fatalf("download request failed: %v", err)
+	}
+	// Read only a small prefix and abruptly close receiver connection
+	buf := make([]byte, 4096)
+	_, _ = io.ReadFull(dRes.Body, buf)
+	cancelDl()
+	dRes.Body.Close()
+
+	select {
+	case upCode := <-upStatusCh:
+		if upCode == http.StatusOK {
+			t.Fatal("expected upload to fail when receiver disconnects mid-stream, got 200 OK")
+		}
+		if upCode != http.StatusBadGateway && upCode != http.StatusInternalServerError && upCode != -1 {
+			t.Fatalf("expected 502/error on upload after receiver disconnect, got %d", upCode)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for upload response after receiver disconnect")
 	}
 }
