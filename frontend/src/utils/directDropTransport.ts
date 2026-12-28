@@ -387,9 +387,7 @@ export class DirectDropTransportRegistry {
     handle.fallbackTimer = null;
   }
 
-  teardownP2P(transferId: string): void {
-    const handle = this.handles.get(transferId);
-    if (!handle) return;
+  private teardownP2PHandle(handle: TransferTransportHandle): void {
     if (handle.fallbackTimer !== null) {
       clearTimeout(handle.fallbackTimer);
       handle.fallbackTimer = null;
@@ -420,6 +418,12 @@ export class DirectDropTransportRegistry {
     this.recvChunksRef.current = [];
   }
 
+  teardownP2P(transferId: string): void {
+    const handle = this.handles.get(transferId);
+    if (!handle) return;
+    this.teardownP2PHandle(handle);
+  }
+
   teardown(transferId: string): void {
     const handle = this.handles.get(transferId);
     if (!handle) return;
@@ -431,33 +435,7 @@ export class DirectDropTransportRegistry {
       clearTimeout(handle.inviteTimer);
       handle.inviteTimer = null;
     }
-    if (handle.fallbackTimer !== null) {
-      clearTimeout(handle.fallbackTimer);
-      handle.fallbackTimer = null;
-    }
-    if (handle.dc) {
-      handle.dc.onopen = null;
-      handle.dc.onmessage = null;
-      handle.dc.onclose = null;
-      handle.dc.onerror = null;
-      try {
-        handle.dc.close();
-      } catch {
-        // ignore close errors
-      }
-      handle.dc = null;
-    }
-    if (handle.pc) {
-      handle.pc.onicecandidate = null;
-      handle.pc.oniceconnectionstatechange = null;
-      handle.pc.ondatachannel = null;
-      try {
-        handle.pc.close();
-      } catch {
-        // ignore close errors
-      }
-      handle.pc = null;
-    }
+    this.teardownP2PHandle(handle);
     if (handle.xhr) {
       try {
         handle.xhr.abort();
@@ -466,7 +444,6 @@ export class DirectDropTransportRegistry {
       }
       handle.xhr = null;
     }
-    this.recvChunksRef.current = [];
   }
 
   teardownAll(): void {
