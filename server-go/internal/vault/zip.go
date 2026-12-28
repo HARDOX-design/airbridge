@@ -270,15 +270,6 @@ func calcStoreZipSize(entries []StoreZipEntry) int64 {
 	return int64(total)
 }
 
-// StreamFolderZip writes a store-only ZIP of relDir (or vault root if empty) directly to w.
-func (s *Store) StreamFolderZip(w io.Writer, relDir string) error {
-	plan, err := s.PlanFolderZip(relDir)
-	if err != nil {
-		return err
-	}
-	return s.StreamPlannedZip(w, plan)
-}
-
 // ValidateBatchPaths validates a list of vault relative paths and returns normalized paths.
 func (s *Store) ValidateBatchPaths(rawPaths []string) ([]string, error) {
 	return s.ValidateBatchPathsFiltered(rawPaths, nil)

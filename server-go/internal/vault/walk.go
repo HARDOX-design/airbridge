@@ -81,11 +81,6 @@ func (s *Store) ListFiltered(permit func(relPath string) bool) ([]Entry, error) 
 	return items, nil
 }
 
-func (s *Store) dirStats(dirName string) (int, int64) {
-	count, total, _ := s.dirStatsFiltered(dirName, nil)
-	return count, total
-}
-
 func (s *Store) dirStatsFiltered(dirName string, permit func(relPath string) bool) (int, int64, int) {
 	var count int
 	var total int64
