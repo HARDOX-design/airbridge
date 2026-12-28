@@ -485,11 +485,6 @@ func EvaluateInterfaces(raw []RawInterfaceAddr, settings NetworkSettings) (prima
 	return primaryIP, entries, allIgnored
 }
 
-// Detect returns local LAN IPv4 addresses and sanitized host metadata using default network settings.
-func Detect() Info {
-	return DetectWithSettings(DefaultNetworkSettings())
-}
-
 // DetectWithSettings inspects OS interfaces and evaluates them against settings.
 func DetectWithSettings(settings NetworkSettings) Info {
 	raw := collectSystemInterfaces()

@@ -143,10 +143,6 @@ func (m *Manager) Close() error {
 	return m.root.Close()
 }
 
-func (m *Manager) WriteChunk(fileID, ownerID, filename string, chunkIndex, totalChunks int, r io.Reader, store *vault.Store) (Status, bool, error) {
-	return m.WriteChunkWithPolicy(fileID, ownerID, filename, "auto_suffix", chunkIndex, totalChunks, r, store, nil)
-}
-
 func (m *Manager) WriteChunkWithPolicy(fileID, ownerID, filename, collisionPolicy string, chunkIndex, totalChunks int, r io.Reader, store *vault.Store, canOverwrite func(normRel string) bool) (Status, bool, error) {
 	if !reFileID.MatchString(fileID) {
 		return Status{}, false, ErrInvalidFileID
