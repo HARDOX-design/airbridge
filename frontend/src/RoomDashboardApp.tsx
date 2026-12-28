@@ -80,7 +80,7 @@ const CommandPaletteModal = unwrapLazy(LazyCommandPaletteModal);
 const StageTextModal = unwrapLazy(LazyStageTextModal);
 const TransferTray = unwrapLazy(LazyTransferTray);
 const DragDropPortal = unwrapLazy(LazyDragDropPortal);
-import { useWebSocket, deduplicateDevices, type ChatAttachment, type ToastInfo } from './hooks/useWebSocket';
+import { useWebSocket, deduplicateDevices, type ChatAttachment } from './hooks/useWebSocket';
 import type { ChatAttachmentUploadOptions } from './utils/chatAttachments';
 import { serverUrl } from './utils/serverUrl';
 import { getAuthHeaders } from './utils/device';
@@ -104,13 +104,8 @@ import { formatByteCount } from './utils/formatDuration';
 import { useTheme } from './hooks/useTheme';
 import { useAnnouncer } from './hooks/useAnnouncer';
 import { useStatusAnnouncement } from './hooks/useStatusAnnouncement';
-import { useTranslation, normalizeLanguagePreference, translatePreflightError, getDeferredEnglishLang } from './i18n/index.ts';
-import { DeferredEnglishText } from './components/DeferredEnglishText';
+import { useTranslation, normalizeLanguagePreference, translatePreflightError, getFallbackLang } from './i18n/index.ts';
 
-const ERR_LOCKED_STAGE = 'Room is locked. Unlock to stage files for upload.';
-const ERR_UPLOADS_DISABLED = 'File uploads are disabled by the room host';
-const ERR_HIDDEN_FILES = 'Hidden dot-prefixed files and folders (.git, .DS_Store, .env) are blocked by AirBridge security.';
-const ERR_NOT_CONNECTED = 'Not connected to the room';
 const TAB_PANEL_MOTION = {
   initial: { opacity: 0 },
   animate: { opacity: 1 },
@@ -173,7 +168,9 @@ const ConnectionStatusBanner: React.FC<ConnectionStatusBannerProps> = ({
   diagnosticsLabel,
   onPrimaryAction,
   onOpenDiagnostics,
-}) => (
+}) => {
+  const { t } = useTranslation();
+  return (
   <div
     role={role}
     aria-label={ariaLabel}
@@ -195,9 +192,9 @@ const ConnectionStatusBanner: React.FC<ConnectionStatusBannerProps> = ({
           {code != null && (
             <>
               {' '}
-              <DeferredEnglishText className="font-mono" style={{ color: 'var(--text-tertiary)' }}>
-                (Code {code})
-              </DeferredEnglishText>
+              <span className="font-mono" style={{ color: 'var(--text-tertiary)' }}>
+                {t('app.closeCode', { code })}
+              </span>
             </>
           )}
         </p>
@@ -227,12 +224,12 @@ const ConnectionStatusBanner: React.FC<ConnectionStatusBannerProps> = ({
       )}
     </div>
   </div>
-);
+  );
+};
 
 const RoomDashboardContent: React.FC = () => {
   const { theme, themeMode, toggleTheme, setThemeMode } = useTheme();
   const { t, locale, languagePreference, setLanguagePreference } = useTranslation();
-  const deferredEnLang = getDeferredEnglishLang(locale);
   const { announce, announceAssertive, createProgressTracker } = useAnnouncer();
 
   const [uiPrefs, setUiPrefs] = useState<UiPreferences>(() => {
@@ -438,12 +435,6 @@ const RoomDashboardContent: React.FC = () => {
     },
     desktopNotificationsEnabled: uiPrefs.desktopNotificationsEnabled,
   });
-
-  // H58_DEFERRED_EN: tags deferred English operational toasts with lang="en" in non-English locales
-  const showDeferredToast = useCallback(
-    (msg: string, type?: ToastInfo['type']) => showToast(msg, type, { lang: deferredEnLang }),
-    [showToast, deferredEnLang]
-  );
 
   useEffect(() => {
     myDeviceIdRef.current = myDeviceId;
@@ -792,18 +783,19 @@ const RoomDashboardContent: React.FC = () => {
         .then((result) => {
           if (!result.ok) {
             setHostAutoClipSyncOverride(prev);
-            showToast(result.error, 'error');
+            showToast(result.error, 'error', { lang: getFallbackLang(locale, true) });
             return;
           }
           const resolvedActive = !result.policy.paused;
           setHostAutoClipSyncOverride(resolvedActive);
-          showDeferredToast(
-            resolvedActive ? 'Auto clipboard sync ON' : 'Auto clipboard sync paused',
+          showToast(
+            resolvedActive ? t('app.autoClipSyncOn') : t('app.autoClipSyncPaused'),
+            'info',
           );
         })
         .catch(() => {
           setHostAutoClipSyncOverride(prev);
-          showToast('Failed to update host clipboard sync', 'error');
+          showToast(t('app.hostClipSyncUpdateFailed'), 'error');
         })
         .finally(() => {
           setIsUpdatingHostClipSync(false);
@@ -816,7 +808,7 @@ const RoomDashboardContent: React.FC = () => {
       try {
         localStorage.setItem('airbridge_auto_clip', next ? 'true' : 'false');
       } catch {}
-      showDeferredToast(next ? 'Auto clipboard sync ON' : 'Auto clipboard sync paused');
+      showToast(next ? t('app.autoClipSyncOn') : t('app.autoClipSyncPaused'), 'info');
       return next;
     });
   };
@@ -881,20 +873,20 @@ const RoomDashboardContent: React.FC = () => {
       const res = await copyImageToClipboard(latest.imageUrl, latest.imageId, Boolean(serverInfo?.isHost));
       if (res.ok) {
         setCopiedLatestClip(true);
-        showDeferredToast('Image copied to clipboard');
+        showToast(t('clipboard.imageCopied'), 'success');
         setTimeout(() => setCopiedLatestClip(false), 1600);
       } else if (res.method === 'unsupported') {
-        showDeferredToast('Open Clipboard tab to download on HTTP', 'warning');
+        showToast(t('app.openClipboardTabHttp'), 'warning');
       }
       return;
     }
     const ok = await copyToClipboard(latest.text);
     if (ok) {
       setCopiedLatestClip(true);
-      showDeferredToast(copiedTextMsg);
+      showToast(copiedTextMsg, 'success');
       setTimeout(() => setCopiedLatestClip(false), 1600);
     }
-  }, [clipboardItems, serverInfo?.isHost, showDeferredToast]);
+  }, [clipboardItems, serverInfo?.isHost, showToast, t]);
 
   const handleSelectChatChannel = useCallback((channelId: string) => {
     setActiveChatChannelId(channelId);
@@ -963,11 +955,11 @@ const RoomDashboardContent: React.FC = () => {
     if (!items || (items as any).length === 0) return;
 
     if (isOfficeLocked) {
-      showDeferredToast(ERR_LOCKED_STAGE, 'error');
+      showToast(t('app.roomLockedStage'), 'error');
       return;
     }
     if (!serverInfo?.isHost && roomSettings.allowUploads === false) {
-      showDeferredToast(ERR_UPLOADS_DISABLED, 'error');
+      showToast(t('app.uploadsDisabledByHost'), 'error');
       return;
     }
 
@@ -989,7 +981,7 @@ const RoomDashboardContent: React.FC = () => {
 
     const { shareable, skippedHidden } = partitionHiddenFiles(normalized);
     if (shareable.length === 0) {
-      showDeferredToast(ERR_HIDDEN_FILES, 'error');
+      showToast(t('app.hiddenFilesBlocked'), 'error');
       return;
     }
 
@@ -1006,8 +998,10 @@ const RoomDashboardContent: React.FC = () => {
         handleTabChange('files');
       }
       if (skippedHidden.length > 0) {
-        showDeferredToast(
-          `Skipped ${skippedHidden.length.toLocaleString()} hidden dotfile${skippedHidden.length === 1 ? '' : 's'} (.git, .DS_Store)`,
+        showToast(
+          t(skippedHidden.length === 1 ? 'app.skippedHiddenOne' : 'app.skippedHiddenMany', {
+            count: skippedHidden.length.toLocaleString(),
+          }),
           'info',
         );
       }
@@ -1023,28 +1017,45 @@ const RoomDashboardContent: React.FC = () => {
 
     if (duplicateCount > 0) {
       if (addedCount === 0) {
-        showDeferredToast(
-          `Skipped ${duplicateCount.toLocaleString()} duplicate ${duplicateCount === 1 ? 'file' : 'files'} already in the staging queue`,
+        showToast(
+          t(duplicateCount === 1 ? 'app.skippedDuplicateOne' : 'app.skippedDuplicateMany', {
+            count: duplicateCount.toLocaleString(),
+          }),
           'info',
         );
       } else {
-        showDeferredToast(
-          `Staged ${addedCount.toLocaleString()} ${addedCount === 1 ? 'file' : 'files'} (skipped ${duplicateCount.toLocaleString()} duplicate${duplicateCount === 1 ? '' : 's'})`,
+        const key =
+          addedCount === 1
+            ? duplicateCount === 1
+              ? 'app.stagedWithSkippedDupOneOne'
+              : 'app.stagedWithSkippedDupOneMany'
+            : duplicateCount === 1
+              ? 'app.stagedWithSkippedDupManyOne'
+              : 'app.stagedWithSkippedDupManyMany';
+        showToast(
+          t(key, {
+            added: addedCount.toLocaleString(),
+            duplicates: duplicateCount.toLocaleString(),
+          }),
           'info',
         );
       }
     } else if (skippedHidden.length > 0) {
-      showDeferredToast(
-        `Skipped ${skippedHidden.length.toLocaleString()} hidden dotfile${skippedHidden.length === 1 ? '' : 's'} (.git, .DS_Store)`,
+      showToast(
+        t(skippedHidden.length === 1 ? 'app.skippedHiddenOne' : 'app.skippedHiddenMany', {
+          count: skippedHidden.length.toLocaleString(),
+        }),
         'info',
       );
     } else if (switchedFromOtherTab && addedCount > 0) {
-      showDeferredToast(
-        `Staged ${addedCount.toLocaleString()} ${addedCount === 1 ? 'file' : 'files'} in Transfer`,
+      showToast(
+        t(addedCount === 1 ? 'app.stagedInTransferOne' : 'app.stagedInTransferMany', {
+          count: addedCount.toLocaleString(),
+        }),
         'info',
       );
     }
-  }, [isOfficeLocked, serverInfo?.isHost, serverInfo?.availableUploadBytes, roomSettings.allowUploads, instantSend, encryptEnabled, stagedItems.length, selectedTargetIds, dispatchUpload, stageFiles, refreshInfo, handleTabChange, showDeferredToast]);
+  }, [isOfficeLocked, serverInfo?.isHost, serverInfo?.availableUploadBytes, roomSettings.allowUploads, instantSend, encryptEnabled, stagedItems.length, selectedTargetIds, dispatchUpload, stageFiles, refreshInfo, handleTabChange, showToast, t]);
 
   useEffect(() => {
     stageIncomingFilesRef.current = handleGlobalUpload;
@@ -1093,10 +1104,11 @@ const RoomDashboardContent: React.FC = () => {
           handleGlobalUpload(extractFilesFromList(e.dataTransfer.files));
         }
       } catch (error) {
-        showDeferredToast(
-          error instanceof Error ? error.message : 'Could not read the dropped files. Select them again using Files or Folder.',
-          'error',
-        );
+        if (error instanceof Error && error.message.trim()) {
+          showToast(error.message, 'error', { lang: getFallbackLang(locale, true) });
+        } else {
+          showToast(t('app.droppedFilesReadError'), 'error');
+        }
       }
     };
 
@@ -1118,7 +1130,7 @@ const RoomDashboardContent: React.FC = () => {
         window.removeEventListener(eventName, handler, capture);
       }
     };
-  }, [handleGlobalUpload, showDeferredToast]);
+  }, [handleGlobalUpload, locale, showToast, t]);
 
   const lastAnnouncedRoomFullRef = useRef<string | null>(null);
   const announcedApprovalIdsRef = useRef<Set<string>>(new Set());
@@ -1198,19 +1210,19 @@ const RoomDashboardContent: React.FC = () => {
     if (!files || files.length === 0) return null;
 
     if (isOfficeLocked) {
-      showDeferredToast(ERR_LOCKED_STAGE, 'error');
+      showToast(t('app.roomLockedStage'), 'error');
       return null;
     }
     if (!isConnected) {
-      showDeferredToast(ERR_NOT_CONNECTED, 'error');
+      showToast(t('ws.notConnectedToRoom'), 'error');
       return null;
     }
     if (!serverInfo?.isHost && roomSettings.allowUploads === false) {
-      showDeferredToast(ERR_UPLOADS_DISABLED, 'error');
+      showToast(t('app.uploadsDisabledByHost'), 'error');
       return null;
     }
     if (!serverInfo?.isHost && roomSettings.allowChat === false) {
-      showDeferredToast('Peer chat is disabled by the room host', 'error');
+      showToast(t('ws.chatDisabledByHost'), 'error');
       return null;
     }
 
@@ -1220,12 +1232,14 @@ const RoomDashboardContent: React.FC = () => {
     }));
     const { shareable, skippedHidden } = partitionHiddenFiles(normalized);
     if (shareable.length === 0) {
-      showDeferredToast(ERR_HIDDEN_FILES, 'error');
+      showToast(t('app.hiddenFilesBlocked'), 'error');
       return null;
     }
     if (skippedHidden.length > 0) {
-      showDeferredToast(
-        `Skipped ${skippedHidden.length.toLocaleString()} hidden dotfile${skippedHidden.length === 1 ? '' : 's'} (.git, .DS_Store)`,
+      showToast(
+        t(skippedHidden.length === 1 ? 'app.skippedHiddenOne' : 'app.skippedHiddenMany', {
+          count: skippedHidden.length.toLocaleString(),
+        }),
         'info',
       );
     }
@@ -1274,7 +1288,6 @@ const RoomDashboardContent: React.FC = () => {
     locale,
     refreshInfo,
     showToast,
-    showDeferredToast,
     t,
   ]);
 
@@ -1283,15 +1296,15 @@ const RoomDashboardContent: React.FC = () => {
     if (pastedFiles.length === 0) return false;
 
     if (isOfficeLocked) {
-      showDeferredToast('Room is locked. Unlock to paste and upload files.', 'error');
+      showToast(t('app.roomLockedPaste'), 'error');
       return true;
     }
     if (!isConnected) {
-      showDeferredToast(ERR_NOT_CONNECTED, 'error');
+      showToast(t('ws.notConnectedToRoom'), 'error');
       return true;
     }
     if (!serverInfo?.isHost && roomSettings.allowUploads === false) {
-      showDeferredToast(ERR_UPLOADS_DISABLED, 'error');
+      showToast(t('app.uploadsDisabledByHost'), 'error');
       return true;
     }
 
@@ -1348,11 +1361,11 @@ const RoomDashboardContent: React.FC = () => {
 
     if (encryptEnabled) {
       if (!isWebCryptoAvailable()) {
-        showDeferredToast('Private encryption requires a secure HTTPS connection. Switch to HTTPS first.', 'error');
+        showToast(t('app.encryptionRequiresHttps'), 'error');
         return false;
       }
       if (!encryptPassphrase) {
-        showDeferredToast('Enter a passphrase before uploading encrypted files.', 'error');
+        showToast(t('app.encryptionPassphraseRequired'), 'error');
         return false;
       }
     }
@@ -1365,19 +1378,19 @@ const RoomDashboardContent: React.FC = () => {
   const handleSendStaged = async () => {
     if (isSendingStaged || stagedItems.length === 0) return;
     if (isOfficeLocked) {
-      showDeferredToast('Room is locked. Unlock to send files.', 'error');
+      showToast(t('app.roomLockedSend'), 'error');
       return;
     }
     if (!serverInfo?.isHost && roomSettings.allowUploads === false) {
-      showDeferredToast(ERR_UPLOADS_DISABLED, 'error');
+      showToast(t('app.uploadsDisabledByHost'), 'error');
       return;
     }
 
     const { totalBytes } = summarizeStagedItems(stagedItems);
     const capacity = evaluateStagingCapacity(totalBytes, serverInfo?.availableUploadBytes);
     if (capacity.isOverCapacity) {
-      showDeferredToast(
-        `Not enough space on host. Remove ${formatByteCount(capacity.shortfallBytes)} or free disk space before sending.`,
+      showToast(
+        t('app.hostDiskSpaceShortfall', { size: formatByteCount(capacity.shortfallBytes) }),
         'error',
       );
       return;
@@ -1417,13 +1430,13 @@ const RoomDashboardContent: React.FC = () => {
 
   const handleInstallPwa = async () => {
     if (!deferredPrompt) {
-      showDeferredToast('Tap browser menu (⋮) -> Add to Home Screen');
+      showToast(t('app.installPwaHint'), 'info');
       return;
     }
     deferredPrompt.prompt();
     const { outcome } = await deferredPrompt.userChoice;
     if (outcome === 'accepted') {
-      showDeferredToast('AirBridge installed');
+      showToast(t('app.airbridgeInstalled'), 'success');
       setDeferredPrompt(null);
     }
   };
@@ -1484,11 +1497,11 @@ const RoomDashboardContent: React.FC = () => {
         : '';
       const msg =
         remoteDevices.length === 1 && joinedPeerLabel
-          ? `${joinedPeerLabel} connected, ready to transfer`
-          : `${remoteDevices.length} devices connected, ready to transfer`;
-      showDeferredToast(msg, 'success');
+          ? t('app.peerConnectedReady', { name: joinedPeerLabel })
+          : t('app.peersConnectedReady', { count: remoteDevices.length });
+      showToast(msg, 'success');
     }
-  }, [isConnected, peerPreferences, remoteDevices, roomDirectory, showDeferredToast]);
+  }, [isConnected, peerPreferences, remoteDevices, roomDirectory, showToast, t]);
 
   const handleReopenPairingStage = () => {
     setPairingStageDismissed(false);
@@ -1533,19 +1546,16 @@ const RoomDashboardContent: React.FC = () => {
   // Handle share_error query parameter on initial load
   useEffect(() => {
     if (initialShareState.shareError === 'storage_failed') {
-      showDeferredToast(
-        'Could not stage shared content (browser storage full or unavailable). Select files directly inside AirBridge.',
-        'error'
-      );
+      showToast(t('app.shareStorageFailed'), 'error');
     }
-  }, [initialShareState.shareError, showDeferredToast]);
+  }, [initialShareState.shareError, showToast, t]);
 
   // Notify user if they shared content while Office PIN lock is active
   useEffect(() => {
     if (initialShareState.shareTarget && isOfficeLocked) {
-      showDeferredToast('Enter Room PIN to complete your share', 'info');
+      showToast(t('app.enterPinToCompleteShare'), 'info');
     }
-  }, [initialShareState.shareTarget, isOfficeLocked, showDeferredToast]);
+  }, [initialShareState.shareTarget, isOfficeLocked, showToast, t]);
 
   // Consume staged IndexedDB share target payloads once the session is authenticated
   useEffect(() => {
@@ -1585,13 +1595,13 @@ const RoomDashboardContent: React.FC = () => {
             setSharedClipboardDraft(combinedText);
             if (stagedFiles.length === 0) {
               handleTabChange('clipboard');
-              showDeferredToast('Shared content ready to sync', 'info');
+              showToast(t('app.sharedContentReadySync'), 'info');
             }
           } else {
             setSharedChatDraft(combinedText);
             if (stagedFiles.length === 0) {
               handleTabChange('chat');
-              showDeferredToast('Shared content ready to send', 'info');
+              showToast(t('app.sharedContentReadySend'), 'info');
             }
           }
         }
@@ -1599,8 +1609,10 @@ const RoomDashboardContent: React.FC = () => {
         if (stagedFiles.length > 0) {
           handleTabChange('files');
           stageIncomingFilesRef.current?.(stagedFiles);
-          showDeferredToast(
-            `Staged ${stagedFiles.length.toLocaleString()} shared ${stagedFiles.length === 1 ? 'file' : 'files'}: review and click Send`,
+          showToast(
+            t(stagedFiles.length === 1 ? 'app.stagedSharedOne' : 'app.stagedSharedMany', {
+              count: stagedFiles.length.toLocaleString(),
+            }),
             'info',
           );
         }
@@ -1608,7 +1620,7 @@ const RoomDashboardContent: React.FC = () => {
       .finally(() => {
         isConsumingShareRef.current = false;
       });
-  }, [isAuthenticated, isOfficeLocked, serverInfo?.isHost, roomSettings.allowClipboard, handleTabChange, showDeferredToast]);
+  }, [isAuthenticated, isOfficeLocked, serverInfo?.isHost, roomSettings.allowClipboard, handleTabChange, showToast, t]);
 
   const deviceApproveButtonRef = useRef<HTMLButtonElement | null>(null);
   const shareAcceptButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -1871,14 +1883,14 @@ const RoomDashboardContent: React.FC = () => {
             description={
               <>
                 {lastCloseEvent?.reason ? (
-                  <DeferredEnglishText>{lastCloseEvent.reason}</DeferredEnglishText>
+                  <span lang={getFallbackLang(locale, true)}>{lastCloseEvent.reason}</span>
                 ) : (
                   t('app.offlineBanner')
                 )}
                 {lastCloseEvent?.code ? (
                   <>
                     {' '}
-                    <DeferredEnglishText>(Code {lastCloseEvent.code})</DeferredEnglishText>
+                    <span>{t('app.closeCode', { code: lastCloseEvent.code })}</span>
                   </>
                 ) : (
                   ''
@@ -2114,7 +2126,7 @@ const RoomDashboardContent: React.FC = () => {
                   {clipboardItems[0] && (
                     <button
                       type="button"
-                      onClick={() => handleCopyLatestClip('Copied latest clip')}
+                      onClick={() => handleCopyLatestClip(t('app.copiedLatestClip'))}
                       className="apple-press inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium border sm:hidden"
                       style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
                     >
@@ -2127,7 +2139,6 @@ const RoomDashboardContent: React.FC = () => {
                 <div className="flex-1 min-w-0 flex items-center gap-2">
                   <input
                     type="text"
-                    lang={clipboardItems[0] ? /* H58_DEFERRED_EN */ deferredEnLang : undefined}
                     value={quickPasteDraft}
                     onChange={(e) => setQuickPasteDraft(e.target.value)}
                     onPaste={(e) => {
@@ -2143,8 +2154,11 @@ const RoomDashboardContent: React.FC = () => {
                             if (saved) count++;
                           }
                           if (count > 0) {
-                            showDeferredToast(
-                              count === 1 ? 'Image synced to clipboard' : `${count} images synced to clipboard`
+                            showToast(
+                              count === 1
+                                ? t('clipboard.imageSyncedOne')
+                                : t('clipboard.imageSyncedMany', { count }),
+                              'success',
                             );
                           }
                         })();
@@ -2185,8 +2199,14 @@ const RoomDashboardContent: React.FC = () => {
                               roomDirectory,
                             });
                             return clipboardItems[0].kind === 'image'
-                              ? `Latest image (${latestSender}): ${clipboardItems[0].filename || 'clipboard.png'}`
-                              : `Latest (${latestSender}): ${clipboardItems[0].text.slice(0, 48)}${clipboardItems[0].text.length > 48 ? '...' : ''}`;
+                              ? t('app.latestImagePlaceholder', {
+                                  from: latestSender,
+                                  filename: clipboardItems[0].filename || 'clipboard.png',
+                                })
+                              : t('app.latestClipPlaceholder', {
+                                  from: latestSender,
+                                  preview: `${clipboardItems[0].text.slice(0, 48)}${clipboardItems[0].text.length > 48 ? '...' : ''}`,
+                                });
                           })()
                         : t('app.quickPastePlaceholder')
                     }
@@ -2218,7 +2238,7 @@ const RoomDashboardContent: React.FC = () => {
                   {clipboardItems[0] && (
                     <button
                       type="button"
-                      onClick={() => handleCopyLatestClip('Copied to clipboard')}
+                      onClick={() => handleCopyLatestClip(t('clipboard.copied'))}
                       className="hidden sm:inline-flex ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0"
                       title={t('app.copyLatestClipboardTitle', {
                         from: resolveClipboardSenderName(clipboardItems[0], {

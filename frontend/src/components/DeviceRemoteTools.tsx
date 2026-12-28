@@ -7,7 +7,7 @@ import { getAuthHeaders } from '../utils/device';
 import { M3VolumeIcon, M3VibrateIcon } from './M3Icons';
 import { RoomDirectoryCard } from './RoomDirectoryCard';
 import { getHostLabel } from '../utils/deviceOs';
-import { useTranslation } from '../i18n';
+import { getFallbackLang, useTranslation } from '../i18n';
 import type { PeerPreference } from '../utils/peerPreferences';
 import type { PeerIdentityInput } from '../hooks/usePeerPreferences';
 
@@ -57,7 +57,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   onOpenPairing,
   onOpenDiagnostics,
 }) => {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const [remoteUrl, setRemoteUrl] = useState('');
   const [isRingingLocal, setIsRingingLocal] = useState(false);
   const [fallbackConnectedAt] = useState(() => Date.now());
@@ -82,16 +82,20 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
       });
 
       if (res.ok) {
-        showToast(`Opened on ${hostLabel}`);
+        showToast(t('tools.openedOnHost', { host: hostLabel }), 'success');
         setRemoteUrl('');
       } else if (res.status === 403) {
         const data = await res.json().catch(() => null);
-        showToast(data?.error || `Only ${hostLabel} can open URLs in the host browser`);
+        if (typeof data?.error === 'string' && data.error.trim()) {
+          showToast(data.error, 'error', { lang: getFallbackLang(locale, true) });
+        } else {
+          showToast(t('tools.openUrlHostOnly', { host: hostLabel }), 'error');
+        }
       } else {
-        showToast('Failed to open URL');
+        showToast(t('tools.openUrlFailed'), 'error');
       }
     } catch {
-      showToast('Error sending URL');
+      showToast(t('tools.openUrlError'), 'error');
     }
   };
 
@@ -99,14 +103,14 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
     if (!isConnected) return;
     setIsRingingLocal(true);
     onRingPhone();
-    showToast('Ringing paired phones...');
+    showToast(t('tools.ringingPairedPhones'), 'info');
     setTimeout(() => setIsRingingLocal(false), 5000);
   };
 
   const triggerPingMac = () => {
     if (!isConnected) return;
     onPingMac();
-    showToast(`Chime played on ${hostLabel}`);
+    showToast(t('tools.chimePlayedOnHost', { host: hostLabel }), 'info');
   };
 
   const cleanDevices = deduplicateDevices(devices);
