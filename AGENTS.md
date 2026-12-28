@@ -21,9 +21,9 @@ node --test scripts/check-syntax.test.mjs
 ```
 
 - `npm ci --ignore-scripts`: Installs root `devDependencies` (`oxlint` and `prettier`) from `package-lock.json`.
-- `npm run check:syntax`: Validates all authored JavaScript/CommonJS/ESM files across `bin/`, `server/`, `scripts/`, and `tools/tray-helper/` with `node --check`, and skips generated outputs (`frontend/dist/`, `server/public/`, `node_modules/`).
-- `npm run lint:non-frontend`: Runs `oxlint --deny-warnings` across `bin/`, `server/`, `scripts/`, and `tools/tray-helper/` using root `.oxlintrc.json`; must exit 0 with 0 warnings and 0 errors.
-- `npm run format:check`: Runs Prettier (`--check`) across non-frontend `.js`, `.cjs`, and `.mjs` files in `bin/`, `server/`, `scripts/`, and `tools/tray-helper/` using `.prettierrc.json` and `.prettierignore` (run `npm run format` to auto-format).
+- `npm run check:syntax`: Validates all authored JavaScript/CommonJS/ESM files across `bin/`, `server/`, `scripts/`, `tools/tray-helper/`, and `docs/` with `node --check`, and skips generated outputs (`frontend/dist/`, `server/public/`, `node_modules/`).
+- `npm run lint:non-frontend`: Runs `oxlint --deny-warnings` across `bin/`, `server/`, `scripts/`, `tools/tray-helper/`, and `docs/` using root `.oxlintrc.json`; must exit 0 with 0 warnings and 0 errors.
+- `npm run format:check`: Runs Prettier (`--check`) across non-frontend `.js`, `.cjs`, and `.mjs` files in `bin/`, `server/`, `scripts/`, `tools/tray-helper/`, and `docs/` using `.prettierrc.json` and `.prettierignore` (run `npm run format` to auto-format).
 - `npm audit --audit-level=high`: Audits root dependencies for high or critical vulnerabilities (`non-frontend-lint` job in CI).
 - `node --test scripts/check-syntax.test.mjs`: Runs the syntax checker unit tests.
 
@@ -240,7 +240,7 @@ Enable the repository-tracked pre-commit hook once per clone:
 npm run hooks:install
 ```
 
-This runs `git config core.hooksPath .githooks`. On `git commit`, `.githooks/pre-commit` runs `node --check`, `oxlint --deny-warnings`, and `prettier --check` (when root `node_modules` is installed via `npm ci --ignore-scripts`) on staged non-frontend `.js`/`.cjs`/`.mjs` files under `bin/`, `server/`, `scripts/`, and `tools/tray-helper/` (while still running `node --check` on other staged non-frontend JS files), validates staged shell scripts (`*.sh`, `*.command`, and `.githooks/pre-commit`) with `bash -n`/`sh -n` and `shellcheck` (when installed locally), checks staged `server-go/*.go` files with `gofmt -l` and runs `go vet ./...` in `server-go/` (when `gofmt` and `go` are installed locally, printing a notice and skipping otherwise), and runs `npm --prefix frontend run typecheck` followed by `npm --prefix frontend run lint` when non-dist files under `frontend/` are staged (requiring `frontend/node_modules`; install with `npm --prefix frontend ci --ignore-scripts`). The hook uses portable POSIX `sh` (`#!/usr/bin/env sh`) and works on macOS, Linux, and Windows via Git Bash.
+This runs `git config core.hooksPath .githooks`. On `git commit`, `.githooks/pre-commit` runs `node --check`, `oxlint --deny-warnings`, and `prettier --check` (when root `node_modules` is installed via `npm ci --ignore-scripts`) on staged non-frontend `.js`/`.cjs`/`.mjs` files under `bin/`, `server/`, `scripts/`, `tools/tray-helper/`, and `docs/` (while still running `node --check` on other staged non-frontend JS files), validates staged shell scripts (`*.sh`, `*.command`, and `.githooks/pre-commit`) with `bash -n`/`sh -n` and `shellcheck` (when installed locally), checks staged `server-go/*.go` files with `gofmt -l` and runs `go vet ./...` in `server-go/` (when `gofmt` and `go` are installed locally, printing a notice and skipping otherwise), and runs `npm --prefix frontend run typecheck` followed by `npm --prefix frontend run lint` when non-dist files under `frontend/` are staged (requiring `frontend/node_modules`; install with `npm --prefix frontend ci --ignore-scripts`). The hook uses portable POSIX `sh` (`#!/usr/bin/env sh`) and works on macOS, Linux, and Windows via Git Bash.
 
 ## Conventions
 
