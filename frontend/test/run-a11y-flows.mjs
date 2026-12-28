@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -169,22 +171,32 @@ export async function runSuites(suites = A11Y_FLOW_SUITES, options = {}) {
   let completedCount = 0;
 
   async function worker() {
-    while (nextIndex < totalCount) {
-      const currentIndex = nextIndex;
-      nextIndex += 1;
-      const suite = suites[currentIndex];
+    const workerCacheDir = mkdtempSync(path.join(os.tmpdir(), 'airbridge-a11y-vite-'));
+    const workerEnv = {
+      ...env,
+      VITE_CACHE_DIR: workerCacheDir,
+    };
 
-      if (!quiet) {
-        process.stdout.write(`[START] ${suite}\n`);
+    try {
+      while (nextIndex < totalCount) {
+        const currentIndex = nextIndex;
+        nextIndex += 1;
+        const suite = suites[currentIndex];
+
+        if (!quiet) {
+          process.stdout.write(`[START] ${suite}\n`);
+        }
+
+        const result = await runSuite(suite, { cwd, env: workerEnv });
+        results[currentIndex] = result;
+        completedCount += 1;
+
+        if (!quiet) {
+          printSuiteResult(result, completedCount, totalCount);
+        }
       }
-
-      const result = await runSuite(suite, { cwd, env });
-      results[currentIndex] = result;
-      completedCount += 1;
-
-      if (!quiet) {
-        printSuiteResult(result, completedCount, totalCount);
-      }
+    } finally {
+      rmSync(workerCacheDir, { recursive: true, force: true });
     }
   }
 
