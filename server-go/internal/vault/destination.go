@@ -163,6 +163,46 @@ func confinePathToRoot(target string, roots []string) (rootDir string, relPath s
 	return "", "", false
 }
 
+// ResolveExistingDestinationDir validates that rawPath lies inside an allowed
+// destination root and points to an existing directory, returning its confined
+// absolute path or "" if invalid or inaccessible.
+func ResolveExistingDestinationDir(rawPath string, extraRoots ...string) string {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" || strings.ContainsRune(trimmed, '\x00') {
+		return ""
+	}
+	expanded := ExpandHomeDir(trimmed)
+	if expanded == "" || strings.ContainsRune(expanded, '\x00') {
+		return ""
+	}
+	resolved, err := filepath.Abs(expanded)
+	if err != nil {
+		return ""
+	}
+
+	roots := allowedDestinationRoots(extraRoots...)
+	rootDir, relPath, ok := confinePathToRoot(resolved, roots)
+	if !ok || !filepath.IsLocal(relPath) {
+		return ""
+	}
+
+	root, openErr := os.OpenRoot(rootDir)
+	if openErr != nil {
+		return ""
+	}
+	defer root.Close()
+
+	info, statErr := root.Stat(relPath)
+	if statErr != nil || !info.IsDir() {
+		return ""
+	}
+
+	if relPath == "." {
+		return rootDir
+	}
+	return filepath.Join(rootDir, relPath)
+}
+
 // ValidateWritableDestination validates that rawPath is inside allowed storage roots,
 // exists (or can be created) as a non-symlink directory, and is writable.
 func ValidateWritableDestination(rawPath string, extraRoots ...string) (canonicalDir string, status int, errMsg string) {

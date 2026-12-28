@@ -228,26 +228,6 @@ var ErrFolderPickerUnavailable = errors.New("native folder picker is unavailable
 
 const folderPickerTimeout = 120 * time.Second
 
-func resolveExistingDir(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || strings.ContainsRune(trimmed, '\x00') {
-		return ""
-	}
-	expanded := vault.ExpandHomeDir(trimmed)
-	if expanded == "" || strings.ContainsRune(expanded, '\x00') {
-		return ""
-	}
-	abs, err := filepath.Abs(expanded)
-	if err != nil {
-		return ""
-	}
-	info, err := os.Stat(abs)
-	if err != nil || !info.IsDir() {
-		return ""
-	}
-	return abs
-}
-
 func (s *Server) handleVaultPickFolder(w http.ResponseWriter, r *http.Request) {
 	if !s.isVerifiedHostRequest(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{
@@ -272,9 +252,9 @@ func (s *Server) handleVaultPickFolder(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.pickFolderBusy.Store(false)
 
-	initialDir := resolveExistingDir(body.InitialPath)
+	initialDir := vault.ResolveExistingDestinationDir(body.InitialPath, s.activeStoreDir(), s.cfg.UploadsDir)
 	if initialDir == "" {
-		initialDir = resolveExistingDir(s.activeStoreDir())
+		initialDir = vault.ResolveExistingDestinationDir(s.activeStoreDir(), s.cfg.UploadsDir)
 	}
 
 	runner := s.pickFolder

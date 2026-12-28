@@ -68,7 +68,11 @@ const {
 } = require('../lib/thumbnails');
 const { mapWithConcurrency } = require('../lib/concurrency');
 const { openBrowserUrl } = require('../lib/openBrowserUrl');
-const { expandHomeDir, sanitizeDisplayPath } = require('../lib/storageManager');
+const {
+  expandHomeDir,
+  getAllowedDestinationRoots,
+  sanitizeDisplayPath,
+} = require('../lib/storageManager');
 
 const MIN_FREE_DISK_BYTES = 256 * 1024 * 1024; // 256MB safety margin
 const DISK_SPACE_CACHE_TTL_MS = 1000; // 1s TTL cache for async statfs checks
@@ -6085,9 +6089,23 @@ function createFilesRouter(options) {
     const expanded = expandHomeDir(trimmed);
     if (!expanded || expanded.includes('\0')) return '';
     const resolved = path.resolve(expanded);
+    const allowedRoots = getAllowedDestinationRoots([resolveUploadsDir()]);
+    let safeDir = null;
+    for (const root of allowedRoots) {
+      if (resolved === root) {
+        safeDir = root;
+        break;
+      }
+      const prefix = root.endsWith(path.sep) ? root : root + path.sep;
+      if (resolved.startsWith(prefix)) {
+        safeDir = resolved;
+        break;
+      }
+    }
+    if (!safeDir) return '';
     try {
-      const stat = await fs.promises.stat(resolved);
-      return stat.isDirectory() ? resolved : '';
+      const stat = await fs.promises.stat(safeDir);
+      return stat.isDirectory() ? safeDir : '';
     } catch {
       return '';
     }
@@ -6179,7 +6197,11 @@ function createFilesRouter(options) {
       '--title=Select AirBridge Save Folder',
     ];
     if (initialPath) {
-      zenityArgs.push(`--filename=${initialPath.replace(/\/+$/, '')}/`);
+      let trimmedInitial = initialPath;
+      while (trimmedInitial.endsWith('/')) {
+        trimmedInitial = trimmedInitial.slice(0, -1);
+      }
+      zenityArgs.push(`--filename=${trimmedInitial}/`);
     }
     try {
       const { stdout } = await execFileAsync('zenity', zenityArgs);
