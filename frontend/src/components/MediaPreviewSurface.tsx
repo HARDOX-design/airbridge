@@ -129,6 +129,23 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
   }, []);
 
   useEffect(() => {
+    const vid = videoRef.current;
+    return () => {
+      if (!vid) return;
+      try {
+        vid.pause();
+        vid.muted = true;
+        if (!vid.isConnected) {
+          vid.removeAttribute('src');
+          vid.load();
+        }
+      } catch {
+        // Ignore teardown errors on detached media elements
+      }
+    };
+  }, [src, retryNonce]);
+
+  useEffect(() => {
     const onFsChange = () => {
       const active = Boolean(document.fullscreenElement);
       if (active !== isFullscreenRef.current) {
@@ -699,10 +716,29 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [pdfPreflightPassed, setPdfPreflightPassed] = useState(false);
   const imgRef = useRef<HTMLImageElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
 
   const effectiveMediaUrl = appendRetryNonce(mediaUrl, retryNonce);
   const isPreviewLoading = kind === 'code' ? Boolean(codeLoading) : mediaStatus === 'loading';
   useStatusAnnouncement(isPreviewLoading ? t('filePreview.loadingMedia') : null, 'polite');
+
+  useEffect(() => {
+    if (kind !== 'audio') return;
+    const audio = audioRef.current;
+    return () => {
+      if (!audio) return;
+      try {
+        audio.pause();
+        audio.muted = true;
+        if (!audio.isConnected) {
+          audio.removeAttribute('src');
+          audio.load();
+        }
+      } catch {
+        // Ignore teardown errors on detached media elements
+      }
+    };
+  }, [kind, effectiveMediaUrl, retryNonce]);
 
   useEffect(() => {
     if (kind !== 'image') return;
@@ -904,6 +940,7 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
             </DeferredEnglishText>
           </div>
           <audio
+            ref={audioRef}
             key={`audio:${retryNonce}`}
             src={effectiveMediaUrl}
             controls
