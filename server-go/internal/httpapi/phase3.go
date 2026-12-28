@@ -466,15 +466,24 @@ func (s *Server) handleUploadParallel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		store, release := s.acquireStore()
-		policy := fields["collisionPolicy"]
-		if policy == "" {
-			policy = strings.TrimSpace(r.URL.Query().Get("collisionPolicy"))
+		requestedPolicy := fields["collisionPolicy"]
+		if requestedPolicy == "" {
+			requestedPolicy = strings.TrimSpace(r.URL.Query().Get("collisionPolicy"))
 		}
-		if policy == "" {
-			policy = s.state.RoomSettings().CollisionPolicy
+		effectivePolicy := s.resolveUploadCollisionPolicy(r, requestedPolicy)
+		requestedOverwrite := strings.EqualFold(strings.TrimSpace(requestedPolicy), "overwrite")
+		if effectivePolicy == "overwrite" || requestedOverwrite {
+			if status, msg := s.checkUploadOverwriteAllowed(r, store, filename); status != 0 {
+				release()
+				_ = part.Close()
+				writeJSON(w, status, map[string]string{"error": msg})
+				return
+			}
 		}
 		reader := s.rateLimiter.WrapReader(r.Context(), part)
-		st, completed, saveErr := s.uploads.WriteChunkWithPolicy(fileID, ownerID, filename, policy, chunkIdx, totalChunks, reader, store)
+		st, completed, saveErr := s.uploads.WriteChunkWithPolicy(fileID, ownerID, filename, effectivePolicy, chunkIdx, totalChunks, reader, store, func(normRel string) bool {
+			return s.isFilePermitted(r, normRel)
+		})
 		release()
 		_ = part.Close()
 		if saveErr != nil {
@@ -617,8 +626,10 @@ func writeUploadErr(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 	case errors.Is(err, uploads.ErrNotFound):
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
-	case errors.Is(err, uploads.ErrForbidden):
+	case errors.Is(err, uploads.ErrForbidden), errors.Is(err, uploads.ErrOverwriteForbidden):
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": err.Error()})
+	case errors.Is(err, vault.ErrForbidden):
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
 	case errors.Is(err, uploads.ErrAborted):
 		writeJSON(w, http.StatusGone, map[string]string{"error": err.Error()})
 	default:

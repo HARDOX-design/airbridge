@@ -144,8 +144,16 @@ func (s *Server) handleUploadSnap(w http.ResponseWriter, r *http.Request) {
 		}
 		store, release := s.acquireStore()
 		defer release()
+		effectivePolicy := s.resolveUploadCollisionPolicy(r, "")
+		if effectivePolicy == "overwrite" {
+			if status, msg := s.checkUploadOverwriteAllowed(r, store, part.FileName()); status != 0 {
+				_ = part.Close()
+				writeJSON(w, status, map[string]string{"error": msg})
+				return
+			}
+		}
 		reader := s.rateLimiter.WrapReader(r.Context(), part)
-		savedName, written, _, saveErr := store.SaveStreamRel(part.FileName(), s.state.RoomSettings().CollisionPolicy, reader)
+		savedName, written, _, saveErr := store.SaveStreamRel(part.FileName(), effectivePolicy, reader)
 		_ = part.Close()
 		if saveErr != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to save snap"})
