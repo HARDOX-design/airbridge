@@ -8,6 +8,65 @@ const { normalizeNetworkSettings } = require('./networkSettings');
 const WS_CLOSE_SERVER_RESTARTING = 4005;
 const WS_CLOSE_SERVER_STOPPING = 4006;
 
+const SERVER_SOCKET_OPTIONS = Object.freeze({
+  highWaterMark: 2 * 1024 * 1024,
+  noDelay: true,
+  keepAlive: true,
+  keepAliveInitialDelay: 60000,
+});
+
+const SERVER_TIMEOUT_OPTIONS = Object.freeze({
+  requestTimeout: 0,
+  headersTimeout: 0,
+  keepAliveTimeout: 300000,
+  maxRequestsPerSocket: 0,
+  timeout: 0,
+});
+
+const SERVER_TLS_DEFAULTS = Object.freeze({
+  minVersion: 'TLSv1.2',
+  maxVersion: 'TLSv1.3',
+  sessionTimeout: 300,
+});
+
+function applyServerRuntimeConfig(srv, handleUpgradeRequest) {
+  srv.requestTimeout = SERVER_TIMEOUT_OPTIONS.requestTimeout;
+  srv.headersTimeout = SERVER_TIMEOUT_OPTIONS.headersTimeout;
+  srv.keepAliveTimeout = SERVER_TIMEOUT_OPTIONS.keepAliveTimeout;
+  srv.maxRequestsPerSocket = SERVER_TIMEOUT_OPTIONS.maxRequestsPerSocket;
+  srv.timeout = SERVER_TIMEOUT_OPTIONS.timeout;
+  if (typeof handleUpgradeRequest === 'function') {
+    srv.on('upgrade', handleUpgradeRequest);
+  }
+  return srv;
+}
+
+function createConfiguredHttpServer({
+  app,
+  handleUpgradeRequest,
+  httpModule = http,
+} = {}) {
+  const nextHttp = httpModule.createServer({ ...SERVER_SOCKET_OPTIONS }, app);
+  return applyServerRuntimeConfig(nextHttp, handleUpgradeRequest);
+}
+
+function createConfiguredHttpsServer({
+  app,
+  creds,
+  handleUpgradeRequest,
+  httpsModule = https,
+} = {}) {
+  const nextHttps = httpsModule.createServer(
+    {
+      ...creds,
+      ...SERVER_TLS_DEFAULTS,
+      ...SERVER_SOCKET_OPTIONS,
+    },
+    app,
+  );
+  return applyServerRuntimeConfig(nextHttps, handleUpgradeRequest);
+}
+
 function probeTcpPortAvailability(port, host = '0.0.0.0') {
   return new Promise((resolve) => {
     const probeServer = net.createServer();
@@ -216,52 +275,6 @@ function createServerLifecycleManager(deps) {
     await closeAllWebSockets(closeCode, closeReason, targetClients);
   }
 
-  function createConfiguredHttpServer() {
-    const nextHttp = httpModule.createServer(
-      {
-        highWaterMark: 2 * 1024 * 1024,
-        noDelay: true,
-        keepAlive: true,
-        keepAliveInitialDelay: 60000,
-      },
-      app,
-    );
-    nextHttp.requestTimeout = 0;
-    nextHttp.headersTimeout = 0;
-    nextHttp.keepAliveTimeout = 300000;
-    nextHttp.maxRequestsPerSocket = 0;
-    nextHttp.timeout = 0;
-    if (typeof handleUpgradeRequest === 'function') {
-      nextHttp.on('upgrade', handleUpgradeRequest);
-    }
-    return nextHttp;
-  }
-
-  function createConfiguredHttpsServer(creds) {
-    const nextHttps = httpsModule.createServer(
-      {
-        ...creds,
-        minVersion: 'TLSv1.2',
-        maxVersion: 'TLSv1.3',
-        sessionTimeout: 300,
-        highWaterMark: 2 * 1024 * 1024,
-        noDelay: true,
-        keepAlive: true,
-        keepAliveInitialDelay: 60000,
-      },
-      app,
-    );
-    nextHttps.requestTimeout = 0;
-    nextHttps.headersTimeout = 0;
-    nextHttps.keepAliveTimeout = 300000;
-    nextHttps.maxRequestsPerSocket = 0;
-    nextHttps.timeout = 0;
-    if (typeof handleUpgradeRequest === 'function') {
-      nextHttps.on('upgrade', handleUpgradeRequest);
-    }
-    return nextHttps;
-  }
-
   function rotateRuntimeToken(oldPort, newPort) {
     if (
       oldPort &&
@@ -320,7 +333,12 @@ function createServerLifecycleManager(deps) {
       );
     }
 
-    const nextHttps = createConfiguredHttpsServer(creds);
+    const nextHttps = createConfiguredHttpsServer({
+      app,
+      creds,
+      handleUpgradeRequest,
+      httpsModule,
+    });
     const boundPort = await listenServer(nextHttps, httpsPort, '0.0.0.0');
     nextHttps.on('error', () => {
       if (rebinding || stopping) return;
@@ -484,7 +502,11 @@ function createServerLifecycleManager(deps) {
       let boundHttpsPort = null;
 
       try {
-        nextHttpServer = createConfiguredHttpServer();
+        nextHttpServer = createConfiguredHttpServer({
+          app,
+          handleUpgradeRequest,
+          httpModule,
+        });
         boundHttpPort = await listenServer(
           nextHttpServer,
           target.httpPort,
@@ -800,5 +822,7 @@ function createServerLifecycleManager(deps) {
 module.exports = {
   WS_CLOSE_SERVER_RESTARTING,
   WS_CLOSE_SERVER_STOPPING,
+  createConfiguredHttpServer,
+  createConfiguredHttpsServer,
   createServerLifecycleManager,
 };
