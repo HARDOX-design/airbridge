@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -638,12 +639,14 @@ func TestVaultPickFolder(t *testing.T) {
 	}
 
 	// 6. Default headless Linux fallback returns 501 FEATURE_UNAVAILABLE when DISPLAY/WAYLAND_DISPLAY unset.
-	t.Setenv("DISPLAY", "")
-	t.Setenv("WAYLAND_DISPLAY", "")
-	headlessEnv := newDesktopTestEnv(t)
-	resHeadless, bodyHeadless := doDesktopHostJSON(t, http.MethodPost, headlessEnv.srv.URL+"/api/vault/pick-folder", headlessEnv.hostToken, map[string]any{}, nil)
-	if resHeadless.StatusCode != http.StatusNotImplemented || bodyHeadless["code"] != "FEATURE_UNAVAILABLE" {
-		t.Fatalf("expected headless Linux 501 FEATURE_UNAVAILABLE, got %d: %v", resHeadless.StatusCode, bodyHeadless)
+	if runtime.GOOS == "linux" {
+		t.Setenv("DISPLAY", "")
+		t.Setenv("WAYLAND_DISPLAY", "")
+		headlessEnv := newDesktopTestEnv(t)
+		resHeadless, bodyHeadless := doDesktopHostJSON(t, http.MethodPost, headlessEnv.srv.URL+"/api/vault/pick-folder", headlessEnv.hostToken, map[string]any{}, nil)
+		if resHeadless.StatusCode != http.StatusNotImplemented || bodyHeadless["code"] != "FEATURE_UNAVAILABLE" {
+			t.Fatalf("expected headless Linux 501 FEATURE_UNAVAILABLE, got %d: %v", resHeadless.StatusCode, bodyHeadless)
+		}
 	}
 }
 
