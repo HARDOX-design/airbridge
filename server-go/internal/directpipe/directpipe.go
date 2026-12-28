@@ -11,11 +11,12 @@ import (
 )
 
 const (
-	PipeTTL           = 5 * time.Minute
-	ConnectWait       = 60 * time.Second
-	StreamBufSize     = 1 << 20
-	MaxActivePipes    = 128
-	MaxPipesPerSender = 16
+	PipeTTL            = 5 * time.Minute
+	ConnectWait        = 60 * time.Second
+	DownloadFinishWait = 60 * time.Second
+	StreamBufSize      = 1 << 20
+	MaxActivePipes     = 128
+	MaxPipesPerSender  = 16
 )
 
 var pipeBufPool = sync.Pool{
@@ -45,7 +46,16 @@ var (
 	ErrTimeout      = errors.New("receiver did not accept in time")
 	ErrBusy         = errors.New("direct pipe stream already started")
 	ErrTooManyPipes = errors.New("too many active direct pipes")
+	ErrAborted      = errors.New("direct pipe stream aborted")
 )
+
+// DownloadResult carries final receiver-measured delivery metrics or any terminal download error.
+type DownloadResult struct {
+	Transferred int64
+	Total       int64
+	SpeedBps    float64
+	Err         error
+}
 
 type Offer struct {
 	PipeID      string `json:"pipeId"`
@@ -69,6 +79,9 @@ type Pipe struct {
 	readyOnce     sync.Once
 	cancelCh      chan struct{}
 	cancelOnce    sync.Once
+	dlDone        chan struct{}
+	dlDoneOnce    sync.Once
+	dlResult      DownloadResult
 	mu            sync.Mutex
 	uploadStarted bool
 	dlStarted     bool
@@ -92,6 +105,43 @@ func (p *Pipe) DownloadStarted() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.dlStarted
+}
+
+// FinishDownload records the final download outcome and unblocks any uploader waiting in WaitDownload.
+func (p *Pipe) FinishDownload(res DownloadResult) {
+	p.dlDoneOnce.Do(func() {
+		p.dlResult = res
+		close(p.dlDone)
+	})
+}
+
+// WaitDownload waits until the receiver download stream settles, ctx is canceled, or timeout expires.
+func (p *Pipe) WaitDownload(ctx context.Context, timeout time.Duration) (DownloadResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if timeout <= 0 {
+		timeout = DownloadFinishWait
+	}
+	select {
+	case <-p.dlDone:
+		return p.dlResult, nil
+	default:
+	}
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-p.dlDone:
+		return p.dlResult, nil
+	case <-ctx.Done():
+		_ = p.pr.CloseWithError(ctx.Err())
+		return DownloadResult{}, ctx.Err()
+	case <-timer.C:
+		_ = p.pr.CloseWithError(ErrTimeout)
+		p.FinishDownload(DownloadResult{Err: ErrTimeout})
+		return DownloadResult{}, ErrTimeout
+	}
 }
 
 // Manager coordinates zero-disk in-memory live pass-through streams between two peers.
@@ -151,6 +201,7 @@ func (m *Manager) Create(senderID, senderName, targetID, filename, contentType s
 		pw:            pw,
 		receiverReady: make(chan struct{}),
 		cancelCh:      make(chan struct{}),
+		dlDone:        make(chan struct{}),
 		createdAt:     now,
 	}
 	m.pipes[id] = p
@@ -210,6 +261,7 @@ func (m *Manager) Cancel(pipeID, callerID, reason string) (Offer, error) {
 	}
 	p.mu.Unlock()
 	p.cancelOnce.Do(func() { close(p.cancelCh) })
+	p.FinishDownload(DownloadResult{Err: closeErr})
 	_ = p.pr.CloseWithError(closeErr)
 	_ = p.pw.CloseWithError(closeErr)
 	return p.Offer, nil
@@ -359,6 +411,7 @@ func (m *Manager) pruneExpiredLocked(now time.Time) []*Pipe {
 func closeStalePipes(stale []*Pipe) {
 	for _, p := range stale {
 		p.cancelOnce.Do(func() { close(p.cancelCh) })
+		p.FinishDownload(DownloadResult{Err: ErrTimeout})
 		_ = p.pr.CloseWithError(ErrTimeout)
 		_ = p.pw.CloseWithError(ErrTimeout)
 	}
@@ -375,5 +428,7 @@ func (c *closingReader) Read(p []byte) (int, error) {
 
 func (c *closingReader) Close() error {
 	c.mgr.remove(c.pipe.PipeID)
-	return c.pipe.pr.Close()
+	err := c.pipe.pr.Close()
+	c.pipe.FinishDownload(DownloadResult{Err: ErrAborted})
+	return err
 }

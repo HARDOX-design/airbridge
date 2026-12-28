@@ -20,6 +20,7 @@ export type DirectDropPhase =
   | 'negotiating'
   | 'transferring_p2p'
   | 'transferring_pipe'
+  | 'advancing'
   | 'completed'
   | 'failed'
   | 'canceled';
@@ -53,6 +54,7 @@ export type DirectDropState =
   | ({ phase: 'negotiating' } & DirectDropTransferMeta)
   | ({ phase: 'transferring_p2p' } & DirectDropTransferMeta)
   | ({ phase: 'transferring_pipe' } & DirectDropTransferMeta)
+  | ({ phase: 'advancing'; transport: 'p2p' | 'pipe' } & DirectDropTransferMeta)
   | ({ phase: 'completed'; transport: 'p2p' | 'pipe' } & DirectDropTransferMeta)
   | ({ phase: 'failed'; error: string } & DirectDropTransferMeta)
   | ({ phase: 'canceled'; reason?: string } & DirectDropTransferMeta);
@@ -136,6 +138,7 @@ export type DirectDropAction =
       transferred?: number;
       total?: number;
       speedBps?: number;
+      hasMoreInBatch?: boolean;
     }
   | {
       type: 'TRANSPORT_ERROR';
@@ -483,8 +486,11 @@ export function directDropReducer(state: DirectDropState, action: DirectDropActi
             : nextSize;
       const nextSpeed =
         action.speedBps !== undefined && action.speedBps > 0 ? action.speedBps : state.speedBps;
+      const hasMoreInBatch =
+        action.hasMoreInBatch ??
+        (state.batchTotal > 1 && state.batchIndex > 0 && state.batchIndex < state.batchTotal);
       return {
-        phase: 'completed',
+        phase: hasMoreInBatch ? 'advancing' : 'completed',
         transport,
         ...extractMeta(state),
         size: nextSize,

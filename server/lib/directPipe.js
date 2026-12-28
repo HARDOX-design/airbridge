@@ -3,6 +3,7 @@ const { PassThrough, Transform, pipeline } = require('stream');
 
 const PIPE_TTL_MS = 5 * 60 * 1000;
 const CONNECT_WAIT_MS = 60 * 1000;
+const DOWNLOAD_FINISH_WAIT_MS = 60 * 1000;
 const STREAM_HIGH_WATER_MARK = 1024 * 1024; // 1 MiB backpressure buffer
 
 const DIRECT_PIPE_ERROR_CODES = Object.freeze({
@@ -51,6 +52,11 @@ function createDirectPipeManager(options = {}) {
     Number.isFinite(options.connectWaitMs) && options.connectWaitMs > 0
       ? options.connectWaitMs
       : CONNECT_WAIT_MS;
+  const downloadFinishWaitMs =
+    Number.isFinite(options.downloadFinishWaitMs) &&
+    options.downloadFinishWaitMs > 0
+      ? options.downloadFinishWaitMs
+      : DOWNLOAD_FINISH_WAIT_MS;
   const highWaterMark =
     Number.isFinite(options.highWaterMark) && options.highWaterMark > 0
       ? options.highWaterMark
@@ -81,6 +87,21 @@ function createDirectPipeManager(options = {}) {
   function destroyPipeStream(pipe, err) {
     if (!pipe.passThrough.destroyed) {
       pipe.passThrough.destroy(err);
+    }
+  }
+
+  function settleDownload(pipe, err = null, result = null) {
+    if (pipe.downloadSettled) return;
+    pipe.downloadSettled = true;
+    pipe.downloadErr = err;
+    pipe.downloadResult = result;
+    const waiters = pipe.downloadWaiters.splice(0, pipe.downloadWaiters.length);
+    for (const waiter of waiters) {
+      if (err) {
+        waiter.reject(err);
+      } else {
+        waiter.resolve(result);
+      }
     }
   }
 
@@ -137,6 +158,10 @@ function createDirectPipeManager(options = {}) {
       dlStarted: false,
       declined: false,
       done: false,
+      downloadSettled: false,
+      downloadResult: null,
+      downloadErr: null,
+      downloadWaiters: [],
       createdAt,
     };
 
@@ -165,6 +190,7 @@ function createDirectPipeManager(options = {}) {
     pipe.done = true;
     const err = createPipeError(DIRECT_PIPE_ERROR_CODES.DECLINED);
     settleWaiter(pipe, err);
+    settleDownload(pipe, err, null);
     destroyPipeStream(pipe, err);
     return { ...pipe.offer };
   }
@@ -189,20 +215,37 @@ function createDirectPipeManager(options = {}) {
     settleWaiter(pipe, null);
 
     let cleaned = false;
-    function cleanup(err = null) {
+    function cleanup(err = null, stats = null) {
       if (cleaned) return;
       cleaned = true;
       pipe.done = true;
       remove(pipeId);
       if (err) {
-        destroyPipeStream(pipe, err);
+        const pipeErr =
+          err instanceof DirectPipeError
+            ? err
+            : new DirectPipeError(
+                DIRECT_PIPE_ERROR_CODES.ABORTED,
+                err.message || 'direct pipe stream aborted',
+              );
+        settleDownload(pipe, pipeErr, null);
+        destroyPipeStream(pipe, pipeErr);
       } else if (
         !pipe.passThrough.destroyed &&
         !pipe.passThrough.readableEnded
       ) {
-        destroyPipeStream(
+        const abortErr = createPipeError(DIRECT_PIPE_ERROR_CODES.ABORTED);
+        settleDownload(pipe, abortErr, null);
+        destroyPipeStream(pipe, abortErr);
+      } else {
+        settleDownload(
           pipe,
-          createPipeError(DIRECT_PIPE_ERROR_CODES.ABORTED),
+          null,
+          stats || {
+            transferred: pipe.offer.size,
+            total: pipe.offer.size,
+            speedBps: 0,
+          },
         );
       }
     }
@@ -351,6 +394,70 @@ function createDirectPipeManager(options = {}) {
     }
   }
 
+  function waitForDownload(pipe, resStream = null) {
+    if (!pipe) {
+      return Promise.reject(createPipeError(DIRECT_PIPE_ERROR_CODES.NOT_FOUND));
+    }
+    if (pipe.downloadSettled) {
+      if (pipe.downloadErr) {
+        return Promise.reject(pipe.downloadErr);
+      }
+      return Promise.resolve(pipe.downloadResult);
+    }
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let timer = null;
+
+      const finish = (err, result) => {
+        if (settled) return;
+        settled = true;
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (resStream && typeof resStream.removeListener === 'function') {
+          resStream.removeListener('close', onResClose);
+        }
+        const idx = pipe.downloadWaiters.indexOf(waiter);
+        if (idx >= 0) pipe.downloadWaiters.splice(idx, 1);
+        if (err) {
+          reject(err);
+        } else {
+          resolve(result);
+        }
+      };
+
+      const waiter = {
+        resolve: (result) => finish(null, result),
+        reject: (err) => finish(err, null),
+      };
+
+      const onResClose = () => {
+        if (resStream && !resStream.writableEnded) {
+          const abortErr = createPipeError(DIRECT_PIPE_ERROR_CODES.ABORTED);
+          destroyPipeStream(pipe, abortErr);
+          finish(abortErr, null);
+        }
+      };
+
+      pipe.downloadWaiters.push(waiter);
+      if (resStream && typeof resStream.once === 'function') {
+        resStream.once('close', onResClose);
+      }
+
+      timer = setTimeout(() => {
+        timer = null;
+        const timeoutErr = new DirectPipeError(
+          DIRECT_PIPE_ERROR_CODES.TIMEOUT,
+          'receiver did not finish downloading in time',
+        );
+        destroyPipeStream(pipe, timeoutErr);
+        settleDownload(pipe, timeoutErr, null);
+        finish(timeoutErr, null);
+      }, downloadFinishWaitMs);
+    });
+  }
+
   function pruneExpired() {
     const now = nowFn();
     const stale = [];
@@ -366,6 +473,7 @@ function createDirectPipeManager(options = {}) {
       for (const pipe of stale) {
         pipe.done = true;
         settleWaiter(pipe, err);
+        settleDownload(pipe, err, null);
         destroyPipeStream(pipe, err);
       }
     }
@@ -378,6 +486,7 @@ function createDirectPipeManager(options = {}) {
       pipes.delete(id);
       pipe.done = true;
       settleWaiter(pipe, err);
+      settleDownload(pipe, err, null);
       destroyPipeStream(pipe, err);
     }
   }
@@ -392,6 +501,7 @@ function createDirectPipeManager(options = {}) {
     decline,
     beginDownload,
     streamUpload,
+    waitForDownload,
     pruneExpired,
     destroyAll,
     size,
@@ -401,6 +511,7 @@ function createDirectPipeManager(options = {}) {
 module.exports = {
   PIPE_TTL_MS,
   CONNECT_WAIT_MS,
+  DOWNLOAD_FINISH_WAIT_MS,
   STREAM_HIGH_WATER_MARK,
   DIRECT_PIPE_ERROR_CODES,
   DirectPipeError,
