@@ -147,7 +147,17 @@ func TestOfficePINApprovalPairingCodeAndPersistence(t *testing.T) {
 		t.Fatalf("expected 200 after approval, got %d", afterRes.StatusCode)
 	}
 
-	// Verify state.json persisted office config + approved device.
+	// Verify config.json persisted office config + approved device without touching history.json.
+	fi, err := os.Stat(persist.ConfigPath(dataDir))
+	if err != nil {
+		t.Fatalf("expected config.json to exist: %v", err)
+	}
+	if perm := fi.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("expected config.json permissions 0600, got %04o", perm)
+	}
+	if _, err := os.Stat(persist.HistoryPath(dataDir)); !os.IsNotExist(err) {
+		t.Fatalf("expected history.json not to be written by office security updates")
+	}
 	snap, ok, err := persist.Load(dataDir)
 	if err != nil || !ok || !snap.OfficeSecurity.Enabled || len(snap.ApprovedDevices) != 1 {
 		t.Fatalf("unexpected persisted state: ok=%v err=%v snap=%#v", ok, err, snap)

@@ -27,6 +27,7 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/hub"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
 	"github.com/ursishant/airbridge/server-go/internal/osclip"
+	"github.com/ursishant/airbridge/server-go/internal/persist"
 	"github.com/ursishant/airbridge/server-go/internal/ratelimit"
 	"github.com/ursishant/airbridge/server-go/internal/security"
 	"github.com/ursishant/airbridge/server-go/internal/share"
@@ -58,6 +59,9 @@ type Server struct {
 	direct          *directpipe.Manager
 	osclip          *osclip.Watcher
 	onStateChange   func()
+	onConfigChange  func()
+	onHistoryChange func()
+	configWriter    *persist.Writer
 	upd             *updater.Updater
 	embedFS         fs.FS
 	rateLimiter     *ratelimit.Limiter
@@ -92,6 +96,9 @@ type Options struct {
 	DirectPipe      *directpipe.Manager
 	OSClip          *osclip.Watcher
 	OnStateChange   func()
+	OnConfigChange  func()
+	OnHistoryChange func()
+	ConfigWriter    *persist.Writer
 	Updater         *updater.Updater
 	EmbedFS         fs.FS
 	TLSCertPEM      []byte
@@ -127,6 +134,9 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	var dp *directpipe.Manager
 	var oc *osclip.Watcher
 	var onStateChange func()
+	var onConfigChange func()
+	var onHistoryChange func()
+	var configWriter *persist.Writer
 	var upd *updater.Updater
 	var embedFS fs.FS
 	var tlsCertPEM []byte
@@ -151,6 +161,9 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		dp = opts[0].DirectPipe
 		oc = opts[0].OSClip
 		onStateChange = opts[0].OnStateChange
+		onConfigChange = opts[0].OnConfigChange
+		onHistoryChange = opts[0].OnHistoryChange
+		configWriter = opts[0].ConfigWriter
 		upd = opts[0].Updater
 		embedFS = opts[0].EmbedFS
 		tlsCertPEM = opts[0].TLSCertPEM
@@ -198,6 +211,9 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		direct:          dp,
 		osclip:          oc,
 		onStateChange:   onStateChange,
+		onConfigChange:  onConfigChange,
+		onHistoryChange: onHistoryChange,
+		configWriter:    configWriter,
 		upd:             upd,
 		embedFS:         embedFS,
 		rateLimiter:     rl,
@@ -217,6 +233,11 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		pairingSSE:      newPairingSSEBroker(maxPairingSSEClientsTotal, maxPairingSSEClientsPerIP),
 		mux:             http.NewServeMux(),
 		pubAbs:          pubAbs,
+	}
+	if s.configWriter == nil && s.cfg.DataDir != "" {
+		s.configWriter = persist.NewWriter(0, func() error {
+			return persist.SaveConfig(s.cfg.DataDir, s.buildConfigSnapshot())
+		})
 	}
 	s.routes()
 	return s
@@ -405,6 +426,8 @@ func (s *Server) routes() {
 
 	s.mux.HandleFunc("GET /api/clipboard", s.handleClipboardList)
 	s.mux.HandleFunc("POST /api/clipboard", s.handleClipboardAdd)
+	s.mux.HandleFunc("GET /api/clipboard/host-sync", s.handleHostClipboardSyncGet)
+	s.mux.HandleFunc("PATCH /api/clipboard/host-sync", s.handleHostClipboardSyncPatch)
 	s.mux.HandleFunc("POST /api/clipboard/image", s.handleClipboardImageAdd)
 	s.mux.HandleFunc("GET /api/clipboard/image/{id}", s.handleClipboardImageGet)
 	s.mux.HandleFunc("POST /api/clipboard/image/{id}/copy-host", s.handleClipboardImageCopyHost)
@@ -524,6 +547,7 @@ func (s *Server) serverInfoMap(isHost bool, emitHostToken bool) map[string]any {
 		"connectedCount":       s.hub.ConnectedCount(),
 		"directDropSupported":  s.direct != nil,
 		"roomSettings":         s.state.RoomSettings(),
+		"hostClipboardSync":    s.state.HostClipboardSync(),
 		"officeSecurity":       officeOut,
 		"skipClientUploadHash": true,
 		"capabilities":         s.serverCapabilities(),
@@ -602,8 +626,49 @@ func (s *Server) handleUpdateStatus(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
-func (s *Server) persistState() {
+func (s *Server) buildConfigSnapshot() persist.ConfigSnapshot {
+	rs := s.state.RoomSettings()
+	ns := s.state.NetworkSettings()
+	return persist.ConfigSnapshot{
+		OfficeSecurity:   s.sec.OfficeStatus(),
+		ApprovedDevices:  s.sec.ApprovedList(),
+		TargetedFiles:    s.sec.TargetedSnapshot(),
+		ShareLinks:       s.shares.Snapshot(),
+		RoomSettings:     &rs,
+		NetworkSettings:  &ns,
+		VaultDestination: s.state.VaultDestination(),
+	}
+}
+
+func (s *Server) saveConfigState() {
+	if s.configWriter != nil {
+		_ = s.configWriter.SaveNow()
+		return
+	}
+	if s.onConfigChange != nil {
+		s.onConfigChange()
+		return
+	}
 	if s.onStateChange != nil {
+		s.onStateChange()
+	}
+}
+
+func (s *Server) persistConfig() {
+	if s.onConfigChange != nil {
+		s.onConfigChange()
+	} else if s.configWriter != nil {
+		s.configWriter.MarkDirty()
+	}
+	if s.onStateChange != nil {
+		s.onStateChange()
+	}
+}
+
+func (s *Server) persistHistory() {
+	if s.onHistoryChange != nil {
+		s.onHistoryChange()
+	} else if s.onStateChange != nil {
 		s.onStateChange()
 	}
 }
@@ -669,10 +734,16 @@ func (s *Server) checkUploadOverwriteAllowed(r *http.Request, store *vault.Store
 	return 0, ""
 }
 
-func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
-	isHost := isLoopbackRequest(r)
-	if !isHost && !s.state.RoomSettings().AllowUploads {
+func (s *Server) requireUploadsAllowed(w http.ResponseWriter, r *http.Request) bool {
+	if !isLoopbackRequest(r) && !s.state.RoomSettings().AllowUploads {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Uploads are disabled by the room host"})
+		return false
+	}
+	return true
+}
+
+func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
+	if !s.requireUploadsAllowed(w, r) {
 		return
 	}
 	mr, err := r.MultipartReader()
@@ -769,6 +840,84 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+const (
+	vaultSandboxCSP = "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline';"
+	vaultPDFCSP     = "default-src 'none'; img-src 'self' data:; object-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'self';"
+)
+
+var unsafeInlineExts = map[string]struct{}{
+	".html":  {},
+	".htm":   {},
+	".xhtml": {},
+	".svg":   {},
+	".xml":   {},
+	".js":    {},
+	".mjs":   {},
+}
+
+func formatContentDisposition(disposition, filename string) string {
+	cleaned := strings.NewReplacer("\r", "", "\n", "").Replace(filename)
+	if cleaned == "" {
+		cleaned = "download"
+	}
+	var asciiFallback strings.Builder
+	asciiFallback.Grow(len(cleaned))
+	for i := 0; i < len(cleaned); i++ {
+		b := cleaned[i]
+		if b < 0x20 || b >= 0x7f || b == '"' || b == '\\' {
+			asciiFallback.WriteByte('_')
+		} else {
+			asciiFallback.WriteByte(b)
+		}
+	}
+	return fmt.Sprintf(`%s; filename="%s"; filename*=UTF-8''%s`, disposition, asciiFallback.String(), encodeRFC5987(cleaned))
+}
+
+func encodeRFC5987(s string) string {
+	const hexDigits = "0123456789ABCDEF"
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isAttrChar := (c >= 'a' && c <= 'z') ||
+			(c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') ||
+			c == '!' || c == '#' || c == '$' || c == '&' ||
+			c == '+' || c == '-' || c == '.' || c == '^' ||
+			c == '_' || c == '`' || c == '|' || c == '~'
+		if isAttrChar {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('%')
+			b.WriteByte(hexDigits[c>>4])
+			b.WriteByte(hexDigits[c&0x0f])
+		}
+	}
+	return b.String()
+}
+
+func applyVaultFileHeaders(w http.ResponseWriter, r *http.Request, prefix, baseName string) {
+	inlineSafe := prefix == "/api/files-raw/" && r.URL.Query().Get("download") != "1"
+	if inlineSafe {
+		ext := strings.ToLower(filepath.Ext(baseName))
+		if _, unsafe := unsafeInlineExts[ext]; unsafe {
+			w.Header().Set("Content-Security-Policy", vaultSandboxCSP)
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Disposition", formatContentDisposition("attachment", baseName))
+		} else if ext == ".pdf" {
+			// Built-in browser PDF viewers fail inside an opaque sandbox origin.
+			w.Header().Set("Content-Security-Policy", vaultPDFCSP)
+			w.Header().Set("Content-Type", "application/pdf")
+			w.Header().Set("Content-Disposition", formatContentDisposition("inline", baseName))
+		} else {
+			w.Header().Set("Content-Security-Policy", vaultSandboxCSP)
+		}
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", formatContentDisposition("attachment", baseName))
+}
+
 func (s *Server) handleServeFile(prefix string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		rawRel, err := decodeRequestSubpath(r, prefix)
@@ -808,13 +957,11 @@ func (s *Server) handleServeFile(prefix string) http.HandlerFunc {
 				return
 			}
 			if consumed {
-				s.persistState()
+				s.persistConfig()
 			}
 		}
 
-		if r.URL.Query().Get("download") == "1" {
-			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, strings.ReplaceAll(baseName, `"`, "_")))
-		}
+		applyVaultFileHeaders(w, r, prefix, baseName)
 		if s.rateLimiter != nil && s.rateLimiter.Rate() > 0 && r.Method == http.MethodGet {
 			if serveFilePaced(w, r, f, baseName, info, s.rateLimiter) {
 				return
@@ -948,10 +1095,12 @@ func serveFileStreamed(w http.ResponseWriter, r *http.Request, f *os.File, baseN
 	if size == 0 {
 		contentLen = 0
 	}
-	if ct := mime.TypeByExtension(filepath.Ext(baseName)); ct != "" {
-		w.Header().Set("Content-Type", ct)
-	} else {
-		w.Header().Set("Content-Type", "application/octet-stream")
+	if w.Header().Get("Content-Type") == "" {
+		if ct := mime.TypeByExtension(filepath.Ext(baseName)); ct != "" {
+			w.Header().Set("Content-Type", ct)
+		} else {
+			w.Header().Set("Content-Type", "application/octet-stream")
+		}
 	}
 	w.Header().Set("Accept-Ranges", "bytes")
 	w.Header().Set("Last-Modified", info.ModTime().UTC().Format(http.TimeFormat))
@@ -997,7 +1146,7 @@ func (s *Server) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.sec.DeleteTargeted(normRel) {
-		s.persistState()
+		s.persistConfig()
 	}
 	s.hub.Broadcast(map[string]any{
 		"type": "file_deleted",
@@ -1024,6 +1173,62 @@ func (s *Server) handleChatClear(w http.ResponseWriter, r *http.Request) {
 		"scope": "broadcast",
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"success": true})
+}
+
+func (s *Server) isAuthorizedHostRequest(r *http.Request) bool {
+	if !isLoopbackRequest(r) {
+		return false
+	}
+	token := strings.TrimSpace(r.Header.Get("X-Airbridge-Host-Token"))
+	if token == "" {
+		token = strings.TrimSpace(r.URL.Query().Get("hostToken"))
+	}
+	return s.sec.VerifyHostToken(token)
+}
+
+func (s *Server) handleHostClipboardSyncGet(w http.ResponseWriter, r *http.Request) {
+	if !s.isAuthorizedHostRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "Only the host machine can view host clipboard sync policy",
+		})
+		return
+	}
+	policy := s.state.HostClipboardSync()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"paused":            policy.Paused,
+		"excludePasswords":  policy.ExcludePasswords,
+		"hostClipboardSync": policy,
+	})
+}
+
+func (s *Server) handleHostClipboardSyncPatch(w http.ResponseWriter, r *http.Request) {
+	if !s.isAuthorizedHostRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "Only the host machine can update host clipboard sync policy",
+		})
+		return
+	}
+	var body struct {
+		Paused           *bool `json:"paused"`
+		ExcludePasswords *bool `json:"excludePasswords"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid policy payload"})
+		return
+	}
+	prev, next := s.state.UpdateHostClipboardSync(body.Paused, body.ExcludePasswords)
+	if s.osclip != nil {
+		if prev.Paused && !next.Paused {
+			s.osclip.Reseed()
+		}
+		s.osclip.NotifyStateChanged()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":           true,
+		"paused":            next.Paused,
+		"excludePasswords":  next.ExcludePasswords,
+		"hostClipboardSync": next,
+	})
 }
 
 func (s *Server) handleClipboardList(w http.ResponseWriter, _ *http.Request) {
@@ -1056,16 +1261,14 @@ func (s *Server) handleClipboardAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	item := s.state.NewTextClip(body.Text, body.From, s.resolveClientDeviceID(r), body.Timestamp)
 	s.state.AddClipboard(item)
-	if s.osclip != nil && strings.TrimSpace(body.Text) != "" {
+	if s.osclip != nil && strings.TrimSpace(body.Text) != "" && !s.state.HostClipboardSync().Paused {
 		s.osclip.SetLastText(body.Text)
 		if !isHost {
 			txt := body.Text
 			go func() { _ = s.osclip.WriteText(txt) }()
 		}
 	}
-	if s.onStateChange != nil {
-		s.onStateChange()
-	}
+	s.persistHistory()
 	s.hub.Broadcast(map[string]any{
 		"type":    "clipboard_sync",
 		"payload": item,
@@ -1131,16 +1334,14 @@ func (s *Server) handleClipboardImageAdd(w http.ResponseWriter, r *http.Request)
 	}
 	s.state.AddClipboard(clipItem)
 	s.pruneClipImages()
-	if s.osclip != nil {
+	if s.osclip != nil && !s.state.HostClipboardSync().Paused {
 		s.osclip.SetLastImageHash(saved.SHA256)
 		if !isHost {
 			fp, mt, sha := saved.FilePath, saved.MimeType, saved.SHA256
 			go func() { _ = s.osclip.WriteImageFile(fp, mt, sha) }()
 		}
 	}
-	if s.onStateChange != nil {
-		s.onStateChange()
-	}
+	s.persistHistory()
 	s.hub.Broadcast(map[string]any{
 		"type":    "clipboard_sync",
 		"payload": clipItem,
@@ -1243,9 +1444,7 @@ func (s *Server) handleClipboardPin(w http.ResponseWriter, r *http.Request) {
 		msg["pinnedAt"] = updated.PinnedAt
 	}
 	s.hub.Broadcast(msg)
-	if s.onStateChange != nil {
-		s.onStateChange()
-	}
+	s.persistHistory()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
 		"item":    updated,
@@ -1273,9 +1472,7 @@ func (s *Server) handleClipboardDelete(w http.ResponseWriter, r *http.Request) {
 		"type": "clipboard_delete",
 		"id":   removed.ID,
 	})
-	if s.onStateChange != nil {
-		s.onStateChange()
-	}
+	s.persistHistory()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
 		"id":      removed.ID,
@@ -1303,9 +1500,7 @@ func (s *Server) handleClipboardClear(w http.ResponseWriter, r *http.Request) {
 		"type":            "clipboard_cleared",
 		"preservedPinned": preserved,
 	})
-	if s.onStateChange != nil {
-		s.onStateChange()
-	}
+	s.persistHistory()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":         true,
 		"preservedPinned": preserved,

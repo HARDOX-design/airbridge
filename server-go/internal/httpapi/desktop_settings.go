@@ -144,8 +144,7 @@ func (s *Server) handleOfficeRoomSettings(w http.ResponseWriter, r *http.Request
 	}
 
 	updated := s.state.SetRoomSettings(cur)
-	s.savePersistentState()
-	s.persistState()
+	s.saveConfigState()
 
 	s.hub.Broadcast(map[string]any{
 		"type":         "room_settings_updated",
@@ -198,8 +197,7 @@ func (s *Server) handleVaultDestination(w http.ResponseWriter, r *http.Request) 
 
 	_, activeInPrev := s.swapStore(nextStore)
 	s.state.SetVaultDestination(canonicalDir)
-	s.savePersistentState()
-	s.persistState()
+	s.saveConfigState()
 
 	displayDir := vault.SanitizeDisplayPath(canonicalDir)
 	s.hub.Broadcast(map[string]any{
@@ -454,8 +452,7 @@ func (s *Server) handlePostNetworkSettings(w http.ResponseWriter, r *http.Reques
 	}
 
 	saved := s.state.SetNetworkSettings(next)
-	s.savePersistentState()
-	s.persistState()
+	s.saveConfigState()
 
 	if s.rateLimiter != nil {
 		s.rateLimiter.SetRate(saved.TransferRateLimitBytesPerSec)
@@ -884,7 +881,7 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 		},
 		"firewall": map[string]any{
 			"hostOs":   hostOS,
-			"commands": buildFirewallCommands(rt.HTTPPort, httpsPortInt),
+			"commands": buildFirewallCommands(rt.HTTPPort, httpsPortInt, isHost),
 		},
 	})
 }
@@ -943,7 +940,7 @@ func defaultOpenFirewall() (supported bool, platform string, err error) {
 	}
 }
 
-func buildFirewallCommands(httpPort, httpsPort int) map[string][]map[string]string {
+func buildFirewallCommands(httpPort, httpsPort int, includeHostPaths bool) map[string][]map[string]string {
 	safeHTTP := httpPort
 	if safeHTTP <= 0 || safeHTTP > 65535 {
 		safeHTTP = netinfo.DefaultHTTPPort
@@ -953,12 +950,14 @@ func buildFirewallCommands(httpPort, httpsPort int) map[string][]map[string]stri
 		safeHTTPS = httpsPort
 	}
 
-	exePath := "airbridge"
-	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
-		if resolved, symErr := filepath.EvalSymlinks(exe); symErr == nil && resolved != "" {
-			exePath = resolved
-		} else {
-			exePath = exe
+	exePath := "$(which airbridge)"
+	if includeHostPaths {
+		if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
+			if resolved, symErr := filepath.EvalSymlinks(exe); symErr == nil && resolved != "" {
+				exePath = resolved
+			} else {
+				exePath = exe
+			}
 		}
 	}
 

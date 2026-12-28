@@ -2234,7 +2234,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
 
           await stateStore.recordClipboardItem(clipItem);
 
-          if (!ws.isHost && text.trim()) {
+          if (!ws.isHost && !hostClipboardSync.paused && text.trim()) {
             lastSyncedOsClip = text;
             writeOsClipboard(text);
           }
@@ -2556,6 +2556,32 @@ wss.on('connection', (ws, req, wsAuthContext) => {
 
 let lastSyncedOsClip = '';
 let lastSyncedOsClipImageHash = '';
+const hostClipboardSync = {
+  paused: false,
+  excludePasswords: true,
+};
+
+function getHostClipboardSyncPolicy() {
+  return {
+    paused: hostClipboardSync.paused,
+    excludePasswords: hostClipboardSync.excludePasswords,
+  };
+}
+
+async function updateHostClipboardSyncPolicy(patch = {}) {
+  const wasPaused = hostClipboardSync.paused;
+  if (typeof patch.paused === 'boolean') {
+    hostClipboardSync.paused = patch.paused;
+  }
+  if (typeof patch.excludePasswords === 'boolean') {
+    hostClipboardSync.excludePasswords = patch.excludePasswords;
+  }
+  const resumed = wasPaused && !hostClipboardSync.paused;
+  if (osClipboardPoller) {
+    await osClipboardPoller.refresh({ reseed: resumed });
+  }
+  return getHostClipboardSyncPolicy();
+}
 
 let osClipboardPoller = null;
 if (process.env.NODE_ENV !== 'test') {
@@ -2576,6 +2602,7 @@ if (process.env.NODE_ENV !== 'test') {
       stateStore,
       connectedClients,
       broadcast,
+      getHostClipboardSyncPolicy,
       getLastSyncedOsClip: () => lastSyncedOsClip,
       setLastSyncedOsClip: (text) => {
         lastSyncedOsClip = text;
@@ -2720,6 +2747,7 @@ const sharedInfoOptions = {
   isLinux,
   getSanitizedDownloadsDir,
   getUniqueDevices,
+  getHostClipboardSyncPolicy,
 };
 
 const buildServerInfo = createServerInfoBuilder(sharedInfoOptions);
@@ -2903,6 +2931,8 @@ app.use(
     setLastSyncedOsClipImageHash: (hash) => {
       lastSyncedOsClipImageHash = hash;
     },
+    getHostClipboardSyncPolicy,
+    updateHostClipboardSyncPolicy,
   }),
 );
 
