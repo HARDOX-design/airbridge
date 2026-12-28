@@ -87,7 +87,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
         forbiddenError,
         fallbackError,
         networkError,
-        unavailableError,
+        unavailableError: t('errors.featureUnavailable'),
       }
     );
 
