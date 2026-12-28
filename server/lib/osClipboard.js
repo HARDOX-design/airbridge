@@ -134,8 +134,8 @@ function probeLinuxClipboardTools({ env = process.env, lookPath = null } = {}) {
   const canWatch = readTool === 'wl-paste';
   const displayServer = hasWayland ? 'wayland' : hasX11 ? 'x11' : 'none';
 
-  let status = 'unavailable';
-  let hint = '';
+  let status;
+  let hint;
   if (displayServer === 'none') {
     status = 'unavailable';
     hint = '';
