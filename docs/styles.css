@@ -534,6 +534,7 @@ dialog.modal-backdrop::backdrop { background: rgba(0,0,0,0.52); backdrop-filter:
   .chat-channels { flex-direction: row; overflow-x: auto; }
 }
 @media (max-width: 720px) {
+  html { scroll-padding-bottom: calc(88px + env(safe-area-inset-bottom, 0px)); }
   body { padding-bottom: calc(88px + env(safe-area-inset-bottom, 0px)); }
   .container { width: min(1080px, calc(100% - 24px)); }
   .island-header { padding: 10px 8px 8px; }

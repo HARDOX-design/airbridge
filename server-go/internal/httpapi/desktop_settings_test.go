@@ -199,10 +199,18 @@ func TestRoomSettingsUpdatePersistBroadcastAndEnforce(t *testing.T) {
 		t.Fatal("expected room_settings_updated WS broadcast")
 	}
 
-	// Verify persisted in state.json.
+	// Verify persisted in config.json without touching history.json.
+	if fi, statErr := os.Stat(persist.ConfigPath(env.dataDir)); statErr != nil {
+		t.Fatalf("expected config.json to exist: %v", statErr)
+	} else if perm := fi.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("expected config.json permissions 0600, got %04o", perm)
+	}
+	if _, statErr := os.Stat(persist.HistoryPath(env.dataDir)); !os.IsNotExist(statErr) {
+		t.Fatalf("expected history.json not to be written by roomSettings update")
+	}
 	snap, ok, err := persist.Load(env.dataDir)
 	if err != nil || !ok || snap.RoomSettings == nil {
-		t.Fatalf("expected persisted roomSettings in state.json, ok=%v err=%v", ok, err)
+		t.Fatalf("expected persisted roomSettings in config.json, ok=%v err=%v", ok, err)
 	}
 	if snap.RoomSettings.RoomName != "Design Studio" || snap.RoomSettings.MaxParticipants != 1 || snap.RoomSettings.CollisionPolicy != "skip" || !snap.RoomSettings.RequireReceiveReview || snap.RoomSettings.AllowChat {
 		t.Fatalf("unexpected persisted roomSettings: %+v", snap.RoomSettings)
@@ -294,7 +302,10 @@ func TestVaultDestinationSwitchPersistAndInFlightSafety(t *testing.T) {
 	}
 	releaseOld()
 
-	// Verify persisted in state.json.
+	// Verify persisted in config.json without touching history.json.
+	if _, statErr := os.Stat(persist.HistoryPath(env.dataDir)); !os.IsNotExist(statErr) {
+		t.Fatalf("expected history.json not to be written by vaultDestination update")
+	}
 	snap, ok, err := persist.Load(env.dataDir)
 	if err != nil || !ok || snap.VaultDestination == "" {
 		t.Fatalf("expected vaultDestination persisted, ok=%v err=%v val=%q", ok, err, snap.VaultDestination)
@@ -555,5 +566,87 @@ func TestLinuxClipboardDiagnosticsAndCopyHost501(t *testing.T) {
 	hint, _ := copyBody["hint"].(string)
 	if !strings.Contains(hint, "xclip") {
 		t.Fatalf("expected xclip install hint in copy-host 501 body, got %q", hint)
+	}
+}
+
+func TestDiagnosticsRedactsHostBinaryPathForPeers(t *testing.T) {
+	env := newDesktopTestEnv(t)
+
+	rawExe, err := os.Executable()
+	if err != nil || strings.TrimSpace(rawExe) == "" {
+		t.Fatalf("failed to resolve test executable path: %v", err)
+	}
+	resolvedExe := rawExe
+	if evalPath, symErr := filepath.EvalSymlinks(rawExe); symErr == nil && evalPath != "" {
+		resolvedExe = evalPath
+	}
+
+	extractMacOSCommand := func(t *testing.T, diag map[string]any) string {
+		t.Helper()
+		fw, ok := diag["firewall"].(map[string]any)
+		if !ok {
+			t.Fatalf("expected firewall object in diagnostics, got %T", diag["firewall"])
+		}
+		cmds, ok := fw["commands"].(map[string]any)
+		if !ok {
+			t.Fatalf("expected firewall.commands object, got %T", fw["commands"])
+		}
+		macos, ok := cmds["macos"].([]any)
+		if !ok || len(macos) == 0 {
+			t.Fatalf("expected non-empty firewall.commands.macos, got %v", cmds["macos"])
+		}
+		first, ok := macos[0].(map[string]any)
+		if !ok {
+			t.Fatalf("expected firewall.commands.macos[0] object, got %T", macos[0])
+		}
+		cmd, _ := first["command"].(string)
+		return cmd
+	}
+
+	// Simulated non-host peer via header must not receive the host executable path.
+	res, peerDiag := doDesktopHostJSON(t, http.MethodGet, env.srv.URL+"/api/diagnostics", "", nil, map[string]string{
+		"X-Airbridge-Simulated-Peer": "1",
+	})
+	if res.StatusCode != http.StatusOK || peerDiag["ok"] != true {
+		t.Fatalf("expected 200 diagnostics payload for simulated peer, got %d: %v", res.StatusCode, peerDiag)
+	}
+	if peerDiag["isHost"] != false {
+		t.Fatalf("expected isHost=false for simulated peer, got %v", peerDiag["isHost"])
+	}
+	peerCmd := extractMacOSCommand(t, peerDiag)
+	if strings.Contains(peerCmd, resolvedExe) || strings.Contains(peerCmd, rawExe) {
+		t.Fatalf("non-host diagnostics leaked host binary path: %s", peerCmd)
+	}
+	if strings.Contains(peerCmd, "which node") {
+		t.Fatalf("firewall command must not reference node: %s", peerCmd)
+	}
+	if !strings.Contains(peerCmd, "$(which airbridge)") {
+		t.Fatalf("expected non-host firewall command to use $(which airbridge) placeholder, got: %s", peerCmd)
+	}
+
+	// Simulated non-host peer via query parameter must also redact the host executable path.
+	res, queryPeerDiag := doDesktopHostJSON(t, http.MethodGet, env.srv.URL+"/api/diagnostics?simulatePeer=1", "", nil, nil)
+	if res.StatusCode != http.StatusOK || queryPeerDiag["isHost"] != false {
+		t.Fatalf("expected 200 with isHost=false for simulatePeer=1, got %d: %v", res.StatusCode, queryPeerDiag)
+	}
+	queryPeerCmd := extractMacOSCommand(t, queryPeerDiag)
+	if strings.Contains(queryPeerCmd, resolvedExe) || strings.Contains(queryPeerCmd, rawExe) {
+		t.Fatalf("simulatePeer=1 diagnostics leaked host binary path: %s", queryPeerCmd)
+	}
+	if !strings.Contains(queryPeerCmd, "$(which airbridge)") {
+		t.Fatalf("expected simulatePeer=1 firewall command to use $(which airbridge) placeholder, got: %s", queryPeerCmd)
+	}
+
+	// Loopback host request should retain the copyable resolved executable path.
+	res, hostDiag := doDesktopHostJSON(t, http.MethodGet, env.srv.URL+"/api/diagnostics", "", nil, nil)
+	if res.StatusCode != http.StatusOK || hostDiag["isHost"] != true {
+		t.Fatalf("expected 200 with isHost=true for host, got %d: %v", res.StatusCode, hostDiag)
+	}
+	hostCmd := extractMacOSCommand(t, hostDiag)
+	if !strings.Contains(hostCmd, resolvedExe) {
+		t.Fatalf("expected host diagnostics to contain resolved executable path %q, got: %s", resolvedExe, hostCmd)
+	}
+	if strings.Contains(hostCmd, "which node") {
+		t.Fatalf("host firewall command must not reference node: %s", hostCmd)
 	}
 }

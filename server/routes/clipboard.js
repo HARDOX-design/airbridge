@@ -37,7 +37,28 @@ function createClipboardRouter(options) {
     setLastSyncedOsClip,
     setLastSyncedOsClipImageHash,
     clipboardImageStore,
+    getHostClipboardSyncPolicy,
+    updateHostClipboardSyncPolicy,
   } = options;
+
+  const fallbackPolicy = { paused: false, excludePasswords: true };
+
+  function readHostClipboardSyncPolicy() {
+    if (typeof getHostClipboardSyncPolicy === 'function') {
+      const p = getHostClipboardSyncPolicy();
+      if (p && typeof p === 'object') {
+        return {
+          paused: p.paused === true,
+          excludePasswords: p.excludePasswords !== false,
+        };
+      }
+    }
+    return { ...fallbackPolicy };
+  }
+
+  function isHostSyncPaused() {
+    return readHostClipboardSyncPolicy().paused === true;
+  }
 
   function enforceClipboardWriteAccess(req, res) {
     const isHost = isHostRequest(req);
@@ -60,6 +81,72 @@ function createClipboardRouter(options) {
   router.get('/', (req, res) => {
     const state = stateStore.getState();
     res.json({ items: state.clipboardHistory });
+  });
+
+  router.get('/host-sync', (req, res) => {
+    if (!isHostRequest(req, true)) {
+      return res.status(403).json({
+        error: 'Only the host machine can view host clipboard sync policy',
+      });
+    }
+    const policy = readHostClipboardSyncPolicy();
+    return res.json({
+      ...policy,
+      hostClipboardSync: policy,
+    });
+  });
+
+  router.patch('/host-sync', async (req, res) => {
+    if (!isHostRequest(req, true)) {
+      return res.status(403).json({
+        error: 'Only the host machine can update host clipboard sync policy',
+      });
+    }
+    const body =
+      req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+        ? req.body
+        : null;
+    if (!body) {
+      return res.status(400).json({ error: 'Invalid policy payload' });
+    }
+    const patch = {};
+    if (body.paused !== undefined) {
+      if (typeof body.paused !== 'boolean') {
+        return res.status(400).json({ error: 'paused must be a boolean' });
+      }
+      patch.paused = body.paused;
+    }
+    if (body.excludePasswords !== undefined) {
+      if (typeof body.excludePasswords !== 'boolean') {
+        return res
+          .status(400)
+          .json({ error: 'excludePasswords must be a boolean' });
+      }
+      patch.excludePasswords = body.excludePasswords;
+    }
+
+    let nextPolicy;
+    if (typeof updateHostClipboardSyncPolicy === 'function') {
+      nextPolicy = await updateHostClipboardSyncPolicy(patch);
+    } else {
+      if (typeof patch.paused === 'boolean') {
+        fallbackPolicy.paused = patch.paused;
+      }
+      if (typeof patch.excludePasswords === 'boolean') {
+        fallbackPolicy.excludePasswords = patch.excludePasswords;
+      }
+      nextPolicy = { ...fallbackPolicy };
+    }
+
+    const normalized = {
+      paused: Boolean(nextPolicy && nextPolicy.paused === true),
+      excludePasswords: !nextPolicy || nextPolicy.excludePasswords !== false,
+    };
+    return res.json({
+      success: true,
+      ...normalized,
+      hostClipboardSync: normalized,
+    });
   });
 
   router.post('/', async (req, res) => {
@@ -101,7 +188,7 @@ function createClipboardRouter(options) {
 
     await stateStore.recordClipboardItem(clipItem);
 
-    if (!access.isHost && text.trim()) {
+    if (!access.isHost && !isHostSyncPaused() && text.trim()) {
       if (typeof setLastSyncedOsClip === 'function') {
         setLastSyncedOsClip(text);
       }
@@ -180,7 +267,11 @@ function createClipboardRouter(options) {
           stateStore.getState().clipboardHistory,
         );
 
-        if (!access.isHost && typeof writeOsClipboardImage === 'function') {
+        if (
+          !access.isHost &&
+          !isHostSyncPaused() &&
+          typeof writeOsClipboardImage === 'function'
+        ) {
           if (typeof setLastSyncedOsClipImageHash === 'function') {
             setLastSyncedOsClipImageHash(saved.sha256);
           }

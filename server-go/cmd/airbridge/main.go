@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/signal"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -102,50 +101,55 @@ func main() {
 	upd := updater.New(cfg.Version, embedded != nil)
 	rl := ratelimit.New(st.NetworkSettings().TransferRateLimitBytesPerSec)
 
-	buildSnapshot := func() persist.Snapshot {
+	buildConfig := func() persist.ConfigSnapshot {
 		rs := st.RoomSettings()
 		ns := st.NetworkSettings()
-		return persist.Snapshot{
+		return persist.ConfigSnapshot{
 			OfficeSecurity:   sec.OfficeStatus(),
 			ApprovedDevices:  sec.ApprovedList(),
 			TargetedFiles:    sec.TargetedSnapshot(),
-			Clipboard:        st.ClipboardHistory(),
-			Chat:             st.AllChatHistory(),
 			ShareLinks:       sh.Snapshot(),
 			RoomSettings:     &rs,
 			NetworkSettings:  &ns,
 			VaultDestination: st.VaultDestination(),
 		}
 	}
-
-	var persistMu sync.Mutex
-	saveSnapshot := func() {
-		go func() {
-			persistMu.Lock()
-			defer persistMu.Unlock()
-			_ = persist.Save(cfg.DataDir, buildSnapshot())
-		}()
+	buildHistory := func() persist.HistorySnapshot {
+		return persist.HistorySnapshot{
+			Clipboard: st.ClipboardHistory(),
+			Chat:      st.AllChatHistory(),
+		}
 	}
+
+	configWriter := persist.NewWriter(0, func() error {
+		return persist.SaveConfig(cfg.DataDir, buildConfig())
+	})
+	historyWriter := persist.NewWriter(50*time.Millisecond, func() error {
+		return persist.SaveHistory(cfg.DataDir, buildHistory())
+	})
 
 	clipWatcher := osclip.New(osclip.Config{
 		SeedOnStart: true,
 		CanSync: func() bool {
-			return hb.ConnectedCount() > 0 && st.RoomSettings().AllowClipboard
+			return hb.ConnectedCount() > 0 && st.RoomSettings().AllowClipboard && !st.HostClipboardSync().Paused
+		},
+		ExcludePasswords: func() bool {
+			return st.HostClipboardSync().ExcludePasswords
 		},
 		OnText: func(text string) {
-			if !st.RoomSettings().AllowClipboard {
+			if !st.RoomSettings().AllowClipboard || st.HostClipboardSync().Paused {
 				return
 			}
 			item := st.NewTextClip(text, info.Hostname, "", 0)
 			st.AddClipboard(item)
-			saveSnapshot()
+			historyWriter.MarkDirty()
 			hb.Broadcast(map[string]any{
 				"type":    "clipboard_sync",
 				"payload": item,
 			})
 		},
 		OnImage: func(data []byte, filename string) {
-			if !st.RoomSettings().AllowClipboard {
+			if !st.RoomSettings().AllowClipboard || st.HostClipboardSync().Paused {
 				return
 			}
 			saved, saveErr := clipStore.Save(data, filename)
@@ -167,7 +171,7 @@ func main() {
 			}
 			st.AddClipboard(item)
 			clipStore.PruneTo(state.ClipboardImageIDs(st.ClipboardHistory()))
-			saveSnapshot()
+			historyWriter.MarkDirty()
 			hb.Broadcast(map[string]any{
 				"type":    "clipboard_sync",
 				"payload": item,
@@ -185,11 +189,14 @@ func main() {
 	hb.SetClipboardHooks(
 		clipWatcher.NotifyStateChanged,
 		func(text string) {
+			if st.HostClipboardSync().Paused {
+				return
+			}
 			clipWatcher.SetLastText(text)
 			go func() { _ = clipWatcher.WriteText(text) }()
 		},
 		clipWatcher.SetLastText,
-		saveSnapshot,
+		historyWriter.MarkDirty,
 	)
 
 	var tlsBundle *tlscert.Bundle
@@ -225,22 +232,24 @@ func main() {
 	}
 
 	opts := httpapi.Options{
-		State:         st,
-		Clips:         clipStore,
-		Hub:           hb,
-		Uploads:       uploadMgr,
-		Security:      sec,
-		Shares:        sh,
-		DirectPipe:    dp,
-		OSClip:        clipWatcher,
-		OnStateChange: saveSnapshot,
-		Updater:       upd,
-		EmbedFS:       embedded,
-		HTTPSPort:     httpsPort,
-		TLSStatus:     tlsStatus,
-		TLSError:      tlsErrMsg,
-		RateLimiter:   rl,
-		DetectNet:     netinfo.DetectWithSettings,
+		State:           st,
+		Clips:           clipStore,
+		Hub:             hb,
+		Uploads:         uploadMgr,
+		Security:        sec,
+		Shares:          sh,
+		DirectPipe:      dp,
+		OSClip:          clipWatcher,
+		ConfigWriter:    configWriter,
+		OnConfigChange:  configWriter.MarkDirty,
+		OnHistoryChange: historyWriter.MarkDirty,
+		Updater:         upd,
+		EmbedFS:         embedded,
+		HTTPSPort:       httpsPort,
+		TLSStatus:       tlsStatus,
+		TLSError:        tlsErrMsg,
+		RateLimiter:     rl,
+		DetectNet:       netinfo.DetectWithSettings,
 	}
 	if tlsBundle != nil {
 		opts.TLSCertPEM = tlsBundle.CertPEM
@@ -262,9 +271,7 @@ func main() {
 				return
 			case now := <-ticker.C:
 				if sec.PruneExpiredTargeted(now.UnixMilli()) > 0 {
-					persistMu.Lock()
-					_ = persist.Save(cfg.DataDir, buildSnapshot())
-					persistMu.Unlock()
+					configWriter.MarkDirty()
 				}
 				sec.PruneExpired()
 				dp.PruneExpired()
@@ -343,9 +350,8 @@ func main() {
 		OnStop: func() {
 			stopCleanup()
 			sh.CloseAllSSE()
-			persistMu.Lock()
-			_ = persist.Save(cfg.DataDir, buildSnapshot())
-			persistMu.Unlock()
+			_ = configWriter.Flush()
+			_ = historyWriter.Flush()
 		},
 	})
 	lc.AttachInitial(srv, tunedHTTPLn, listenPort, httpsSrv, httpsListener, httpsPort, tlsBundle)

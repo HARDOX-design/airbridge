@@ -143,6 +143,7 @@ function createServerInfoBuilder(options) {
     getUniqueDevices,
     getPublicUrlInfo: getPublicUrlInfoOpt,
     getHostClipboardStatus: getHostClipboardStatusOpt,
+    getHostClipboardSyncPolicy,
   } = options;
 
   const resolveHostClipboardStatus = () =>
@@ -279,6 +280,16 @@ function createServerInfoBuilder(options) {
       directDropSupported: true,
       hostClipboard: resolveHostClipboardStatus(),
       roomSettings: safeState.roomSettings || { ...DEFAULT_ROOM_SETTINGS },
+      hostClipboardSync: (() => {
+        const raw =
+          typeof getHostClipboardSyncPolicy === 'function'
+            ? getHostClipboardSyncPolicy()
+            : null;
+        return {
+          paused: Boolean(raw && raw.paused === true),
+          excludePasswords: !raw || raw.excludePasswords !== false,
+        };
+      })(),
       officeSecurity: {
         enabled: isSecEnabled,
         requiresAuth: isSecEnabled && !isAuthed,

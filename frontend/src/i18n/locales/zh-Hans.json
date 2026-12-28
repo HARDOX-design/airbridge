@@ -1358,5 +1358,10 @@
   "roomDirectory.autoAcceptDisabledToast": "已为 {peerName} 关闭自动接受",
   "directDrop.progressLabel": "{filename} 的传输进度",
   "directDrop.defaultFile": "文件",
-  "directDrop.progressComplete": "已完成，100%"
+  "directDrop.progressComplete": "已完成，100%",
+  "undoPill.keepOpen": "保持打开",
+  "undoPill.paused": "已暂停",
+  "undoPill.expiringSoon": "即将过期",
+  "undoPill.expiringSoonAnnouncement": "撤销即将过期。按保持打开以关闭计时器。",
+  "undoPill.removalCompleted": "移除已完成。"
 }

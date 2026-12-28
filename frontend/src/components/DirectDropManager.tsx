@@ -24,6 +24,8 @@ import {
   isAutoAcceptPeer,
   setAutoAcceptPeer,
 } from '../utils/directPrefs';
+import { isMobileDevice } from '../utils/downloadCapabilities';
+import { formatByteCount } from '../utils/formatDuration';
 import { serverUrl } from '../utils/serverUrl';
 import { withTransferGuard } from '../utils/transferGuard';
 
@@ -41,19 +43,6 @@ const INVITE_ACCEPT_TIMEOUT_MS = 30000;
 const RTC_CONNECT_TIMEOUT_MS = 5000;
 const PIPE_DIRECT_MIN_BYTES = 32 * 1024 * 1024;
 const QUEUE_ADVANCE_DELAY_MS = 250;
-
-function isMobileBrowser(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
-}
-
-function formatBytes(n: number): string {
-  if (!Number.isFinite(n) || n <= 0) return '0 B';
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
 
 function formatSpeed(bps: number): string {
   if (!Number.isFinite(bps) || bps <= 0) return '';
@@ -733,7 +722,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           sendDirectSignal(fromId, {
             kind: 'accept',
             sessionId,
-            mobile: isMobileBrowser(),
+            mobile: isMobileDevice(),
           });
           if (trusted) {
             showToast(t('directDrop.autoAcceptingToast', { filename, peerName: fromName }), 'info');
@@ -930,7 +919,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
     sendDirectSignal(state.peerId, {
       kind: 'accept',
       sessionId: state.sessionId,
-      mobile: isMobileBrowser(),
+      mobile: isMobileDevice(),
     });
   }, [alwaysAcceptChecked, sendDirectSignal, showToast, state, t]);
 
@@ -1078,17 +1067,17 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         </p>
         <p className="text-xs font-mono mt-0.5 tabular-nums" style={{ color: 'var(--text-secondary)' }}>
           {isIncoming || state.phase === 'negotiating'
-            ? formatBytes(state.size)
+            ? formatByteCount(state.size)
             : isDone
-              ? `${formatBytes(state.size)} · 100%${speedText ? ` · ${speedText}` : ''}`
-              : `${formatBytes(state.transferred)} / ${formatBytes(state.size)} · ${pct}%`}
+              ? `${formatByteCount(state.size)} · 100%${speedText ? ` · ${speedText}` : ''}`
+              : `${formatByteCount(state.transferred)} / ${formatByteCount(state.size)} · ${pct}%`}
         </p>
         {!isIncoming && isTransferring && (
           <p className="text-[11px] font-mono mt-0.5 tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
             {[
               speedText,
               etaText,
-              remainingBytes > 0 ? t('directDrop.bytesLeft', { size: formatBytes(remainingBytes) }) : '',
+              remainingBytes > 0 ? t('directDrop.bytesLeft', { size: formatByteCount(remainingBytes) }) : '',
             ]
               .filter(Boolean)
               .join(' · ') || t('directDrop.startingStream')}

@@ -520,16 +520,19 @@ func TestShareLinksPersistAcrossRestartWith0600StateFile(t *testing.T) {
 	upRes.Body.Close()
 	cleanup1()
 
-	// Check state.json permissions are 0600.
-	fi, err := os.Stat(persist.StatePath(dataDir))
+	// Check config.json permissions are 0600 and history.json was not written.
+	fi, err := os.Stat(persist.ConfigPath(dataDir))
 	if err != nil {
-		t.Fatalf("expected state.json to exist: %v", err)
+		t.Fatalf("expected config.json to exist: %v", err)
 	}
 	if perm := fi.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("expected state.json permissions 0600, got %04o", perm)
+		t.Fatalf("expected config.json permissions 0600, got %04o", perm)
+	}
+	if _, err := os.Stat(persist.HistoryPath(dataDir)); !os.IsNotExist(err) {
+		t.Fatalf("expected history.json not to be written by share-link mutations")
 	}
 
-	// Second boot: restore from state.json and verify PINs and counters survived.
+	// Second boot: restore from config.json and verify PINs and counters survived.
 	srv2, _, _, cleanup2 := startServer(true)
 	defer cleanup2()
 
