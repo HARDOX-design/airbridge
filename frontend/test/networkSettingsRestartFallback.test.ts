@@ -237,15 +237,30 @@ describe('network settings saved-state sync and inline HTTPS fallback', () => {
       'utf8'
     );
 
-    // Saved-state sync helper exists and is invoked in both save and apply-and-restart before /restart
+    // Saved-state sync helper exists, persistNetworkSettingsDraft calls it after /api/network-settings,
+    // and handleApplyAndRestart invokes persistNetworkSettingsDraft before /restart
     assert.match(modalSource, /const syncSavedNetworkState\s*=/);
+    const persistStart = modalSource.indexOf('const persistNetworkSettingsDraft = async');
+    const saveFetch = modalSource.indexOf("'/api/network-settings'", persistStart);
+    const syncInPersist = modalSource.indexOf('syncSavedNetworkState(data, validation.settings)', persistStart);
     const applyStart = modalSource.indexOf('const handleApplyAndRestart = async () =>');
+    const persistInApply = modalSource.indexOf('persistNetworkSettingsDraft(', applyStart);
     const restartFetch = modalSource.indexOf("'/api/network-settings/restart'", applyStart);
-    const syncInApply = modalSource.indexOf('syncSavedNetworkState(saveData, validation.settings)', applyStart);
-    assert.ok(applyStart > -1 && restartFetch > -1 && syncInApply > -1);
     assert.ok(
-      syncInApply < restartFetch,
-      'syncSavedNetworkState must be invoked after /api/network-settings succeeds and before /api/network-settings/restart'
+      persistStart > -1 &&
+        saveFetch > -1 &&
+        syncInPersist > -1 &&
+        applyStart > -1 &&
+        persistInApply > -1 &&
+        restartFetch > -1
+    );
+    assert.ok(
+      saveFetch < syncInPersist && syncInPersist < applyStart,
+      'persistNetworkSettingsDraft must invoke syncSavedNetworkState after /api/network-settings succeeds'
+    );
+    assert.ok(
+      persistInApply < restartFetch,
+      'handleApplyAndRestart must invoke persistNetworkSettingsDraft before /api/network-settings/restart'
     );
 
     // HTTP-only staged rebinds stay immediate; HTTPS targets always probe
