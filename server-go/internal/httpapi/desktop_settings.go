@@ -144,8 +144,7 @@ func (s *Server) handleOfficeRoomSettings(w http.ResponseWriter, r *http.Request
 	}
 
 	updated := s.state.SetRoomSettings(cur)
-	s.savePersistentState()
-	s.persistState()
+	s.saveConfigState()
 
 	s.hub.Broadcast(map[string]any{
 		"type":         "room_settings_updated",
@@ -198,8 +197,7 @@ func (s *Server) handleVaultDestination(w http.ResponseWriter, r *http.Request) 
 
 	_, activeInPrev := s.swapStore(nextStore)
 	s.state.SetVaultDestination(canonicalDir)
-	s.savePersistentState()
-	s.persistState()
+	s.saveConfigState()
 
 	displayDir := vault.SanitizeDisplayPath(canonicalDir)
 	s.hub.Broadcast(map[string]any{
@@ -454,8 +452,7 @@ func (s *Server) handlePostNetworkSettings(w http.ResponseWriter, r *http.Reques
 	}
 
 	saved := s.state.SetNetworkSettings(next)
-	s.savePersistentState()
-	s.persistState()
+	s.saveConfigState()
 
 	if s.rateLimiter != nil {
 		s.rateLimiter.SetRate(saved.TransferRateLimitBytesPerSec)

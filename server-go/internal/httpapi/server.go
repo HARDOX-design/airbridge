@@ -27,6 +27,7 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/hub"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
 	"github.com/ursishant/airbridge/server-go/internal/osclip"
+	"github.com/ursishant/airbridge/server-go/internal/persist"
 	"github.com/ursishant/airbridge/server-go/internal/ratelimit"
 	"github.com/ursishant/airbridge/server-go/internal/security"
 	"github.com/ursishant/airbridge/server-go/internal/share"
@@ -58,6 +59,9 @@ type Server struct {
 	direct          *directpipe.Manager
 	osclip          *osclip.Watcher
 	onStateChange   func()
+	onConfigChange  func()
+	onHistoryChange func()
+	configWriter    *persist.Writer
 	upd             *updater.Updater
 	embedFS         fs.FS
 	rateLimiter     *ratelimit.Limiter
@@ -92,6 +96,9 @@ type Options struct {
 	DirectPipe      *directpipe.Manager
 	OSClip          *osclip.Watcher
 	OnStateChange   func()
+	OnConfigChange  func()
+	OnHistoryChange func()
+	ConfigWriter    *persist.Writer
 	Updater         *updater.Updater
 	EmbedFS         fs.FS
 	TLSCertPEM      []byte
@@ -127,6 +134,9 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	var dp *directpipe.Manager
 	var oc *osclip.Watcher
 	var onStateChange func()
+	var onConfigChange func()
+	var onHistoryChange func()
+	var configWriter *persist.Writer
 	var upd *updater.Updater
 	var embedFS fs.FS
 	var tlsCertPEM []byte
@@ -151,6 +161,9 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		dp = opts[0].DirectPipe
 		oc = opts[0].OSClip
 		onStateChange = opts[0].OnStateChange
+		onConfigChange = opts[0].OnConfigChange
+		onHistoryChange = opts[0].OnHistoryChange
+		configWriter = opts[0].ConfigWriter
 		upd = opts[0].Updater
 		embedFS = opts[0].EmbedFS
 		tlsCertPEM = opts[0].TLSCertPEM
@@ -198,6 +211,9 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		direct:          dp,
 		osclip:          oc,
 		onStateChange:   onStateChange,
+		onConfigChange:  onConfigChange,
+		onHistoryChange: onHistoryChange,
+		configWriter:    configWriter,
 		upd:             upd,
 		embedFS:         embedFS,
 		rateLimiter:     rl,
@@ -217,6 +233,11 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		pairingSSE:      newPairingSSEBroker(maxPairingSSEClientsTotal, maxPairingSSEClientsPerIP),
 		mux:             http.NewServeMux(),
 		pubAbs:          pubAbs,
+	}
+	if s.configWriter == nil && s.cfg.DataDir != "" {
+		s.configWriter = persist.NewWriter(0, func() error {
+			return persist.SaveConfig(s.cfg.DataDir, s.buildConfigSnapshot())
+		})
 	}
 	s.routes()
 	return s
@@ -602,8 +623,49 @@ func (s *Server) handleUpdateStatus(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
-func (s *Server) persistState() {
+func (s *Server) buildConfigSnapshot() persist.ConfigSnapshot {
+	rs := s.state.RoomSettings()
+	ns := s.state.NetworkSettings()
+	return persist.ConfigSnapshot{
+		OfficeSecurity:   s.sec.OfficeStatus(),
+		ApprovedDevices:  s.sec.ApprovedList(),
+		TargetedFiles:    s.sec.TargetedSnapshot(),
+		ShareLinks:       s.shares.Snapshot(),
+		RoomSettings:     &rs,
+		NetworkSettings:  &ns,
+		VaultDestination: s.state.VaultDestination(),
+	}
+}
+
+func (s *Server) saveConfigState() {
+	if s.configWriter != nil {
+		_ = s.configWriter.SaveNow()
+		return
+	}
+	if s.onConfigChange != nil {
+		s.onConfigChange()
+		return
+	}
 	if s.onStateChange != nil {
+		s.onStateChange()
+	}
+}
+
+func (s *Server) persistConfig() {
+	if s.onConfigChange != nil {
+		s.onConfigChange()
+	} else if s.configWriter != nil {
+		s.configWriter.MarkDirty()
+	}
+	if s.onStateChange != nil {
+		s.onStateChange()
+	}
+}
+
+func (s *Server) persistHistory() {
+	if s.onHistoryChange != nil {
+		s.onHistoryChange()
+	} else if s.onStateChange != nil {
 		s.onStateChange()
 	}
 }
@@ -858,7 +920,7 @@ func (s *Server) handleServeFile(prefix string) http.HandlerFunc {
 				return
 			}
 			if consumed {
-				s.persistState()
+				s.persistConfig()
 			}
 		}
 
@@ -1047,7 +1109,7 @@ func (s *Server) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.sec.DeleteTargeted(normRel) {
-		s.persistState()
+		s.persistConfig()
 	}
 	s.hub.Broadcast(map[string]any{
 		"type": "file_deleted",
@@ -1113,9 +1175,7 @@ func (s *Server) handleClipboardAdd(w http.ResponseWriter, r *http.Request) {
 			go func() { _ = s.osclip.WriteText(txt) }()
 		}
 	}
-	if s.onStateChange != nil {
-		s.onStateChange()
-	}
+	s.persistHistory()
 	s.hub.Broadcast(map[string]any{
 		"type":    "clipboard_sync",
 		"payload": item,
@@ -1188,9 +1248,7 @@ func (s *Server) handleClipboardImageAdd(w http.ResponseWriter, r *http.Request)
 			go func() { _ = s.osclip.WriteImageFile(fp, mt, sha) }()
 		}
 	}
-	if s.onStateChange != nil {
-		s.onStateChange()
-	}
+	s.persistHistory()
 	s.hub.Broadcast(map[string]any{
 		"type":    "clipboard_sync",
 		"payload": clipItem,
@@ -1293,9 +1351,7 @@ func (s *Server) handleClipboardPin(w http.ResponseWriter, r *http.Request) {
 		msg["pinnedAt"] = updated.PinnedAt
 	}
 	s.hub.Broadcast(msg)
-	if s.onStateChange != nil {
-		s.onStateChange()
-	}
+	s.persistHistory()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
 		"item":    updated,
@@ -1323,9 +1379,7 @@ func (s *Server) handleClipboardDelete(w http.ResponseWriter, r *http.Request) {
 		"type": "clipboard_delete",
 		"id":   removed.ID,
 	})
-	if s.onStateChange != nil {
-		s.onStateChange()
-	}
+	s.persistHistory()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
 		"id":      removed.ID,
@@ -1353,9 +1407,7 @@ func (s *Server) handleClipboardClear(w http.ResponseWriter, r *http.Request) {
 		"type":            "clipboard_cleared",
 		"preservedPinned": preserved,
 	})
-	if s.onStateChange != nil {
-		s.onStateChange()
-	}
+	s.persistHistory()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":         true,
 		"preservedPinned": preserved,
