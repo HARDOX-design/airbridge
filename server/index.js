@@ -47,6 +47,7 @@ const {
 const { createOsClipboardPoller } = require('./lib/osClipboardPoller');
 const {
   probeOsClipboardCapabilities,
+  formatHostClipboardStatus,
   readOsClipboard,
   writeOsClipboard,
   getOsClipboardImageSignature,
@@ -2558,8 +2559,23 @@ let lastSyncedOsClip = '';
 let lastSyncedOsClipImageHash = '';
 
 let osClipboardPoller = null;
+const startupClipboardCapabilities = probeOsClipboardCapabilities();
 if (process.env.NODE_ENV !== 'test') {
-  const clipboardCapabilities = probeOsClipboardCapabilities();
+  const clipboardCapabilities = startupClipboardCapabilities;
+  if (
+    clipboardCapabilities.platform === 'linux' &&
+    clipboardCapabilities.displayServer !== 'none'
+  ) {
+    if (!clipboardCapabilities.canRead) {
+      console.warn(
+        `[AirBridge] Host clipboard sync disabled on Linux (${clipboardCapabilities.displayServer}): no clipboard tool found. ${clipboardCapabilities.hint}`,
+      );
+    } else if (!clipboardCapabilities.canReadImage) {
+      console.warn(
+        `[AirBridge] Host clipboard image sync unavailable on Linux (${clipboardCapabilities.displayServer}, using ${clipboardCapabilities.readTool}): ${clipboardCapabilities.hint}`,
+      );
+    }
+  }
   if (clipboardCapabilities.canRead) {
     const clipboardWatcher = createOsClipboardWatcher();
     osClipboardPoller = createOsClipboardPoller({
@@ -2720,6 +2736,8 @@ const sharedInfoOptions = {
   isLinux,
   getSanitizedDownloadsDir,
   getUniqueDevices,
+  getHostClipboardStatus: () =>
+    formatHostClipboardStatus(probeOsClipboardCapabilities()),
 };
 
 const buildServerInfo = createServerInfoBuilder(sharedInfoOptions);
@@ -2896,6 +2914,7 @@ app.use(
     getDefaultSenderName: () => getSanitizedHostname(),
     writeOsClipboard,
     writeOsClipboardImage,
+    getHostClipboardCapabilities: () => probeOsClipboardCapabilities(),
     clipboardImageStore,
     setLastSyncedOsClip: (text) => {
       lastSyncedOsClip = text;

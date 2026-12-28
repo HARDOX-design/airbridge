@@ -162,6 +162,7 @@ Try the preview rewrite of the AirBridge backend written in pure Go (`server-go/
 
 #### System Requirements
 - **Host Operating System**: Windows 10/11 (64-bit), macOS 12+ (Apple Silicon or Intel), or Linux (Ubuntu, Debian, Fedora, Arch).
+- **Linux Host Clipboard Tools (Optional)**: Install `wl-clipboard` (Wayland) or `xclip` (X11) for full Linux host text and image clipboard sync (`xsel` supports text only).
 - **Node.js**: v20.0 or newer (tested in CI on Node.js 20 and 22).
 - **Network**: All devices connected to the same local Wi-Fi router, office LAN switch, or mobile hotspot.
 
@@ -494,7 +495,7 @@ Unlike LocalSend, receiving phones and laptops do not need a native app installe
 Yes. AirBridge operates 100% locally over your Wi-Fi router, office LAN switch, or mobile hotspot. No files ever leave your local network or touch external cloud servers.
 
 ### Can I sync screenshots and images across my clipboard?
-Yes. AirBridge syncs both UTF-8 text and clipboard images (PNG, JPEG, WebP, GIF) in real time with history search, preview lightbox, and per-item deletion.
+Yes. AirBridge syncs both UTF-8 text and clipboard images (PNG, JPEG, WebP, GIF) in real time with history search, preview lightbox, and per-item deletion. On Linux desktop hosts, install `wl-clipboard` (Wayland) or `xclip` (X11) for full host text and image clipboard sync (`xsel` only supports text sync).
 
 ### What is the maximum file size AirBridge supports?
 AirBridge uses a resumable parallel chunked streaming pipeline supporting individual files and nested directories up to 10GB+ without browser memory crashes.

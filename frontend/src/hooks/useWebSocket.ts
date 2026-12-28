@@ -5,6 +5,7 @@ import {
   isCapabilitySupported,
   type ServerCapabilities,
 } from '../utils/serverCapabilities';
+import type { HostClipboardStatus } from '../utils/networkDiagnostics';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { SoundEffects } from '../components/SoundEffects';
 import { notifyIfHidden, shouldNotifyPeerEvent } from '../utils/desktopNotifications';
@@ -246,6 +247,7 @@ export interface ServerInfo {
   approvedDevices?: string[];
   pendingApprovalRequests?: Array<{ id: string; name: string; ip: string; requestedAt: number }>;
   capabilities?: ServerCapabilities;
+  hostClipboard?: HostClipboardStatus;
 }
 
 export interface ClipboardItem {

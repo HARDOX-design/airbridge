@@ -29,6 +29,25 @@ const (
 	DefaultWriteTimout = 4 * time.Second
 )
 
+// ErrImageClipboardUnsupported is returned when the host OS clipboard cannot write images
+// (e.g., Linux without wl-copy or xclip, or xsel-only X11 sessions).
+var ErrImageClipboardUnsupported = errors.New("host clipboard image write is unsupported")
+
+// Capabilities describes host OS clipboard capabilities using the shared Node/Go schema.
+type Capabilities struct {
+	Platform      string `json:"platform"`
+	DisplayServer string `json:"displayServer"`
+	Status        string `json:"status"`
+	CanRead       bool   `json:"canRead"`
+	CanWrite      bool   `json:"canWrite"`
+	CanReadImage  bool   `json:"canReadImage"`
+	CanWriteImage bool   `json:"canWriteImage"`
+	CanWatch      bool   `json:"canWatch"`
+	ReadTool      string `json:"readTool"`
+	WriteTool     string `json:"writeTool"`
+	Hint          string `json:"hint"`
+}
+
 type linuxImageMime struct {
 	mime string
 	ext  string
@@ -159,11 +178,13 @@ type Config struct {
 type Watcher struct {
 	cfg Config
 
-	linuxCopyTool string
-	linuxCopyPath string
-	linuxReadTool string
-	linuxReadPath string
-	linuxWatchSeq atomic.Uint64
+	linuxHasWayland bool
+	linuxHasX11     bool
+	linuxCopyTool   string
+	linuxCopyPath   string
+	linuxReadTool   string
+	linuxReadPath   string
+	linuxWatchSeq   atomic.Uint64
 
 	mu              sync.Mutex
 	lastText        string
@@ -299,6 +320,8 @@ func New(cfg Config) *Watcher {
 		cfg: cfg,
 	}
 	if w.cfg.Platform == "linux" {
+		w.linuxHasWayland = strings.TrimSpace(w.cfg.getenv("WAYLAND_DISPLAY")) != ""
+		w.linuxHasX11 = strings.TrimSpace(w.cfg.getenv("DISPLAY")) != ""
 		w.linuxCopyTool, w.linuxCopyPath = probeLinuxCopyTool(w.cfg.getenv, w.cfg.lookPath)
 		w.linuxReadTool, w.linuxReadPath = probeLinuxReadTool(w.cfg.getenv, w.cfg.lookPath)
 	}
@@ -322,6 +345,107 @@ func (w *Watcher) Supported() bool {
 		return w.linuxCopyTool != ""
 	}
 	return false
+}
+
+// ImageWriteSupported reports whether WriteImageFile can write images to the host clipboard.
+func (w *Watcher) ImageWriteSupported() bool {
+	if w.cfg.Platform == "darwin" || w.cfg.Platform == "windows" {
+		return true
+	}
+	if w.cfg.Platform == "linux" {
+		return w.linuxCopyTool == "wl-copy" || w.linuxCopyTool == "xclip"
+	}
+	return false
+}
+
+// Capabilities returns structured host clipboard capability and remediation metadata.
+func (w *Watcher) Capabilities() Capabilities {
+	platform := w.cfg.Platform
+	if platform == "windows" {
+		platform = "win32"
+	}
+	if w.cfg.Platform == "darwin" || w.cfg.Platform == "windows" {
+		return Capabilities{
+			Platform:      platform,
+			DisplayServer: "native",
+			Status:        "ready",
+			CanRead:       true,
+			CanWrite:      true,
+			CanReadImage:  true,
+			CanWriteImage: true,
+			CanWatch:      true,
+		}
+	}
+	if w.cfg.Platform != "linux" {
+		return Capabilities{
+			Platform:      platform,
+			DisplayServer: "none",
+			Status:        "unavailable",
+		}
+	}
+
+	canRead := w.linuxReadTool != ""
+	canWrite := w.linuxCopyTool != ""
+	canReadImage := w.linuxReadTool == "wl-paste" || w.linuxReadTool == "xclip"
+	canWriteImage := w.linuxCopyTool == "wl-copy" || w.linuxCopyTool == "xclip"
+	canWatch := w.linuxReadTool == "wl-paste"
+
+	displayServer := "none"
+	if w.linuxHasWayland {
+		displayServer = "wayland"
+	} else if w.linuxHasX11 {
+		displayServer = "x11"
+	}
+
+	status := "unavailable"
+	hint := ""
+	switch {
+	case displayServer == "none":
+		status = "unavailable"
+		hint = ""
+	case canRead && canWrite && canReadImage && canWriteImage:
+		status = "ready"
+		hint = ""
+	case canRead || canWrite:
+		status = "partial"
+		usesXsel := w.linuxReadTool == "xsel" || w.linuxCopyTool == "xsel"
+		if w.linuxHasWayland {
+			if usesXsel {
+				hint = "xsel only supports text clipboard sync. Install wl-clipboard (Wayland) or xclip (X11) to enable image clipboard sync (e.g. sudo apt install wl-clipboard)."
+			} else {
+				hint = "Install wl-clipboard for full Wayland clipboard text and image sync (e.g. sudo apt install wl-clipboard)."
+			}
+		} else {
+			if usesXsel {
+				hint = "xsel only supports text clipboard sync. Install xclip to enable image clipboard sync (e.g. sudo apt install xclip)."
+			} else {
+				hint = "Install xclip for full X11 clipboard text and image sync (e.g. sudo apt install xclip)."
+			}
+		}
+	default:
+		status = "unavailable"
+		if w.linuxHasWayland && w.linuxHasX11 {
+			hint = "Install wl-clipboard (Wayland) or xclip (X11) to enable host clipboard sync (e.g. sudo apt install wl-clipboard)."
+		} else if w.linuxHasWayland {
+			hint = "Install wl-clipboard to enable Wayland host clipboard sync (e.g. sudo apt install wl-clipboard)."
+		} else {
+			hint = "Install xclip to enable X11 host clipboard sync (e.g. sudo apt install xclip)."
+		}
+	}
+
+	return Capabilities{
+		Platform:      "linux",
+		DisplayServer: displayServer,
+		Status:        status,
+		CanRead:       canRead,
+		CanWrite:      canWrite,
+		CanReadImage:  canReadImage,
+		CanWriteImage: canWriteImage,
+		CanWatch:      canWatch,
+		ReadTool:      w.linuxReadTool,
+		WriteTool:     w.linuxCopyTool,
+		Hint:          hint,
+	}
 }
 
 func (w *Watcher) watchSupported() bool {
@@ -657,6 +781,9 @@ func (w *Watcher) WriteImageFile(filePath, mimeType, sha string) error {
 		w.SetLastImageHash(sha)
 	}
 	if !w.Supported() {
+		if w.cfg.Platform == "linux" && (w.linuxHasWayland || w.linuxHasX11) {
+			return ErrImageClipboardUnsupported
+		}
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), DefaultWriteTimout)
@@ -692,7 +819,7 @@ func (w *Watcher) WriteImageFile(filePath, mimeType, sha string) error {
 
 	if w.cfg.Platform == "linux" {
 		if w.linuxCopyTool != "wl-copy" && w.linuxCopyTool != "xclip" {
-			return nil
+			return ErrImageClipboardUnsupported
 		}
 		mt := strings.ToLower(strings.TrimSpace(mimeType))
 		if mt == "" {
@@ -717,7 +844,7 @@ func (w *Watcher) WriteImageFile(filePath, mimeType, sha string) error {
 		case "xclip":
 			cmd = exec.CommandContext(ctx, w.linuxCopyPath, "-selection", "clipboard", "-t", mt, "-i")
 		default:
-			return nil
+			return ErrImageClipboardUnsupported
 		}
 		cmd.Stdin = f
 		// Keep stdout/stderr detached (/dev/null) so wl-copy/xclip background holders never block exit.

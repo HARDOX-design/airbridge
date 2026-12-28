@@ -37,6 +37,7 @@ import {
   type DiagnosticProbeResult,
   type DiagnosticsInterface,
   type FirewallOsKey,
+  type HostClipboardStatus,
   type ServerDiagnosticsPayload,
 } from '../utils/networkDiagnostics';
 import type { SecurityAuditEvent } from '../utils/securityAuditHelpers';
@@ -270,8 +271,65 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
         }))
       : []);
 
+  const hostClipboard: HostClipboardStatus | null =
+    serverDiag?.hostClipboard ?? serverInfo?.hostClipboard ?? null;
+
+  const hostClipboardCheck = useMemo<DiagnosticProbeResult | null>(() => {
+    if (!hostClipboard) return null;
+    const tools = Array.from(
+      new Set([hostClipboard.readTool, hostClipboard.writeTool].filter((tool): tool is string => Boolean(tool)))
+    );
+    const detailParts = [
+      hostClipboard.displayServer && hostClipboard.displayServer !== 'native'
+        ? `Display: ${hostClipboard.displayServer}`
+        : null,
+      tools.length > 0 ? `Tools: ${tools.join(', ')}` : null,
+    ].filter((part): part is string => Boolean(part));
+    const detail = detailParts.length > 0 ? detailParts.join(' · ') : undefined;
+
+    if (hostClipboard.status === 'ready') {
+      return {
+        id: 'host_diagnostics',
+        label: 'Host Clipboard',
+        status: 'pass',
+        summary: 'Host clipboard ready (text & images)',
+        detail,
+      };
+    }
+    if (hostClipboard.status === 'partial') {
+      return {
+        id: 'host_diagnostics',
+        label: 'Host Clipboard',
+        status: 'warn',
+        summary:
+          hostClipboard.canRead || hostClipboard.canWrite
+            ? 'Text clipboard ready · image clipboard unavailable'
+            : 'Host clipboard partially available',
+        detail,
+        hint: hostClipboard.hint || undefined,
+      };
+    }
+    if (hostClipboard.displayServer === 'none') {
+      return {
+        id: 'host_diagnostics',
+        label: 'Host Clipboard',
+        status: 'warn',
+        summary: 'Headless host (no display server detected)',
+        detail: 'Display: none',
+      };
+    }
+    return {
+      id: 'host_diagnostics',
+      label: 'Host Clipboard',
+      status: 'warn',
+      summary: `Host clipboard sync unavailable (${hostClipboard.displayServer})`,
+      detail,
+      hint: hostClipboard.hint || undefined,
+    };
+  }, [hostClipboard]);
+
   const hasFailedProbe = probes.some((p) => p.status === 'fail');
-  const hasWarnProbe = probes.some((p) => p.status === 'warn');
+  const hasWarnProbe = probes.some((p) => p.status === 'warn') || hostClipboardCheck?.status === 'warn';
   const httpFailed = probes.find((p) => p.id === 'http_info')?.status === 'fail';
   const isKicked = connectionState === 'kicked' || lastCloseEvent?.code === 4004;
   const isRoomFull = connectionState === 'room_full' || lastCloseEvent?.code === 4003;
@@ -587,6 +645,34 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
             {renderStatusBadge(probe.status)}
           </div>
         ))}
+        {hostClipboardCheck && (
+          <div
+            data-testid="host-clipboard-status-card"
+            className="ab-card-flush p-3.5 flex items-start justify-between gap-3"
+          >
+            <div className="min-w-0 space-y-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="font-display text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
+                  {hostClipboardCheck.label}
+                </span>
+              </div>
+              <p className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                {hostClipboardCheck.summary}
+              </p>
+              {hostClipboardCheck.detail && (
+                <p className="text-[11px] font-mono break-all" style={{ color: 'var(--text-tertiary)' }}>
+                  {hostClipboardCheck.detail}
+                </p>
+              )}
+              {hostClipboardCheck.hint && (
+                <p className="text-[11px] leading-relaxed" style={{ color: 'var(--status-warning-text)' }}>
+                  {hostClipboardCheck.hint}
+                </p>
+              )}
+            </div>
+            {renderStatusBadge(hostClipboardCheck.status)}
+          </div>
+        )}
       </section>
 
       {/* Offline Fallback Guidance when HTTP is Unreachable */}

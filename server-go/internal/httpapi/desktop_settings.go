@@ -886,6 +886,7 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 			"hostOs":   hostOS,
 			"commands": buildFirewallCommands(rt.HTTPPort, httpsPortInt),
 		},
+		"hostClipboard": s.hostClipboardCapabilities(),
 	})
 }
 

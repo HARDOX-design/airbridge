@@ -527,6 +527,7 @@ func (s *Server) serverInfoMap(isHost bool, emitHostToken bool) map[string]any {
 		"officeSecurity":       officeOut,
 		"skipClientUploadHash": true,
 		"capabilities":         s.serverCapabilities(),
+		"hostClipboard":        s.hostClipboardCapabilities(),
 	}
 	if httpsPort > 0 {
 		out["httpsPort"] = httpsPort
@@ -550,6 +551,13 @@ func (s *Server) serverInfoMap(isHost bool, emitHostToken bool) map[string]any {
 		out["availableUploadBytes"] = sp.AvailableBytes
 	}
 	return out
+}
+
+func (s *Server) hostClipboardCapabilities() osclip.Capabilities {
+	if s.osclip != nil {
+		return s.osclip.Capabilities()
+	}
+	return osclip.New(osclip.Config{}).Capabilities()
 }
 
 func (s *Server) serverCapabilities() map[string]bool {
@@ -1147,8 +1155,26 @@ func (s *Server) handleClipboardImageCopyHost(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Only the host machine can copy images to the host clipboard"})
 		return
 	}
-	if s.clips == nil || s.osclip == nil || !s.osclip.Supported() {
+	if s.clips == nil || s.osclip == nil {
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Host clipboard image copy is unavailable"})
+		return
+	}
+	if !s.osclip.ImageWriteSupported() {
+		caps := s.osclip.Capabilities()
+		isMissingLinuxTool := caps.Platform == "linux" && caps.DisplayServer != "none"
+		errMsg := "Host clipboard image copy is unavailable"
+		code := "CLIPBOARD_UNAVAILABLE"
+		if isMissingLinuxTool {
+			errMsg = "Host clipboard image copy requires wl-clipboard (Wayland) or xclip (X11)"
+			code = "CLIPBOARD_TOOL_MISSING"
+		}
+		writeJSON(w, http.StatusNotImplemented, map[string]any{
+			"error":         errMsg,
+			"code":          code,
+			"hint":          caps.Hint,
+			"displayServer": caps.DisplayServer,
+			"hostClipboard": caps,
+		})
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))

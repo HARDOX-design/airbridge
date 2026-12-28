@@ -602,10 +602,12 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
           copyTimeoutRef.current = null;
           setCopiedId(null);
         }, 2000);
+      } else if (result.method === 'host_unavailable') {
+        showToast(result.hint || result.error || t('clipboard.copyImageFailed'), 'warning');
       } else if (result.method === 'unsupported') {
         showToast(t('clipboard.copyImageHttpWarning'), 'warning');
       } else {
-        showToast(t('clipboard.copyImageFailed'), 'error');
+        showToast(result.hint || result.error || t('clipboard.copyImageFailed'), 'error');
       }
       return;
     }
