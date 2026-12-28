@@ -420,6 +420,9 @@ func (s *Server) handleFolderManifestSub(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleUploadParallel(w http.ResponseWriter, r *http.Request) {
+	if !s.requireUploadsAllowed(w, r) {
+		return
+	}
 	if s.uploads == nil {
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Parallel upload manager not configured"})
 		return
@@ -526,6 +529,9 @@ func parallelStatusPayload(st uploads.Status, exists bool) map[string]any {
 }
 
 func (s *Server) handleUploadParallelStatus(w http.ResponseWriter, r *http.Request) {
+	if !s.requireUploadsAllowed(w, r) {
+		return
+	}
 	if s.uploads == nil {
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Parallel upload manager not configured"})
 		return
@@ -557,6 +563,9 @@ func (s *Server) handleUploadParallelStatus(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) handleUploadParallelPause(w http.ResponseWriter, r *http.Request) {
+	if !s.requireUploadsAllowed(w, r) {
+		return
+	}
 	if s.uploads == nil {
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Parallel upload manager not configured"})
 		return
@@ -575,6 +584,9 @@ func (s *Server) handleUploadParallelPause(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleUploadParallelAbortBody(w http.ResponseWriter, r *http.Request) {
+	if !s.requireUploadsAllowed(w, r) {
+		return
+	}
 	if !requireJSONContentType(w, r) {
 		return
 	}
@@ -586,6 +598,9 @@ func (s *Server) handleUploadParallelAbortBody(w http.ResponseWriter, r *http.Re
 }
 
 func (s *Server) handleUploadParallelAbortPath(w http.ResponseWriter, r *http.Request) {
+	if !s.requireUploadsAllowed(w, r) {
+		return
+	}
 	s.abortUploadID(w, r, r.PathValue("fileId"))
 }
 
