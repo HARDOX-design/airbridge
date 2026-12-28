@@ -380,6 +380,90 @@ func TestOpenInFinderSecurityAndReveal(t *testing.T) {
 	}
 }
 
+func TestOpenURL(t *testing.T) {
+	var openedURL string
+	var launchErr error
+	env := newDesktopTestEnv(t, func(o *Options) {
+		o.OpenBrowserURL = func(targetURL string) (string, error) {
+			openedURL = targetURL
+			return "macos", launchErr
+		}
+	})
+
+	// Non-host requests -> 403.
+	res, _ := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/open-url", "", map[string]any{"url": "https://example.com"}, nil)
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 without host token, got %d", res.StatusCode)
+	}
+	res, _ = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/open-url", "wrong-token", map[string]any{"url": "https://example.com"}, nil)
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 with wrong host token, got %d", res.StatusCode)
+	}
+	res, _ = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/open-url", env.hostToken, map[string]any{"url": "https://example.com"}, map[string]string{
+		"X-Airbridge-Simulated-Peer": "1",
+	})
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for simulated peer, got %d", res.StatusCode)
+	}
+
+	// Missing, invalid, or disallowed URL schemes -> 400.
+	badPayloads := []any{
+		map[string]any{},
+		map[string]any{"url": ""},
+		map[string]any{"url": "   "},
+		map[string]any{"url": "not-a-url"},
+		map[string]any{"url": "file:///etc/passwd"},
+		map[string]any{"url": "javascript:alert(1)"},
+		map[string]any{"url": "ftp://example.com/file.txt"},
+		map[string]any{"url": "https://"},
+		map[string]any{"url": "http:///only-path"},
+	}
+	for _, payload := range badPayloads {
+		openedURL = ""
+		res, _ = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/open-url", env.hostToken, payload, nil)
+		if res.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected 400 for payload %#v, got %d", payload, res.StatusCode)
+		}
+		if openedURL != "" {
+			t.Fatalf("launcher should not be called for invalid payload %#v", payload)
+		}
+	}
+
+	// Valid HTTP and HTTPS URLs -> 200.
+	for _, validURL := range []string{"http://example.com/test?a=1", "https://airbridge.local/docs#intro"} {
+		openedURL = ""
+		res, body := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/open-url", env.hostToken, map[string]any{"url": validURL}, nil)
+		if res.StatusCode != http.StatusOK || body["success"] != true || body["opened"] != validURL || body["platform"] != "macos" {
+			t.Fatalf("unexpected open-url response for %q: %d %v", validURL, res.StatusCode, body)
+		}
+		if openedURL != validURL {
+			t.Fatalf("expected launcher called with %q, got %q", validURL, openedURL)
+		}
+	}
+
+	// Launcher failure -> 500.
+	launchErr = os.ErrNotExist
+	res, body := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/open-url", env.hostToken, map[string]any{"url": "https://example.com"}, nil)
+	if res.StatusCode != http.StatusInternalServerError || body["error"] != "Failed to open URL" {
+		t.Fatalf("expected 500 on launcher error, got %d %v", res.StatusCode, body)
+	}
+
+	// Cross-platform launcher command construction without shell interpolation.
+	testURL := "https://example.com/a?b=1&c=2"
+	p, cmd, args := browserURLCommand("darwin", testURL)
+	if p != "macos" || cmd != "open" || len(args) != 2 || args[0] != "--" || args[1] != testURL {
+		t.Fatalf("unexpected darwin command: %q %q %v", p, cmd, args)
+	}
+	p, cmd, args = browserURLCommand("windows", testURL)
+	if p != "windows" || cmd != "rundll32.exe" || len(args) != 2 || args[0] != "url.dll,FileProtocolHandler" || args[1] != testURL {
+		t.Fatalf("unexpected windows command: %q %q %v", p, cmd, args)
+	}
+	p, cmd, args = browserURLCommand("linux", testURL)
+	if p != "linux" || cmd != "xdg-open" || len(args) != 1 || args[0] != testURL {
+		t.Fatalf("unexpected linux command: %q %q %v", p, cmd, args)
+	}
+}
+
 type mockLifecycle struct {
 	runtime      netinfo.RuntimePorts
 	rebinding    bool

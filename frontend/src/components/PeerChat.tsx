@@ -46,6 +46,8 @@ import { LinkifiedText } from './LinkifiedText';
 import { ExternalOpenLink } from './ExternalOpenLink';
 import { copyToClipboard, extractFilesFromClipboardData } from '../utils/clipboard';
 import { appendAuthQueryParams, getAuthHeaders } from '../utils/device';
+import { requestHostAction } from '../utils/hostActions';
+import { isCapabilitySupported } from '../utils/serverCapabilities';
 import { getDeferredEnglishLang, useTranslation } from '../i18n';
 import { extractFirstSafeUrl } from '../utils/urlLinks';
 import { useTabList } from '../hooks/useTabList';
@@ -679,6 +681,8 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   }, [initialDraft, onConsumeDraft]);
 
   const isHost = Boolean(isHostProp ?? serverInfo?.isHost);
+  const canOpenUrlOnHost =
+    isHost && isCapabilitySupported(serverInfo?.capabilities, 'openUrl');
   const isChatDisabledForGuest = !isHost && !allowChat;
   const canClearChat = isHost;
   const hostLabel = getHostLabel(serverInfo || { isMac, isWindows });
@@ -1295,22 +1299,20 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     if (!/^https?:\/\//i.test(formatted)) {
       formatted = 'https://' + formatted;
     }
-    try {
-      const res = await fetch(serverUrl('/api/open-url'), {
-        method: 'POST',
-        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ url: formatted }),
-      });
-      if (res.ok) {
-        showToast(t('chat.openedOnHost', { host: hostLabel }));
-      } else if (res.status === 403) {
-        const data = await res.json().catch(() => null);
-        showToast(data?.error || t('chat.onlyHostCanOpenUrls', { host: hostLabel }));
-      } else {
-        showToast(t('chat.openOnHostFailed', { host: hostLabel }));
+    const result = await requestHostAction(
+      '/api/open-url',
+      { url: formatted },
+      {
+        forbiddenError: t('chat.onlyHostCanOpenUrls', { host: hostLabel }),
+        fallbackError: t('chat.openOnHostFailed', { host: hostLabel }),
+        networkError: t('chat.networkError'),
+        unavailableError: t('errors.featureUnavailable'),
       }
-    } catch {
-      showToast(t('chat.networkError'));
+    );
+    if (result.ok) {
+      showToast(t('chat.openedOnHost', { host: hostLabel }));
+    } else {
+      showToast(result.error || t('chat.openOnHostFailed', { host: hostLabel }), 'error');
     }
   };
 
@@ -2099,7 +2101,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                               >
                                 {copiedId === `url-${msg.id}` ? t('common.copied') : t('common.copy')}
                               </button>
-                              {isHost ? (
+                              {canOpenUrlOnHost ? (
                                 <button
                                   type="button"
                                   onClick={() => handleOpenRemoteUrl(detectedUrl.href)}

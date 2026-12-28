@@ -10,6 +10,7 @@ export interface ServerCapabilities {
   openFirewall?: boolean;
   openInFinder?: boolean;
   folderPicker?: boolean;
+  openUrl?: boolean;
 }
 
 export type ServerCapabilityKey = keyof ServerCapabilities;

@@ -2300,6 +2300,7 @@ const RoomDashboardContent: React.FC = () => {
                 isWindows={isWindows}
                 hostLabel={getHostLabel(serverInfo)}
                 isHost={Boolean(serverInfo?.isHost)}
+                serverInfo={serverInfo}
                 showToast={showToast}
                 initialDraft={sharedClipboardDraft}
                 onConsumeDraft={() => setSharedClipboardDraft('')}

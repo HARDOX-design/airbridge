@@ -24,6 +24,7 @@ const ALL_CAPABILITY_KEYS: ServerCapabilityKey[] = [
   'openFirewall',
   'openInFinder',
   'folderPicker',
+  'openUrl',
 ];
 
 describe('serverCapabilities defaults and lookup', () => {
@@ -39,10 +40,12 @@ describe('serverCapabilities defaults and lookup', () => {
     const partial = {
       qrJoinTickets: false,
       openInFinder: false,
+      openUrl: false,
       hostDiagnostics: true,
     };
     assert.equal(isCapabilitySupported(partial, 'qrJoinTickets'), false);
     assert.equal(isCapabilitySupported(partial, 'openInFinder'), false);
+    assert.equal(isCapabilitySupported(partial, 'openUrl'), false);
     assert.equal(isCapabilitySupported(partial, 'hostDiagnostics'), true);
     assert.equal(isCapabilitySupported(partial, 'roomSettings'), true);
     assert.equal(isCapabilitySupported(partial, 'networkSettings'), true);
@@ -156,6 +159,29 @@ describe('capability-gated utilities', () => {
     assert.equal(result.ok, false);
     assert.equal(result.status, 501);
     assert.equal(result.error, 'Reveal in Finder is unavailable on this server.');
+
+    const openUrlResult = await requestHostAction(
+      '/api/open-url',
+      { url: 'https://example.com' },
+      {
+        fallbackError: 'Failed to open URL',
+        networkError: 'Network error',
+        unavailableError: 'This action is not available on this server.',
+        headers: { 'Content-Type': 'application/json' },
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              code: FEATURE_UNAVAILABLE_CODE,
+              error: 'This action is not available on this server.',
+            }),
+            { status: 501, headers: { 'Content-Type': 'application/json' } }
+          ),
+      }
+    );
+
+    assert.equal(openUrlResult.ok, false);
+    assert.equal(openUrlResult.status, 501);
+    assert.equal(openUrlResult.error, 'This action is not available on this server.');
   });
 
   it('mintJoinTicket short-circuits without network request when qrJoinTickets is false', async () => {

@@ -1,9 +1,9 @@
-import { serverUrl } from '../utils/serverUrl';
 import React, { useState } from 'react';
 import { ExternalLink, Globe, QrCode, WifiOff } from 'lucide-react';
 import type { ConnectedDevice, RoomDirectoryEntry, ServerInfo, ShowToastOptions } from '../hooks/useWebSocket';
 import { deduplicateDevices } from '../hooks/useWebSocket';
-import { getAuthHeaders } from '../utils/device';
+import { requestHostAction } from '../utils/hostActions';
+import { isCapabilitySupported } from '../utils/serverCapabilities';
 import { M3VolumeIcon, M3VibrateIcon } from './M3Icons';
 import { RoomDirectoryCard } from './RoomDirectoryCard';
 import { getHostLabel } from '../utils/deviceOs';
@@ -64,6 +64,8 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
 
   const hostLabel = getHostLabel(serverInfo);
   const isHost = Boolean(serverInfo?.isHost);
+  const canOpenUrlOnHost =
+    isHost && isCapabilitySupported(serverInfo?.capabilities, 'openUrl');
 
   const handleOpenRemoteUrl = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -74,24 +76,22 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
       formattedUrl = 'https://' + formattedUrl;
     }
 
-    try {
-      const res = await fetch(serverUrl('/api/open-url'), {
-        method: 'POST',
-        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ url: formattedUrl }),
-      });
-
-      if (res.ok) {
-        showToast(`Opened on ${hostLabel}`);
-        setRemoteUrl('');
-      } else if (res.status === 403) {
-        const data = await res.json().catch(() => null);
-        showToast(data?.error || `Only ${hostLabel} can open URLs in the host browser`);
-      } else {
-        showToast('Failed to open URL');
+    const result = await requestHostAction(
+      '/api/open-url',
+      { url: formattedUrl },
+      {
+        forbiddenError: `Only ${hostLabel} can open URLs in the host browser`,
+        fallbackError: 'Failed to open URL',
+        networkError: 'Error sending URL',
+        unavailableError: t('errors.featureUnavailable'),
       }
-    } catch {
-      showToast('Error sending URL');
+    );
+
+    if (result.ok) {
+      showToast(`Opened on ${hostLabel}`);
+      setRemoteUrl('');
+    } else {
+      showToast(result.error || 'Failed to open URL', 'error');
     }
   };
 
@@ -279,7 +279,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
             </button>
           </div>
 
-          {isHost && (
+          {canOpenUrlOnHost && (
             <div className="p-4 space-y-3" style={{ borderColor: 'var(--border)' }}>
               <div className="flex items-center gap-3 min-w-0">
                 <Globe className="w-5 h-5 shrink-0" style={{ color: isConnected ? 'var(--accent)' : 'var(--text-tertiary)' }} />
