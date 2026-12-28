@@ -113,30 +113,30 @@
               <div class="cust-row">
                 <span class="cust-lbl">Accent <strong id="accent-name">Sky Blue</strong></span>
                 <div class="swatch-group" role="group" aria-label="Accent colors">
-                  <button type="button" class="swatch is-active" data-accent="blue" aria-label="Sky Blue" style="--sw:#2563EB"></button>
-                  <button type="button" class="swatch" data-accent="indigo" aria-label="Indigo" style="--sw:#4F46E5"></button>
-                  <button type="button" class="swatch" data-accent="teal" aria-label="Teal" style="--sw:#0D9488"></button>
-                  <button type="button" class="swatch" data-accent="emerald" aria-label="Emerald" style="--sw:#059669"></button>
-                  <button type="button" class="swatch" data-accent="violet" aria-label="Violet" style="--sw:#7C3AED"></button>
-                  <button type="button" class="swatch" data-accent="amber" aria-label="Amber" style="--sw:#B45309"></button>
-                  <button type="button" class="swatch" data-accent="rose" aria-label="Rose" style="--sw:#E11D48"></button>
-                  <button type="button" class="swatch" data-accent="slate" aria-label="Graphite" style="--sw:#52525B"></button>
+                  <button type="button" class="swatch is-active" data-accent="blue" aria-label="Sky Blue" aria-pressed="true" style="--sw:#2563EB"></button>
+                  <button type="button" class="swatch" data-accent="indigo" aria-label="Indigo" aria-pressed="false" style="--sw:#4F46E5"></button>
+                  <button type="button" class="swatch" data-accent="teal" aria-label="Teal" aria-pressed="false" style="--sw:#0D9488"></button>
+                  <button type="button" class="swatch" data-accent="emerald" aria-label="Emerald" aria-pressed="false" style="--sw:#059669"></button>
+                  <button type="button" class="swatch" data-accent="violet" aria-label="Violet" aria-pressed="false" style="--sw:#7C3AED"></button>
+                  <button type="button" class="swatch" data-accent="amber" aria-label="Amber" aria-pressed="false" style="--sw:#B45309"></button>
+                  <button type="button" class="swatch" data-accent="rose" aria-label="Rose" aria-pressed="false" style="--sw:#E11D48"></button>
+                  <button type="button" class="swatch" data-accent="slate" aria-label="Graphite" aria-pressed="false" style="--sw:#52525B"></button>
                 </div>
               </div>
               <div class="cust-row">
                 <span class="cust-lbl">Surface</span>
-                <div class="seg-group">
-                  <button type="button" class="seg-btn is-active" data-surface="default">Default</button>
-                  <button type="button" class="seg-btn" data-surface="soft">Soft</button>
-                  <button type="button" class="seg-btn" data-surface="crisp">Crisp</button>
+                <div class="seg-group" role="group" aria-label="Surface style">
+                  <button type="button" class="seg-btn is-active" data-surface="default" aria-pressed="true">Default</button>
+                  <button type="button" class="seg-btn" data-surface="soft" aria-pressed="false">Soft</button>
+                  <button type="button" class="seg-btn" data-surface="crisp" aria-pressed="false">Crisp</button>
                 </div>
               </div>
               <div class="cust-row">
                 <span class="cust-lbl">Corners</span>
-                <div class="seg-group">
-                  <button type="button" class="seg-btn" data-radius="sharp">Sharp</button>
-                  <button type="button" class="seg-btn is-active" data-radius="default">Default</button>
-                  <button type="button" class="seg-btn" data-radius="rounded">Rounded</button>
+                <div class="seg-group" role="group" aria-label="Corner radius">
+                  <button type="button" class="seg-btn" data-radius="sharp" aria-pressed="false">Sharp</button>
+                  <button type="button" class="seg-btn is-active" data-radius="default" aria-pressed="true">Default</button>
+                  <button type="button" class="seg-btn" data-radius="rounded" aria-pressed="false">Rounded</button>
                 </div>
               </div>
             </div>
@@ -194,7 +194,7 @@
             </div>
             <div class="mobile-handoff-fallback" id="mobile-handoff-fallback" hidden>
               <label class="mobile-handoff-fallback-lbl" for="mobile-handoff-url">Select and copy this link for your desktop browser</label>
-              <input type="text" id="mobile-handoff-url" class="mobile-handoff-url" readonly aria-label="AirBridge desktop download URL" />
+              <input type="text" id="mobile-handoff-url" class="mobile-handoff-url" readonly />
             </div>
           </section>
         </div>
@@ -395,11 +395,11 @@
                   </div>
                   <div class="demo-tool-card">
                     <div><strong>Quick Accent</strong><span>Synced across entire site</span></div>
-                    <div class="demo-swatches">
-                      <button type="button" class="swatch is-active" data-accent="blue" aria-label="Sky Blue" style="--sw:#2563EB"></button>
-                      <button type="button" class="swatch" data-accent="emerald" aria-label="Emerald" style="--sw:#059669"></button>
-                      <button type="button" class="swatch" data-accent="violet" aria-label="Violet" style="--sw:#7C3AED"></button>
-                      <button type="button" class="swatch" data-accent="rose" aria-label="Rose" style="--sw:#E11D48"></button>
+                    <div class="demo-swatches" role="group" aria-label="Quick accent colors">
+                      <button type="button" class="swatch is-active" data-accent="blue" aria-label="Sky Blue" aria-pressed="true" style="--sw:#2563EB"></button>
+                      <button type="button" class="swatch" data-accent="emerald" aria-label="Emerald" aria-pressed="false" style="--sw:#059669"></button>
+                      <button type="button" class="swatch" data-accent="violet" aria-label="Violet" aria-pressed="false" style="--sw:#7C3AED"></button>
+                      <button type="button" class="swatch" data-accent="rose" aria-label="Rose" aria-pressed="false" style="--sw:#E11D48"></button>
                     </div>
                   </div>
                 </div>
@@ -774,9 +774,9 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
           </button>
         </div>
-        <div class="seg-group pair-mode-tabs">
-          <button type="button" class="seg-btn is-active" data-pair-mode="qr">Scan QR</button>
-          <button type="button" class="seg-btn" data-pair-mode="code">6-Digit Code</button>
+        <div class="seg-group pair-mode-tabs" role="group" aria-label="Pairing mode">
+          <button type="button" class="seg-btn is-active" data-pair-mode="qr" aria-pressed="true">Scan QR</button>
+          <button type="button" class="seg-btn" data-pair-mode="code" aria-pressed="false">6-Digit Code</button>
         </div>
         <div class="pair-qr-pane" id="pair-qr-pane">
           <div class="modal-qr"><svg viewBox="0 0 64 64" fill="currentColor" id="modal-qr-svg"></svg></div>
@@ -786,13 +786,13 @@
         </div>
         <div class="pair-url-pill" id="pair-url-display">http://192.168.1.10:5050</div>
         <div class="pair-toggles">
-          <div class="seg-group">
-            <button type="button" class="seg-btn is-active" data-pair-proto="http">HTTP</button>
-            <button type="button" class="seg-btn" data-pair-proto="https">HTTPS</button>
+          <div class="seg-group" role="group" aria-label="Join link protocol">
+            <button type="button" class="seg-btn is-active" data-pair-proto="http" aria-pressed="true">HTTP</button>
+            <button type="button" class="seg-btn" data-pair-proto="https" aria-pressed="false">HTTPS</button>
           </div>
-          <div class="seg-group">
-            <button type="button" class="seg-btn is-active" data-pair-host="ip">IP</button>
-            <button type="button" class="seg-btn" data-pair-host="local">.local</button>
+          <div class="seg-group" role="group" aria-label="Join link host">
+            <button type="button" class="seg-btn is-active" data-pair-host="ip" aria-pressed="true">IP</button>
+            <button type="button" class="seg-btn" data-pair-host="local" aria-pressed="false">.local</button>
           </div>
         </div>
         <button type="button" class="app-btn btn-solid apple-press pair-copy-btn" id="pair-copy-btn">Copy join link</button>

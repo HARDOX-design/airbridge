@@ -181,6 +181,13 @@
     radius: RADII.includes(savedPrefs?.radius) ? savedPrefs.radius : 'default',
   };
   let curAccent = prefs.accent;
+  function syncPressedGroup(selector, isActiveFn) {
+    document.querySelectorAll(selector).forEach((btn) => {
+      const active = Boolean(isActiveFn(btn));
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+  }
   function savePrefs() { writeJson(PREFS_KEY, prefs); }
   function applyAccent(key, persist = true) {
     curAccent = ACCENTS[key] ? key : 'blue';
@@ -188,7 +195,7 @@
     html.setAttribute('data-accent', curAccent);
     const lbl = document.getElementById('accent-name');
     if (lbl) lbl.textContent = ACCENTS[curAccent];
-    document.querySelectorAll('.swatch').forEach((b) => b.classList.toggle('is-active', b.dataset.accent === curAccent));
+    syncPressedGroup('.swatch', (b) => b.dataset.accent === curAccent);
     if (persist) savePrefs();
   }
   function applyTheme(mode, persist = true) {
@@ -203,7 +210,7 @@
     const next = SURFACES.includes(mode) ? mode : 'default';
     prefs.surface = next;
     html.setAttribute('data-surface-style', next);
-    document.querySelectorAll('button[data-surface]').forEach((x) => x.classList.toggle('is-active', x.dataset.surface === next));
+    syncPressedGroup('button[data-surface]', (x) => x.dataset.surface === next);
     syncAllPillGroups();
     if (persist) savePrefs();
   }
@@ -211,7 +218,7 @@
     const next = RADII.includes(mode) ? mode : 'default';
     prefs.radius = next;
     html.setAttribute('data-radius', next);
-    document.querySelectorAll('button[data-radius]').forEach((x) => x.classList.toggle('is-active', x.dataset.radius === next));
+    syncPressedGroup('button[data-radius]', (x) => x.dataset.radius === next);
     syncAllPillGroups();
     if (persist) savePrefs();
   }
@@ -828,7 +835,7 @@
   mobilePairBtn?.addEventListener('click', () => openPairModal(mobilePairBtn, '#mobile-pair-btn'));
   bindModalDialog(pairModal, document.getElementById('close-pair-modal'));
   document.querySelectorAll('[data-pair-mode]').forEach((b) => b.addEventListener('click', () => {
-    document.querySelectorAll('[data-pair-mode]').forEach((x) => x.classList.toggle('is-active', x === b));
+    syncPressedGroup('[data-pair-mode]', (x) => x === b);
     syncPillGroup(b.closest('.seg-group'));
     const qr = b.dataset.pairMode === 'qr';
     document.getElementById('pair-qr-pane').hidden = !qr;
@@ -836,13 +843,13 @@
   }));
   document.querySelectorAll('[data-pair-proto]').forEach((b) => b.addEventListener('click', () => {
     pairProto = b.dataset.pairProto;
-    document.querySelectorAll('[data-pair-proto]').forEach((x) => x.classList.toggle('is-active', x === b));
+    syncPressedGroup('[data-pair-proto]', (x) => x === b);
     syncPillGroup(b.closest('.seg-group'));
     updatePairUrl();
   }));
   document.querySelectorAll('[data-pair-host]').forEach((b) => b.addEventListener('click', () => {
     pairHost = b.dataset.pairHost;
-    document.querySelectorAll('[data-pair-host]').forEach((x) => x.classList.toggle('is-active', x === b));
+    syncPressedGroup('[data-pair-host]', (x) => x === b);
     syncPillGroup(b.closest('.seg-group'));
     updatePairUrl();
   }));
