@@ -60,6 +60,9 @@ export const SlidingIndicator: React.FC<SlidingIndicatorProps> = ({
     const measureAndApply = (allowSpring: boolean) => {
       const target = parent.querySelector<HTMLElement>(activeSelector);
       if (!target || target.offsetWidth === 0 || target.offsetHeight === 0) {
+        stopAnimations();
+        opacity.jump(0);
+        hasSnappedRef.current = false;
         return;
       }
 
