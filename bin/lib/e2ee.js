@@ -966,6 +966,23 @@ async function resolvePassphrase(options = {}) {
   return entered;
 }
 
+function createCachedPassphraseResolver(optionsOrGetter = {}) {
+  let cachedPassphrasePromise = null;
+  return () => {
+    if (!cachedPassphrasePromise) {
+      const nextPromise =
+        typeof optionsOrGetter === 'function'
+          ? Promise.resolve().then(() => optionsOrGetter())
+          : resolvePassphrase(optionsOrGetter || {});
+      cachedPassphrasePromise = nextPromise.catch((err) => {
+        cachedPassphrasePromise = null;
+        throw err;
+      });
+    }
+    return cachedPassphrasePromise;
+  };
+}
+
 module.exports = {
   ABENC_MAGIC,
   ABENC2_MAGIC,
@@ -991,4 +1008,5 @@ module.exports = {
   decryptFileAesGcm,
   promptHiddenInput,
   resolvePassphrase,
+  createCachedPassphraseResolver,
 };

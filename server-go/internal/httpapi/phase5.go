@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"path"
 	"strconv"
 	"strings"
 
@@ -277,105 +276,6 @@ func (s *Server) handleUploadPreflightDecision(w http.ResponseWriter, r *http.Re
 		out["expiresAt"] = res.ExpiresAt
 	}
 	writeJSON(w, http.StatusOK, out)
-}
-
-func (s *Server) handleUploadSnap(w http.ResponseWriter, r *http.Request) {
-	if !s.requireUploadsAllowed(w, r) {
-		return
-	}
-	approved, ok := s.verifyUploadPreflight(w, r)
-	if !ok {
-		return
-	}
-	if approved != nil {
-		if pfErr := s.preflight.CheckRequestContentLength(approved.SessionID, r.ContentLength); pfErr != nil {
-			writePreflightErr(w, pfErr)
-			return
-		}
-	}
-	mr, err := r.MultipartReader()
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Expected multipart/form-data upload"})
-		return
-	}
-	for {
-		part, err := mr.NextPart()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid multipart upload stream"})
-			return
-		}
-		if part.FileName() == "" {
-			_ = part.Close()
-			continue
-		}
-		store, release, storeErr := s.acquireUploadStore(approved)
-		if storeErr != nil {
-			_ = part.Close()
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Approved save folder is unavailable"})
-			return
-		}
-		defer release()
-		relName := part.FileName()
-		effectivePolicy := s.resolveUploadCollisionPolicy(r, "")
-		var reservation *preflight.UploadReservation
-		if approved != nil {
-			var pfErr *preflight.Error
-			reservation, pfErr = s.preflight.ReserveUploadSlot(approved.SessionID, relName, effectivePolicy, parsePartContentLength(part))
-			if pfErr != nil {
-				_ = part.Close()
-				writePreflightErr(w, pfErr)
-				return
-			}
-			relName = reservation.Target.RelativePath
-			effectivePolicy = reservation.Target.Policy
-		}
-		if effectivePolicy == "overwrite" {
-			if status, msg := s.checkUploadOverwriteAllowed(r, store, relName); status != 0 {
-				if reservation != nil {
-					s.preflight.ReleaseUploadSlot(reservation)
-				}
-				_ = part.Close()
-				writeJSON(w, status, map[string]string{"error": msg})
-				return
-			}
-		}
-		var reader io.Reader = s.rateLimiter.WrapReader(r.Context(), part)
-		if reservation != nil {
-			reader = s.preflight.WrapBudgetReader(reservation, reader)
-		}
-		savedName, written, wasSkipped, saveErr := store.SaveStreamRel(relName, effectivePolicy, reader)
-		_ = part.Close()
-		if saveErr != nil {
-			if reservation != nil {
-				s.preflight.ReleaseUploadSlot(reservation)
-			}
-			var pfErr *preflight.Error
-			if errors.As(saveErr, &pfErr) {
-				writePreflightErr(w, pfErr)
-				return
-			}
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to save snap"})
-			return
-		}
-		if reservation != nil {
-			if pfErr := s.preflight.CompleteUploadSlot(reservation, written); pfErr != nil {
-				if !wasSkipped {
-					_ = store.Delete(savedName)
-				}
-				s.preflight.ReleaseUploadSlot(reservation)
-				writePreflightErr(w, pfErr)
-				return
-			}
-		}
-		item := map[string]any{"name": path.Base(savedName), "relativePath": savedName, "size": written}
-		s.hub.Broadcast(map[string]any{"type": "files_uploaded", "files": []map[string]any{item}})
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "success": true, "file": item, "files": []map[string]any{item}})
-		return
-	}
-	writeJSON(w, http.StatusBadRequest, map[string]string{"error": "No file provided"})
 }
 
 func (s *Server) handleRoomDirectoryList(w http.ResponseWriter, _ *http.Request) {

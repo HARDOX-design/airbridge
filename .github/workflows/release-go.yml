@@ -301,6 +301,15 @@ jobs:
           sha256sum -c SHA256SUMS.txt
           ls -lh
 
+      - name: Generate Go release marker
+        working-directory: release-assets
+        env:
+          BUILD_VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          jq -n --arg version "$BUILD_VERSION" '{engine: "go", version: $version}' > airbridge-go-release.json
+          cat airbridge-go-release.json
+
       - name: Attest SLSA build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:

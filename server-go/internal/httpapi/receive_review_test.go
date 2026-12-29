@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -636,7 +637,7 @@ func TestPreflightManifestStrictEnforcementHTTP(t *testing.T) {
 		if res.StatusCode != http.StatusForbidden {
 			t.Fatalf("expected 403 for unapproved %s on %s, got %d", tc.fileName, tc.urlPath, res.StatusCode)
 		}
-		if _, err := os.Stat(filepath.Join(destDir, tc.fileName)); !os.IsNotExist(err) {
+		if _, err := os.Stat(filepath.Join(destDir, tc.fileName)); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("unapproved file %s should not exist on disk", tc.fileName)
 		}
 	}
@@ -647,7 +648,7 @@ func TestPreflightManifestStrictEnforcementHTTP(t *testing.T) {
 	if resCL.StatusCode != http.StatusRequestEntityTooLarge {
 		t.Fatalf("expected 413 for oversized Content-Length on /api/upload, got %d", resCL.StatusCode)
 	}
-	if _, err := os.Stat(filepath.Join(destDir, "dup.txt")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(destDir, "dup.txt")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("oversized Content-Length upload left file on disk")
 	}
 
@@ -657,7 +658,7 @@ func TestPreflightManifestStrictEnforcementHTTP(t *testing.T) {
 	if resStream.StatusCode != http.StatusRequestEntityTooLarge {
 		t.Fatalf("expected 413 for oversized streaming body on /api/upload, got %d", resStream.StatusCode)
 	}
-	if _, err := os.Stat(filepath.Join(destDir, "dup.txt")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(destDir, "dup.txt")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("oversized streaming upload left partial file on disk")
 	}
 
@@ -667,7 +668,7 @@ func TestPreflightManifestStrictEnforcementHTTP(t *testing.T) {
 	if resSnapOver.StatusCode != http.StatusRequestEntityTooLarge {
 		t.Fatalf("expected 413 for oversized /api/upload-snap, got %d", resSnapOver.StatusCode)
 	}
-	if _, err := os.Stat(filepath.Join(destDir, "snap.jpg")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(destDir, "snap.jpg")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("oversized snap upload left partial file on disk")
 	}
 
@@ -686,7 +687,7 @@ func TestPreflightManifestStrictEnforcementHTTP(t *testing.T) {
 	if resPar1Over.StatusCode != http.StatusRequestEntityTooLarge {
 		t.Fatalf("expected 413 on oversized parallel chunk 1, got %d", resPar1Over.StatusCode)
 	}
-	if _, err := os.Stat(filepath.Join(destDir, "multi.bin")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(destDir, "multi.bin")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("oversized parallel upload left file on disk")
 	}
 

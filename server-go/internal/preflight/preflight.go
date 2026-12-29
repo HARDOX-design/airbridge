@@ -29,13 +29,11 @@ const (
 
 // Error codes matching Node's PREFLIGHT_ERROR_CODES in server/lib/uploadPreflight.js.
 const (
-	ErrCodeRenameNotString          = "PREFLIGHT_RENAME_NOT_STRING"
 	ErrCodeRenameEmpty              = "PREFLIGHT_RENAME_EMPTY"
 	ErrCodeRenameInvalid            = "PREFLIGHT_RENAME_INVALID"
 	ErrCodeRenameControlChars       = "PREFLIGHT_RENAME_CONTROL_CHARS"
 	ErrCodeRenameBackslash          = "PREFLIGHT_RENAME_BACKSLASH"
 	ErrCodeRenameInvalidPath        = "PREFLIGHT_RENAME_INVALID_PATH"
-	ErrCodeRenameHiddenName         = "PREFLIGHT_RENAME_HIDDEN_NAME"
 	ErrCodeRenameTrailingDotOrSpace = "PREFLIGHT_RENAME_TRAILING_DOT_OR_SPACE"
 	ErrCodeRenameHiddenSegment      = "PREFLIGHT_RENAME_HIDDEN_SEGMENT"
 	ErrCodeRenameInvalidSegment     = "PREFLIGHT_RENAME_INVALID_SEGMENT"
@@ -196,7 +194,6 @@ type ApprovedFileTarget struct {
 	DestinationDir  string
 	OriginalRelPath string
 	RelativePath    string
-	ConflictAction  string
 	Policy          string
 }
 
@@ -225,7 +222,6 @@ type UploadReservation struct {
 	SlotID       int
 	Target       ApprovedFileTarget
 	MaxFileBytes int64
-	BoundFileID  string
 }
 
 type sessionRecord struct {
@@ -1202,7 +1198,6 @@ func resolveTargetLocked(rec *sessionRecord, cleanOrig, fallbackPolicy string) A
 		DestinationDir:  rec.destinationDir,
 		OriginalRelPath: cleanOrig,
 		RelativePath:    rel,
-		ConflictAction:  action,
 		Policy:          policy,
 	}
 }
@@ -1418,7 +1413,6 @@ func (m *Manager) ReserveParallelUploadSlot(sessionID, fileID, rawRelPath, fallb
 			SlotID:       existing.id,
 			Target:       resolveTargetLocked(rec, cleanOrig, fallbackPolicy),
 			MaxFileBytes: existing.declaredSize,
-			BoundFileID:  cleanFileID,
 		}, nil
 	}
 
@@ -1454,7 +1448,6 @@ func (m *Manager) ReserveParallelUploadSlot(sessionID, fileID, rawRelPath, fallb
 		SlotID:       slot.id,
 		Target:       resolveTargetLocked(rec, cleanOrig, fallbackPolicy),
 		MaxFileBytes: slot.declaredSize,
-		BoundFileID:  cleanFileID,
 	}, nil
 }
 
@@ -1795,47 +1788,6 @@ func (m *Manager) releaseParallelLocked(sessionID, cleanFileID string) {
 	slot.writtenBytes = 0
 	slot.boundFileID = ""
 	slot.chunkBytes = nil
-}
-
-// ResolveApprovedUploadFile maps an uploaded file's relative path through any approved rename and conflict action.
-func ResolveApprovedUploadFile(session *ApprovedSession, rawRelPath, fallbackPolicy string) ApprovedFileTarget {
-	if session == nil {
-		return ApprovedFileTarget{
-			OriginalRelPath: rawRelPath,
-			RelativePath:    rawRelPath,
-			Policy:          fallbackPolicy,
-		}
-	}
-	cleanOrig, ok := NormalizeManifestRelativePath(rawRelPath)
-	rel := rawRelPath
-	if ok {
-		rel = cleanOrig
-		if renamed, exists := session.Renames[cleanOrig]; exists && renamed != "" {
-			rel = renamed
-		}
-	}
-	action := ""
-	if ok {
-		action = session.ConflictActions[cleanOrig]
-	}
-	policy := conflictActionToCollisionPolicy(action)
-	if policy == "" {
-		policy = fallbackPolicy
-	}
-	return ApprovedFileTarget{
-		DestinationDir:  session.DestinationDir,
-		OriginalRelPath: relOrFallback(cleanOrig, rawRelPath),
-		RelativePath:    rel,
-		ConflictAction:  action,
-		Policy:          policy,
-	}
-}
-
-func relOrFallback(clean, raw string) string {
-	if clean != "" {
-		return clean
-	}
-	return raw
 }
 
 func conflictActionToCollisionPolicy(action string) string {

@@ -166,31 +166,6 @@ func (s *Store) PlanBatchPathsFiltered(rawPaths []string, permit func(relPath st
 	}, nil
 }
 
-// PlanBatchZip computes the exact store-only ZIP byte size for already-validated vault paths.
-func (s *Store) PlanBatchZip(validated []string) (StoreZipPlan, error) {
-	entries := make([]StoreZipEntry, 0, len(validated))
-	for _, rel := range validated {
-		_, info, err := s.resolveSafeEntry(rel)
-		if err != nil {
-			return StoreZipPlan{}, err
-		}
-		if !info.Mode().IsRegular() {
-			return StoreZipPlan{}, ErrForbidden
-		}
-		entries = append(entries, StoreZipEntry{
-			VaultRel:    rel,
-			ArchiveName: strings.TrimPrefix(rel, "/"),
-			Size:        info.Size(),
-			Mode:        info.Mode(),
-			ModTime:     info.ModTime().UTC(),
-		})
-	}
-	return StoreZipPlan{
-		Entries:   entries,
-		TotalSize: calcStoreZipSize(entries),
-	}, nil
-}
-
 // StreamPlannedZip writes a deterministic store-only ZIP matching plan.TotalSize byte-for-byte.
 func (s *Store) StreamPlannedZip(w io.Writer, plan StoreZipPlan) error {
 	bw := zipWriterBufPool.Get().(*bufio.Writer)
@@ -269,47 +244,6 @@ func calcStoreZipSize(entries []StoreZipEntry) int64 {
 	}
 	total += directoryEndLen
 	return int64(total)
-}
-
-// ValidateBatchPaths validates a list of vault relative paths and returns normalized paths.
-func (s *Store) ValidateBatchPaths(rawPaths []string) ([]string, error) {
-	return s.ValidateBatchPathsFiltered(rawPaths, nil)
-}
-
-// ValidateBatchPathsFiltered validates a list of vault relative paths, filtering
-// expanded directory contents through permit when non-nil.
-func (s *Store) ValidateBatchPathsFiltered(rawPaths []string, permit func(relPath string) bool) ([]string, error) {
-	out := make([]string, 0, len(rawPaths))
-	seen := make(map[string]struct{}, len(rawPaths))
-	for _, raw := range rawPaths {
-		clean, info, err := s.resolveSafeEntry(strings.TrimSpace(raw))
-		if err != nil {
-			return nil, err
-		}
-		slash := filepath.ToSlash(clean)
-		if info.IsDir() {
-			m, err := s.FolderManifestFiltered(slash, permit)
-			if err != nil {
-				return nil, err
-			}
-			for _, f := range m.Files {
-				entry := slash + "/" + f.RelativePath
-				if _, dup := seen[entry]; !dup {
-					seen[entry] = struct{}{}
-					out = append(out, entry)
-				}
-			}
-			continue
-		}
-		if !info.Mode().IsRegular() {
-			return nil, ErrForbidden
-		}
-		if _, dup := seen[slash]; !dup {
-			seen[slash] = struct{}{}
-			out = append(out, slash)
-		}
-	}
-	return out, nil
 }
 
 func (s *Store) writePlannedZipEntry(zw *zip.Writer, entry StoreZipEntry) error {

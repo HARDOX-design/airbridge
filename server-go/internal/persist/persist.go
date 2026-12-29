@@ -93,23 +93,6 @@ func BuildHistorySnapshot(st *state.Store) HistorySnapshot {
 	}
 }
 
-// BuildSnapshot assembles all nine persisted Snapshot fields from the live stores.
-func BuildSnapshot(st *state.Store, sec *security.Manager, sh *share.Store) Snapshot {
-	cfg := BuildConfigSnapshot(st, sec, sh)
-	hist := BuildHistorySnapshot(st)
-	return Snapshot{
-		OfficeSecurity:   cfg.OfficeSecurity,
-		ApprovedDevices:  cfg.ApprovedDevices,
-		TargetedFiles:    cfg.TargetedFiles,
-		Clipboard:        hist.Clipboard,
-		Chat:             hist.Chat,
-		ShareLinks:       cfg.ShareLinks,
-		RoomSettings:     cfg.RoomSettings,
-		NetworkSettings:  cfg.NetworkSettings,
-		VaultDestination: cfg.VaultDestination,
-	}
-}
-
 // StatePath returns the legacy monolithic state.json path.
 func StatePath(dataDir string) string {
 	return filepath.Join(dataDir, "state.json")

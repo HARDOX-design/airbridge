@@ -2,6 +2,10 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { normalizeTargetedFileKey } = require('./stateStore');
+const {
+  deleteHierarchicalKeys,
+  renameHierarchicalKeys,
+} = require('./pathMapUtils');
 
 const PERSISTENT_DIGEST_CACHE_MAX = 2048;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
@@ -193,40 +197,9 @@ class FileDigestCache {
    * Delete multiple relative paths (exact matches and nested children under directory prefixes).
    */
   deletePaths(relPaths) {
-    if (
-      !relPaths ||
-      typeof relPaths[Symbol.iterator] !== 'function' ||
-      this.entriesMap.size === 0
-    ) {
-      return false;
-    }
-    const keysToRemove = new Set();
-    for (const relPath of relPaths) {
-      const key = this.normalizeKey(relPath);
-      if (key) keysToRemove.add(key);
-    }
-    if (keysToRemove.size === 0) return false;
-
-    let removed = false;
-    for (const key of keysToRemove) {
-      if (this.entriesMap.delete(key)) {
-        removed = true;
-      }
-    }
-
-    if (this.entriesMap.size > 0) {
-      for (const existingKey of Array.from(this.entriesMap.keys())) {
-        let slashIdx = existingKey.indexOf('/');
-        while (slashIdx !== -1) {
-          if (keysToRemove.has(existingKey.slice(0, slashIdx))) {
-            this.entriesMap.delete(existingKey);
-            removed = true;
-            break;
-          }
-          slashIdx = existingKey.indexOf('/', slashIdx + 1);
-        }
-      }
-    }
+    const removed = deleteHierarchicalKeys(this.entriesMap, relPaths, {
+      normalizeKey: (relPath) => this.normalizeKey(relPath),
+    });
 
     if (removed) {
       this._scheduleSave();
@@ -238,32 +211,18 @@ class FileDigestCache {
    * Migrate cached digests when a file or directory is renamed/moved.
    */
   rename(oldRelPath, newRelPath) {
-    const oldKey = this.normalizeKey(oldRelPath);
-    const newKey = this.normalizeKey(newRelPath);
-    if (!oldKey || !newKey || oldKey === newKey || this.entriesMap.size === 0) {
-      return false;
-    }
-
-    let migrated = false;
-    const direct = this.entriesMap.get(oldKey);
-    if (direct) {
-      this.entriesMap.delete(oldKey);
-      this.entriesMap.delete(newKey);
-      this.entriesMap.set(newKey, direct);
-      migrated = true;
-    }
-
-    const oldPrefix = `${oldKey}/`;
-    const newPrefix = `${newKey}/`;
-    for (const [existingKey, entry] of Array.from(this.entriesMap.entries())) {
-      if (existingKey.startsWith(oldPrefix)) {
-        const migratedKey = `${newPrefix}${existingKey.slice(oldPrefix.length)}`;
-        this.entriesMap.delete(existingKey);
-        this.entriesMap.delete(migratedKey);
-        this.entriesMap.set(migratedKey, entry);
-        migrated = true;
-      }
-    }
+    const migrated = renameHierarchicalKeys(
+      this.entriesMap,
+      oldRelPath,
+      newRelPath,
+      {
+        normalizeKey: (relPath) => this.normalizeKey(relPath),
+        writeEntry: (targetKey, entry) => {
+          this.entriesMap.delete(targetKey);
+          this.entriesMap.set(targetKey, entry);
+        },
+      },
+    );
 
     if (migrated) {
       this._enforceCap();

@@ -93,15 +93,12 @@ func TestPathAndSymlinkGuardsAcrossMethods(t *testing.T) {
 			t.Errorf("Rename(%q, renamed.txt) = %v, want ErrForbidden", p, err)
 		}
 		if p != "" {
-			if _, err := store.FolderManifest(p); !errors.Is(err, ErrForbidden) {
-				t.Errorf("FolderManifest(%q) = %v, want ErrForbidden", p, err)
+			if _, err := store.FolderManifestFiltered(p, nil); !errors.Is(err, ErrForbidden) {
+				t.Errorf("FolderManifestFiltered(%q) = %v, want ErrForbidden", p, err)
 			}
 		}
-		if _, err := store.PlanBatchZip([]string{p}); !errors.Is(err, ErrForbidden) {
-			t.Errorf("PlanBatchZip([%q]) = %v, want ErrForbidden", p, err)
-		}
-		if _, err := store.ValidateBatchPaths([]string{p}); !errors.Is(err, ErrForbidden) {
-			t.Errorf("ValidateBatchPaths([%q]) = %v, want ErrForbidden", p, err)
+		if _, err := store.PlanBatchPaths([]string{p}); !errors.Is(err, ErrForbidden) {
+			t.Errorf("PlanBatchPaths([%q]) = %v, want ErrForbidden", p, err)
 		}
 	}
 
@@ -109,11 +106,8 @@ func TestPathAndSymlinkGuardsAcrossMethods(t *testing.T) {
 	if _, _, _, err := store.OpenFile("docs"); !errors.Is(err, ErrIsDir) {
 		t.Errorf("OpenFile(docs) = %v, want ErrIsDir", err)
 	}
-	if _, err := store.FolderManifest("docs/hello.txt"); !errors.Is(err, ErrForbidden) {
-		t.Errorf("FolderManifest(file) = %v, want ErrForbidden", err)
-	}
-	if _, err := store.PlanBatchZip([]string{"docs"}); !errors.Is(err, ErrForbidden) {
-		t.Errorf("PlanBatchZip(dir) = %v, want ErrForbidden", err)
+	if _, err := store.FolderManifestFiltered("docs/hello.txt", nil); !errors.Is(err, ErrForbidden) {
+		t.Errorf("FolderManifestFiltered(file) = %v, want ErrForbidden", err)
 	}
 
 	// Missing path behavior.
@@ -123,14 +117,11 @@ func TestPathAndSymlinkGuardsAcrossMethods(t *testing.T) {
 	if err := store.Delete("missing.txt"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("Delete(missing) = %v, want ErrNotFound", err)
 	}
-	if _, err := store.FolderManifest("missing-dir"); !errors.Is(err, ErrNotFound) {
-		t.Errorf("FolderManifest(missing) = %v, want ErrNotFound", err)
+	if _, err := store.FolderManifestFiltered("missing-dir", nil); !errors.Is(err, ErrNotFound) {
+		t.Errorf("FolderManifestFiltered(missing) = %v, want ErrNotFound", err)
 	}
-	if _, err := store.PlanBatchZip([]string{"missing.txt"}); !errors.Is(err, ErrNotFound) {
-		t.Errorf("PlanBatchZip(missing) = %v, want ErrNotFound", err)
-	}
-	if _, err := store.ValidateBatchPaths([]string{"missing.txt"}); !errors.Is(err, ErrNotFound) {
-		t.Errorf("ValidateBatchPaths(missing) = %v, want ErrNotFound", err)
+	if _, err := store.PlanBatchPaths([]string{"missing.txt"}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("PlanBatchPaths(missing) = %v, want ErrNotFound", err)
 	}
 }
 
@@ -259,21 +250,9 @@ func TestUploadPoliciesAndSemantics(t *testing.T) {
 		t.Errorf("SaveStreamRel(overwrite symlink) = %v, want ErrForbidden", err)
 	}
 
-	// SaveStream uses single-leaf path.Base and strips null bytes, whereas SaveStreamRel preserves nested paths and rejects null bytes.
+	// SaveStreamRel rejects null bytes.
 	if _, _, _, err := store.SaveStreamRel("a/b\x00c.txt", "auto_suffix", strings.NewReader("x")); !errors.Is(err, ErrForbidden) {
 		t.Errorf("SaveStreamRel(null byte) = %v, want ErrForbidden", err)
-	}
-	name1, wn1, err := store.SaveStream(`dir\sub/plain.txt`, strings.NewReader("abc"))
-	if err != nil || wn1 != 3 || name1 != "plain.txt" {
-		t.Fatalf("SaveStream(backslash) = (%q, %d, %v), want (plain.txt, 3, nil)", name1, wn1, err)
-	}
-	nameNull, wnNull, err := store.SaveStream("dir/sub/fi\x00le.txt", strings.NewReader("abc"))
-	if err != nil || wnNull != 3 || nameNull != "file.txt" {
-		t.Fatalf("SaveStream(null byte) = (%q, %d, %v), want (file.txt, 3, nil)", nameNull, wnNull, err)
-	}
-	nameDup, wnDup, err := store.SaveStream("other/file.txt", strings.NewReader("defg"))
-	if err != nil || wnDup != 4 || nameDup != "file (1).txt" {
-		t.Fatalf("SaveStream(collision) = (%q, %d, %v), want (file (1).txt, 4, nil)", nameDup, wnDup, err)
 	}
 }
 
@@ -297,14 +276,6 @@ func TestUploadCleanupOnStreamError(t *testing.T) {
 		t.Errorf("auto-fail.txt should be removed on stream error")
 	}
 
-	// SaveStream removes partial file on error.
-	if _, _, err := store.SaveStream("stream-fail.txt", &failingReader{prefix: []byte("part"), err: readErr}); !errors.Is(err, readErr) {
-		t.Fatalf("SaveStream(fail) err = %v, want %v", err, readErr)
-	}
-	if store.Exists("stream-fail.txt") {
-		t.Errorf("stream-fail.txt should be removed on stream error")
-	}
-
 	// overwrite does NOT remove the target file on stream error.
 	writeVaultFile(t, dir, "keep-target.txt", []byte("original"))
 	if _, _, _, err := store.SaveStreamRel("keep-target.txt", "overwrite", &failingReader{prefix: []byte("part"), err: readErr}); !errors.Is(err, readErr) {
@@ -318,9 +289,6 @@ func TestUploadCleanupOnStreamError(t *testing.T) {
 func TestFilenameSanitizationAndTruncation(t *testing.T) {
 	// Empty / dot-only fallbacks.
 	for _, raw := range []string{"", "   ", ".", "..", "...", "/.."} {
-		if got := sanitizeFilename(raw); got != "upload.bin" {
-			t.Errorf("sanitizeFilename(%q) = %q, want upload.bin", raw, got)
-		}
 		if got, err := sanitizeUploadRelPath(raw); err != nil || got != "upload.bin" {
 			t.Errorf("sanitizeUploadRelPath(%q) = (%q, %v), want (upload.bin, nil)", raw, got, err)
 		}
@@ -328,22 +296,22 @@ func TestFilenameSanitizationAndTruncation(t *testing.T) {
 
 	// Extension-preserving truncation up to 200 runes (ASCII and multi-byte UTF-8).
 	longASCII := strings.Repeat("a", 210) + ".tar.gz"
-	gotASCII := sanitizeFilename(longASCII)
+	gotASCII := truncateSegment(longASCII, true)
 	if utf8.RuneCountInString(gotASCII) != 200 || !strings.HasSuffix(gotASCII, ".gz") {
-		t.Errorf("sanitizeFilename(longASCII) len=%d suffix=%q", utf8.RuneCountInString(gotASCII), gotASCII[len(gotASCII)-4:])
+		t.Errorf("truncateSegment(longASCII) len=%d suffix=%q", utf8.RuneCountInString(gotASCII), gotASCII[len(gotASCII)-4:])
 	}
 
 	longUTF8 := strings.Repeat("फ", 210) + ".txt"
-	gotUTF8 := sanitizeFilename(longUTF8)
+	gotUTF8 := truncateSegment(longUTF8, true)
 	if !utf8.ValidString(gotUTF8) || utf8.RuneCountInString(gotUTF8) != 200 || !strings.HasSuffix(gotUTF8, ".txt") {
-		t.Errorf("sanitizeFilename(longUTF8) valid=%v runes=%d", utf8.ValidString(gotUTF8), utf8.RuneCountInString(gotUTF8))
+		t.Errorf("truncateSegment(longUTF8) valid=%v runes=%d", utf8.ValidString(gotUTF8), utf8.RuneCountInString(gotUTF8))
 	}
 
 	// Extensions longer than 16 runes are not preserved.
 	longExt := strings.Repeat("b", 205) + "." + strings.Repeat("x", 20)
-	gotLongExt := sanitizeFilename(longExt)
+	gotLongExt := truncateSegment(longExt, true)
 	if utf8.RuneCountInString(gotLongExt) != 200 || strings.HasSuffix(gotLongExt, strings.Repeat("x", 20)) {
-		t.Errorf("sanitizeFilename(longExt) runes=%d got=%q", utf8.RuneCountInString(gotLongExt), gotLongExt)
+		t.Errorf("truncateSegment(longExt) runes=%d got=%q", utf8.RuneCountInString(gotLongExt), gotLongExt)
 	}
 
 	// Nested upload path truncates directory segments to 200 runes without extension preservation,
@@ -414,12 +382,12 @@ func TestDirectoryWalkSkipsHiddenAndSymlinks(t *testing.T) {
 		t.Errorf("List visible.txt = %+v, want file Size=5", vis)
 	}
 
-	manifest, err := store.FolderManifest("album")
+	manifest, err := store.FolderManifestFiltered("album", nil)
 	if err != nil {
-		t.Fatalf("FolderManifest(album): %v", err)
+		t.Fatalf("FolderManifestFiltered(album): %v", err)
 	}
 	if manifest.FolderName != "album" || manifest.TotalBytes != 6 || len(manifest.Files) != 2 {
-		t.Fatalf("FolderManifest(album) = %+v, want 2 files total 6 bytes", manifest)
+		t.Fatalf("FolderManifestFiltered(album) = %+v, want 2 files total 6 bytes", manifest)
 	}
 	if manifest.Files[0].RelativePath != "photo 1.jpg" || manifest.Files[0].URL != "/api/files/album/photo%201.jpg" {
 		t.Errorf("manifest.Files[0] = %+v", manifest.Files[0])
@@ -428,20 +396,18 @@ func TestDirectoryWalkSkipsHiddenAndSymlinks(t *testing.T) {
 		t.Errorf("manifest.Files[1] = %+v", manifest.Files[1])
 	}
 
-	// ValidateBatchPaths expands directories, deduplicates, and preserves regular files.
-	batch, err := store.ValidateBatchPaths([]string{"album", "album/sub/doc.txt", "visible.txt"})
+	// PlanBatchPaths expands directories, deduplicates, preserves regular files, and streams readable ZIP bytes.
+	plan, err := store.PlanBatchPaths([]string{"album", "album/sub/doc.txt", "visible.txt"})
 	if err != nil {
-		t.Fatalf("ValidateBatchPaths: %v", err)
+		t.Fatalf("PlanBatchPaths: %v", err)
 	}
 	wantBatch := []string{"album/photo 1.jpg", "album/sub/doc.txt", "visible.txt"}
-	if strings.Join(batch, ",") != strings.Join(wantBatch, ",") {
-		t.Fatalf("ValidateBatchPaths = %v, want %v", batch, wantBatch)
+	gotBatch := make([]string, len(plan.Entries))
+	for i, e := range plan.Entries {
+		gotBatch[i] = e.ArchiveName
 	}
-
-	// PlanBatchZip + StreamPlannedZip succeeds and produces readable bytes.
-	plan, err := store.PlanBatchZip(batch)
-	if err != nil {
-		t.Fatalf("PlanBatchZip: %v", err)
+	if strings.Join(gotBatch, ",") != strings.Join(wantBatch, ",") {
+		t.Fatalf("PlanBatchPaths = %v, want %v", gotBatch, wantBatch)
 	}
 	var zipBuf bytes.Buffer
 	if err := store.StreamPlannedZip(&zipBuf, plan); err != nil {

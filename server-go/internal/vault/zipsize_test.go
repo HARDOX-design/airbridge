@@ -95,9 +95,9 @@ func TestPlanFolderZipMatchesActualByteLength(t *testing.T) {
 		t.Fatalf("nested zip size mismatch: predicted=%d actual=%d", subPlan.TotalSize, subBuf.Len())
 	}
 
-	batchPlan, err := store.PlanBatchZip([]string{"alpha.txt", "nested/sub/report.json"})
+	batchPlan, err := store.PlanBatchPaths([]string{"alpha.txt", "nested/sub/report.json"})
 	if err != nil {
-		t.Fatalf("PlanBatchZip: %v", err)
+		t.Fatalf("PlanBatchPaths: %v", err)
 	}
 	var batchBuf bytes.Buffer
 	if err := store.StreamPlannedZip(&batchBuf, batchPlan); err != nil {

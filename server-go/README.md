@@ -105,7 +105,7 @@ flowchart LR
 | `cmd/airbridge/main.go` | Startup orchestration: cleans `.old` updater binary, opens stores, restores `state.json`, binds dual HTTP/HTTPS listeners, schedules 5-min expiry/chunk reaper and 3s delayed update check, handles graceful shutdown. |
 | `internal/config` | Loads runtime settings from environment variables and holds build-time `Version` (`-ldflags -X`). |
 | `internal/netinfo` | Detects primary LAN IPv4, all interface IPs, hostname, `.local` name, and OS metadata. |
-| `internal/vault` | `os.Root`-confined file vault (`List`, `OpenFile`, `Delete`, `SaveStream`, `SaveStreamRel` with nested directories and `auto_suffix`/`overwrite`/`skip` policies, `Exists`, streaming store-only ZIP, `FolderManifest`, `StatEntry`, `Rename`). |
+| `internal/vault` | `os.Root`-confined file vault (`List`, `OpenFile`, `Delete`, `SaveStreamRel` with nested directories and `auto_suffix`/`overwrite`/`skip` policies, `Exists`, streaming store-only ZIP, `FolderManifestFiltered`, `StatEntry`, `Rename`). |
 | `internal/uploads` | `os.Root`-confined resumable chunk manager (`<dataDir>/chunks`). Streams chunks to disk, merges in order through `io.Pipe` directly into `vault.SaveStreamRel`, and reaps stale uploads after 24h. |
 | `internal/diskinfo` | Cross-platform free/available space (`syscall.Statfs` on Unix, `GetDiskFreeSpaceExW` on Windows) reserving a `64 MiB` safety margin. |
 | `internal/ws` | Pure-stdlib RFC 6455 server (`maxPayload` `512 KiB`, masking, fragmentation, ping/pong, close frames, UTF-8 validation, Section 1.3 handshake vector tested). |

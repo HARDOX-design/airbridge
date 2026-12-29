@@ -54,10 +54,6 @@ export function getUndoEntryRemainingMs(entry: QueuedToastEntry, now: number): n
   return getEntryRemainingMs(entry, now);
 }
 
-export function getStandardEntryRemainingMs(entry: QueuedToastEntry, now: number): number {
-  return getEntryRemainingMs(entry, now);
-}
-
 export function getUndoWarningLeadMs(
   entry: QueuedToastEntry,
   defaultLeadMs: number = UNDO_EXPIRY_WARNING_LEAD_MS
