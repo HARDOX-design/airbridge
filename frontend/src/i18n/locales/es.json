@@ -1556,5 +1556,14 @@
   "troubleshooter.hostClipboardHeadless": "Host sin entorno gráfico (no se detectó servidor de pantalla)",
   "troubleshooter.hostClipboardUnavailable": "Sincronización del portapapeles del host no disponible ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "Pantalla: {displayServer}",
-  "troubleshooter.hostClipboardTools": "Herramientas: {tools}"
+  "troubleshooter.hostClipboardTools": "Herramientas: {tools}",
+  "fileTransfer.searchAriaLabel": "Buscar archivos en la Bóveda compartida",
+  "fileTransfer.clearSearch": "Limpiar búsqueda",
+  "fileTransfer.noMatchingFilesDesc": "Ningún archivo en la Bóveda compartida coincide con \"{query}\".",
+  "fileTransfer.searchClearedSingle": "Búsqueda borrada. Mostrando {count} archivo en la Bóveda compartida",
+  "fileTransfer.searchClearedPlural": "Búsqueda borrada. Mostrando {count} archivos en la Bóveda compartida",
+  "fileTransfer.searchNoMatches": "No hay archivos coincidentes en la Bóveda compartida para \"{query}\"",
+  "fileTransfer.searchMatchesSingle": "{count} archivo coincidente en la Bóveda compartida",
+  "fileTransfer.searchMatchesPlural": "{count} archivos coincidentes en la Bóveda compartida",
+  "fileTransfer.visibleItemsOnly": "Solo elementos visibles"
 }

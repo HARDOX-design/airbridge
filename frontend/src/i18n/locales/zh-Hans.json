@@ -1556,5 +1556,14 @@
   "troubleshooter.hostClipboardHeadless": "无头主机（未检测到显示服务器）",
   "troubleshooter.hostClipboardUnavailable": "主机剪贴板同步不可用（{displayServer}）",
   "troubleshooter.hostClipboardDisplay": "显示服务器：{displayServer}",
-  "troubleshooter.hostClipboardTools": "工具：{tools}"
+  "troubleshooter.hostClipboardTools": "工具：{tools}",
+  "fileTransfer.searchAriaLabel": "在共享文件库中搜索文件",
+  "fileTransfer.clearSearch": "清除搜索",
+  "fileTransfer.noMatchingFilesDesc": "共享文件库中没有与“{query}”匹配的文件。",
+  "fileTransfer.searchClearedSingle": "已清除搜索。正在显示共享文件库中的 {count} 个文件",
+  "fileTransfer.searchClearedPlural": "已清除搜索。正在显示共享文件库中的 {count} 个文件",
+  "fileTransfer.searchNoMatches": "共享文件库中没有与“{query}”匹配的文件",
+  "fileTransfer.searchMatchesSingle": "共享文件库中有 {count} 个匹配文件",
+  "fileTransfer.searchMatchesPlural": "共享文件库中有 {count} 个匹配文件",
+  "fileTransfer.visibleItemsOnly": "仅限可见项目"
 }

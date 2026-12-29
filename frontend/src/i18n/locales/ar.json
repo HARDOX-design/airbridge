@@ -1556,5 +1556,14 @@
   "troubleshooter.hostClipboardHeadless": "مضيف بدون شاشة (لم يتم اكتشاف خادم عرض)",
   "troubleshooter.hostClipboardUnavailable": "مزامنة حافظة المضيف غير متوفرة ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "العرض: {displayServer}",
-  "troubleshooter.hostClipboardTools": "الأدوات: {tools}"
+  "troubleshooter.hostClipboardTools": "الأدوات: {tools}",
+  "fileTransfer.searchAriaLabel": "البحث في ملفات الخزنة المشتركة",
+  "fileTransfer.clearSearch": "مسح البحث",
+  "fileTransfer.noMatchingFilesDesc": "لا توجد ملفات في الخزنة المشتركة تطابق \"{query}\".",
+  "fileTransfer.searchClearedSingle": "تم مسح البحث. يتم عرض ملف واحد ({count}) في الخزنة المشتركة",
+  "fileTransfer.searchClearedPlural": "تم مسح البحث. يتم عرض {count} ملفات في الخزنة المشتركة",
+  "fileTransfer.searchNoMatches": "لا توجد ملفات مطابقة في الخزنة المشتركة لـ \"{query}\"",
+  "fileTransfer.searchMatchesSingle": "ملف واحد ({count}) مطابق في الخزنة المشتركة",
+  "fileTransfer.searchMatchesPlural": "{count} ملفات مطابقة في الخزنة المشتركة",
+  "fileTransfer.visibleItemsOnly": "العناصر المرئية فقط"
 }

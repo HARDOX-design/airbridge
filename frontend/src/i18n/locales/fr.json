@@ -1556,5 +1556,14 @@
   "troubleshooter.hostClipboardHeadless": "Hôte sans écran (aucun serveur d'affichage détecté)",
   "troubleshooter.hostClipboardUnavailable": "Synchronisation du presse-papiers de l'hôte indisponible ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "Affichage : {displayServer}",
-  "troubleshooter.hostClipboardTools": "Outils : {tools}"
+  "troubleshooter.hostClipboardTools": "Outils : {tools}",
+  "fileTransfer.searchAriaLabel": "Rechercher des fichiers dans le Coffre partagé",
+  "fileTransfer.clearSearch": "Effacer la recherche",
+  "fileTransfer.noMatchingFilesDesc": "Aucun fichier dans le Coffre partagé ne correspond à « {query} ».",
+  "fileTransfer.searchClearedSingle": "Recherche effacée. Affichage de {count} fichier dans le Coffre partagé",
+  "fileTransfer.searchClearedPlural": "Recherche effacée. Affichage de {count} fichiers dans le Coffre partagé",
+  "fileTransfer.searchNoMatches": "Aucun fichier correspondant dans le Coffre partagé pour « {query} »",
+  "fileTransfer.searchMatchesSingle": "{count} fichier correspondant dans le Coffre partagé",
+  "fileTransfer.searchMatchesPlural": "{count} fichiers correspondants dans le Coffre partagé",
+  "fileTransfer.visibleItemsOnly": "Éléments visibles uniquement"
 }

@@ -1556,5 +1556,14 @@
   "troubleshooter.hostClipboardHeadless": "हेडलेस होस्ट (कोई डिस्प्ले सर्वर नहीं मिला)",
   "troubleshooter.hostClipboardUnavailable": "होस्ट क्लिपबोर्ड सिंक अनुपलब्ध ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "डिस्प्ले: {displayServer}",
-  "troubleshooter.hostClipboardTools": "टूल: {tools}"
+  "troubleshooter.hostClipboardTools": "टूल: {tools}",
+  "fileTransfer.searchAriaLabel": "साझा वॉल्ट में फ़ाइलें खोजें",
+  "fileTransfer.clearSearch": "खोज साफ़ करें",
+  "fileTransfer.noMatchingFilesDesc": "साझा वॉल्ट में \"{query}\" से मेल खाने वाली कोई फ़ाइल नहीं है।",
+  "fileTransfer.searchClearedSingle": "खोज साफ़ हो गई। साझा वॉल्ट में {count} फ़ाइल दिखाई जा रही है",
+  "fileTransfer.searchClearedPlural": "खोज साफ़ हो गई। साझा वॉल्ट में {count} फ़ाइलें दिखाई जा रही हैं",
+  "fileTransfer.searchNoMatches": "साझा वॉल्ट में \"{query}\" के लिए कोई मिलान फ़ाइल नहीं",
+  "fileTransfer.searchMatchesSingle": "साझा वॉल्ट में {count} मिलान फ़ाइल",
+  "fileTransfer.searchMatchesPlural": "साझा वॉल्ट में {count} मिलान फ़ाइलें",
+  "fileTransfer.visibleItemsOnly": "केवल दृश्यमान आइटम"
 }

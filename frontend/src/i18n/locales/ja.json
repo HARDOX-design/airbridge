@@ -1556,5 +1556,14 @@
   "troubleshooter.hostClipboardHeadless": "ヘッドレスホスト（ディスプレイサーバー未検出）",
   "troubleshooter.hostClipboardUnavailable": "ホストクリップボード同期を利用できません（{displayServer}）",
   "troubleshooter.hostClipboardDisplay": "ディスプレイ: {displayServer}",
-  "troubleshooter.hostClipboardTools": "ツール: {tools}"
+  "troubleshooter.hostClipboardTools": "ツール: {tools}",
+  "fileTransfer.searchAriaLabel": "共有ボールト内のファイルを検索",
+  "fileTransfer.clearSearch": "検索をクリア",
+  "fileTransfer.noMatchingFilesDesc": "共有ボールト内に「{query}」に一致するファイルはありません。",
+  "fileTransfer.searchClearedSingle": "検索をクリアしました。共有ボールトの {count} 件のファイルを表示しています",
+  "fileTransfer.searchClearedPlural": "検索をクリアしました。共有ボールトの {count} 件のファイルを表示しています",
+  "fileTransfer.searchNoMatches": "共有ボールト内に「{query}」に一致するファイルはありません",
+  "fileTransfer.searchMatchesSingle": "共有ボールトに {count} 件の一致するファイル",
+  "fileTransfer.searchMatchesPlural": "共有ボールトに {count} 件の一致するファイル",
+  "fileTransfer.visibleItemsOnly": "表示中の項目のみ"
 }
