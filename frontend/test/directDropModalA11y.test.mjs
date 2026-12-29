@@ -964,8 +964,12 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
     assert.equal(incomingTransition.isBody, false, 'Focus must not drop to document.body on Incoming -> Receiving');
     assert.equal(incomingTransition.focusInsideDialog, true, 'Focus must remain inside dialog after Accept');
 
-    // Wait for 50ms LiveAnnouncer start announcement
-    await page.waitForTimeout(90);
+    // Wait for the LiveAnnouncer start announcement to commit
+    await page.waitForFunction(
+      () => window.__politeAnnouncements.includes('Downloading release-assets'),
+      undefined,
+      { timeout: 5000 }
+    );
 
     // Emit pipe offer for f1 and wait for transferring_pipe state commit
     await page.evaluate(() => {
@@ -991,6 +995,7 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
       { timeout: 5000 }
     );
 
+    const milestones = new Set([25, 50, 75]);
     const ticks = [10, 20, 25, 35, 50, 62, 75, 88];
     for (const pct of ticks) {
       await page.evaluate((transferred) => {
@@ -1003,9 +1008,20 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
           etaSecs: 2,
         });
       }, pct * 10);
-      await page.waitForTimeout(80);
-      const visibleStatus = await dialog.locator('[data-testid="direct-drop-status"]').textContent();
-      assert.ok(visibleStatus?.includes(`${pct}%`), `Expected visible status to show ${pct}%, got: ${visibleStatus}`);
+      await page.waitForFunction(
+        (expectedPct) =>
+          document.querySelector('[data-testid="direct-drop-status"]')?.textContent?.includes(`${expectedPct}%`),
+        pct,
+        { timeout: 5000 }
+      );
+      if (milestones.has(pct)) {
+        await page.waitForFunction(
+          (expectedPct) =>
+            window.__politeAnnouncements.includes(`Downloading release-assets, ${expectedPct}% complete`),
+          pct,
+          { timeout: 5000 }
+        );
+      }
     }
 
     // Complete transfer
@@ -1018,7 +1034,11 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
         speedBps: 8 * 1024 * 1024,
       });
     });
-    await page.waitForTimeout(90);
+    await page.waitForFunction(
+      () => window.__politeAnnouncements.includes('Download complete: release-assets'),
+      undefined,
+      { timeout: 5000 }
+    );
 
     const politeLog = await page.evaluate(() => window.__politeAnnouncements.slice());
     const assertiveLog = await page.evaluate(() => window.__assertiveAnnouncements.slice());
@@ -1067,7 +1087,11 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
     });
     await dialog.waitFor({ state: 'visible', timeout: 5000 });
     await dialog.locator('[data-testid="batch-accept-btn"]').click();
-    await page.waitForTimeout(90);
+    await page.waitForFunction(
+      () => window.__politeAnnouncements.includes('Downloading broken-kit'),
+      undefined,
+      { timeout: 5000 }
+    );
 
     // Clear start announcement, attach pipe offer, then emit 25% progress + immediate failure within 50ms
     await page.evaluate(() => {
@@ -1095,24 +1119,48 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
       { timeout: 5000 }
     );
     await page.evaluate(() => {
-      window.__dispatchDirectEvent({
-        type: 'direct_pipe_progress',
-        pipeId: 'pipe_fail_f1',
-        transferred: 300,
-        total: 1000,
-        speedBps: 1024 * 1024,
-        etaSecs: 2,
+      return new Promise((resolve) => {
+        const statusEl = document.querySelector('[data-testid="direct-drop-status"]');
+        let dispatchedError = false;
+        const dispatchErrorOnce = () => {
+          if (dispatchedError) return;
+          dispatchedError = true;
+          obs.disconnect();
+          // Run right after React's passive useEffect schedules the 50ms polite milestone timer
+          window.setTimeout(() => {
+            window.__dispatchDirectEvent({
+              type: 'direct_pipe_error',
+              pipeId: 'pipe_fail_f1',
+              error: 'Peer disconnected',
+            });
+            resolve();
+          }, 0);
+        };
+        const obs = new MutationObserver(() => {
+          if (statusEl?.textContent?.includes('30%')) {
+            dispatchErrorOnce();
+          }
+        });
+        if (statusEl) {
+          obs.observe(statusEl, { childList: true, subtree: true, characterData: true });
+        }
+        window.__dispatchDirectEvent({
+          type: 'direct_pipe_progress',
+          pipeId: 'pipe_fail_f1',
+          transferred: 300,
+          total: 1000,
+          speedBps: 1024 * 1024,
+          etaSecs: 2,
+        });
       });
     });
-    await page.waitForTimeout(10);
-    await page.evaluate(() => {
-      window.__dispatchDirectEvent({
-        type: 'direct_pipe_error',
-        pipeId: 'pipe_fail_f1',
-        error: 'Peer disconnected',
-      });
-    });
-    await page.waitForTimeout(110);
+    await page.waitForFunction(
+      () => window.__assertiveAnnouncements.length >= 1,
+      undefined,
+      { timeout: 5000 }
+    );
+    // Allow more than ANNOUNCE_DELAY_MS (50ms) to confirm no stale polite progress announcement fires
+    await page.waitForTimeout(100);
 
     const failLogs = await page.evaluate(() => ({
       polite: window.__politeAnnouncements.slice(),
