@@ -4,6 +4,7 @@ import type { ClipboardItem } from '../src/hooks/useWebSocket';
 import {
   CLIPBOARD_HISTORY_LIMIT,
   HISTORY_DB_VERSION,
+  deleteClipboardItems,
   hydrateHistory,
   putClipboardItem,
   replaceCachedClipboard,
@@ -49,6 +50,7 @@ function createSparseMockIndexedDB(options: MockIndexedDBOptions = {}) {
     indexCountCalls: new Map<string, number>(),
     indexOpenKeyCursorCalls: new Map<string, number>(),
     storeOpenCursorCalls: new Map<string, number>(),
+    transactionCalls: new Map<string, number>(),
   };
 
   const bump = (map: Map<string, number>, key: string) => {
@@ -247,6 +249,7 @@ function createSparseMockIndexedDB(options: MockIndexedDBOptions = {}) {
       const names = Array.isArray(storeNames) ? storeNames : [storeNames];
       for (const n of names) {
         if (!stores.has(n)) throw new Error(`Missing store in tx: ${n}`);
+        bump(stats.transactionCalls, n);
       }
       const tx: {
         oncomplete: (() => void) | null;
@@ -323,11 +326,13 @@ function createSparseMockIndexedDB(options: MockIndexedDBOptions = {}) {
     getIndexOpenKeyCursorCalls: (storeName: string, indexName: string) =>
       stats.indexOpenKeyCursorCalls.get(`${storeName}.${indexName}`) ?? 0,
     getStoreOpenCursorCalls: (storeName: string) => stats.storeOpenCursorCalls.get(storeName) ?? 0,
+    getTransactionCalls: (storeName: string) => stats.transactionCalls.get(storeName) ?? 0,
     resetStats: () => {
       stats.storeGetAllCalls.clear();
       stats.indexCountCalls.clear();
       stats.indexOpenKeyCursorCalls.clear();
       stats.storeOpenCursorCalls.clear();
+      stats.transactionCalls.clear();
     },
   };
 }
@@ -589,5 +594,33 @@ describe('historyStore clipboard sparse unpinnedTimestamp index', () => {
     assert.equal(mock.getStoreGetAllCalls('clipboard'), 1);
     assert.equal(mock.getStoreRecords('clipboard').length, CLIPBOARD_HISTORY_LIMIT);
     assert.ok(mock.getRecordById('clipboard', 'fallback-extra'));
+  });
+
+  it('deletes multiple clipboard items in a single IndexedDB transaction via deleteClipboardItems', async () => {
+    const mock = createSparseMockIndexedDB();
+    (globalThis as unknown as { indexedDB: unknown }).indexedDB = mock.fakeIndexedDB;
+    resetHistoryDBForTesting();
+
+    const items = Array.from({ length: 10 }, (_, i) =>
+      makeClip({ id: `batch-${i}`, timestamp: 1000 + i })
+    );
+    await replaceCachedClipboard(items);
+
+    mock.resetStats();
+    await deleteClipboardItems(['batch-1', 'batch-3', 'batch-5', 'batch-7', 'batch-3']);
+
+    assert.equal(mock.getTransactionCalls('clipboard'), 1);
+    const remainingIds = mock
+      .getStoreRecords('clipboard')
+      .map((r) => String(r.id))
+      .sort();
+    assert.deepEqual(remainingIds, [
+      'batch-0',
+      'batch-2',
+      'batch-4',
+      'batch-6',
+      'batch-8',
+      'batch-9',
+    ]);
   });
 });

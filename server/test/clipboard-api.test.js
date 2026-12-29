@@ -1095,3 +1095,172 @@ describe('Server-side clipboard ID generation & overwrite protection', () => {
     }
   });
 });
+
+describe('POST /api/clipboard/delete-batch', () => {
+  it('enforces auth/validation, deletes multiple clips in one broadcast, and replays via WAL', async () => {
+    await new Promise((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const state = stateStore.getState();
+    const prevSec = { ...state.officeSecurity };
+    const prevRoom = { ...state.roomSettings };
+    state.officeSecurity.enabled = false;
+    state.roomSettings.allowClipboard = true;
+
+    let observerWs = null;
+
+    try {
+      const senderId = 'peer_batch_alpha';
+      const otherPeerId = 'peer_batch_beta';
+      const senderToken = issueDeviceToken(senderId);
+      const otherToken = issueDeviceToken(otherPeerId);
+
+      observerWs = new WebSocket(
+        `ws://127.0.0.1:${port}/ws?id=clip_batch_obs&name=Observer&simulatePeer=1`,
+      );
+      await new Promise((resolve, reject) => {
+        observerWs.once('open', resolve);
+        observerWs.once('error', reject);
+      });
+
+      const receivedBatchEvents = [];
+      observerWs.on('message', (raw) => {
+        try {
+          const msg = JSON.parse(raw.toString());
+          if (msg.type === 'clipboard_delete_batch') {
+            receivedBatchEvents.push(msg);
+          }
+        } catch {
+          // ignore non-JSON
+        }
+      });
+
+      const createClip = async (text, token) => {
+        const res = await fetch(`${baseUrl}/api/clipboard`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-AirBridge-Simulated-Peer': '1',
+            'X-AirBridge-Device-Token': token,
+          },
+          body: JSON.stringify({ text, from: 'Test Device' }),
+        });
+        assert.equal(res.status, 201);
+        const body = await res.json();
+        return body.item;
+      };
+
+      const itemA1 = await createClip('batch-alpha-1', senderToken);
+      const itemA2 = await createClip('batch-alpha-2', senderToken);
+      const itemB1 = await createClip('batch-beta-1', otherToken);
+      const itemKeep = await createClip('batch-keep', otherToken);
+
+      // 1. Validation: empty array returns 400
+      const emptyRes = await fetch(`${baseUrl}/api/clipboard/delete-batch`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ ids: [] }),
+      });
+      assert.equal(emptyRes.status, 400);
+
+      // 2. Fail-closed 403 when non-host peer includes another peer's item
+      const mixedRes = await fetch(`${baseUrl}/api/clipboard/delete-batch`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Simulated-Peer': '1',
+          'X-AirBridge-Device-Token': senderToken,
+        },
+        body: JSON.stringify({ ids: [itemA1.id, itemB1.id] }),
+      });
+      assert.equal(mixedRes.status, 403);
+      const mixedBody = await mixedRes.json();
+      assert.deepEqual(mixedBody.forbiddenIds, [itemB1.id]);
+      assert.ok(
+        stateStore.getState().clipboardHistory.some((c) => c.id === itemA1.id),
+      );
+
+      // 3. Peer can batch-delete their own items in a single broadcast
+      const peerBatchBroadcast = waitForWsMessage(
+        observerWs,
+        (msg) => msg.type === 'clipboard_delete_batch',
+      );
+      const peerBatchRes = await fetch(
+        `${baseUrl}/api/clipboard/delete-batch`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-AirBridge-Simulated-Peer': '1',
+            'X-AirBridge-Device-Token': senderToken,
+          },
+          body: JSON.stringify({ ids: [itemA1.id, itemA2.id, 'clip_missing'] }),
+        },
+      );
+      assert.equal(peerBatchRes.status, 200);
+      const peerBatchBody = await peerBatchRes.json();
+      assert.equal(peerBatchBody.success, true);
+      assert.deepEqual(peerBatchBody.deletedIds, [itemA1.id, itemA2.id]);
+      assert.deepEqual(peerBatchBody.notFoundIds, ['clip_missing']);
+      const broadcastMsg = await peerBatchBroadcast;
+      assert.deepEqual(broadcastMsg.ids, [itemA1.id, itemA2.id]);
+
+      // 4. Host with host token can batch-delete any peer's item
+      const hostBatchBroadcast = waitForWsMessage(
+        observerWs,
+        (msg) => msg.type === 'clipboard_delete_batch',
+      );
+      const hostBatchRes = await fetch(
+        `${baseUrl}/api/clipboard/delete-batch`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ ids: [itemB1.id] }),
+        },
+      );
+      assert.equal(hostBatchRes.status, 200);
+      await hostBatchBroadcast;
+
+      // Exactly 2 batch broadcasts total (1 for peer batch, 1 for host batch)
+      assert.equal(receivedBatchEvents.length, 2);
+
+      // 5. All-missing batch returns 404
+      const missingRes = await fetch(`${baseUrl}/api/clipboard/delete-batch`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ ids: [itemA1.id, itemB1.id] }),
+      });
+      assert.equal(missingRes.status, 404);
+
+      // 6. Verify remaining state and WAL replay consistency
+      await stateStore.flush();
+      const remainingIds = stateStore
+        .getState()
+        .clipboardHistory.map((c) => c.id);
+      assert.ok(!remainingIds.includes(itemA1.id));
+      assert.ok(!remainingIds.includes(itemA2.id));
+      assert.ok(!remainingIds.includes(itemB1.id));
+      assert.ok(remainingIds.includes(itemKeep.id));
+    } finally {
+      Object.assign(state.officeSecurity, prevSec);
+      Object.assign(state.roomSettings, prevRoom);
+      if (observerWs && observerWs.readyState === WebSocket.OPEN) {
+        observerWs.close();
+      }
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});
