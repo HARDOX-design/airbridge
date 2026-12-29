@@ -33,6 +33,7 @@ import { DirectDropManager } from '/src/components/DirectDropManager.tsx';
 
 window.__sentSignals = [];
 window.__vaultFallbacks = [];
+window.__toasts = [];
 window.__dispatchDirectEvent = (detail) => {
   window.dispatchEvent(new CustomEvent('airbridge_direct_event', { detail }));
 };
@@ -82,7 +83,9 @@ function BatchHarness() {
               names: items.map((i) => i.relativePath),
             });
           },
-          showToast: () => {},
+          showToast: (msg, type) => {
+            window.__toasts.push({ msg, type });
+          },
         })
       )
     )
@@ -828,6 +831,419 @@ async function testFolderReceiveDirectoryPickerAndZipFallback(browser, baseUrl) 
   }
 }
 
+async function testBatchAckWaitingAndTimeout(browser, baseUrl) {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    serviceWorkers: 'block',
+    reducedMotion: 'reduce',
+  });
+  try {
+    const page = await context.newPage();
+    await page.clock.install();
+    await page.goto(`${baseUrl}/direct-drop-batch.html`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => typeof window.__openComposer === 'function');
+
+    await page.evaluate(() => {
+      window.__sentSignals = [];
+      window.__openComposer('peer-pixel', 'Pixel 9 Pro', [
+        { name: 'logo.svg', size: 2048, mime: 'image/svg+xml' },
+        { name: 'deck.pdf', size: 4096, mime: 'application/pdf' },
+      ]);
+    });
+
+    const dialog = page.locator('[role="dialog"]');
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    await dialog.locator('[data-testid="direct-composer-submit"]').click();
+
+    const offerSig = await page.evaluate(() =>
+      window.__sentSignals.find((s) => s.signal.kind === 'batch_offer')
+    );
+    assert.ok(offerSig, 'Expected initial batch_offer signal');
+    const firstBatchId = offerSig.signal.batchId;
+
+    // Waiting subtitle before batch_ack
+    const statusBeforeAck = await dialog.locator('[data-testid="direct-drop-status"]').textContent();
+    assert.ok(
+      statusBeforeAck?.includes('Waiting for Pixel 9 Pro to accept'),
+      `Expected waiting subtitle before ack, got: ${statusBeforeAck}`
+    );
+
+    // Receive batch_ack -> must keep waiting subtitle (NOT switch to Connecting...)
+    await page.evaluate((batchId) => {
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-pixel',
+        fromName: 'Pixel 9 Pro',
+        signal: { kind: 'batch_ack', batchId },
+      });
+    }, firstBatchId);
+
+    // Advance past 2.5s legacy fallback timeout -> still waiting, zero legacy invites
+    await page.clock.runFor(5000);
+    const statusAfterAck = await dialog.locator('[data-testid="direct-drop-status"]').textContent();
+    assert.ok(
+      statusAfterAck?.includes('Waiting for Pixel 9 Pro to accept'),
+      `Expected waiting subtitle to remain after batch_ack, got: ${statusAfterAck}`
+    );
+    assert.equal(
+      await page.evaluate(() => window.__sentSignals.filter((s) => s.signal.kind === 'invite').length),
+      0,
+      'Expected zero legacy invite signals after batch_ack'
+    );
+
+    // Advance past 30s acceptance timeout -> transitions cleanly to timed_out
+    await page.clock.runFor(26000);
+    const errorText = await dialog.locator('[data-testid="direct-drop-error"]').textContent();
+    assert.ok(
+      errorText?.includes('Pixel 9 Pro did not respond in time'),
+      `Expected timeout error message, got: ${errorText}`
+    );
+    assert.equal(await dialog.locator('[data-testid^="batch-retry-"]').count(), 0);
+    assert.equal(await dialog.locator('[data-testid="batch-retry-failed-btn"]').count(), 0);
+
+    const resendBtn = dialog.locator('[data-testid="batch-resend-btn"]');
+    await resendBtn.waitFor({ state: 'visible', timeout: 5000 });
+    await assertZeroAxeViolations(page, 'batch-timed-out-light');
+    await maybeScreenshot(page, 'direct-drop-batch-timed-out-light.png');
+
+    // Click Resend batch -> emits new batch_offer with fresh batchId and zero invite signals
+    await resendBtn.click();
+    const signalsAfterResend = await page.evaluate(() => window.__sentSignals);
+    const offers = signalsAfterResend.filter((s) => s.signal.kind === 'batch_offer');
+    const invites = signalsAfterResend.filter((s) => s.signal.kind === 'invite');
+    assert.equal(offers.length, 2, 'Expected second batch_offer on resend');
+    assert.notEqual(offers[1].signal.batchId, firstBatchId, 'Expected a fresh batchId on resend');
+    assert.equal(invites.length, 0, 'Expected zero legacy invite signals on resend');
+    const statusAfterResend = await dialog.locator('[data-testid="direct-drop-status"]').textContent();
+    assert.ok(
+      statusAfterResend?.includes('Waiting for Pixel 9 Pro to accept'),
+      `Expected waiting subtitle after resend, got: ${statusAfterResend}`
+    );
+  } finally {
+    await context.close();
+  }
+}
+
+async function testDeclineHidesPerRowRetryAndReoffers(browser, baseUrl, theme) {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    serviceWorkers: 'block',
+    reducedMotion: 'reduce',
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(`${baseUrl}/direct-drop-batch.html`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => typeof window.__openComposer === 'function');
+    await page.evaluate((isDark) => {
+      document.documentElement.classList.toggle('dark', isDark);
+      window.__sentSignals = [];
+      window.__openComposer('peer-pixel', 'Pixel 9 Pro', [
+        { name: 'logo.svg', size: 2048, mime: 'image/svg+xml' },
+        { name: 'deck.pdf', size: 4096, mime: 'application/pdf' },
+      ]);
+    }, theme === 'dark');
+
+    const dialog = page.locator('[role="dialog"]');
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    await dialog.locator('[data-testid="direct-composer-submit"]').click();
+
+    const firstOffer = await page.evaluate(() =>
+      window.__sentSignals.find((s) => s.signal.kind === 'batch_offer')
+    );
+    assert.ok(firstOffer, 'Expected batch_offer signal');
+    const firstBatchId = firstOffer.signal.batchId;
+
+    await page.evaluate((batchId) => {
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-pixel',
+        fromName: 'Pixel 9 Pro',
+        signal: { kind: 'batch_ack', batchId },
+      });
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-pixel',
+        fromName: 'Pixel 9 Pro',
+        signal: { kind: 'batch_decline', batchId },
+      });
+    }, firstBatchId);
+
+    const resendBtn = dialog.locator('[data-testid="batch-resend-btn"]');
+    await resendBtn.waitFor({ state: 'visible', timeout: 5000 });
+
+    const errorText = await dialog.locator('[data-testid="direct-drop-error"]').textContent();
+    assert.ok(
+      errorText?.includes('Pixel 9 Pro declined'),
+      `Expected declined error message, got: ${errorText}`
+    );
+    assert.equal(await dialog.locator('[data-testid^="batch-retry-"]').count(), 0);
+    assert.equal(await dialog.locator('[data-testid="batch-retry-failed-btn"]').count(), 0);
+
+    await assertZeroAxeViolations(page, `batch-declined-${theme}`);
+    await maybeScreenshot(page, `direct-drop-batch-declined-${theme}.png`);
+
+    await resendBtn.click();
+    const signalsAfterResend = await page.evaluate(() => window.__sentSignals);
+    const offers = signalsAfterResend.filter((s) => s.signal.kind === 'batch_offer');
+    const invites = signalsAfterResend.filter((s) => s.signal.kind === 'invite');
+    assert.equal(offers.length, 2, 'Expected a new batch_offer after decline resend');
+    assert.notEqual(offers[1].signal.batchId, firstBatchId, 'Expected new batchId after decline resend');
+    assert.equal(invites.length, 0, 'Expected zero legacy invite signals after decline resend');
+  } finally {
+    await context.close();
+  }
+}
+
+async function testCancelEmitsBatchCancelAndClosesReceiver(browser, baseUrl) {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    serviceWorkers: 'block',
+    reducedMotion: 'reduce',
+  });
+  try {
+    const page = await context.newPage();
+
+    // 1. Sender cancels during awaiting_accept -> emits batch_cancel
+    await page.goto(`${baseUrl}/direct-drop-batch.html`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => typeof window.__openComposer === 'function');
+
+    await page.evaluate(() => {
+      window.__sentSignals = [];
+      window.__openComposer('peer-pixel', 'Pixel 9 Pro', [
+        { name: 'a.txt', size: 512, mime: 'text/plain' },
+        { name: 'b.txt', size: 512, mime: 'text/plain' },
+      ]);
+    });
+
+    const dialog = page.locator('[role="dialog"]');
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    await dialog.locator('[data-testid="direct-composer-submit"]').click();
+
+    const firstOffer = await page.evaluate(() =>
+      window.__sentSignals.find((s) => s.signal.kind === 'batch_offer')
+    );
+    assert.ok(firstOffer);
+    await page.evaluate((batchId) => {
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-pixel',
+        fromName: 'Pixel 9 Pro',
+        signal: { kind: 'batch_ack', batchId },
+      });
+    }, firstOffer.signal.batchId);
+
+    await dialog.locator('[data-testid="batch-cancel-or-done-btn"]').click();
+    await dialog.waitFor({ state: 'hidden', timeout: 5000 });
+
+    const cancelSigAwait = await page.evaluate(() =>
+      window.__sentSignals.find((s) => s.signal.kind === 'batch_cancel')
+    );
+    assert.ok(cancelSigAwait, 'Expected batch_cancel when canceling during awaiting_accept');
+    assert.equal(cancelSigAwait.signal.batchId, firstOffer.signal.batchId);
+
+    // 2. Sender cancels during inter-file gap -> emits batch_cancel
+    const gapPage = await context.newPage();
+    await gapPage.clock.install();
+    await gapPage.route('**/api/direct-pipe/offer', async (route) => {
+      const body = route.request().postDataJSON();
+      await route.fulfill({
+        status: 201,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          offer: {
+            pipeId: `pipe_${body.fileId}`,
+            senderId: 'dev-host',
+            senderName: 'Studio Mac',
+            targetId: body.targetId,
+            filename: body.filename,
+            size: body.size,
+            contentType: body.contentType,
+            batchId: body.batchId,
+            fileId: body.fileId,
+            expiresAt: Date.now() + 60000,
+          },
+        }),
+      });
+    });
+    await gapPage.route('**/api/direct-pipe/*/upload', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, bytes: 512 }),
+      });
+    });
+
+    await gapPage.goto(`${baseUrl}/direct-drop-batch.html`, { waitUntil: 'domcontentloaded' });
+    await gapPage.waitForFunction(() => typeof window.__openComposer === 'function');
+    await gapPage.evaluate(() => {
+      window.__sentSignals = [];
+      window.__openComposer('peer-pixel', 'Pixel 9 Pro', [
+        { name: 'first.txt', size: 512, mime: 'text/plain' },
+        { name: 'second.txt', size: 512, mime: 'text/plain' },
+      ]);
+    });
+    const gapDialog = gapPage.locator('[role="dialog"]');
+    await gapDialog.waitFor({ state: 'visible', timeout: 5000 });
+    await gapDialog.locator('[data-testid="direct-composer-submit"]').click();
+
+    const gapOffer = await gapPage.evaluate(() =>
+      window.__sentSignals.find((s) => s.signal.kind === 'batch_offer')
+    );
+    assert.ok(gapOffer);
+
+    await gapPage.clock.pauseAt(Date.now());
+    await gapPage.evaluate((batchId) => {
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-pixel',
+        fromName: 'Pixel 9 Pro',
+        signal: {
+          kind: 'batch_accept',
+          batchId,
+          acceptedFileIds: ['f_1', 'f_2'],
+          mobile: true,
+        },
+      });
+    }, gapOffer.signal.batchId);
+
+    // Wait until f_1 is Done while f_2 is still Queued (clock freezes the 200ms inter-file gap)
+    await gapDialog
+      .locator('[data-testid="batch-row-f_1"]')
+      .filter({ hasText: 'Done' })
+      .waitFor({ state: 'visible', timeout: 5000 });
+    const f2Text = await gapDialog.locator('[data-testid="batch-row-f_2"]').textContent();
+    assert.ok(f2Text?.includes('Queued'), `Expected f_2 to still be Queued in gap, got: ${f2Text}`);
+
+    await gapDialog.locator('[data-testid="batch-cancel-or-done-btn"]').click();
+    await gapDialog.waitFor({ state: 'hidden', timeout: 5000 });
+
+    const gapSignals = await gapPage.evaluate(() => window.__sentSignals);
+    const cancelSigGap = gapSignals.find((s) => s.signal.kind === 'batch_cancel');
+    assert.ok(
+      cancelSigGap,
+      `Expected batch_cancel when canceling during inter-file gap, got: ${JSON.stringify(gapSignals)}`
+    );
+    assert.equal(cancelSigGap.signal.batchId, gapOffer.signal.batchId);
+    await gapPage.close();
+
+    // 3. Receiver receives batch_cancel -> closes incoming modal and shows interruption toast
+    await page.evaluate(() => {
+      window.__sentSignals = [];
+      window.__toasts = [];
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-macbook',
+        fromName: 'MacBook Pro',
+        signal: {
+          kind: 'batch_offer',
+          batchId: 'batch_cancel_rx',
+          sessionId: 'sess_cancel_rx',
+          totalSize: 1024,
+          files: [
+            { fileId: 'f1', name: 'a.png', relativePath: 'a.png', size: 512, mime: 'image/png' },
+            { fileId: 'f2', name: 'b.png', relativePath: 'b.png', size: 512, mime: 'image/png' },
+          ],
+        },
+      });
+    });
+
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    await page.evaluate(() => {
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-macbook',
+        fromName: 'MacBook Pro',
+        signal: {
+          kind: 'batch_cancel',
+          batchId: 'batch_cancel_rx',
+          sessionId: 'sess_cancel_rx',
+        },
+      });
+    });
+    await dialog.waitFor({ state: 'hidden', timeout: 5000 });
+    const toasts = await page.evaluate(() => window.__toasts);
+    assert.ok(
+      toasts.some((item) => item.msg.includes('Transfer interrupted')),
+      `Expected Transfer interrupted toast on receiver, got: ${JSON.stringify(toasts)}`
+    );
+  } finally {
+    await context.close();
+  }
+}
+
+async function testResetAllClearsAcceptedBatchIdRef(browser, baseUrl) {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    serviceWorkers: 'block',
+    reducedMotion: 'reduce',
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(`${baseUrl}/direct-drop-batch.html`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => typeof window.__dispatchDirectEvent === 'function');
+
+    // Session 1: accept batch_stale_1, then cancel/close (triggers resetAll)
+    await page.evaluate(() => {
+      localStorage.clear();
+      window.__sentSignals = [];
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-macbook',
+        fromName: 'MacBook Pro',
+        signal: {
+          kind: 'batch_offer',
+          batchId: 'batch_stale_1',
+          sessionId: 'sess_stale_1',
+          totalSize: 1024,
+          files: [
+            { fileId: 'f1', name: 'a.png', relativePath: 'a.png', size: 1024, mime: 'image/png' },
+          ],
+        },
+      });
+    });
+
+    const dialog = page.locator('[role="dialog"]');
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    await dialog.locator('[data-testid="batch-accept-btn"]').click();
+    await dialog.locator('[data-testid="batch-cancel-or-done-btn"]').click();
+    await dialog.waitFor({ state: 'hidden', timeout: 5000 });
+
+    // Session 2: a subsequent invite referencing the old batchId must NOT auto-accept
+    await page.evaluate(() => {
+      window.__sentSignals = [];
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-macbook',
+        fromName: 'MacBook Pro',
+        signal: {
+          kind: 'invite',
+          sessionId: 'sess_stale_2',
+          batchId: 'batch_stale_1',
+          fileId: 'f1',
+          name: 'stale-check.png',
+          size: 1024,
+          mime: 'image/png',
+        },
+      });
+    });
+
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    const acceptButton = dialog.getByRole('button', { name: 'Accept' });
+    await acceptButton.waitFor({ state: 'visible', timeout: 5000 });
+    const autoAcceptedSignals = await page.evaluate(() =>
+      window.__sentSignals.filter((s) => s.signal.kind === 'accept')
+    );
+    assert.equal(
+      autoAcceptedSignals.length,
+      0,
+      'Expected consecutive session after resetAll NOT to auto-accept using stale acceptedBatchIdRef'
+    );
+  } finally {
+    await context.close();
+  }
+}
+
 async function run() {
   const { server, baseUrl } = await startServer();
   const browser = await chromium.launch({
@@ -841,6 +1257,11 @@ async function run() {
     await testFolderReceiveDirectoryPickerAndZipFallback(browser, baseUrl);
     await testPartialFailureAndPerFileRetry(browser, baseUrl);
     await testPeerCardDropOpensComposer(browser, baseUrl);
+    await testBatchAckWaitingAndTimeout(browser, baseUrl);
+    await testDeclineHidesPerRowRetryAndReoffers(browser, baseUrl, 'light');
+    await testDeclineHidesPerRowRetryAndReoffers(browser, baseUrl, 'dark');
+    await testCancelEmitsBatchCancelAndClosesReceiver(browser, baseUrl);
+    await testResetAllClearsAcceptedBatchIdRef(browser, baseUrl);
     console.log('directDropBatchSession.test.mjs: all assertions passed!');
   } finally {
     await browser.close();

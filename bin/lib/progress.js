@@ -77,6 +77,8 @@ function createProgressReporter(options = {}) {
     startedAt: now(),
     lastRenderAt: 0,
     hasRendered: false,
+    pauseCount: 0,
+    finished: false,
   };
 
   function buildLine() {
@@ -121,7 +123,7 @@ function createProgressReporter(options = {}) {
   }
 
   function render(force = false) {
-    if (!active) return;
+    if (!active || state.finished || state.pauseCount > 0) return;
     const current = now();
     if (
       !force &&
@@ -163,6 +165,7 @@ function createProgressReporter(options = {}) {
     }
     state.startedAt = now();
     state.lastRenderAt = 0;
+    state.finished = false;
     render(true);
   }
 
@@ -234,6 +237,21 @@ function createProgressReporter(options = {}) {
     render(false);
   }
 
+  function pause() {
+    state.pauseCount += 1;
+    if (state.pauseCount === 1) {
+      clear();
+    }
+  }
+
+  function resume() {
+    if (state.pauseCount <= 0) return;
+    state.pauseCount -= 1;
+    if (state.pauseCount === 0 && active && !state.finished) {
+      render(true);
+    }
+  }
+
   function clear() {
     if (!active || !state.hasRendered) return;
     stderr.write('\r\x1b[K');
@@ -241,6 +259,7 @@ function createProgressReporter(options = {}) {
   }
 
   function finish() {
+    state.finished = true;
     clear();
   }
 
@@ -253,6 +272,8 @@ function createProgressReporter(options = {}) {
     addTotalBytes,
     incrementFiles,
     render,
+    pause,
+    resume,
     clear,
     finish,
   };

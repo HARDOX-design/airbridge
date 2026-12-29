@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { normalizeSha256Fingerprint } = require('./tlsClient');
 
 const HOSTS_SCHEMA_VERSION = 1;
 const ALIAS_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
@@ -121,6 +122,21 @@ function sanitizeStoredProfile(aliasKey, raw) {
       : null;
   const pin =
     typeof raw.pin === 'string' && raw.pin.trim() ? raw.pin.trim() : null;
+  let fingerprint = null;
+  if (typeof raw.fingerprint === 'string' && raw.fingerprint.trim()) {
+    try {
+      fingerprint = normalizeSha256Fingerprint(
+        raw.fingerprint,
+        'hosts.json fingerprint',
+      );
+    } catch {
+      fingerprint = null;
+    }
+  }
+  const caCert =
+    typeof raw.caCert === 'string' && raw.caCert.trim()
+      ? raw.caCert.trim()
+      : null;
   const updatedAt =
     typeof raw.updatedAt === 'string' && raw.updatedAt.trim()
       ? raw.updatedAt.trim()
@@ -131,6 +147,8 @@ function sanitizeStoredProfile(aliasKey, raw) {
     baseUrl,
     hostname,
     pin,
+    fingerprint,
+    caCert,
     updatedAt,
   };
 }
@@ -217,6 +235,12 @@ function saveHostProfiles(store, options = {}) {
     if (profile.pin) {
       entry.pin = profile.pin;
     }
+    if (profile.fingerprint) {
+      entry.fingerprint = profile.fingerprint;
+    }
+    if (profile.caCert) {
+      entry.caCert = profile.caCert;
+    }
     serializableHosts[alias] = entry;
   }
 
@@ -268,6 +292,8 @@ function redactHostProfile(profile, defaultHost = null) {
     hostname: profile.hostname || null,
     hasPin,
     pin: hasPin ? '****' : null,
+    fingerprint: profile.fingerprint || null,
+    caCert: profile.caCert || null,
     isDefault: defaultHost === profile.alias,
     updatedAt: profile.updatedAt,
   };
@@ -309,11 +335,33 @@ function upsertHostProfile(input, options = {}) {
     pin = existing ? existing.pin : null;
   }
 
+  let fingerprint;
+  if (input.fingerprint !== undefined) {
+    fingerprint =
+      typeof input.fingerprint === 'string' && input.fingerprint.trim()
+        ? normalizeSha256Fingerprint(input.fingerprint, '--fingerprint')
+        : null;
+  } else {
+    fingerprint = existing ? existing.fingerprint : null;
+  }
+
+  let caCert;
+  if (input.caCert !== undefined) {
+    caCert =
+      typeof input.caCert === 'string' && input.caCert.trim()
+        ? path.resolve(options.cwd || process.cwd(), input.caCert.trim())
+        : null;
+  } else {
+    caCert = existing ? existing.caCert : null;
+  }
+
   const profile = {
     alias,
     baseUrl,
     hostname,
     pin,
+    fingerprint,
+    caCert,
     updatedAt: new Date().toISOString(),
   };
 

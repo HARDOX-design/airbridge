@@ -14,6 +14,7 @@ import (
 
 	"github.com/ursishant/airbridge/server-go/internal/config"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
+	"github.com/ursishant/airbridge/server-go/internal/updater"
 	"github.com/ursishant/airbridge/server-go/internal/vault"
 )
 
@@ -339,5 +340,85 @@ func TestInfoCapabilitiesAndUnmatchedAPI(t *testing.T) {
 		if payload["error"] != "This action is not available on this server." {
 			t.Fatalf("%s %s: unexpected error message: %#v", tc.method, tc.path, payload)
 		}
+	}
+}
+
+func TestUpdateStatusIsStandalone(t *testing.T) {
+	t.Setenv("AIRBRIDGE_DISABLE_AUTO_UPDATE", "")
+
+	cases := []struct {
+		name           string
+		upd            *updater.Updater
+		wantStandalone bool
+		wantDisabled   bool
+	}{
+		{
+			name:           "standalone updater",
+			upd:            updater.New("1.2.0", true),
+			wantStandalone: true,
+			wantDisabled:   false,
+		},
+		{
+			name:           "non-standalone updater",
+			upd:            updater.New("1.2.0", false),
+			wantStandalone: false,
+			wantDisabled:   true,
+		},
+		{
+			name:           "nil updater disabled fallback",
+			upd:            nil,
+			wantStandalone: false,
+			wantDisabled:   true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store, err := vault.Open(t.TempDir())
+			if err != nil {
+				t.Fatalf("vault.Open: %v", err)
+			}
+			t.Cleanup(func() { _ = store.Close() })
+
+			api := New(config.Config{
+				Host:       "127.0.0.1",
+				Port:       5050,
+				UploadsDir: t.TempDir(),
+				DataDir:    t.TempDir(),
+				Version:    "1.2.0",
+			}, store, netinfo.Info{
+				PrimaryIP: "127.0.0.1",
+				Hostname:  "TestHost",
+			}, Options{
+				Updater: tc.upd,
+			})
+
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/api/update/status", nil)
+			api.Handler().ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d", rec.Code)
+			}
+			var payload map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+				t.Fatalf("decode /api/update/status: %v", err)
+			}
+			gotStandalone, ok := payload["isStandalone"].(bool)
+			if !ok {
+				t.Fatalf("expected boolean isStandalone in payload, got %#v", payload)
+			}
+			if gotStandalone != tc.wantStandalone {
+				t.Fatalf("expected isStandalone=%v, got %v (payload=%#v)", tc.wantStandalone, gotStandalone, payload)
+			}
+			if payload["currentVersion"] != "1.2.0" {
+				t.Fatalf("expected currentVersion 1.2.0, got %#v", payload["currentVersion"])
+			}
+			if tc.wantDisabled {
+				if payload["status"] != "disabled" || payload["enabled"] != false {
+					t.Fatalf("expected disabled status, got %#v", payload)
+				}
+			}
+		})
 	}
 }
