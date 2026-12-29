@@ -475,6 +475,221 @@ async function run() {
     }
     await runAxe(handoffPage, 'mobile-handoff-fallback', failures);
     await handoffContext.close();
+
+    // 10. Bounded animations & declarative ARIA updates (SC 1.1.1, 2.2.2, 2.5.3, 4.1.2, 4.1.3)
+    const a11yContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const a11yPage = await a11yContext.newPage();
+    await a11yPage.route('https://api.github.com/**', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ stargazers_count: 128 }) }),
+    );
+    await a11yPage.goto(url, { waitUntil: 'domcontentloaded' });
+    await a11yPage.waitForSelector('#island-shell');
+
+    // SC 2.5.3: #vault-view-toggle has no mismatched aria-label and exposes Grid/List matching visible text
+    const toggleBefore = await a11yPage.evaluate(() => {
+      const btn = document.getElementById('vault-view-toggle');
+      return {
+        hasAriaLabel: btn?.hasAttribute('aria-label'),
+        text: (btn?.textContent || '').trim(),
+      };
+    });
+    if (toggleBefore.hasAriaLabel || toggleBefore.text !== 'Grid') {
+      failures.push(`[sc-2.5.3] #vault-view-toggle initial state invalid: ${JSON.stringify(toggleBefore)}`);
+    }
+    if ((await a11yPage.getByRole('button', { name: 'Grid', exact: true }).count()) !== 1) {
+      failures.push('[sc-2.5.3] Expected #vault-view-toggle to be accessible by visible name "Grid"');
+    }
+    await a11yPage.click('#vault-view-toggle');
+    const toggleAfter = await a11yPage.evaluate(() => {
+      const btn = document.getElementById('vault-view-toggle');
+      return {
+        hasAriaLabel: btn?.hasAttribute('aria-label'),
+        text: (btn?.textContent || '').trim(),
+      };
+    });
+    if (toggleAfter.hasAriaLabel || toggleAfter.text !== 'List') {
+      failures.push(`[sc-2.5.3] #vault-view-toggle clicked state invalid: ${JSON.stringify(toggleAfter)}`);
+    }
+    if ((await a11yPage.getByRole('button', { name: 'List', exact: true }).count()) !== 1) {
+      failures.push('[sc-2.5.3] Expected #vault-view-toggle to be accessible by visible name "List"');
+    }
+
+    // SC 4.1.2: .ch-btn aria-pressed syncs with .is-active
+    await a11yPage.click('.demo-tab[data-demo="chat"]');
+    const chInitial = await a11yPage.evaluate(() =>
+      Array.from(document.querySelectorAll('.ch-btn')).map((b) => ({
+        text: (b.textContent || '').trim(),
+        active: b.classList.contains('is-active'),
+        pressed: b.getAttribute('aria-pressed'),
+      })),
+    );
+    if (chInitial.length < 2 || chInitial.some((c) => c.pressed !== String(c.active)) || chInitial.filter((c) => c.active).length !== 1) {
+      failures.push(`[sc-4.1.2] Initial .ch-btn aria-pressed mismatch: ${JSON.stringify(chInitial)}`);
+    }
+    await a11yPage.locator('.ch-btn').nth(1).click();
+    const chAfter = await a11yPage.evaluate(() =>
+      Array.from(document.querySelectorAll('.ch-btn')).map((b) => ({
+        text: (b.textContent || '').trim(),
+        active: b.classList.contains('is-active'),
+        pressed: b.getAttribute('aria-pressed'),
+      })),
+    );
+    if (chAfter[1]?.active !== true || chAfter[1]?.pressed !== 'true' || chAfter[0]?.active !== false || chAfter[0]?.pressed !== 'false') {
+      failures.push(`[sc-4.1.2] Clicked .ch-btn aria-pressed mismatch: ${JSON.stringify(chAfter)}`);
+    }
+
+    // SC 4.1.2: desktop .nav-link aria-current="location"
+    const navInitial = await a11yPage.evaluate(() =>
+      Array.from(document.querySelectorAll('.nav-link')).map((a) => ({
+        href: a.getAttribute('href'),
+        active: a.classList.contains('is-active'),
+        current: a.getAttribute('aria-current'),
+      })),
+    );
+    if (navInitial[0]?.current !== 'location' || navInitial.slice(1).some((n) => n.current !== null)) {
+      failures.push(`[sc-4.1.2] Initial .nav-link aria-current mismatch: ${JSON.stringify(navInitial)}`);
+    }
+    await a11yPage.click('.nav-link[href="#downloads"]');
+    const navAfter = await a11yPage.evaluate(() =>
+      Array.from(document.querySelectorAll('.nav-link')).map((a) => ({
+        href: a.getAttribute('href'),
+        active: a.classList.contains('is-active'),
+        current: a.getAttribute('aria-current'),
+      })),
+    );
+    const dlNav = navAfter.find((n) => n.href === '#downloads');
+    const demoNav = navAfter.find((n) => n.href === '#demo');
+    if (dlNav?.current !== 'location' || !dlNav?.active || demoNav?.current !== null || demoNav?.active) {
+      failures.push(`[sc-4.1.2] Updated .nav-link aria-current mismatch: ${JSON.stringify(navAfter)}`);
+    }
+
+    // SC 4.1.3: persistent #toast-live-region, #bento-pin-status, and #ring-banner
+    const liveMarkup = await a11yPage.evaluate(() => {
+      const toast = document.getElementById('toast');
+      const live = document.getElementById('toast-live-region');
+      const pin = document.getElementById('bento-pin-status');
+      const ring = document.getElementById('ring-banner');
+      return {
+        toastAriaLive: toast?.getAttribute('aria-live'),
+        liveRole: live?.getAttribute('role'),
+        liveAriaLive: live?.getAttribute('aria-live'),
+        liveAriaAtomic: live?.getAttribute('aria-atomic'),
+        liveSrOnly: Boolean(live?.classList.contains('sr-only')),
+        pinRole: pin?.getAttribute('role'),
+        pinAriaLive: pin?.getAttribute('aria-live'),
+        ringRole: ring?.getAttribute('role'),
+      };
+    });
+    if (
+      liveMarkup.toastAriaLive !== null ||
+      liveMarkup.liveRole !== 'status' ||
+      liveMarkup.liveAriaLive !== 'polite' ||
+      liveMarkup.liveAriaAtomic !== 'true' ||
+      !liveMarkup.liveSrOnly ||
+      liveMarkup.pinRole !== 'status' ||
+      liveMarkup.pinAriaLive !== 'polite' ||
+      liveMarkup.ringRole !== 'alert'
+    ) {
+      failures.push(`[sc-4.1.3] Live region markup mismatch: ${JSON.stringify(liveMarkup)}`);
+    }
+
+    await a11yPage.click('#demo-ring-btn');
+    const ringState = await a11yPage.evaluate(() => ({
+      hidden: document.getElementById('ring-banner')?.hidden,
+      liveText: document.getElementById('toast-live-region')?.textContent || '',
+      activeId: document.activeElement?.id || '',
+    }));
+    if (ringState.hidden !== false || !ringState.liveText.includes('Ringing') || ringState.activeId !== 'demo-ring-btn') {
+      failures.push(`[sc-4.1.3] #demo-ring-btn did not announce via #ring-banner and #toast-live-region without moving focus: ${JSON.stringify(ringState)}`);
+    }
+    await a11yPage.click('#ring-stop-btn');
+
+    await a11yPage.fill('#bento-pin-input', '4829');
+    await a11yPage.click('#bento-pin-btn');
+    const pinState = await a11yPage.evaluate(() => ({
+      statusText: document.getElementById('bento-pin-status')?.textContent || '',
+      liveText: document.getElementById('toast-live-region')?.textContent || '',
+      activeId: document.activeElement?.id || '',
+    }));
+    if (!pinState.statusText.includes('Unlocked') || !pinState.liveText.includes('Room PIN verified') || pinState.activeId !== 'bento-pin-btn') {
+      failures.push(`[sc-4.1.3] #bento-pin-btn did not announce PIN unlock without moving focus: ${JSON.stringify(pinState)}`);
+    }
+
+    const copyCmdBtn = a11yPage.locator('[data-copy-cmd]').first();
+    await copyCmdBtn.click();
+    await a11yPage
+      .waitForFunction(
+        () => document.getElementById('toast-live-region')?.textContent === 'Command copied',
+        { timeout: 2000 },
+      )
+      .catch(() => {});
+    const copyCmdState = await a11yPage.evaluate(() => ({
+      liveText: document.getElementById('toast-live-region')?.textContent || '',
+    }));
+    if (copyCmdState.liveText !== 'Command copied') {
+      failures.push(`[sc-4.1.3] [data-copy-cmd] did not mirror toast to #toast-live-region: ${JSON.stringify(copyCmdState)}`);
+    }
+
+    // SC 1.1.1: #bento-qr-svg and #modal-qr-svg role="img" and aria-label updates
+    const bentoQr = await a11yPage.evaluate(() => {
+      const svg = document.getElementById('bento-qr-svg');
+      return { role: svg?.getAttribute('role'), label: svg?.getAttribute('aria-label') || '' };
+    });
+    if (bentoQr.role !== 'img' || !bentoQr.label.includes('http://192.168.1.10:5050')) {
+      failures.push(`[sc-1.1.1] #bento-qr-svg missing role="img" or descriptive aria-label: ${JSON.stringify(bentoQr)}`);
+    }
+
+    await a11yPage.click('#open-pair-modal');
+    await a11yPage.click('[data-pair-proto="https"]');
+    await a11yPage.click('[data-pair-host="local"]');
+    const modalQr = await a11yPage.evaluate(() => {
+      const svg = document.getElementById('modal-qr-svg');
+      return { role: svg?.getAttribute('role'), label: svg?.getAttribute('aria-label') || '' };
+    });
+    if (modalQr.role !== 'img' || !modalQr.label.includes('https://airbridge-host.local:5443')) {
+      failures.push(`[sc-1.1.1] #modal-qr-svg did not update aria-label on protocol/host toggle: ${JSON.stringify(modalQr)}`);
+    }
+    await a11yPage.click('#close-pair-modal');
+
+    // SC 2.2.2: All four automatic CSS animations finish in <= 5s, with proper end states
+    const animChecks = await a11yPage.evaluate(() => {
+      const specs = [
+        { selector: '.canvas-glow', pseudo: null },
+        { selector: '.live-dot.pulse', pseudo: '::after' },
+        { selector: '.qr-scan-line', pseudo: null },
+        { selector: '.term-cursor', pseudo: null },
+      ];
+      return specs.map(({ selector, pseudo }) => {
+        const el = document.querySelector(selector);
+        const st = el ? window.getComputedStyle(el, pseudo) : null;
+        const durationSec = Number.parseFloat(st?.animationDuration || '0');
+        const iterations = st?.animationIterationCount === 'infinite' ? Infinity : Number.parseFloat(st?.animationIterationCount || '0');
+        return {
+          selector: pseudo ? `${selector}${pseudo}` : selector,
+          name: st?.animationName || '',
+          durationSec,
+          iterations,
+          totalSec: Number((durationSec * iterations).toFixed(2)),
+          fillMode: st?.animationFillMode || '',
+        };
+      });
+    });
+    for (const a of animChecks) {
+      if (!Number.isFinite(a.iterations) || a.totalSec <= 0 || a.totalSec > 5) {
+        failures.push(`[sc-2.2.2] Animation ${a.selector} exceeds 5s or is infinite: ${JSON.stringify(a)}`);
+      }
+    }
+    // Wait for animations to finish (max is 5.0s) and verify final settled opacity of .term-cursor (1) and .qr-scan-line (0)
+    await a11yPage.waitForTimeout(5200);
+    const settledStates = await a11yPage.evaluate(() => ({
+      cursorOpacity: window.getComputedStyle(document.querySelector('.term-cursor')).opacity,
+      scanLineOpacity: window.getComputedStyle(document.querySelector('.qr-scan-line')).opacity,
+    }));
+    if (settledStates.cursorOpacity !== '1' || settledStates.scanLineOpacity !== '0') {
+      failures.push(`[sc-2.2.2] Unexpected settled animation opacity: ${JSON.stringify(settledStates)}`);
+    }
+
+    await a11yContext.close();
   } finally {
     await browser.close();
     await new Promise((resolve) => server.close(resolve));

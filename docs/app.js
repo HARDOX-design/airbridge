@@ -8,6 +8,7 @@
   const toastEl = document.getElementById('toast');
   const toastText = document.getElementById('toast-text');
   const toastUndo = document.getElementById('toast-undo');
+  const toastLiveRegion = document.getElementById('toast-live-region');
   let toastTimer = null;
   let undoAction = null;
 
@@ -31,6 +32,12 @@
   function toast(msg, onUndo) {
     if (!toastEl || !toastText) return;
     toastText.textContent = msg;
+    if (toastLiveRegion) {
+      if (toastLiveRegion.textContent === msg) {
+        toastLiveRegion.textContent = '';
+      }
+      toastLiveRegion.textContent = msg;
+    }
     undoAction = typeof onUndo === 'function' ? onUndo : null;
     if (toastUndo) toastUndo.hidden = !undoAction;
     showToastPopover();
@@ -40,6 +47,7 @@
       () => {
         toastEl.classList.remove('is-visible');
         hideToastPopover();
+        if (toastLiveRegion) toastLiveRegion.textContent = '';
         undoAction = null;
       },
       undoAction ? 4500 : 1800,
@@ -994,9 +1002,11 @@
       ...state.peers.map((p) => ({ id: p.id, name: p.name })),
     ];
     chans.forEach((ch) => {
+      const isActive = state.activeChannel === ch.id;
       const b = document.createElement('button');
       b.type = 'button';
-      b.className = `ch-btn${state.activeChannel === ch.id ? ' is-active' : ''}`;
+      b.className = `ch-btn${isActive ? ' is-active' : ''}`;
+      b.setAttribute('aria-pressed', String(isActive));
       const nm = document.createElement('span');
       nm.textContent = ch.name;
       b.appendChild(nm);
@@ -1258,10 +1268,14 @@
     const url = `${pairProto}://${host}:${port}`;
     document.getElementById('pair-url-display').textContent = url;
     document.getElementById('demo-bar-url').textContent = url;
-    renderQr(
-      document.getElementById('modal-qr-svg'),
-      url.length + (pairProto === 'https' ? 7 : 3),
-    );
+    const modalQrSvg = document.getElementById('modal-qr-svg');
+    if (modalQrSvg) {
+      modalQrSvg.setAttribute(
+        'aria-label',
+        `QR code to join AirBridge room at ${url}`,
+      );
+    }
+    renderQr(modalQrSvg, url.length + (pairProto === 'https' ? 7 : 3));
   }
   const openPairBtn = document.getElementById('open-pair-modal');
   const mobilePairBtn = document.getElementById('mobile-pair-btn');
@@ -1692,7 +1706,12 @@
     const m = navLinks.find((a) => a.getAttribute('href') === `#${hit}`);
     if (m && m !== curNav) {
       curNav = m;
-      navLinks.forEach((a) => a.classList.toggle('is-active', a === m));
+      navLinks.forEach((a) => {
+        const isAct = a === m;
+        a.classList.toggle('is-active', isAct);
+        if (isAct) a.setAttribute('aria-current', 'location');
+        else a.removeAttribute('aria-current');
+      });
       slide(navBox, navPill, m);
     }
     dockLinks.forEach((a) => {
@@ -1702,9 +1721,13 @@
       else a.removeAttribute('aria-current');
     });
   }
-  navLinks.forEach((a) =>
-    a.addEventListener('mouseenter', () => slide(navBox, navPill, a)),
-  );
+  navLinks.forEach((a) => {
+    a.addEventListener('mouseenter', () => slide(navBox, navPill, a));
+    a.addEventListener('click', () => {
+      const id = (a.getAttribute('href') || '').replace(/^#/, '');
+      if (id) setActiveSection(id);
+    });
+  });
   navBox?.addEventListener('mouseleave', () => {
     if (curNav) slide(navBox, navPill, curNav);
   });
