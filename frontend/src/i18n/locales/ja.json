@@ -1556,5 +1556,10 @@
   "troubleshooter.hostClipboardHeadless": "ヘッドレスホスト（ディスプレイサーバー未検出）",
   "troubleshooter.hostClipboardUnavailable": "ホストクリップボード同期を利用できません（{displayServer}）",
   "troubleshooter.hostClipboardDisplay": "ディスプレイ: {displayServer}",
-  "troubleshooter.hostClipboardTools": "ツール: {tools}"
+  "troubleshooter.hostClipboardTools": "ツール: {tools}",
+  "directDrop.saveAsZip": "ZIPとして保存",
+  "directDrop.savedToFolderToast": "{count} 件のファイルを {folder} に保存しました",
+  "directDrop.savedAsZipToast": "{count} 件のファイルを {filename} として保存しました",
+  "directDrop.zipMemoryFallbackToast": "バッチがブラウザのZIPメモリ上限を超えたため、残りのファイルは個別に保存します",
+  "directDrop.folderPickerFallbackToast": "フォルダ選択を開けませんでした。代わりにZIPアーカイブとしてまとめます"
 }

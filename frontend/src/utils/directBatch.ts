@@ -57,18 +57,49 @@ export interface DirectBatchProgressSummary {
   expectedBytes: number;
 }
 
+function stripControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) continue;
+    out += raw[i];
+  }
+  return out;
+}
+
 export function sanitizeRelativeDisplayPath(raw: string | null | undefined, fallbackName = 'file'): string {
-  const normalized = String(raw || '')
+  const cleaned = stripControlChars(String(raw || ''))
     .replace(/\\/g, '/')
-    .trim();
-  const segments = normalized
+    .trim()
+    .replace(/^[a-zA-Z]:/, '');
+  const segments = cleaned
     .split('/')
     .map((seg) => seg.trim())
     .filter((seg) => seg !== '' && seg !== '.' && seg !== '..');
   if (segments.length === 0) {
-    return fallbackName || 'file';
+    if (fallbackName === '') {
+      return '';
+    }
+    const fallbackCleaned = stripControlChars(String(fallbackName || ''))
+      .replace(/\\/g, '/')
+      .trim()
+      .replace(/^[a-zA-Z]:/, '');
+    const fallbackSegments = fallbackCleaned
+      .split('/')
+      .map((seg) => seg.trim())
+      .filter((seg) => seg !== '' && seg !== '.' && seg !== '..');
+    return fallbackSegments.length > 0 ? fallbackSegments[fallbackSegments.length - 1] : 'file';
   }
   return segments.join('/');
+}
+
+export function isFolderOrMultiFileBatch(rows: readonly Pick<DirectBatchRow, 'relativePath'>[]): boolean {
+  if (rows.length > 1) return true;
+  if (rows.length === 1) {
+    const clean = sanitizeRelativeDisplayPath(rows[0].relativePath, '');
+    return clean.includes('/');
+  }
+  return false;
 }
 
 export function detectCommonRootFolder(relativePaths: string[]): string | null {

@@ -1,0 +1,387 @@
+import { createAbortError } from './abortError.ts';
+import { sanitizeRelativeDisplayPath } from './directBatch.ts';
+import { isMobileDevice } from './downloadCapabilities.ts';
+import { getOrCreateSubdir } from './directoryHandle.ts';
+import { splitFileNameForCollision, StoreZipBuilder } from './storeZip.ts';
+
+export const ZIP_MEMORY_LIMIT_DESKTOP_BYTES = 512 * 1024 * 1024; // 512 MiB
+export const ZIP_MEMORY_LIMIT_MOBILE_BYTES = 128 * 1024 * 1024; // 128 MiB
+
+export type BatchSaveMode = 'directory' | 'zip' | 'direct';
+
+export interface WritableFileStreamLike {
+  write: (data: BufferSource | Blob | string) => Promise<void>;
+  close: () => Promise<void>;
+  abort?: () => Promise<void>;
+}
+
+export interface FileHandleLike {
+  name?: string;
+  createWritable: () => Promise<WritableFileStreamLike>;
+}
+
+export interface DirectoryHandleLike {
+  name?: string;
+  getDirectoryHandle: (name: string, options?: { create?: boolean }) => Promise<DirectoryHandleLike>;
+  getFileHandle: (name: string, options?: { create?: boolean }) => Promise<FileHandleLike>;
+}
+
+export function supportsDirectoryPicker(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (isMobileDevice()) return false;
+  return typeof (window as unknown as { showDirectoryPicker?: unknown }).showDirectoryPicker === 'function';
+}
+
+export function getZipMemoryLimitBytes(mobile: boolean = isMobileDevice()): number {
+  return mobile ? ZIP_MEMORY_LIMIT_MOBILE_BYTES : ZIP_MEMORY_LIMIT_DESKTOP_BYTES;
+}
+
+export function decodeRelativePathHeader(raw: string | null | undefined): string {
+  if (!raw) return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.includes('%')) {
+    try {
+      return decodeURIComponent(trimmed);
+    } catch {
+      return trimmed;
+    }
+  }
+  return trimmed;
+}
+
+export function formatArchiveFilename(folderName: string | null | undefined, fileCount: number): string {
+  const cleanFolder = sanitizeRelativeDisplayPath(folderName || '', '')
+    .split('/')
+    .filter(Boolean)
+    .pop();
+  if (cleanFolder) {
+    return cleanFolder.toLowerCase().endsWith('.zip') ? cleanFolder : `${cleanFolder}.zip`;
+  }
+  return fileCount > 1 ? `AirBridge-${fileCount}-files.zip` : 'AirBridge-Transfer.zip';
+}
+
+async function fileExistsInDirectory(dir: DirectoryHandleLike, name: string): Promise<boolean> {
+  try {
+    await dir.getFileHandle(name, { create: false });
+    return true;
+  } catch (err: unknown) {
+    const errName =
+      err && typeof err === 'object' && 'name' in err ? String((err as { name?: unknown }).name) : '';
+    if (errName === 'NotFoundError') {
+      return false;
+    }
+    return false;
+  }
+}
+
+/**
+ * Resolves a non-colliding file handle inside `parentDir`, auto-numbering duplicates
+ * (e.g., `photo.jpg` -> `photo (1).jpg`) instead of overwriting existing files.
+ */
+export async function resolveUniqueFileHandle(
+  parentDir: DirectoryHandleLike,
+  dirKey: string,
+  fileName: string,
+  claimedLowerPaths: Set<string>
+): Promise<{ handle: FileHandleLike; finalName: string }> {
+  const safeName = sanitizeRelativeDisplayPath(fileName, 'file').split('/').pop() || 'file';
+  const { stem, ext } = splitFileNameForCollision(safeName);
+
+  for (let counter = 0; counter < 10000; counter += 1) {
+    const candidate = counter === 0 ? safeName : `${stem} (${counter})${ext}`;
+    const claimKey = (dirKey ? `${dirKey}/${candidate}` : candidate).toLowerCase();
+    if (claimedLowerPaths.has(claimKey)) {
+      continue;
+    }
+    const exists = await fileExistsInDirectory(parentDir, candidate);
+    if (exists) {
+      claimedLowerPaths.add(claimKey);
+      continue;
+    }
+    claimedLowerPaths.add(claimKey);
+    const handle = await parentDir.getFileHandle(candidate, { create: true });
+    return { handle, finalName: candidate };
+  }
+
+  const fallback = `${stem} (${Date.now()})${ext}`;
+  const fallbackKey = (dirKey ? `${dirKey}/${fallback}` : fallback).toLowerCase();
+  claimedLowerPaths.add(fallbackKey);
+  const handle = await parentDir.getFileHandle(fallback, { create: true });
+  return { handle, finalName: fallback };
+}
+
+export interface DirectDropBatchSaverOptions {
+  mode: BatchSaveMode;
+  rootDir?: DirectoryHandleLike | null;
+  folderName?: string | null;
+  expectedFileCount?: number;
+  zipMemoryLimitBytes?: number;
+  triggerDownload: (blob: Blob, filename: string) => void;
+  onZipMemoryFallback?: () => void;
+}
+
+export interface SaveStreamOptions {
+  mime?: string;
+  signal?: AbortSignal;
+  onProgress?: (transferred: number) => void;
+}
+
+function toArrayBufferBytes(chunk: ArrayBuffer | Uint8Array): Uint8Array<ArrayBuffer> {
+  if (chunk instanceof Uint8Array) {
+    if (chunk.buffer instanceof ArrayBuffer) {
+      return new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    }
+    const copy = new Uint8Array(chunk.byteLength);
+    copy.set(chunk);
+    return copy;
+  }
+  return new Uint8Array(chunk);
+}
+
+export class DirectDropBatchSaver {
+  private mode: BatchSaveMode;
+  private readonly rootDir: DirectoryHandleLike | null;
+  private readonly folderName: string | null;
+  private readonly expectedFileCount: number;
+  private readonly zipMemoryLimitBytes: number;
+  private readonly triggerDownload: (blob: Blob, filename: string) => void;
+  private readonly onZipMemoryFallback?: () => void;
+  private readonly dirCache = new Map<string, Promise<DirectoryHandleLike>>();
+  private readonly claimedLowerPaths = new Set<string>();
+  private readonly zipBuilder = new StoreZipBuilder();
+  private memoryFallbackNotified = false;
+  private savedCount = 0;
+  private finalized = false;
+
+  constructor(options: DirectDropBatchSaverOptions) {
+    this.mode = options.mode;
+    this.rootDir = options.rootDir ?? null;
+    this.folderName = options.folderName ?? null;
+    this.expectedFileCount = options.expectedFileCount ?? 0;
+    this.zipMemoryLimitBytes = options.zipMemoryLimitBytes ?? getZipMemoryLimitBytes();
+    this.triggerDownload = options.triggerDownload;
+    this.onZipMemoryFallback = options.onZipMemoryFallback;
+  }
+
+  get currentMode(): BatchSaveMode {
+    return this.mode;
+  }
+
+  get savedFileCount(): number {
+    return this.savedCount;
+  }
+
+  hasPendingZipEntries(): boolean {
+    return !this.finalized && this.zipBuilder.entryCount > 0;
+  }
+
+  private switchFromZipToDirect(): void {
+    if (this.zipBuilder.entryCount > 0 && !this.finalized) {
+      const archiveName = formatArchiveFilename(this.folderName, this.zipBuilder.entryCount);
+      const blob = this.zipBuilder.buildBlob();
+      this.zipBuilder.clear();
+      this.triggerDownload(blob, archiveName);
+    }
+    this.mode = 'direct';
+    if (!this.memoryFallbackNotified) {
+      this.memoryFallbackNotified = true;
+      this.onZipMemoryFallback?.();
+    }
+  }
+
+  async saveChunks(
+    relativePath: string,
+    chunks: readonly (ArrayBuffer | Uint8Array)[],
+    mime = 'application/octet-stream'
+  ): Promise<{ savedPath: string; bytes: number }> {
+    const cleanPath = sanitizeRelativeDisplayPath(relativePath, 'download.bin');
+    let totalBytes = 0;
+    for (const chunk of chunks) {
+      totalBytes += chunk.byteLength;
+    }
+
+    if (this.mode === 'directory' && this.rootDir) {
+      const segments = cleanPath.split('/').filter(Boolean);
+      const fileName = segments.pop() || 'download.bin';
+      const parentDir =
+        segments.length > 0
+          ? ((await getOrCreateSubdir(this.rootDir, segments, this.dirCache)) as DirectoryHandleLike)
+          : this.rootDir;
+      const dirKey = segments.join('/');
+      const { handle, finalName } = await resolveUniqueFileHandle(
+        parentDir,
+        dirKey,
+        fileName,
+        this.claimedLowerPaths
+      );
+      const writable = await handle.createWritable();
+      try {
+        for (const chunk of chunks) {
+          if (chunk.byteLength > 0) {
+            await writable.write(toArrayBufferBytes(chunk));
+          }
+        }
+        await writable.close();
+      } catch (err) {
+        try {
+          await writable.abort?.();
+        } catch {
+          // ignore abort cleanup errors
+        }
+        throw err;
+      }
+      this.savedCount += 1;
+      return {
+        savedPath: dirKey ? `${dirKey}/${finalName}` : finalName,
+        bytes: totalBytes,
+      };
+    }
+
+    if (this.mode === 'zip') {
+      if (this.zipBuilder.totalBytes + totalBytes > this.zipMemoryLimitBytes) {
+        this.switchFromZipToDirect();
+      } else {
+        const { entryPath, size } = this.zipBuilder.addChunks(cleanPath, chunks);
+        this.savedCount += 1;
+        return { savedPath: entryPath, bytes: size };
+      }
+    }
+
+    // Direct single-file download fallback
+    const baseName = cleanPath.split('/').pop() || 'download.bin';
+    const parts: BlobPart[] = chunks.map((c) => {
+      if (c instanceof Uint8Array) {
+        if (c.buffer instanceof ArrayBuffer) {
+          return new Uint8Array(c.buffer, c.byteOffset, c.byteLength);
+        }
+        const copy = new Uint8Array(c.byteLength);
+        copy.set(c);
+        return copy;
+      }
+      return c;
+    });
+    this.triggerDownload(new Blob(parts, { type: mime }), baseName);
+    this.savedCount += 1;
+    return { savedPath: baseName, bytes: totalBytes };
+  }
+
+  async saveStream(
+    relativePath: string,
+    stream: ReadableStream<Uint8Array>,
+    options: SaveStreamOptions = {}
+  ): Promise<{ savedPath: string; bytes: number }> {
+    const cleanPath = sanitizeRelativeDisplayPath(relativePath, 'download.bin');
+    const { mime = 'application/octet-stream', signal, onProgress } = options;
+
+    if (this.mode === 'directory' && this.rootDir) {
+      const segments = cleanPath.split('/').filter(Boolean);
+      const fileName = segments.pop() || 'download.bin';
+      const parentDir =
+        segments.length > 0
+          ? ((await getOrCreateSubdir(this.rootDir, segments, this.dirCache)) as DirectoryHandleLike)
+          : this.rootDir;
+      const dirKey = segments.join('/');
+      const { handle, finalName } = await resolveUniqueFileHandle(
+        parentDir,
+        dirKey,
+        fileName,
+        this.claimedLowerPaths
+      );
+      const writable = await handle.createWritable();
+      const reader = stream.getReader();
+      let transferred = 0;
+      try {
+        while (true) {
+          if (signal?.aborted) {
+            throw createAbortError('Direct transfer aborted');
+          }
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            await writable.write(toArrayBufferBytes(value));
+            transferred += value.byteLength;
+            onProgress?.(transferred);
+          }
+        }
+        await writable.close();
+      } catch (err) {
+        try {
+          await reader.cancel();
+        } catch {
+          // ignore reader cancel error
+        }
+        try {
+          await writable.abort?.();
+        } catch {
+          // ignore writable abort error
+        }
+        throw err;
+      } finally {
+        reader.releaseLock();
+      }
+      this.savedCount += 1;
+      return {
+        savedPath: dirKey ? `${dirKey}/${finalName}` : finalName,
+        bytes: transferred,
+      };
+    }
+
+    // Collect stream chunks for ZIP or direct fallback
+    const reader = stream.getReader();
+    const chunks: Uint8Array[] = [];
+    let transferred = 0;
+    try {
+      while (true) {
+        if (signal?.aborted) {
+          throw createAbortError('Direct transfer aborted');
+        }
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength > 0) {
+          chunks.push(value);
+          transferred += value.byteLength;
+          onProgress?.(transferred);
+        }
+      }
+    } catch (err) {
+      try {
+        await reader.cancel();
+      } catch {
+        // ignore reader cancel error
+      }
+      throw err;
+    } finally {
+      reader.releaseLock();
+    }
+
+    return this.saveChunks(cleanPath, chunks, mime);
+  }
+
+  finalize(): { downloadedZip: boolean; archiveName?: string; entryCount: number } {
+    if (this.finalized) {
+      return { downloadedZip: false, entryCount: 0 };
+    }
+    this.finalized = true;
+    if (this.mode === 'zip' && this.zipBuilder.entryCount > 0) {
+      const entryCount = this.zipBuilder.entryCount;
+      const archiveName = formatArchiveFilename(
+        this.folderName,
+        this.expectedFileCount > 0 ? this.expectedFileCount : entryCount
+      );
+      const blob = this.zipBuilder.buildBlob();
+      this.zipBuilder.clear();
+      this.triggerDownload(blob, archiveName);
+      return { downloadedZip: true, archiveName, entryCount };
+    }
+    this.zipBuilder.clear();
+    return { downloadedZip: false, entryCount: 0 };
+  }
+
+  clear(): void {
+    this.finalized = true;
+    this.zipBuilder.clear();
+    this.dirCache.clear();
+    this.claimedLowerPaths.clear();
+  }
+}

@@ -1556,5 +1556,10 @@
   "troubleshooter.hostClipboardHeadless": "Headless-Host (kein Display-Server erkannt)",
   "troubleshooter.hostClipboardUnavailable": "Host-Zwischenablage-Synchronisierung nicht verfügbar ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "Anzeige: {displayServer}",
-  "troubleshooter.hostClipboardTools": "Werkzeuge: {tools}"
+  "troubleshooter.hostClipboardTools": "Werkzeuge: {tools}",
+  "directDrop.saveAsZip": "Als ZIP speichern",
+  "directDrop.savedToFolderToast": "{count} Dateien in {folder} gespeichert",
+  "directDrop.savedAsZipToast": "{count} Dateien als {filename} gespeichert",
+  "directDrop.zipMemoryFallbackToast": "Batch überschreitet das Browser-ZIP-Speicherlimit – verbleibende Dateien werden einzeln gespeichert",
+  "directDrop.folderPickerFallbackToast": "Ordnerauswahl konnte nicht geöffnet werden – Dateien werden stattdessen als ZIP gebündelt"
 }

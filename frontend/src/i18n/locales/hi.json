@@ -1556,5 +1556,10 @@
   "troubleshooter.hostClipboardHeadless": "हेडलेस होस्ट (कोई डिस्प्ले सर्वर नहीं मिला)",
   "troubleshooter.hostClipboardUnavailable": "होस्ट क्लिपबोर्ड सिंक अनुपलब्ध ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "डिस्प्ले: {displayServer}",
-  "troubleshooter.hostClipboardTools": "टूल: {tools}"
+  "troubleshooter.hostClipboardTools": "टूल: {tools}",
+  "directDrop.saveAsZip": "ZIP के रूप में सहेजें",
+  "directDrop.savedToFolderToast": "{count} फ़ाइलें {folder} में सहेजी गईं",
+  "directDrop.savedAsZipToast": "{count} फ़ाइलें {filename} के रूप में सहेजी गईं",
+  "directDrop.zipMemoryFallbackToast": "बैच ब्राउज़र ZIP मेमोरी सीमा से अधिक है — शेष फ़ाइलें अलग-अलग सहेजी जा रही हैं",
+  "directDrop.folderPickerFallbackToast": "फ़ोल्डर पिकर नहीं खुल सका — इसके बजाय फ़ाइलों को ZIP आर्काइव में पैक किया जा रहा है"
 }

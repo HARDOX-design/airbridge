@@ -1556,5 +1556,10 @@
   "troubleshooter.hostClipboardHeadless": "Hôte sans écran (aucun serveur d'affichage détecté)",
   "troubleshooter.hostClipboardUnavailable": "Synchronisation du presse-papiers de l'hôte indisponible ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "Affichage : {displayServer}",
-  "troubleshooter.hostClipboardTools": "Outils : {tools}"
+  "troubleshooter.hostClipboardTools": "Outils : {tools}",
+  "directDrop.saveAsZip": "Enregistrer en ZIP",
+  "directDrop.savedToFolderToast": "{count} fichiers enregistrés dans {folder}",
+  "directDrop.savedAsZipToast": "{count} fichiers enregistrés sous {filename}",
+  "directDrop.zipMemoryFallbackToast": "Le lot dépasse la limite mémoire ZIP du navigateur — enregistrement individuel des fichiers restants",
+  "directDrop.folderPickerFallbackToast": "Impossible d'ouvrir le sélecteur de dossier — création d'une archive ZIP à la place"
 }

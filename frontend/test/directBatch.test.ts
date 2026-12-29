@@ -7,6 +7,7 @@ import {
   detectCommonRootFolder,
   findNextQueuedRow,
   getDisplayFolderSubpath,
+  isFolderOrMultiFileBatch,
   markRowsForRetry,
   mergeComposerItems,
   sanitizeRelativeDisplayPath,
@@ -24,6 +25,9 @@ function makeFile(name: string, size: number, type = 'application/octet-stream')
 describe('directBatch helpers', () => {
   it('sanitizes relative display paths and detects common root folders', () => {
     assert.equal(sanitizeRelativeDisplayPath('../design-kit\\sub\\hero.png'), 'design-kit/sub/hero.png');
+    assert.equal(sanitizeRelativeDisplayPath('C:\\Users\\alice\\docs\\report.pdf'), 'Users/alice/docs/report.pdf');
+    assert.equal(sanitizeRelativeDisplayPath('a/../../b.txt'), 'a/b.txt');
+    assert.equal(sanitizeRelativeDisplayPath('dir/\u0000bad\u001f/file.txt'), 'dir/bad/file.txt');
     assert.equal(sanitizeRelativeDisplayPath('/../../', 'fallback.bin'), 'fallback.bin');
 
     assert.equal(
@@ -35,6 +39,13 @@ describe('directBatch helpers', () => {
 
     assert.equal(getDisplayFolderSubpath('design-kit/assets/hero.png', 'design-kit'), 'assets');
     assert.equal(getDisplayFolderSubpath('design-kit/hero.png', 'design-kit'), '');
+
+    assert.equal(isFolderOrMultiFileBatch([{ relativePath: 'photo.jpg' }]), false);
+    assert.equal(isFolderOrMultiFileBatch([{ relativePath: 'docs/notes.md' }]), true);
+    assert.equal(
+      isFolderOrMultiFileBatch([{ relativePath: 'a.txt' }, { relativePath: 'b.txt' }]),
+      true
+    );
   });
 
   it('tracks selective pre-accept checkboxes and live totals', () => {

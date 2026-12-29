@@ -1556,5 +1556,10 @@
   "troubleshooter.hostClipboardHeadless": "Host sin entorno gráfico (no se detectó servidor de pantalla)",
   "troubleshooter.hostClipboardUnavailable": "Sincronización del portapapeles del host no disponible ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "Pantalla: {displayServer}",
-  "troubleshooter.hostClipboardTools": "Herramientas: {tools}"
+  "troubleshooter.hostClipboardTools": "Herramientas: {tools}",
+  "directDrop.saveAsZip": "Guardar como ZIP",
+  "directDrop.savedToFolderToast": "Se guardaron {count} archivos en {folder}",
+  "directDrop.savedAsZipToast": "Se guardaron {count} archivos como {filename}",
+  "directDrop.zipMemoryFallbackToast": "El lote supera el límite de memoria ZIP del navegador; se guardarán los archivos restantes individualmente",
+  "directDrop.folderPickerFallbackToast": "No se pudo abrir el selector de carpetas; se empaquetarán los archivos en un ZIP"
 }

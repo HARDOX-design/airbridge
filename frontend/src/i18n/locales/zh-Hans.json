@@ -1556,5 +1556,10 @@
   "troubleshooter.hostClipboardHeadless": "无头主机（未检测到显示服务器）",
   "troubleshooter.hostClipboardUnavailable": "主机剪贴板同步不可用（{displayServer}）",
   "troubleshooter.hostClipboardDisplay": "显示服务器：{displayServer}",
-  "troubleshooter.hostClipboardTools": "工具：{tools}"
+  "troubleshooter.hostClipboardTools": "工具：{tools}",
+  "directDrop.saveAsZip": "保存为 ZIP",
+  "directDrop.savedToFolderToast": "已将 {count} 个文件保存到 {folder}",
+  "directDrop.savedAsZipToast": "已将 {count} 个文件保存为 {filename}",
+  "directDrop.zipMemoryFallbackToast": "批量文件超出浏览器 ZIP 内存限制，其余文件将单独保存",
+  "directDrop.folderPickerFallbackToast": "无法打开文件夹选择器，改为打包为 ZIP 归档下载"
 }

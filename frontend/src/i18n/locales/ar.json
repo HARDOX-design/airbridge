@@ -1556,5 +1556,10 @@
   "troubleshooter.hostClipboardHeadless": "مضيف بدون شاشة (لم يتم اكتشاف خادم عرض)",
   "troubleshooter.hostClipboardUnavailable": "مزامنة حافظة المضيف غير متوفرة ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "العرض: {displayServer}",
-  "troubleshooter.hostClipboardTools": "الأدوات: {tools}"
+  "troubleshooter.hostClipboardTools": "الأدوات: {tools}",
+  "directDrop.saveAsZip": "حفظ كـ ZIP",
+  "directDrop.savedToFolderToast": "تم حفظ {count} ملفات في {folder}",
+  "directDrop.savedAsZipToast": "تم حفظ {count} ملفات باسم {filename}",
+  "directDrop.zipMemoryFallbackToast": "تتجاوز الدفعة حد ذاكرة ZIP في المتصفح — يتم حفظ الملفات المتبقية بشكل فردي",
+  "directDrop.folderPickerFallbackToast": "تعذر فتح منتقي المجلدات — يتم تجميع الملفات في أرشيف ZIP بدلاً من ذلك"
 }

@@ -894,3 +894,22 @@ func TestDirectPipeDoneScopedToTargetAndUploadReturnsErrorOnReceiverDisconnect(t
 		t.Fatal("timed out waiting for upload response after receiver disconnect")
 	}
 }
+
+func TestSanitizeRelativeDisplayPathStripsDriveAndTraversal(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{`C:\Users\alice\docs\report.pdf`, "Users/alice/docs/report.pdf"},
+		{`D:nested/file.txt`, "nested/file.txt"},
+		{`../evil.txt`, "evil.txt"},
+		{`a/../../b.txt`, "a/b.txt"},
+		{"folder/\x00bad\x1f/name.txt", "folder/bad/name.txt"},
+		{`/../../`, ""},
+	}
+	for _, tc := range cases {
+		if got := sanitizeRelativeDisplayPath(tc.in); got != tc.want {
+			t.Errorf("sanitizeRelativeDisplayPath(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

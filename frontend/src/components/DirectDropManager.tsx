@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState } from 'react';
 import {
+  Archive,
   ArrowDownToLine,
   ArrowUpFromLine,
   Check,
@@ -57,8 +58,10 @@ import {
   detectCommonRootFolder,
   findNextQueuedRow,
   getDisplayFolderSubpath,
+  isFolderOrMultiFileBatch,
   markRowsForRetry,
   mergeComposerItems,
+  sanitizeRelativeDisplayPath,
   summarizeBatchProgress,
   summarizeBatchSelection,
   toBatchManifest,
@@ -71,6 +74,14 @@ import {
   type DirectBatchRow,
   type DirectDeliveryMode,
 } from '../utils/directBatch';
+import {
+  decodeRelativePathHeader,
+  DirectDropBatchSaver,
+  getZipMemoryLimitBytes,
+  supportsDirectoryPicker,
+  type BatchSaveMode,
+  type DirectoryHandleLike,
+} from '../utils/directDropSaver';
 
 export type { DirectPipeOffer };
 
@@ -277,6 +288,52 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   const sendNextBatchRowRef = useRef<() => boolean>(() => false);
   const serverPipeSpeedRef = useRef<{ transferId: string; speedBps: number } | null>(null);
   const completedSenderTransferIdRef = useRef<string | null>(null);
+  const batchReceiveSaverRef = useRef<DirectDropBatchSaver | null>(null);
+  const batchReceiveRootNameRef = useRef<string>('');
+  const activePipeFetchRef = useRef<string>('');
+  const activePipeAbortRef = useRef<AbortController | null>(null);
+
+  const clearBatchReceiveSaver = useCallback(() => {
+    if (activePipeAbortRef.current) {
+      activePipeAbortRef.current.abort();
+      activePipeAbortRef.current = null;
+    }
+    activePipeFetchRef.current = '';
+    batchReceiveSaverRef.current?.clear();
+    batchReceiveSaverRef.current = null;
+    batchReceiveRootNameRef.current = '';
+  }, []);
+
+  const createBatchReceiveSaver = useCallback(
+    (
+      requestedMode: BatchSaveMode,
+      rootDir: DirectoryHandleLike | null,
+      folderName: string | null,
+      selectedRows: readonly DirectBatchRow[]
+    ): DirectDropBatchSaver => {
+      let effectiveMode: BatchSaveMode = requestedMode;
+      const limit = getZipMemoryLimitBytes(isMobileDevice());
+      if (effectiveMode === 'zip') {
+        const expectedBytes = selectedRows.reduce((sum, row) => sum + row.size, 0);
+        if (expectedBytes > limit) {
+          showToast(t('directDrop.zipMemoryFallbackToast'), 'warning');
+          effectiveMode = 'direct';
+        }
+      }
+      return new DirectDropBatchSaver({
+        mode: effectiveMode,
+        rootDir,
+        folderName,
+        expectedFileCount: selectedRows.length,
+        zipMemoryLimitBytes: limit,
+        triggerDownload,
+        onZipMemoryFallback: () => {
+          showToast(t('directDrop.zipMemoryFallbackToast'), 'warning');
+        },
+      });
+    },
+    [showToast, t]
+  );
 
   const getTransportRegistry = useCallback(() => {
     if (!transportRegistryRef.current) {
@@ -335,6 +392,67 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     []
   );
 
+  const finalizeBatchReceiveIfComplete = useCallback(
+    (
+      nextRows: DirectBatchRow[],
+      transport: 'p2p' | 'relay',
+      fallbackFilename: string
+    ) => {
+      const prog = summarizeBatchProgress(nextRows);
+      const allSettled = prog.queuedCount === 0 && prog.activeCount === 0;
+      if (!allSettled) return;
+
+      if (prog.failedCount === 0) {
+        updateBatchSession((prev) => ({
+          ...prev,
+          error: undefined,
+          errorLang: undefined,
+        }));
+      }
+
+      const saver = batchReceiveSaverRef.current;
+      if (saver && prog.failedCount === 0) {
+        if (saver.currentMode === 'zip') {
+          const res = saver.finalize();
+          if (res.downloadedZip && res.archiveName) {
+            showToast(
+              t('directDrop.savedAsZipToast', {
+                count: res.entryCount,
+                filename: res.archiveName,
+              }),
+              'success'
+            );
+            return;
+          }
+        } else if (saver.currentMode === 'directory') {
+          saver.finalize();
+          const folderLabel =
+            batchReceiveRootNameRef.current ||
+            batchSessionRef.current?.folderName ||
+            t('directDrop.batchQueue');
+          showToast(
+            t('directDrop.savedToFolderToast', {
+              count: prog.doneCount,
+              folder: folderLabel,
+            }),
+            'success'
+          );
+          return;
+        }
+      }
+
+      if (transport === 'p2p') {
+        showToast(
+          prog.doneCount > 1
+            ? t('directDrop.receivedFilesP2p', { count: prog.doneCount })
+            : t('directDrop.receivedFileP2p', { filename: fallbackFilename }),
+          'success'
+        );
+      }
+    },
+    [showToast, t, updateBatchSession]
+  );
+
   useEffect(() => {
     stateRef.current = state;
   }, [state]);
@@ -355,13 +473,15 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     return () => {
       clearQueueTimer();
       clearBatchAckTimer();
+      clearBatchReceiveSaver();
       transportRegistryRef.current?.teardownAll();
     };
-  }, [clearBatchAckTimer, clearQueueTimer]);
+  }, [clearBatchAckTimer, clearBatchReceiveSaver, clearQueueTimer]);
 
   const resetAll = useCallback(() => {
     clearQueueTimer();
     clearBatchAckTimer();
+    clearBatchReceiveSaver();
     transportRegistryRef.current?.teardownAll();
     sendFileRef.current = null;
     queueRef.current = null;
@@ -378,7 +498,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     setDeliveryMode('direct');
     setIsComposerDragOver(false);
     dispatch({ type: 'RESET' });
-  }, [clearBatchAckTimer, clearQueueTimer, setBatchSessionSync]);
+  }, [clearBatchAckTimer, clearBatchReceiveSaver, clearQueueTimer, setBatchSessionSync]);
 
   const sendInviteForQueueItem = useCallback(
     (q: SendQueueState) => {
@@ -1274,6 +1394,9 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
         const fileId = typeof data.fileId === 'string' ? data.fileId : activeBatchFileIdRef.current;
         const resolution = resolveDirectPipeDone(cur, { pipeId, transferred, total, speedBps });
         if (resolution.kind === 'complete_receiver') {
+          if (activePipeFetchRef.current === pipeId) {
+            return;
+          }
           dispatch(resolution.action);
           if (curBatch && curBatch.role === 'receiving' && fileId) {
             const nextRows = syncBatchRows((prev) =>
@@ -1281,14 +1404,11 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                 row.fileId === fileId ? { ...row, status: 'done', transferred: row.size } : row
               )
             );
-            const prog = summarizeBatchProgress(nextRows);
-            if (prog.queuedCount === 0 && prog.activeCount === 0 && prog.failedCount === 0) {
-              updateBatchSession((prev) => ({
-                ...prev,
-                error: undefined,
-                errorLang: undefined,
-              }));
-            }
+            finalizeBatchReceiveIfComplete(
+              nextRows,
+              'relay',
+              cur.phase !== 'idle' ? cur.filename : t('directDrop.defaultFile')
+            );
           }
         } else if (resolution.kind === 'record_sender_speed') {
           serverPipeSpeedRef.current = {
@@ -1360,7 +1480,11 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
             getTransportRegistry().teardownP2P(cur.transferId);
           }
           const transferId = alreadyReceivingFromPeer ? cur.transferId : makeOpaqueId('tx');
-          startNativePipeDownload(localizedOffer, downloadToken);
+          const activeSaver = batchReceiveSaverRef.current;
+          const useStructuredFetch = Boolean(
+            activeSaver &&
+              (activeSaver.currentMode === 'directory' || activeSaver.currentMode === 'zip')
+          );
           dispatch({
             type: 'RECEIVE_PIPE_OFFER',
             transferId,
@@ -1369,6 +1493,142 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
             autoAccept: true,
             trusted: curBatch.autoAccepted || trusted,
           });
+          if (useStructuredFetch && activeSaver) {
+            if (activePipeAbortRef.current) {
+              activePipeAbortRef.current.abort();
+            }
+            const fetchController = new AbortController();
+            activePipeAbortRef.current = fetchController;
+            activePipeFetchRef.current = localizedOffer.pipeId;
+            const targetFileId = offer.fileId;
+            const startedAt = performance.now();
+            let lastUiTick = 0;
+
+            void (async () => {
+              try {
+                const qs = downloadToken ? `?tok=${encodeURIComponent(downloadToken)}` : '';
+                const resp = await fetch(
+                  serverUrl(`/api/direct-pipe/${encodeURIComponent(localizedOffer.pipeId)}/download${qs}`),
+                  {
+                    headers: getAuthHeaders(),
+                    signal: fetchController.signal,
+                  }
+                );
+                if (!resp.ok) {
+                  throw new LocalizedDirectDropError(
+                    t('directDrop.relayStreamFailed', { status: resp.status })
+                  );
+                }
+                const headerRelPath = decodeRelativePathHeader(
+                  resp.headers.get('X-AirBridge-Relative-Path')
+                );
+                const matchingRow = batchRowsRef.current.find((r) => r.fileId === targetFileId);
+                const resolvedRelPath = sanitizeRelativeDisplayPath(
+                  headerRelPath ||
+                    localizedOffer.relativePath ||
+                    matchingRow?.relativePath ||
+                    localizedOffer.filename,
+                  localizedOffer.filename
+                );
+                let savedBytes = 0;
+                if (resp.body) {
+                  const res = await activeSaver.saveStream(resolvedRelPath, resp.body, {
+                    mime: localizedOffer.contentType || 'application/octet-stream',
+                    signal: fetchController.signal,
+                    onProgress: (bytesRead) => {
+                      const tick = performance.now();
+                      if (
+                        tick - lastUiTick < PROGRESS_THROTTLE_MS &&
+                        bytesRead < localizedOffer.size
+                      ) {
+                        return;
+                      }
+                      lastUiTick = tick;
+                      const elapsedSec = Math.max(0.001, (tick - startedAt) / 1000);
+                      const speedBps = bytesRead / elapsedSec;
+                      syncBatchRows((prev) =>
+                        prev.map((row) =>
+                          row.fileId === targetFileId ? { ...row, transferred: bytesRead } : row
+                        )
+                      );
+                      dispatch({
+                        type: 'PROGRESS',
+                        transferId,
+                        transferred: bytesRead,
+                        speedBps,
+                        etaSecs: calcEta(localizedOffer.size, bytesRead, speedBps),
+                        source: 'client_pipe',
+                      });
+                    },
+                  });
+                  savedBytes = res.bytes;
+                } else {
+                  const buf = await resp.arrayBuffer();
+                  const res = await activeSaver.saveChunks(
+                    resolvedRelPath,
+                    [buf],
+                    localizedOffer.contentType || 'application/octet-stream'
+                  );
+                  savedBytes = res.bytes;
+                }
+                if (fetchController.signal.aborted) return;
+                if (activePipeFetchRef.current === localizedOffer.pipeId) {
+                  activePipeFetchRef.current = '';
+                }
+                const elapsedSec = Math.max(0.001, (performance.now() - startedAt) / 1000);
+                const finalBytes = savedBytes || localizedOffer.size;
+                dispatch({
+                  type: 'COMPLETE',
+                  transferId,
+                  transferred: finalBytes,
+                  total: localizedOffer.size > 0 ? localizedOffer.size : finalBytes,
+                  speedBps: finalBytes / elapsedSec,
+                });
+                const nextRows = syncBatchRows((prev) =>
+                  prev.map((row) =>
+                    row.fileId === targetFileId
+                      ? { ...row, status: 'done', transferred: row.size }
+                      : row
+                  )
+                );
+                finalizeBatchReceiveIfComplete(nextRows, 'relay', localizedOffer.filename);
+              } catch (err) {
+                if (fetchController.signal.aborted || isAbortError(err)) return;
+                if (activePipeFetchRef.current === localizedOffer.pipeId) {
+                  activePipeFetchRef.current = '';
+                }
+                const isLocalized = err instanceof LocalizedDirectDropError;
+                const rawErr =
+                  !isLocalized && err instanceof Error && err.message.trim()
+                    ? err.message.trim()
+                    : '';
+                const errMsg = isLocalized
+                  ? err.message
+                  : rawErr || t('directDrop.transferInterrupted');
+                const errorLang = rawErr ? getDeferredEnglishLang(locale) : undefined;
+                dispatch({
+                  type: 'TRANSPORT_ERROR',
+                  transferId,
+                  error: errMsg,
+                  errorLang,
+                });
+                syncBatchRows((prev) =>
+                  prev.map((row) =>
+                    row.fileId === targetFileId
+                      ? { ...row, status: 'failed', error: errMsg }
+                      : row
+                  )
+                );
+                updateBatchSession((prev) => ({
+                  ...prev,
+                  error: errMsg,
+                  errorLang,
+                }));
+              }
+            })();
+          } else {
+            startNativePipeDownload(localizedOffer, downloadToken);
+          }
           return;
         }
 
@@ -1468,6 +1728,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
 
         clearQueueTimer();
         clearBatchAckTimer();
+        clearBatchReceiveSaver();
         transportRegistryRef.current?.teardownAll();
         dispatch({ type: 'RESET' });
         batchMetaRef.current = null;
@@ -1480,6 +1741,14 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
           const acceptedRows = applyAcceptedFileIds(built.rows, allIds);
           acceptedBatchIdRef.current = batchId;
           acceptedFileIdsRef.current = new Set(allIds);
+          if (isFolderOrMultiFileBatch(acceptedRows)) {
+            batchReceiveSaverRef.current = createBatchReceiveSaver(
+              'zip',
+              null,
+              folderName,
+              acceptedRows
+            );
+          }
           setBatchSessionSync({
             role: 'receiving',
             batchId,
@@ -1802,6 +2071,70 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
               });
             },
             onComplete: ({ chunks, meta, speedBps }) => {
+              const finishedFileId = meta.fileId || activeBatchFileIdRef.current;
+              const activeSaver = batchReceiveSaverRef.current;
+              const useStructuredSave = Boolean(
+                activeSaver &&
+                  (activeSaver.currentMode === 'directory' || activeSaver.currentMode === 'zip') &&
+                  batchSessionRef.current
+              );
+
+              if (useStructuredSave && activeSaver) {
+                const matchingRow = finishedFileId
+                  ? batchRowsRef.current.find((r) => r.fileId === finishedFileId)
+                  : undefined;
+                const resolvedRelPath = sanitizeRelativeDisplayPath(
+                  meta.relativePath || matchingRow?.relativePath || meta.name,
+                  meta.name
+                );
+                void activeSaver
+                  .saveChunks(resolvedRelPath, chunks, meta.mime)
+                  .then(() => {
+                    dispatch({
+                      type: 'COMPLETE',
+                      transferId,
+                      transferred: meta.size,
+                      total: meta.size,
+                      speedBps,
+                    });
+                    if (finishedFileId && batchSessionRef.current) {
+                      const nextRows = syncBatchRows((prev) =>
+                        prev.map((row) =>
+                          row.fileId === finishedFileId
+                            ? { ...row, status: 'done', transferred: row.size }
+                            : row
+                        )
+                      );
+                      finalizeBatchReceiveIfComplete(nextRows, 'p2p', meta.name);
+                    }
+                    registry.teardown(transferId);
+                  })
+                  .catch((err) => {
+                    const rawErr =
+                      err instanceof Error && err.message.trim() ? err.message.trim() : '';
+                    const errMsg = rawErr || t('directDrop.transferFailed');
+                    const errorLang = rawErr ? getDeferredEnglishLang(locale) : undefined;
+                    dispatch({
+                      type: 'TRANSPORT_ERROR',
+                      transferId,
+                      error: errMsg,
+                      errorLang,
+                    });
+                    if (finishedFileId && batchSessionRef.current) {
+                      syncBatchRows((prev) =>
+                        prev.map((row) =>
+                          row.fileId === finishedFileId
+                            ? { ...row, status: 'failed', error: errMsg }
+                            : row
+                        )
+                      );
+                      updateBatchSession((prev) => ({ ...prev, error: errMsg, errorLang }));
+                    }
+                    registry.teardown(transferId);
+                  });
+                return;
+              }
+
               const blob = new Blob(chunks, { type: meta.mime });
               triggerDownload(blob, meta.name);
               dispatch({
@@ -1811,7 +2144,6 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                 total: meta.size,
                 speedBps,
               });
-              const finishedFileId = meta.fileId || activeBatchFileIdRef.current;
               if (finishedFileId && batchSessionRef.current) {
                 const nextRows = syncBatchRows((prev) =>
                   prev.map((row) =>
@@ -1820,16 +2152,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                       : row
                   )
                 );
-                const prog = summarizeBatchProgress(nextRows);
-                const allComplete = prog.queuedCount === 0 && prog.activeCount === 0;
-                if (allComplete) {
-                  showToast(
-                    prog.doneCount > 1
-                      ? t('directDrop.receivedFilesP2p', { count: prog.doneCount })
-                      : t('directDrop.receivedFileP2p', { filename: meta.name }),
-                    'success'
-                  );
-                }
+                finalizeBatchReceiveIfComplete(nextRows, 'p2p', meta.name);
               } else {
                 showToast(t('directDrop.receivedFileP2p', { filename: meta.name }), 'success');
               }
@@ -1914,9 +2237,12 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   }, [
     beginSenderWebRTC,
     clearBatchAckTimer,
+    clearBatchReceiveSaver,
     clearQueueTimer,
     consumeQueuedEvents,
+    createBatchReceiveSaver,
     failBatchFileSend,
+    finalizeBatchReceiveIfComplete,
     getTransportRegistry,
     locale,
     sendDirectSignal,
@@ -1927,62 +2253,125 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     updateBatchSession,
   ]);
 
-  const handleAcceptIncoming = useCallback(() => {
-    const curBatch = batchSessionRef.current;
-    if (curBatch && curBatch.role === 'incoming' && curBatch.rows.length > 0) {
-      if (alwaysAcceptChecked && curBatch.peerId) {
-        setAutoAcceptPeer(curBatch.peerId, curBatch.peerName, true);
-        showToast(t('directDrop.alwaysAcceptingToast', { peerName: curBatch.peerName }), 'success');
-      }
-      const selectedIds = curBatch.rows.filter((r) => r.selected).map((r) => r.fileId);
-      if (selectedIds.length === 0) return;
-      acceptedBatchIdRef.current = curBatch.batchId;
-      acceptedFileIdsRef.current = new Set(selectedIds);
-      const nextRows = applyAcceptedFileIds(curBatch.rows, selectedIds);
-      setBatchSessionSync({
-        ...curBatch,
-        role: 'receiving',
-        autoAccepted: alwaysAcceptChecked,
-        rows: nextRows,
-      });
-      sendDirectSignal(curBatch.peerId, {
-        kind: 'batch_accept',
-        batchId: curBatch.batchId,
-        sessionId: curBatch.sessionId,
-        acceptedFileIds: selectedIds,
-        mobile: isMobileDevice(),
-      });
-      return;
-    }
+  const handleAcceptIncoming = useCallback(
+    async (preferredMode: 'folder' | 'zip' = 'folder') => {
+      const curBatch = batchSessionRef.current;
+      if (curBatch && curBatch.role === 'incoming' && curBatch.rows.length > 0) {
+        const selectedRows = curBatch.rows.filter((r) => r.selected);
+        if (selectedRows.length === 0) return;
 
-    if (state.phase !== 'incoming') return;
-    if (alwaysAcceptChecked && state.peerId) {
-      setAutoAcceptPeer(state.peerId, state.peerName, true);
-      showToast(t('directDrop.alwaysAcceptingToast', { peerName: state.peerName }), 'success');
-    }
-    if (state.batchId) {
-      acceptedBatchIdRef.current = state.batchId;
-    }
-    if (state.pipeOffer) {
-      startNativePipeDownload(state.pipeOffer, state.downloadToken);
+        const needsStructuredSave = isFolderOrMultiFileBatch(selectedRows);
+        let saver: DirectDropBatchSaver | null = null;
+        let rootDirName = '';
+
+        if (needsStructuredSave) {
+          if (preferredMode !== 'zip' && supportsDirectoryPicker()) {
+            try {
+              const picker = (
+                window as unknown as {
+                  showDirectoryPicker: (options: {
+                    mode: 'readwrite';
+                  }) => Promise<DirectoryHandleLike>;
+                }
+              ).showDirectoryPicker;
+              const pickedDir = await picker({ mode: 'readwrite' });
+              rootDirName = pickedDir.name || '';
+              saver = createBatchReceiveSaver(
+                'directory',
+                pickedDir,
+                curBatch.folderName,
+                selectedRows
+              );
+            } catch (err) {
+              if (isAbortError(err)) {
+                return;
+              }
+              showToast(t('directDrop.folderPickerFallbackToast'), 'info');
+              saver = createBatchReceiveSaver('zip', null, curBatch.folderName, selectedRows);
+            }
+          } else {
+            saver = createBatchReceiveSaver('zip', null, curBatch.folderName, selectedRows);
+          }
+        }
+
+        // Re-check batch session in case it was dismissed while the picker was open
+        const latestBatch = batchSessionRef.current;
+        if (!latestBatch || latestBatch.batchId !== curBatch.batchId || latestBatch.role !== 'incoming') {
+          saver?.clear();
+          return;
+        }
+
+        if (alwaysAcceptChecked && latestBatch.peerId) {
+          setAutoAcceptPeer(latestBatch.peerId, latestBatch.peerName, true);
+          showToast(
+            t('directDrop.alwaysAcceptingToast', { peerName: latestBatch.peerName }),
+            'success'
+          );
+        }
+
+        clearBatchReceiveSaver();
+        batchReceiveSaverRef.current = saver;
+        batchReceiveRootNameRef.current = rootDirName;
+
+        const selectedIds = selectedRows.map((r) => r.fileId);
+        acceptedBatchIdRef.current = latestBatch.batchId;
+        acceptedFileIdsRef.current = new Set(selectedIds);
+        const nextRows = applyAcceptedFileIds(latestBatch.rows, selectedIds);
+        setBatchSessionSync({
+          ...latestBatch,
+          role: 'receiving',
+          autoAccepted: alwaysAcceptChecked,
+          rows: nextRows,
+        });
+        sendDirectSignal(latestBatch.peerId, {
+          kind: 'batch_accept',
+          batchId: latestBatch.batchId,
+          sessionId: latestBatch.sessionId,
+          acceptedFileIds: selectedIds,
+          mobile: isMobileDevice(),
+        });
+        return;
+      }
+
+      if (state.phase !== 'incoming') return;
+      if (alwaysAcceptChecked && state.peerId) {
+        setAutoAcceptPeer(state.peerId, state.peerName, true);
+        showToast(t('directDrop.alwaysAcceptingToast', { peerName: state.peerName }), 'success');
+      }
+      if (state.batchId) {
+        acceptedBatchIdRef.current = state.batchId;
+      }
+      if (state.pipeOffer) {
+        startNativePipeDownload(state.pipeOffer, state.downloadToken);
+        dispatch({
+          type: 'ACCEPT_INCOMING',
+          transferId: state.transferId,
+          autoAccepted: alwaysAcceptChecked,
+        });
+        return;
+      }
       dispatch({
         type: 'ACCEPT_INCOMING',
         transferId: state.transferId,
         autoAccepted: alwaysAcceptChecked,
       });
-      return;
-    }
-    dispatch({
-      type: 'ACCEPT_INCOMING',
-      transferId: state.transferId,
-      autoAccepted: alwaysAcceptChecked,
-    });
-    sendDirectSignal(state.peerId, {
-      kind: 'accept',
-      sessionId: state.sessionId,
-      mobile: isMobileDevice(),
-    });
-  }, [alwaysAcceptChecked, sendDirectSignal, setBatchSessionSync, showToast, state, t]);
+      sendDirectSignal(state.peerId, {
+        kind: 'accept',
+        sessionId: state.sessionId,
+        mobile: isMobileDevice(),
+      });
+    },
+    [
+      alwaysAcceptChecked,
+      clearBatchReceiveSaver,
+      createBatchReceiveSaver,
+      sendDirectSignal,
+      setBatchSessionSync,
+      showToast,
+      state,
+      t,
+    ]
+  );
 
   const handleDeclineIncoming = useCallback(() => {
     const curBatch = batchSessionRef.current;
@@ -2020,6 +2409,18 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
       if (curBatch.role === 'incoming') {
         handleDeclineIncoming();
         return;
+      }
+      if (curBatch.role === 'receiving' && batchReceiveSaverRef.current?.hasPendingZipEntries()) {
+        const res = batchReceiveSaverRef.current.finalize();
+        if (res.downloadedZip && res.archiveName) {
+          showToast(
+            t('directDrop.savedAsZipToast', {
+              count: res.entryCount,
+              filename: res.archiveName,
+            }),
+            'success'
+          );
+        }
       }
       if (state.phase !== 'idle' && isActiveTransferPhase(state.phase)) {
         if (state.phase === 'transferring_pipe' || state.pipeId) {
@@ -2073,7 +2474,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     getTransportRegistry().teardown(state.transferId);
     setAlwaysAcceptChecked(false);
     dispatch({ type: 'USER_CANCEL', transferId: state.transferId, reason: 'user_canceled' });
-  }, [clearBatchAckTimer, clearQueueTimer, getTransportRegistry, handleDeclineIncoming, resetAll, sendDirectSignal, state]);
+  }, [clearBatchAckTimer, clearQueueTimer, getTransportRegistry, handleDeclineIncoming, resetAll, sendDirectSignal, showToast, state, t]);
 
   const handleDisableTrust = useCallback(() => {
     const curBatch = batchSessionRef.current;
@@ -2474,6 +2875,9 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     const isIncoming = batchSession.role === 'incoming';
     const isSender = batchSession.role === 'sending';
     const sel = summarizeBatchSelection(batchSession.rows);
+    const selectedRows = batchSession.rows.filter((r) => r.selected);
+    const showZipChoice =
+      isIncoming && isFolderOrMultiFileBatch(selectedRows) && supportsDirectoryPicker();
     const prog = summarizeBatchProgress(batchSession.rows);
     const overallPct =
       prog.expectedBytes > 0
@@ -2818,7 +3222,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
               <button
                 type="button"
                 onClick={handleDeclineIncoming}
-                className="apple-press min-h-[38px] px-4 rounded-xl text-sm font-medium border"
+                className="apple-press min-h-[38px] px-4 rounded-xl text-sm font-medium border shrink-0"
                 style={{
                   background: 'var(--surface)',
                   borderColor: 'var(--border)',
@@ -2827,22 +3231,41 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
               >
                 {t('incomingTransfer.decline')}
               </button>
-              <button
-                type="button"
-                disabled={sel.selectedCount === 0}
-                onClick={handleAcceptIncoming}
-                className="apple-press min-h-[38px] px-4 rounded-xl text-sm font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
-                style={{ background: 'var(--accent)', color: 'var(--accent-on)' }}
-                data-testid="batch-accept-btn"
-              >
-                <Check className="w-4 h-4" aria-hidden="true" />
-                <span className="tabular-nums truncate">
-                  {t('directDrop.acceptSelected', {
-                    count: sel.selectedCount,
-                    size: formatByteCount(sel.selectedBytes),
-                  })}
-                </span>
-              </button>
+              <div className="flex items-center gap-2 min-w-0">
+                {showZipChoice && (
+                  <button
+                    type="button"
+                    disabled={sel.selectedCount === 0}
+                    onClick={() => void handleAcceptIncoming('zip')}
+                    className="apple-press min-h-[38px] px-3 rounded-xl text-sm font-medium border inline-flex items-center gap-1.5 disabled:opacity-50 shrink-0"
+                    style={{
+                      background: 'var(--surface)',
+                      borderColor: 'var(--border)',
+                      color: 'var(--text-primary)',
+                    }}
+                    data-testid="batch-accept-zip-btn"
+                  >
+                    <Archive className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span className="whitespace-nowrap">{t('directDrop.saveAsZip')}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={sel.selectedCount === 0}
+                  onClick={() => void handleAcceptIncoming('folder')}
+                  className="apple-press min-h-[38px] px-4 rounded-xl text-sm font-medium inline-flex items-center gap-1.5 disabled:opacity-50 min-w-0"
+                  style={{ background: 'var(--accent)', color: 'var(--accent-on)' }}
+                  data-testid="batch-accept-btn"
+                >
+                  <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span className="tabular-nums truncate">
+                    {t('directDrop.acceptSelected', {
+                      count: sel.selectedCount,
+                      size: formatByteCount(sel.selectedBytes),
+                    })}
+                  </span>
+                </button>
+              </div>
             </>
           ) : (
             <>
@@ -3049,7 +3472,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
           </button>
           <button
             type="button"
-            onClick={handleAcceptIncoming}
+            onClick={() => void handleAcceptIncoming()}
             className="apple-press flex-1 h-9 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5"
             style={{ background: 'var(--accent)', color: 'var(--accent-on)' }}
           >

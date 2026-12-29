@@ -176,6 +176,26 @@ async function testIncomingSelectiveAccept(browser, baseUrl, theme) {
       document.documentElement.classList.toggle('dark', isDark);
       localStorage.clear();
       window.__sentSignals = [];
+      window.__pickerCalls = [];
+      window.showDirectoryPicker = async (opts) => {
+        window.__pickerCalls.push(opts);
+        const makeDir = (name) => ({
+          name,
+          getDirectoryHandle: async (child) => makeDir(child),
+          getFileHandle: async (fname, fopts) => {
+            if (!fopts?.create) {
+              const e = new Error('Not found');
+              e.name = 'NotFoundError';
+              throw e;
+            }
+            return {
+              name: fname,
+              createWritable: async () => ({ write: async () => {}, close: async () => {} }),
+            };
+          },
+        });
+        return makeDir('PickedFolder');
+      };
     }, theme === 'dark');
 
     await page.evaluate(() => {
@@ -223,8 +243,15 @@ async function testIncomingSelectiveAccept(browser, baseUrl, theme) {
     await assertZeroAxeViolations(page, `batch-incoming-${theme}`);
     await maybeScreenshot(page, `direct-drop-batch-incoming-${theme}.png`);
 
-    // Accept selected -> emits batch_accept with only f1, f2, f4
+    // Accept selected -> prompts showDirectoryPicker({ mode: 'readwrite' }) and emits batch_accept with only f1, f2, f4
     await acceptBtn.click();
+    await page.waitForFunction(
+      () => window.__sentSignals.some((s) => s.signal.kind === 'batch_accept'),
+      undefined,
+      { timeout: 5000 }
+    );
+    const pickerCalls = await page.evaluate(() => window.__pickerCalls);
+    assert.deepEqual(pickerCalls, [{ mode: 'readwrite' }]);
     const signalsAfterAccept = await page.evaluate(() => window.__sentSignals);
     const acceptSig = signalsAfterAccept.find((s) => s.signal.kind === 'batch_accept');
     assert.ok(acceptSig, 'Expected batch_accept signal');
@@ -508,6 +535,299 @@ async function testPeerCardDropOpensComposer(browser, baseUrl) {
   }
 }
 
+async function testFolderReceiveDirectoryPickerAndZipFallback(browser, baseUrl) {
+  // 1. Desktop Chromium folder picker receives nested identically-named files via HTTP Direct Pipe fetch
+  const ctxDir = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    serviceWorkers: 'block',
+    reducedMotion: 'reduce',
+  });
+  try {
+    const page = await ctxDir.newPage();
+    await page.route('**/api/direct-pipe/*/download**', async (route) => {
+      const url = route.request().url();
+      if (url.includes('pipe_a')) {
+        await route.fulfill({
+          status: 200,
+          headers: {
+            'Content-Type': 'text/plain',
+            'X-AirBridge-Relative-Path': 'project/a/index.ts',
+          },
+          body: 'export const a = 1;',
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        headers: {
+          'Content-Type': 'text/plain',
+          'X-AirBridge-Relative-Path': '../project/b/index.ts',
+        },
+        body: 'export const b = 2;',
+      });
+    });
+
+    await page.goto(`${baseUrl}/direct-drop-batch.html`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => typeof window.__dispatchDirectEvent === 'function');
+
+    await page.evaluate(() => {
+      localStorage.clear();
+      window.__sentSignals = [];
+      const written = {};
+      window.__writtenFiles = written;
+      const makeDir = (prefix) => ({
+        name: prefix || 'TargetRoot',
+        getDirectoryHandle: async (child) => makeDir(prefix ? `${prefix}/${child}` : child),
+        getFileHandle: async (fname, opts) => {
+          const full = prefix ? `${prefix}/${fname}` : fname;
+          if (!opts?.create) {
+            if (Object.prototype.hasOwnProperty.call(written, full)) {
+              return { name: fname };
+            }
+            const err = new Error('NotFound');
+            err.name = 'NotFoundError';
+            throw err;
+          }
+          return {
+            name: fname,
+            createWritable: async () => {
+              const parts = [];
+              return {
+                write: async (chunk) => {
+                  parts.push(new Uint8Array(chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk)));
+                },
+                close: async () => {
+                  const total = parts.reduce((s, c) => s + c.byteLength, 0);
+                  const merged = new Uint8Array(total);
+                  let off = 0;
+                  for (const p of parts) {
+                    merged.set(p, off);
+                    off += p.byteLength;
+                  }
+                  written[full] = new TextDecoder().decode(merged);
+                },
+              };
+            },
+          };
+        },
+      });
+      window.showDirectoryPicker = async () => makeDir('');
+
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-mac',
+        fromName: 'MacBook Pro',
+        signal: {
+          kind: 'batch_offer',
+          batchId: 'batch_dir_1',
+          sessionId: 'sess_dir_1',
+          folderName: 'project',
+          totalSize: 38,
+          files: [
+            { fileId: 'fa', name: 'index.ts', relativePath: 'project/a/index.ts', size: 19, mime: 'text/plain' },
+            { fileId: 'fb', name: 'index.ts', relativePath: 'project/b/index.ts', size: 19, mime: 'text/plain' },
+          ],
+        },
+      });
+    });
+
+    const dialog = page.locator('[role="dialog"]');
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    // Save as ZIP button should be visible alongside Accept selected
+    await dialog.locator('[data-testid="batch-accept-zip-btn"]').waitFor({ state: 'visible', timeout: 5000 });
+    await dialog.locator('[data-testid="batch-accept-btn"]').click();
+
+    await page.waitForFunction(
+      () => window.__sentSignals.some((s) => s.signal.kind === 'batch_accept'),
+      undefined,
+      { timeout: 5000 }
+    );
+
+    // Emit two HTTP Direct Pipe offers for project/a/index.ts and project/b/index.ts
+    await page.evaluate(() => {
+      window.__dispatchDirectEvent({
+        type: 'direct_pipe_offer',
+        downloadToken: 'tok_a',
+        offer: {
+          pipeId: 'pipe_a',
+          senderId: 'peer-mac',
+          senderName: 'MacBook Pro',
+          targetId: 'self',
+          filename: 'index.ts',
+          relativePath: 'project/a/index.ts',
+          size: 19,
+          contentType: 'text/plain',
+          batchId: 'batch_dir_1',
+          fileId: 'fa',
+          expiresAt: Date.now() + 60000,
+        },
+      });
+    });
+    await page.waitForFunction(
+      () => Object.prototype.hasOwnProperty.call(window.__writtenFiles, 'project/a/index.ts'),
+      undefined,
+      { timeout: 5000 }
+    );
+
+    await page.evaluate(() => {
+      window.__dispatchDirectEvent({
+        type: 'direct_pipe_offer',
+        downloadToken: 'tok_b',
+        offer: {
+          pipeId: 'pipe_b',
+          senderId: 'peer-mac',
+          senderName: 'MacBook Pro',
+          targetId: 'self',
+          filename: 'index.ts',
+          relativePath: '../project/b/index.ts',
+          size: 19,
+          contentType: 'text/plain',
+          batchId: 'batch_dir_1',
+          fileId: 'fb',
+          expiresAt: Date.now() + 60000,
+        },
+      });
+    });
+    await page.waitForFunction(
+      () => Object.prototype.hasOwnProperty.call(window.__writtenFiles, 'project/b/index.ts'),
+      undefined,
+      { timeout: 5000 }
+    );
+
+    const writtenFiles = await page.evaluate(() => window.__writtenFiles);
+    assert.deepEqual(writtenFiles, {
+      'project/a/index.ts': 'export const a = 1;',
+      'project/b/index.ts': 'export const b = 2;',
+    });
+  } finally {
+    await ctxDir.close();
+  }
+
+  // 2. Browser without showDirectoryPicker falls back to a single ZIP archive preserving relative paths
+  const ctxZip = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    serviceWorkers: 'block',
+    reducedMotion: 'reduce',
+    acceptDownloads: true,
+  });
+  try {
+    const page = await ctxZip.newPage();
+    await page.route('**/api/direct-pipe/*/download**', async (route) => {
+      const url = route.request().url();
+      const isA = url.includes('pipe_z1');
+      await route.fulfill({
+        status: 200,
+        headers: {
+          'Content-Type': 'text/plain',
+          'X-AirBridge-Relative-Path': isA ? 'kit/sub1/readme.md' : 'kit/sub2/readme.md',
+        },
+        body: isA ? 'hello-sub1' : 'hello-sub2',
+      });
+    });
+
+    await page.goto(`${baseUrl}/direct-drop-batch.html`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => typeof window.__dispatchDirectEvent === 'function');
+
+    await page.evaluate(() => {
+      localStorage.clear();
+      window.__sentSignals = [];
+      Object.defineProperty(window, 'showDirectoryPicker', {
+        value: undefined,
+        configurable: true,
+        writable: true,
+      });
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-safari',
+        fromName: 'iPad Air',
+        signal: {
+          kind: 'batch_offer',
+          batchId: 'batch_zip_1',
+          sessionId: 'sess_zip_1',
+          folderName: 'kit',
+          totalSize: 20,
+          files: [
+            { fileId: 'z1', name: 'readme.md', relativePath: 'kit/sub1/readme.md', size: 10, mime: 'text/plain' },
+            { fileId: 'z2', name: 'readme.md', relativePath: 'kit/sub2/readme.md', size: 10, mime: 'text/plain' },
+          ],
+        },
+      });
+    });
+
+    const dialog = page.locator('[role="dialog"]');
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    // Without showDirectoryPicker, Save as ZIP button is hidden (Accept directly uses ZIP fallback)
+    assert.equal(await dialog.locator('[data-testid="batch-accept-zip-btn"]').count(), 0);
+    await dialog.locator('[data-testid="batch-accept-btn"]').click();
+
+    await page.waitForFunction(
+      () => window.__sentSignals.some((s) => s.signal.kind === 'batch_accept'),
+      undefined,
+      { timeout: 5000 }
+    );
+
+    const downloadPromise = page.waitForEvent('download', { timeout: 10000 });
+    await page.evaluate(() => {
+      window.__dispatchDirectEvent({
+        type: 'direct_pipe_offer',
+        downloadToken: 'tok_z1',
+        offer: {
+          pipeId: 'pipe_z1',
+          senderId: 'peer-safari',
+          senderName: 'iPad Air',
+          targetId: 'self',
+          filename: 'readme.md',
+          relativePath: 'kit/sub1/readme.md',
+          size: 10,
+          contentType: 'text/plain',
+          batchId: 'batch_zip_1',
+          fileId: 'z1',
+          expiresAt: Date.now() + 60000,
+        },
+      });
+    });
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="batch-row-z1"]')?.textContent?.includes('Done'),
+      undefined,
+      { timeout: 5000 }
+    );
+
+    await page.evaluate(() => {
+      window.__dispatchDirectEvent({
+        type: 'direct_pipe_offer',
+        downloadToken: 'tok_z2',
+        offer: {
+          pipeId: 'pipe_z2',
+          senderId: 'peer-safari',
+          senderName: 'iPad Air',
+          targetId: 'self',
+          filename: 'readme.md',
+          relativePath: 'kit/sub2/readme.md',
+          size: 10,
+          contentType: 'text/plain',
+          batchId: 'batch_zip_1',
+          fileId: 'z2',
+          expiresAt: Date.now() + 60000,
+        },
+      });
+    });
+
+    const dl = await downloadPromise;
+    assert.equal(dl.suggestedFilename(), 'kit.zip');
+    const dlPath = await dl.path();
+    assert.ok(dlPath, 'Expected downloaded ZIP file path');
+    const zipBytes = fs.readFileSync(dlPath);
+    // Verify PKZIP header and both nested paths appear inside the archive
+    assert.equal(zipBytes[0], 0x50); // 'P'
+    assert.equal(zipBytes[1], 0x4b); // 'K'
+    const zipAscii = zipBytes.toString('utf8');
+    assert.ok(zipAscii.includes('kit/sub1/readme.md'), 'Expected kit/sub1/readme.md in ZIP');
+    assert.ok(zipAscii.includes('kit/sub2/readme.md'), 'Expected kit/sub2/readme.md in ZIP');
+  } finally {
+    await ctxZip.close();
+  }
+}
+
 async function run() {
   const { server, baseUrl } = await startServer();
   const browser = await chromium.launch({
@@ -518,6 +838,7 @@ async function run() {
   try {
     await testIncomingSelectiveAccept(browser, baseUrl, 'light');
     await testIncomingSelectiveAccept(browser, baseUrl, 'dark');
+    await testFolderReceiveDirectoryPickerAndZipFallback(browser, baseUrl);
     await testPartialFailureAndPerFileRetry(browser, baseUrl);
     await testPeerCardDropOpensComposer(browser, baseUrl);
     console.log('directDropBatchSession.test.mjs: all assertions passed!');

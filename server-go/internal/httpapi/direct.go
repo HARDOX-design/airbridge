@@ -45,6 +45,11 @@ func sanitizeRelativeDisplayPath(raw string) string {
 	if normalized == "" {
 		return ""
 	}
+	if len(normalized) >= 2 &&
+		((normalized[0] >= 'a' && normalized[0] <= 'z') || (normalized[0] >= 'A' && normalized[0] <= 'Z')) &&
+		normalized[1] == ':' {
+		normalized = normalized[2:]
+	}
 	parts := strings.Split(normalized, "/")
 	clean := make([]string, 0, len(parts))
 	for _, seg := range parts {
