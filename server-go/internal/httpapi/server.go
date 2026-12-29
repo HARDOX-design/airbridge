@@ -1095,7 +1095,7 @@ func (s *Server) handleHostClipboardSyncPatch(w http.ResponseWriter, r *http.Req
 		return
 	}
 	prev, next := s.state.UpdateHostClipboardSync(body.Paused, body.ExcludePasswords)
-	s.persistConfig()
+	s.saveConfigState()
 	if s.osclip != nil {
 		if prev.Paused && !next.Paused {
 			s.osclip.Reseed()
