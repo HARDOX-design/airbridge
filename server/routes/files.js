@@ -1381,8 +1381,24 @@ function createFilesRouter(options) {
       const metaMap = uploadCollisionMeta ? uploadCollisionMeta.get(req) : null;
       const safeChunksDir = path.resolve(CHUNKS_TEMP_DIR);
       const activeUploadsDir = path.resolve(resolveUploadsDir());
+      const releaseBatchPreflightReservations = () => {
+        if (!metaMap) return;
+        for (const f of req.files) {
+          if (!f) continue;
+          const entry =
+            metaMap.get(f) ||
+            (f.path ? metaMap.get(path.resolve(f.path)) : null) ||
+            (f.filename ? metaMap.get(f.filename) : null);
+          if (entry && entry.preflightReservation) {
+            uploadPreflightManager.releaseApprovedUploadSlot(
+              entry.preflightReservation,
+            );
+          }
+        }
+      };
 
       if (!(await hasSufficientDiskSpace())) {
+        releaseBatchPreflightReservations();
         await Promise.all(
           req.files.map(async (f) => {
             if (!f || !f.path) return;
@@ -1421,6 +1437,7 @@ function createFilesRouter(options) {
           parsedSha256s = null;
         }
         if (!Array.isArray(parsedSha256s)) {
+          releaseBatchPreflightReservations();
           await cleanupBatchUploadFiles(req.files, {
             metaMap,
             activeUploadsDir,
@@ -1503,6 +1520,7 @@ function createFilesRouter(options) {
         }
 
         if (checksumFailed) {
+          releaseBatchPreflightReservations();
           await cleanupBatchUploadFiles(req.files, {
             metaMap,
             activeUploadsDir,
@@ -1550,6 +1568,7 @@ function createFilesRouter(options) {
             const existingRel = skipEntry.existingRelPath || file.originalname;
             return {
               skipped: true,
+              preflightReservation: skipEntry.preflightReservation || null,
               record: {
                 name: skipEntry.existingFileName || path.basename(existingRel),
                 originalName: file.originalname,
@@ -1618,12 +1637,24 @@ function createFilesRouter(options) {
       const inActiveVault = [];
       for (const item of processedFiles) {
         if (item.skipped) {
+          if (item.preflightReservation) {
+            uploadPreflightManager.completeApprovedUploadSlot(
+              item.preflightReservation,
+              null,
+            );
+          }
           skippedFiles.push(item.record);
           continue;
         }
 
         const { file, fileMeta, relFromUploads, topFolder, isActiveVault } =
           item;
+        if (fileMeta && fileMeta.preflightReservation) {
+          uploadPreflightManager.completeApprovedUploadSlot(
+            fileMeta.preflightReservation,
+            file.size,
+          );
+        }
         if (targetedMeta && stateStore.setTargetedFile) {
           const senderDeviceId = getClientDeviceId(req);
           const clonedMeta = {
@@ -1845,6 +1876,14 @@ function createFilesRouter(options) {
     return isTransferOwner(entry.owner, req);
   }
 
+  function releaseTransferPreflightReservation(transfer) {
+    if (transfer && transfer.preflightReservation) {
+      uploadPreflightManager.releaseApprovedUploadSlot(
+        transfer.preflightReservation,
+      );
+    }
+  }
+
   setInterval(() => {
     const now = Date.now();
     for (const [id, t] of completedTransfers.entries()) {
@@ -1859,6 +1898,7 @@ function createFilesRouter(options) {
         ? parallelTransferPausedTimeoutMs
         : parallelTransferIdleTimeoutMs;
       if (now - t.lastActivity > idleLimit && t.activeWrites === 0) {
+        releaseTransferPreflightReservation(t);
         activeTransfers.delete(id);
         fs.promises.unlink(t.partPath).catch(() => {});
       }
@@ -2214,12 +2254,16 @@ function createFilesRouter(options) {
       let ROOT = path.resolve(resolveUploadsDir());
       let effectiveRelInput = requestedRelativePath;
       let preflightCollisionPolicy = null;
+      let preflightReservation = null;
+      let preflightApprovedSize = null;
 
       const preflight = verifyUploadPreflightRequest({
         req,
         uploadPreflightManager,
         stateStore,
         rawRelPath: requestedRelativePath,
+        declaredSize: declaredSize ?? tChunks * cSize,
+        reserve: true,
       });
       if (!preflight.ok) {
         throw createHttpError(preflight.status, preflight.error);
@@ -2228,161 +2272,177 @@ function createFilesRouter(options) {
         ROOT = path.resolve(preflight.approvedFile.uploadsRoot);
         effectiveRelInput = preflight.approvedFile.relativePath;
         preflightCollisionPolicy = preflight.approvedFile.policy;
+        preflightReservation = preflight.approvedFile.reservation || null;
+        preflightApprovedSize =
+          typeof preflight.approvedFile.approvedSize === 'number'
+            ? preflight.approvedFile.approvedSize
+            : null;
       }
 
-      const cleanRel = path
-        .normalize(effectiveRelInput)
-        .replace(/\\/g, '/')
-        .replace(/^(\.\.[/\\])+/, '')
-        .replace(/^\/+/, '');
-      const resolvedFinalPath = path.resolve(ROOT, cleanRel);
-      const rel = path.relative(ROOT, resolvedFinalPath);
+      try {
+        const cleanRel = path
+          .normalize(effectiveRelInput)
+          .replace(/\\/g, '/')
+          .replace(/^(\.\.[/\\])+/, '')
+          .replace(/^\/+/, '');
+        const resolvedFinalPath = path.resolve(ROOT, cleanRel);
+        const rel = path.relative(ROOT, resolvedFinalPath);
 
-      if (
-        !rel ||
-        rel.startsWith('..') ||
-        path.isAbsolute(rel) ||
-        !resolvedFinalPath.startsWith(ROOT + path.sep)
-      ) {
-        throw createHttpError(403, 'Access denied: Path traversal detected');
-      }
-      if (hasHiddenPathSegment(cleanRel) || hasHiddenPathSegment(rel)) {
-        throw createHttpError(
-          403,
-          'Access denied: hidden dot-prefixed paths are not allowed',
+        if (
+          !rel ||
+          rel.startsWith('..') ||
+          path.isAbsolute(rel) ||
+          !resolvedFinalPath.startsWith(ROOT + path.sep)
+        ) {
+          throw createHttpError(403, 'Access denied: Path traversal detected');
+        }
+        if (hasHiddenPathSegment(cleanRel) || hasHiddenPathSegment(rel)) {
+          throw createHttpError(
+            403,
+            'Access denied: hidden dot-prefixed paths are not allowed',
+          );
+        }
+
+        const targetDir = path.dirname(resolvedFinalPath);
+        const dirRel = path.relative(ROOT, targetDir);
+        if (
+          targetDir !== ROOT &&
+          (!dirRel ||
+            dirRel.startsWith('..') ||
+            path.isAbsolute(dirRel) ||
+            !targetDir.startsWith(ROOT + path.sep))
+        ) {
+          throw createHttpError(403, 'Access denied: Invalid directory');
+        }
+
+        const baseName = path.basename(resolvedFinalPath);
+        const canonicalFinal = await canonicalizeVaultPathAsync(
+          ROOT,
+          resolvedFinalPath,
         );
-      }
+        if (!canonicalFinal.ok) {
+          if (canonicalFinal.symlinkBlocked) {
+            recordSecurityEvent('symlink_blocked', {
+              ip: getNormalizedRemoteAddress(req),
+              detail: `Upload chunk final path blocked: ${cleanRel.slice(0, 80)}`,
+            });
+            throw createHttpError(
+              403,
+              'Access denied: symbolic links are not allowed',
+            );
+          }
+          throw createHttpError(403, 'Access denied: Path traversal detected');
+        }
+        const normalizedRel =
+          canonicalFinal.relFromUploads || rel.replace(/\\/g, '/');
+        const activeCollisionPolicy =
+          preflightCollisionPolicy ||
+          normalizeCollisionPolicy(
+            stateStore.getState()?.roomSettings?.collisionPolicy,
+          );
+        if (
+          (normalizedRel.includes('/') ||
+            activeCollisionPolicy === 'overwrite') &&
+          canonicalFinal.exists
+        ) {
+          const access = isClientPermittedForFile(req, normalizedRel);
+          if (!access.permitted) {
+            throw createHttpError(
+              403,
+              access.reason ||
+                "Forbidden: cannot overwrite another recipient's targeted file",
+            );
+          }
+        }
 
-      const targetDir = path.dirname(resolvedFinalPath);
-      const dirRel = path.relative(ROOT, targetDir);
-      if (
-        targetDir !== ROOT &&
-        (!dirRel ||
-          dirRel.startsWith('..') ||
-          path.isAbsolute(dirRel) ||
-          !targetDir.startsWith(ROOT + path.sep))
-      ) {
-        throw createHttpError(403, 'Access denied: Invalid directory');
-      }
+        if (targetDir !== ROOT && !targetDir.startsWith(ROOT + path.sep)) {
+          throw createHttpError(403, 'Access denied: Invalid directory');
+        }
+        await fs.promises.mkdir(targetDir, { recursive: true });
 
-      const baseName = path.basename(resolvedFinalPath);
-      const canonicalFinal = await canonicalizeVaultPathAsync(
-        ROOT,
-        resolvedFinalPath,
-      );
-      if (!canonicalFinal.ok) {
-        if (canonicalFinal.symlinkBlocked) {
+        const partPath = path.resolve(
+          targetDir,
+          `.${baseName}.${safeFileId}.part`,
+        );
+        if (!(await isSafeVaultPathAsync(ROOT, partPath))) {
           recordSecurityEvent('symlink_blocked', {
             ip: getNormalizedRemoteAddress(req),
-            detail: `Upload chunk final path blocked: ${cleanRel.slice(0, 80)}`,
+            detail: `Upload temp part path blocked: ${baseName.slice(0, 80)}`,
           });
           throw createHttpError(
             403,
             'Access denied: symbolic links are not allowed',
           );
         }
-        throw createHttpError(403, 'Access denied: Path traversal detected');
-      }
-      const normalizedRel =
-        canonicalFinal.relFromUploads || rel.replace(/\\/g, '/');
-      const activeCollisionPolicy =
-        preflightCollisionPolicy ||
-        normalizeCollisionPolicy(
-          stateStore.getState()?.roomSettings?.collisionPolicy,
+        const partRel = path.relative(ROOT, partPath);
+        if (
+          !partRel ||
+          partRel.startsWith('..') ||
+          path.isAbsolute(partRel) ||
+          !partPath.startsWith(ROOT + path.sep)
+        ) {
+          throw createHttpError(403, 'Access denied: Invalid temp path');
+        }
+
+        const initHandle = await fs.promises.open(
+          partPath,
+          fs.constants.O_RDWR | fs.constants.O_CREAT,
         );
-      if (
-        (normalizedRel.includes('/') ||
-          activeCollisionPolicy === 'overwrite') &&
-        canonicalFinal.exists
-      ) {
-        const access = isClientPermittedForFile(req, normalizedRel);
-        if (!access.permitted) {
-          throw createHttpError(
-            403,
-            access.reason ||
-              "Forbidden: cannot overwrite another recipient's targeted file",
+        try {
+          // Immediately release descriptor so idle transfers hold zero OS file descriptors.
+        } finally {
+          await initHandle.close();
+        }
+
+        if (initEntry.aborted || isAbortedForRequest(safeFileId, req)) {
+          await unlinkPartPathSafely(partPath, ROOT).catch(() => {});
+          throw createHttpError(410, 'Upload was cancelled');
+        }
+
+        const created = {
+          clientIp,
+          ownerIp: owner.ownerIp,
+          isHost: owner.isHost,
+          deviceId: owner.deviceId,
+          sessionId: owner.sessionId,
+          uploadsRoot: ROOT,
+          targetDir,
+          baseName,
+          partPath,
+          resolvedFinalPath,
+          received: new Set(),
+          totalChunks: tChunks,
+          chunkSize: cSize,
+          filename,
+          relativePath: cleanRel,
+          requestedRelativePath,
+          sender,
+          senderDeviceId: getClientDeviceId(req),
+          fileSize: declaredSize,
+          expectedSize: declaredSize,
+          expectedSha256,
+          preflightCollisionPolicy,
+          preflightReservation,
+          preflightApprovedSize,
+          targetedMeta: parseTargetedOptions(req.body),
+          activeWrites: 0,
+          finalizing: false,
+          aborted: false,
+          paused: false,
+          pausedAt: null,
+          lastActivity: now,
+        };
+        activeTransfers.set(safeFileId, created);
+        recordNewTransferCreation(clientIp, now);
+        return created;
+      } catch (err) {
+        if (preflightReservation) {
+          uploadPreflightManager.releaseApprovedUploadSlot(
+            preflightReservation,
           );
         }
+        throw err;
       }
-
-      if (targetDir !== ROOT && !targetDir.startsWith(ROOT + path.sep)) {
-        throw createHttpError(403, 'Access denied: Invalid directory');
-      }
-      await fs.promises.mkdir(targetDir, { recursive: true });
-
-      const partPath = path.resolve(
-        targetDir,
-        `.${baseName}.${safeFileId}.part`,
-      );
-      if (!(await isSafeVaultPathAsync(ROOT, partPath))) {
-        recordSecurityEvent('symlink_blocked', {
-          ip: getNormalizedRemoteAddress(req),
-          detail: `Upload temp part path blocked: ${baseName.slice(0, 80)}`,
-        });
-        throw createHttpError(
-          403,
-          'Access denied: symbolic links are not allowed',
-        );
-      }
-      const partRel = path.relative(ROOT, partPath);
-      if (
-        !partRel ||
-        partRel.startsWith('..') ||
-        path.isAbsolute(partRel) ||
-        !partPath.startsWith(ROOT + path.sep)
-      ) {
-        throw createHttpError(403, 'Access denied: Invalid temp path');
-      }
-
-      const initHandle = await fs.promises.open(
-        partPath,
-        fs.constants.O_RDWR | fs.constants.O_CREAT,
-      );
-      try {
-        // Immediately release descriptor so idle transfers hold zero OS file descriptors.
-      } finally {
-        await initHandle.close();
-      }
-
-      if (initEntry.aborted || isAbortedForRequest(safeFileId, req)) {
-        await unlinkPartPathSafely(partPath, ROOT).catch(() => {});
-        throw createHttpError(410, 'Upload was cancelled');
-      }
-
-      const created = {
-        clientIp,
-        ownerIp: owner.ownerIp,
-        isHost: owner.isHost,
-        deviceId: owner.deviceId,
-        sessionId: owner.sessionId,
-        uploadsRoot: ROOT,
-        targetDir,
-        baseName,
-        partPath,
-        resolvedFinalPath,
-        received: new Set(),
-        totalChunks: tChunks,
-        chunkSize: cSize,
-        filename,
-        relativePath: cleanRel,
-        requestedRelativePath,
-        sender,
-        senderDeviceId: getClientDeviceId(req),
-        fileSize: declaredSize,
-        expectedSize: declaredSize,
-        expectedSha256,
-        preflightCollisionPolicy,
-        targetedMeta: parseTargetedOptions(req.body),
-        activeWrites: 0,
-        finalizing: false,
-        aborted: false,
-        paused: false,
-        pausedAt: null,
-        lastActivity: now,
-      };
-      activeTransfers.set(safeFileId, created);
-      recordNewTransferCreation(clientIp, now);
-      return created;
     })();
 
     inflightTransferInits.set(safeFileId, initEntry);
@@ -2515,6 +2575,12 @@ function createFilesRouter(options) {
   }
 
   function markParallelTransferCompleted(safeFileId, transfer, file) {
+    if (transfer && transfer.preflightReservation) {
+      uploadPreflightManager.completeApprovedUploadSlot(
+        transfer.preflightReservation,
+        file?.skipped ? null : transfer.expectedSize,
+      );
+    }
     completedTransfers.set(safeFileId, {
       clientIp: transfer.clientIp,
       ownerIp: transfer.ownerIp,
@@ -2698,6 +2764,7 @@ function createFilesRouter(options) {
                   isAbortedForRequest(meta.safeFileId, req)) &&
                 transfer.activeWrites === 0
               ) {
+                releaseTransferPreflightReservation(transfer);
                 activeTransfers.delete(meta.safeFileId);
                 await unlinkPartPathSafely(
                   transfer.partPath,
@@ -2716,6 +2783,7 @@ function createFilesRouter(options) {
                 transfer.activeWrites === 0 &&
                 !transfer.finalizing
               ) {
+                releaseTransferPreflightReservation(transfer);
                 activeTransfers.delete(meta.safeFileId);
                 await fs.promises.unlink(transfer.partPath).catch(() => {});
               }
@@ -3055,6 +3123,7 @@ function createFilesRouter(options) {
               (transfer.aborted || isAbortedForRequest(meta.safeFileId, req)) &&
               transfer.activeWrites === 0
             ) {
+              releaseTransferPreflightReservation(transfer);
               activeTransfers.delete(meta.safeFileId);
               await unlinkPartPathSafely(
                 transfer.partPath,
@@ -3069,6 +3138,7 @@ function createFilesRouter(options) {
 
         if (transfer.aborted || isAbortedForRequest(safeFileId, req)) {
           if (transfer.activeWrites === 0) {
+            releaseTransferPreflightReservation(transfer);
             activeTransfers.delete(safeFileId);
             await unlinkPartPathSafely(
               transfer.partPath,
@@ -3100,6 +3170,7 @@ function createFilesRouter(options) {
             !partPath.startsWith(uploadsRoot + path.sep) ||
             !finalDest.startsWith(uploadsRoot + path.sep)
           ) {
+            releaseTransferPreflightReservation(transfer);
             activeTransfers.delete(safeFileId);
             return res
               .status(403)
@@ -3108,7 +3179,20 @@ function createFilesRouter(options) {
 
           const partStat = await fs.promises.stat(partPath);
           const actualSize = partStat.size;
+          if (
+            typeof transfer.preflightApprovedSize === 'number' &&
+            actualSize > transfer.preflightApprovedSize
+          ) {
+            releaseTransferPreflightReservation(transfer);
+            activeTransfers.delete(safeFileId);
+            await fs.promises.unlink(partPath).catch(() => {});
+            return res.status(403).json({
+              error:
+                'Forbidden: uploaded file size exceeds the approved manifest size',
+            });
+          }
           if (actualSize !== transfer.expectedSize) {
+            releaseTransferPreflightReservation(transfer);
             activeTransfers.delete(safeFileId);
             await fs.promises.unlink(partPath).catch(() => {});
             return res.status(400).json({
@@ -3130,6 +3214,7 @@ function createFilesRouter(options) {
               finalDest,
             );
             if (!canonicalDest.ok) {
+              releaseTransferPreflightReservation(transfer);
               activeTransfers.delete(safeFileId);
               await fs.promises.unlink(partPath).catch(() => {});
               return res.status(403).json({
@@ -3141,6 +3226,7 @@ function createFilesRouter(options) {
                 canonicalDest.relFromUploads || transfer.relativePath;
               const access = isClientPermittedForFile(req, authRelPath);
               if (!access.permitted) {
+                releaseTransferPreflightReservation(transfer);
                 activeTransfers.delete(safeFileId);
                 await fs.promises.unlink(partPath).catch(() => {});
                 return res.status(403).json({
@@ -3159,6 +3245,7 @@ function createFilesRouter(options) {
               actualSha256.toLowerCase() !==
               transfer.expectedSha256.toLowerCase()
             ) {
+              releaseTransferPreflightReservation(transfer);
               activeTransfers.delete(safeFileId);
               await fs.promises.unlink(partPath).catch(() => {});
               return res.status(400).json({
@@ -3308,6 +3395,7 @@ function createFilesRouter(options) {
           failedTransfer?.finalizing &&
           isTransferOwner(failedTransfer, req)
         ) {
+          releaseTransferPreflightReservation(failedTransfer);
           activeTransfers.delete(failedId);
           await fs.promises.unlink(failedTransfer.partPath).catch(() => {});
         }
@@ -3360,6 +3448,7 @@ function createFilesRouter(options) {
 
     if (active) {
       active.aborted = true;
+      releaseTransferPreflightReservation(active);
       activeTransfers.delete(safeFileId);
       if (active.activeWrites === 0) {
         const removedPart = await unlinkPartPathSafely(
@@ -3551,14 +3640,28 @@ function createFilesRouter(options) {
     checkDiskQuotaMiddleware,
     upload.single('file'),
     async (req, res) => {
+      const metaMap = uploadCollisionMeta ? uploadCollisionMeta.get(req) : null;
+      const snapEntry =
+        metaMap && req.file
+          ? metaMap.get(req.file) ||
+            (req.file.path ? metaMap.get(path.resolve(req.file.path)) : null)
+          : null;
       try {
         if (!req.file) {
           return res.status(400).json({ error: 'No image uploaded' });
         }
 
         const activeUploadsDir = path.resolve(resolveUploadsDir());
+        const snapUploadsRoot = path.resolve(
+          snapEntry?.uploadsRoot || activeUploadsDir,
+        );
         if (!(await hasSufficientDiskSpace())) {
-          const safeUploadsDir = activeUploadsDir;
+          if (snapEntry && snapEntry.preflightReservation) {
+            uploadPreflightManager.releaseApprovedUploadSlot(
+              snapEntry.preflightReservation,
+            );
+          }
+          const safeUploadsDir = snapUploadsRoot;
           const snapFileName = path.basename(
             req.file ? req.file.path || req.file.filename || '' : '',
           );
@@ -3575,15 +3678,13 @@ function createFilesRouter(options) {
         }
 
         const canonicalSnap = await canonicalizeVaultPathAsync(
-          activeUploadsDir,
+          snapUploadsRoot,
           req.file.path,
         );
         const relFromUploads =
           canonicalSnap.ok && canonicalSnap.relFromUploads
             ? canonicalSnap.relFromUploads
-            : path
-                .relative(activeUploadsDir, req.file.path)
-                .replace(/\\/g, '/');
+            : path.relative(snapUploadsRoot, req.file.path).replace(/\\/g, '/');
         const targetedMeta = parseTargetedOptions(req.body);
         if (targetedMeta && stateStore.setTargetedFile) {
           stateStore.setTargetedFile(relFromUploads, targetedMeta);
@@ -3625,22 +3726,36 @@ function createFilesRouter(options) {
           );
         }
 
-        const snapRelFromUploads = req.file.path
-          ? path.relative(activeUploadsDir, req.file.path).replace(/\\/g, '/')
-          : '';
-        const snapTopFolder = getTopFolderFromRelativePath(
-          snapRelFromUploads,
-          false,
-        );
-        invalidateCache(snapTopFolder ? [snapTopFolder] : []);
-        broadcastFilesUploaded(
-          [fileInfo],
-          req.body.sender || 'Mobile Camera',
-          getClientDeviceId(req),
-        );
+        if (snapUploadsRoot === activeUploadsDir) {
+          const snapRelFromUploads = req.file.path
+            ? path.relative(snapUploadsRoot, req.file.path).replace(/\\/g, '/')
+            : '';
+          const snapTopFolder = getTopFolderFromRelativePath(
+            snapRelFromUploads,
+            false,
+          );
+          invalidateCache(snapTopFolder ? [snapTopFolder] : []);
+          broadcastFilesUploaded(
+            [fileInfo],
+            req.body.sender || 'Mobile Camera',
+            getClientDeviceId(req),
+          );
+        }
+
+        if (snapEntry && snapEntry.preflightReservation) {
+          uploadPreflightManager.completeApprovedUploadSlot(
+            snapEntry.preflightReservation,
+            snapEntry.skipped ? null : req.file.size,
+          );
+        }
 
         res.json({ success: true, file: fileInfo });
       } catch (err) {
+        if (snapEntry && snapEntry.preflightReservation) {
+          uploadPreflightManager.releaseApprovedUploadSlot(
+            snapEntry.preflightReservation,
+          );
+        }
         console.error('[Snap Upload Error]', err);
         res.status(500).json({ error: err.message });
       }
