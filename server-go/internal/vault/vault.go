@@ -40,6 +40,7 @@ type Store struct {
 	dir  string
 	root *os.Root
 	plannedOpener
+	listCache listCache
 }
 
 func Open(dir string) (*Store, error) {
@@ -59,7 +60,7 @@ func Open(dir string) (*Store, error) {
 		_ = root.Close()
 		return nil, err
 	}
-	return &Store{dir: abs, root: root, plannedOpener: opener}, nil
+	return &Store{dir: abs, root: root, plannedOpener: opener, listCache: newListCache()}, nil
 }
 
 func (s *Store) Dir() string {
@@ -67,6 +68,7 @@ func (s *Store) Dir() string {
 }
 
 func (s *Store) Close() error {
+	s.InvalidateListCache()
 	var firstErr error
 	if s.root != nil {
 		firstErr = s.root.Close()
@@ -107,9 +109,14 @@ func (s *Store) Delete(rawRel string) error {
 		return err
 	}
 	if info.IsDir() {
-		return s.root.RemoveAll(clean)
+		err = s.root.RemoveAll(clean)
+	} else {
+		err = s.root.Remove(clean)
 	}
-	return s.root.Remove(clean)
+	if err == nil {
+		s.InvalidateListCache()
+	}
+	return err
 }
 
 // Exists reports whether a safe relative path already exists in the vault.
@@ -196,5 +203,6 @@ func (s *Store) Rename(rawOldRel, rawNewLeaf string) (string, bool, error) {
 	if err := s.root.Rename(oldClean, newClean); err != nil {
 		return "", false, err
 	}
+	s.InvalidateListCache()
 	return filepath.ToSlash(newClean), info.IsDir(), nil
 }

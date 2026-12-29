@@ -762,6 +762,60 @@ func (m *Manager) IsPermittedForFile(relPath string, isHost bool, devID string) 
 	return isPermittedMeta(meta, devID, time.Now().UnixMilli())
 }
 
+// FilePermitSnapshot captures a lock-free permission predicate for a single
+// request. It returns nil when the caller has unrestricted visibility (host
+// requests, no targeted files, or no targeted files denied for devID).
+func (m *Manager) FilePermitSnapshot(isHost bool, devID string) func(relPath string) bool {
+	if isHost {
+		return nil
+	}
+	m.mu.Lock()
+	if len(m.targeted) == 0 {
+		m.mu.Unlock()
+		return nil
+	}
+	nowMs := time.Now().UnixMilli()
+	var denied map[string]struct{}
+	for key, meta := range m.targeted {
+		if !isPermittedMeta(meta, devID, nowMs) {
+			if denied == nil {
+				denied = make(map[string]struct{})
+			}
+			denied[key] = struct{}{}
+		}
+	}
+	m.mu.Unlock()
+	if len(denied) == 0 {
+		return nil
+	}
+	return func(relPath string) bool {
+		if relPath == "" {
+			return false
+		}
+		if _, blocked := denied[relPath]; blocked {
+			return false
+		}
+		if needsTargetedNormalization(relPath) {
+			norm := normalizeTargetedKey(relPath)
+			if norm == "" {
+				return false
+			}
+			if _, blocked := denied[norm]; blocked {
+				return false
+			}
+		}
+		return true
+	}
+}
+
+func needsTargetedNormalization(s string) bool {
+	first, last := s[0], s[len(s)-1]
+	if first == ' ' || last == ' ' || first == '\t' || last == '\t' || first == '/' || last == '/' {
+		return true
+	}
+	return strings.ContainsRune(s, '\\') || strings.Contains(s, "//") || strings.Contains(s, "..") || strings.HasPrefix(s, "./") || strings.Contains(s, "/./")
+}
+
 // IsPermittedForPathOrPrefix returns true if the caller is permitted to access
 // both relPath itself and every targeted file nested under relPath/.
 func (m *Manager) IsPermittedForPathOrPrefix(relPath string, isHost bool, devID string) bool {

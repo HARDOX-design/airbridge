@@ -174,3 +174,54 @@ func TestAuditLogNonNilEmptyJSON(t *testing.T) {
 		t.Fatalf("expected AuditLog to return an independent copy, got %+v", again)
 	}
 }
+
+func TestFilePermitSnapshotParity(t *testing.T) {
+	m := New()
+	if fn := m.FilePermitSnapshot(true, ""); fn != nil {
+		t.Fatal("expected nil snapshot for host")
+	}
+	if fn := m.FilePermitSnapshot(false, "dev_any"); fn != nil {
+		t.Fatal("expected nil snapshot when no targeted files exist")
+	}
+
+	m.SetTargetedFile("My Folder/Secret File.txt", TargetedMeta{RecipientIDs: []string{"dev_alice"}})
+	m.SetTargetedFile("expired.txt", TargetedMeta{
+		RecipientIDs: []string{"dev_alice"},
+		ExpiresAt:    time.Now().Add(-time.Minute).UnixMilli(),
+	})
+
+	if fn := m.FilePermitSnapshot(true, ""); fn != nil {
+		t.Fatal("expected nil snapshot for host even with targeted files")
+	}
+
+	aliceFn := m.FilePermitSnapshot(false, "dev_alice")
+	if aliceFn == nil {
+		t.Fatal("expected non-nil snapshot for alice due to expired.txt")
+	}
+	bobFn := m.FilePermitSnapshot(false, "dev_bob")
+	if bobFn == nil {
+		t.Fatal("expected non-nil snapshot for bob")
+	}
+
+	cases := []struct {
+		devID string
+		fn    func(string) bool
+		path  string
+	}{
+		{"dev_alice", aliceFn, "My Folder/Secret File.txt"},
+		{"dev_alice", aliceFn, "expired.txt"},
+		{"dev_alice", aliceFn, "public.txt"},
+		{"dev_bob", bobFn, "My Folder/Secret File.txt"},
+		{"dev_bob", bobFn, "/My Folder\\Secret File.txt"},
+		{"dev_bob", bobFn, " My Folder/Secret File.txt "},
+		{"dev_bob", bobFn, "public file with spaces.txt"},
+		{"dev_bob", bobFn, ""},
+	}
+	for _, tc := range cases {
+		want := m.IsPermittedForFile(tc.path, false, tc.devID)
+		got := tc.fn(tc.path)
+		if got != want {
+			t.Errorf("FilePermitSnapshot(%q)(%q) = %v, want %v", tc.devID, tc.path, got, want)
+		}
+	}
+}

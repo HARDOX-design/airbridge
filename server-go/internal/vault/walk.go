@@ -3,7 +3,6 @@ package vault
 import (
 	"cmp"
 	"io/fs"
-	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -31,55 +30,11 @@ func (s *Store) List() ([]Entry, error) {
 // omitting files for which permit(relPath) returns false and directories that
 // contain only unpermitted files.
 func (s *Store) ListFiltered(permit func(relPath string) bool) ([]Entry, error) {
-	dirEntries, err := os.ReadDir(s.dir)
+	snap, err := s.getListSnapshot()
 	if err != nil {
 		return nil, err
 	}
-
-	items := make([]Entry, 0, len(dirEntries))
-	for _, de := range dirEntries {
-		name := de.Name()
-		if shouldSkipName(name) {
-			continue
-		}
-		info, err := s.root.Lstat(name)
-		if err != nil || info.Mode()&os.ModeSymlink != 0 {
-			continue
-		}
-		modMs := info.ModTime().UnixMilli()
-		if info.IsDir() {
-			count, total, excluded := s.dirStatsFiltered(name, permit)
-			if excluded > 0 && count == 0 {
-				continue
-			}
-			items = append(items, Entry{
-				Name:        name,
-				IsDirectory: true,
-				FileCount:   count,
-				Size:        total,
-				ModifiedAt:  modMs,
-				Path:        "/api/download-folder/" + encodeVaultSegment(name),
-			})
-			continue
-		}
-		if info.Mode().IsRegular() {
-			if permit != nil && !permit(name) {
-				continue
-			}
-			items = append(items, Entry{
-				Name:        name,
-				IsDirectory: false,
-				Size:        info.Size(),
-				ModifiedAt:  modMs,
-				Path:        "/api/files/" + encodeVaultSegment(name),
-			})
-		}
-	}
-
-	slices.SortFunc(items, func(a, b Entry) int {
-		return cmp.Compare(b.ModifiedAt, a.ModifiedAt)
-	})
-	return items, nil
+	return filterListSnapshot(snap, permit), nil
 }
 
 func (s *Store) dirStatsFiltered(dirName string, permit func(relPath string) bool) (int, int64, int) {

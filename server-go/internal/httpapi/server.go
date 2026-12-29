@@ -294,6 +294,7 @@ func (s *Server) swapStore(next *vault.Store) (prevDir string, activeInPrev int)
 		return "", 0
 	}
 	if old.store != nil {
+		old.store.InvalidateListCache()
 		prevDir = old.store.Dir()
 	}
 	rem := old.refs.Add(-1)
@@ -722,9 +723,7 @@ func (s *Server) filePermitFunc(r *http.Request) func(relPath string) bool {
 		return nil
 	}
 	devID := s.resolveClientDeviceID(r)
-	return func(relPath string) bool {
-		return s.sec.IsPermittedForFile(relPath, false, devID)
-	}
+	return s.sec.FilePermitSnapshot(false, devID)
 }
 
 func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
