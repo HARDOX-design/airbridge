@@ -26,7 +26,7 @@ const {
   isEncryptedPayloadFilename,
   decryptFileAesGcm,
   promptHiddenInput,
-  resolvePassphrase,
+  createCachedPassphraseResolver,
 } = require('./e2ee');
 
 const DEFAULT_CONCURRENCY = 6;
@@ -1225,26 +1225,8 @@ async function downloadArchiveToDir(options) {
     throw createAbortError();
   }
 
-  let resolvedPassphrase = null;
-  let passphrasePromise = null;
-  const resolveArchivePassphrase = () => {
-    if (resolvedPassphrase !== null) {
-      return Promise.resolve(resolvedPassphrase);
-    }
-    if (!passphrasePromise) {
-      passphrasePromise = Promise.resolve()
-        .then(() => getPassphrase())
-        .then((value) => {
-          resolvedPassphrase = value;
-          return value;
-        })
-        .catch((err) => {
-          passphrasePromise = null;
-          throw err;
-        });
-    }
-    return passphrasePromise;
-  };
+  const resolveArchivePassphrase =
+    createCachedPassphraseResolver(getPassphrase);
 
   if (pipelineDecrypt && (decrypt || eagerPassphrase)) {
     await resolveArchivePassphrase();
@@ -2695,26 +2677,17 @@ async function downloadTargets(options) {
     );
   }
 
-  let cachedPassphrasePromise = null;
-  const getPassphrase = () => {
-    if (!cachedPassphrasePromise) {
-      cachedPassphrasePromise = resolvePassphrase({
-        passphrase,
-        passphraseEnv,
-        passphraseFile,
-        env,
-        cwd,
-        promptPassphrase,
-        stdin,
-        stderr,
-        signal,
-      }).catch((err) => {
-        cachedPassphrasePromise = null;
-        throw err;
-      });
-    }
-    return cachedPassphrasePromise;
-  };
+  const getPassphrase = createCachedPassphraseResolver({
+    passphrase,
+    passphraseEnv,
+    passphraseFile,
+    env,
+    cwd,
+    promptPassphrase,
+    stdin,
+    stderr,
+    signal,
+  });
 
   const activeProgress = toStdout ? null : progress;
   if (activeProgress) {
