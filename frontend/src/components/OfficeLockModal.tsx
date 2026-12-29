@@ -2,7 +2,13 @@ import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useCallback, useId, useRef } from 'react';
 import { M3ShieldLockIcon, M3KeyIcon } from './M3Icons';
 import { Loader2, Users, ArrowLeft } from 'lucide-react';
-import { getDeviceId, getDeviceName, getAuthHeaders } from '../utils/device';
+import {
+  getDeviceId,
+  getDeviceName,
+  setDeviceName,
+  MAX_DEVICE_NAME_LENGTH,
+  getAuthHeaders,
+} from '../utils/device';
 import { AccessibleModal } from './AccessibleModal';
 import { useAnnouncer } from '../hooks/useAnnouncer';
 import { useVisibilityAwarePoll } from '../hooks/useVisibilityAwarePoll';
@@ -19,7 +25,10 @@ interface ApprovalStatusResponse {
 interface OfficeLockModalProps {
   isOpen: boolean;
   isConnected: boolean;
-  onVerifyPin: (pin: string) => Promise<{ success: boolean; pendingApproval?: boolean; message?: string } | boolean>;
+  onVerifyPin: (
+    pin: string,
+    deviceName?: string
+  ) => Promise<{ success: boolean; pendingApproval?: boolean; message?: string } | boolean>;
   showToast: (msg: string) => void;
   serverInfo?: any;
 }
@@ -35,6 +44,7 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
   const titleId = useId();
   const pinInputRef = useRef<HTMLInputElement | null>(null);
   const [pinInput, setPinInput] = useState('');
+  const [deviceNameInput, setDeviceNameInput] = useState(() => getDeviceName());
   const [isVerifying, setIsVerifying] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const serverSecurityEnabled = serverInfo?.officeSecurity ? Boolean(serverInfo.officeSecurity.enabled) : true;
@@ -64,7 +74,11 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
     prevModalSync.serverSecurityEnabled !== serverSecurityEnabled ||
     prevModalSync.serverPendingApproval !== serverPendingApproval
   ) {
+    const wasOpen = prevModalSync.isOpen;
     setPrevModalSync({ isOpen, serverSecurityEnabled, serverPendingApproval });
+    if (!wasOpen && isOpen) {
+      setDeviceNameInput(getDeviceName());
+    }
     if (!isOpen || !serverSecurityEnabled) {
       setIsWaitingApproval(false);
     } else if (serverPendingApproval) {
@@ -122,8 +136,11 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
     setIsVerifying(true);
     setErrorMsg('');
 
+    const resolvedDeviceName = setDeviceName(deviceNameInput);
+    setDeviceNameInput(resolvedDeviceName);
+
     try {
-      const result = await onVerifyPin(clean);
+      const result = await onVerifyPin(clean, resolvedDeviceName);
       if (typeof result === 'object' && result.pendingApproval) {
         setIsWaitingApproval(true);
         setErrorMsg('');
@@ -251,6 +268,27 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
                         {errorMsg}
                       </p>
                     )}
+                  </div>
+
+                  <div className="text-start">
+                    <label
+                      htmlFor="office-device-name"
+                      className="block text-xs font-medium text-ab-textSecondary mb-1.5"
+                    >
+                      {t('officeLock.deviceNameLabel')}
+                    </label>
+                    <input
+                      id="office-device-name"
+                      data-testid="office-device-name"
+                      type="text"
+                      maxLength={MAX_DEVICE_NAME_LENGTH}
+                      autoComplete="off"
+                      value={deviceNameInput}
+                      onChange={(e) => setDeviceNameInput(e.target.value)}
+                      disabled={isVerifying}
+                      placeholder={t('officeLock.deviceNamePlaceholder')}
+                      className="ab-input h-10 text-sm disabled:opacity-60 disabled:cursor-not-allowed"
+                    />
                   </div>
 
                   <button

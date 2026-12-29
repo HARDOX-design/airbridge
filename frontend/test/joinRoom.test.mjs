@@ -918,6 +918,198 @@ async function testOfficeLockModalFallbackDeniedAndExpired(browser, baseUrl) {
   }
 }
 
+async function testCustomDeviceNameSubmission(browser, baseUrl) {
+  const context = await createJoinContext(browser, 'light', { width: 390, height: 844 });
+  await addMockEventSource(context);
+  try {
+    const page = await context.newPage();
+    const submittedPayloads = [];
+
+    await page.route('**/api/office/redeem-code', async (route) => {
+      submittedPayloads.push(route.request().postDataJSON());
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          pendingApproval: true,
+          deviceId: 'dev_custom_name_1',
+          message: 'Code verified. Waiting for host approval...',
+        }),
+      });
+    });
+
+    await page.goto(`${baseUrl}/join`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('h1:has-text("Enter 6-digit pairing code")', { timeout: 10000 });
+
+    const nameInput = page.locator('#join-device-name');
+    const initialName = await nameInput.inputValue();
+    assert.match(initialName, /.+-[A-Z0-9]{4}$/, `Expected distinctive default device name, got "${initialName}"`);
+
+    // Submit with a custom device name
+    await nameInput.fill('  Studio iPad  ');
+    await page.locator('.digit-input').first().focus();
+    await page.keyboard.type('246810');
+    await page.locator('#join-submit').click();
+
+    await page.waitForSelector('[data-testid="join-cancel"]', { timeout: 5000 });
+    assert.equal(submittedPayloads.length, 1);
+    assert.equal(submittedPayloads[0].deviceName, 'Studio iPad');
+    assert.equal(await nameInput.isDisabled(), true, 'Expected device name input to disable while waiting');
+    assert.equal(await nameInput.inputValue(), 'Studio iPad');
+    assert.equal(
+      await page.evaluate(() => localStorage.getItem('airbridge_device_name')),
+      'Studio iPad'
+    );
+
+    // Cancel waiting and submit with a blank name -> should fall back to distinctive default
+    await page.locator('[data-testid="join-cancel"]').click();
+    await page.waitForFunction(() => !document.querySelector('#join-device-name')?.disabled, { timeout: 5000 });
+    await nameInput.fill('   ');
+    await page.locator('.digit-input').first().focus();
+    await page.keyboard.type('135790');
+    await page.locator('#join-submit').click();
+
+    await page.waitForSelector('[data-testid="join-cancel"]', { timeout: 5000 });
+    assert.equal(submittedPayloads.length, 2);
+    assert.match(
+      submittedPayloads[1].deviceName,
+      /.+-[A-Z0-9]{4}$/,
+      `Expected blank device name to fall back to distinctive default, got "${submittedPayloads[1].deviceName}"`
+    );
+    assert.equal(
+      await page.evaluate(() => localStorage.getItem('airbridge_device_name')),
+      null,
+      'Expected blank device name not to persist empty string in localStorage'
+    );
+    console.log('  [PASS] /join submits custom deviceName, persists it, disables while waiting, and falls back when cleared');
+  } finally {
+    await context.close();
+  }
+}
+
+async function testOfficeLockModalCustomDeviceName(browser, baseUrl, screenshotDir) {
+  const context = await createJoinContext(browser, 'dark', { width: 1024, height: 768 });
+  try {
+    const page = await context.newPage();
+    let verifyPayload = null;
+
+    const mockServerInfo = {
+      primaryIp: '192.168.1.42',
+      allIps: [{ address: '192.168.1.42', interface: 'en0', isWifi: true }],
+      port: 3000,
+      isHost: false,
+      officeSecurity: {
+        enabled: true,
+        authenticated: false,
+        requiresAuth: true,
+        requireApproval: true,
+        isPendingApproval: false,
+        isApproved: false,
+      },
+      approvedDevices: [],
+      pendingApprovalRequests: [],
+    };
+
+    await page.routeWebSocket(/\/ws/, (ws) => {
+      setTimeout(() => {
+        try {
+          ws.send(JSON.stringify({ type: 'auth_required', officeSecurity: true }));
+        } catch {}
+      }, 50);
+    });
+
+    await page.route('**/api/info', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(mockServerInfo),
+      })
+    );
+
+    await page.route('**/api/room-settings', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          roomName: 'AirBridge Room',
+          maxParticipants: 0,
+          allowUploads: true,
+          allowChat: true,
+          allowClipboard: true,
+        }),
+      })
+    );
+
+    await page.route('**/api/share-links', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ links: [] }) })
+    );
+
+    await page.route('**/api/update/status', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ updateAvailable: false }) })
+    );
+
+    await page.route('**/api/files', (route) =>
+      route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: 'Locked' }) })
+    );
+
+    await page.route('**/api/office/verify-pin', async (route) => {
+      verifyPayload = route.request().postDataJSON();
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          pendingApproval: true,
+          deviceId: 'dev_office_custom_1',
+          token: 'sess_office_1',
+          deviceToken: 'dtok_office_1',
+        }),
+      });
+    });
+
+    await page.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=Office Room Protected', { timeout: 20000 });
+
+    const nameInput = page.locator('#office-device-name');
+    const initialName = await nameInput.inputValue();
+    assert.match(initialName, /.+-[A-Z0-9]{4}$/, `OfficeLockModal: expected distinctive default name, got "${initialName}"`);
+
+    await page.fill('input[aria-label="4-digit Office Room PIN"]', '4321');
+    await nameInput.fill('  Alex MacBook Pro  ');
+
+    if (screenshotDir) {
+      fs.mkdirSync(screenshotDir, { recursive: true });
+      await page.screenshot({
+        path: path.join(screenshotDir, 'office-lock-dark-pin.png'),
+      });
+    }
+
+    await page.getByRole('button', { name: 'Unlock Workspace' }).click();
+    await page.waitForSelector('text=Waiting for Host Approval', { timeout: 10000 });
+
+    assert.ok(verifyPayload, 'Expected /api/office/verify-pin to be called');
+    assert.equal(verifyPayload.pin, '4321');
+    assert.equal(verifyPayload.deviceName, 'Alex MacBook Pro');
+    assert.equal(verifyPayload.name, 'Alex MacBook Pro');
+    assert.equal(
+      await page.evaluate(() => localStorage.getItem('airbridge_device_name')),
+      'Alex MacBook Pro'
+    );
+    await page.waitForSelector('text=Alex MacBook Pro', { timeout: 5000 });
+
+    if (screenshotDir) {
+      await page.screenshot({
+        path: path.join(screenshotDir, 'office-lock-dark-waiting.png'),
+      });
+    }
+
+    console.log('  [PASS] OfficeLockModal submits custom deviceName to /api/office/verify-pin and displays it while waiting');
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   const server = await createServer({
     root: frontendRoot,
@@ -952,6 +1144,8 @@ async function main() {
     await testFallbackPollingExpired(browser, baseUrl);
     await testCancelWaitingStopsSseAndPolling(browser, baseUrl);
     await testOfficeLockModalFallbackDeniedAndExpired(browser, baseUrl);
+    await testCustomDeviceNameSubmission(browser, baseUrl);
+    await testOfficeLockModalCustomDeviceName(browser, baseUrl, screenshotDir);
     console.log('\nAll /join reflow, contrast, target-size, explicit-submit, SSE recovery, and OfficeLockModal tests passed.');
   } finally {
     await browser.close();
