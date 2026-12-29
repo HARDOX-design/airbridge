@@ -674,6 +674,7 @@ async function runSuiteForTheme(browser, baseUrl, theme, failures, screenshotDir
     viewport: { width: 1280, height: 900 },
     serviceWorkers: 'block',
     reducedMotion: 'reduce',
+    permissions: ['clipboard-write'],
   });
   await desktopContext.addInitScript((selectedTheme) => {
     localStorage.setItem('airbridge_site_prefs_v1', JSON.stringify({ theme: selectedTheme }));
