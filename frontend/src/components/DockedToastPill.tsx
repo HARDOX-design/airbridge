@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useRef } from 'react';
+import React, { useCallback } from 'react';
 import { m, AnimatePresence } from 'framer-motion';
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
 import type { ToastInfo } from '../hooks/useWebSocket';
+import { useDockedPillFocus } from '../hooks/useDockedPillFocus';
 import { CompactButton } from './CompactButton';
 import { useTranslation } from '../i18n';
 
@@ -54,46 +55,16 @@ export const DockedToastPill: React.FC<DockedToastPillProps> = ({
   onDismissToast,
 }) => {
   const { t } = useTranslation();
-  const isHoveredRef = useRef(false);
-  const isFocusedRef = useRef(false);
-
-  useEffect(() => {
-    if (!toast) {
-      isHoveredRef.current = false;
-      isFocusedRef.current = false;
-    }
-  }, [toast]);
-
-  const handlePointerEnter = useCallback(() => {
-    isHoveredRef.current = true;
-    onPauseStandardToast?.();
-  }, [onPauseStandardToast]);
-
-  const handlePointerLeave = useCallback(() => {
-    isHoveredRef.current = false;
-    if (!isFocusedRef.current) {
-      onResumeStandardToast?.();
-    }
-  }, [onResumeStandardToast]);
-
-  const handleFocusCapture = useCallback(() => {
-    isFocusedRef.current = true;
-    onPauseStandardToast?.();
-  }, [onPauseStandardToast]);
-
-  const handleBlurCapture = useCallback(
-    (e: React.FocusEvent<HTMLDivElement>) => {
-      const relatedTarget = e.relatedTarget as Node | null;
-      if (relatedTarget && e.currentTarget.contains(relatedTarget)) {
-        return;
-      }
-      isFocusedRef.current = false;
-      if (!isHoveredRef.current) {
-        onResumeStandardToast?.();
-      }
-    },
-    [onResumeStandardToast]
-  );
+  const {
+    handlePointerEnter,
+    handlePointerLeave,
+    handleFocusCapture,
+    handleBlurCapture,
+  } = useDockedPillFocus({
+    toast,
+    onPause: onPauseStandardToast,
+    onResume: onResumeStandardToast,
+  });
 
   const handleDismiss = useCallback(() => {
     if (toast?.onDismiss) {
@@ -109,7 +80,7 @@ export const DockedToastPill: React.FC<DockedToastPillProps> = ({
     <AnimatePresence initial={false}>
       {toast && (
         <m.div
-          key={toast.id ?? `${toast.type}:${toast.message}`}
+          key="docked-toast-pill"
           ref={toastPillRef}
           initial={{ opacity: 0, y: -6, scale: 0.98 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
