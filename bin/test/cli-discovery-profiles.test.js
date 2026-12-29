@@ -1299,9 +1299,10 @@ describe('Context-aware --remember argument parsing', () => {
     assert.equal(discoverAlias.command, 'discover');
     assert.equal(discoverAlias.remember, 'studio.lan');
 
-    const lsNeverConsumesCmd = parseArgs(['ls', '--remember', 'send'], {});
-    assert.equal(lsNeverConsumesCmd.command, 'ls');
-    assert.equal(lsNeverConsumesCmd.remember, true);
+    assert.throws(
+      () => parseArgs(['ls', '--remember', 'send'], {}),
+      /Unexpected positional argument\(s\) for "ls": send/,
+    );
   });
 });
 

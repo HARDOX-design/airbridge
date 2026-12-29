@@ -1155,4 +1155,139 @@ describe('End-to-end CLI --rename and watch against live AirBridge server', () =
       await new Promise((resolve) => slowServer.close(resolve));
     }
   });
+
+  it('saves host profile with watch --remember and --remember-as and includes rememberedHost in --json connected output', async () => {
+    const { loadHostProfiles } = require('../lib/hostProfiles');
+    const watchUrl = 'http://192.168.1.20:5050';
+    const probeImpl = async () => ({
+      status: 'ready',
+      info: {
+        hostname: 'studio-mac.local',
+        primaryIp: '192.168.1.20',
+        allIps: ['192.168.1.20'],
+        platform: 'darwin',
+        port: 5050,
+        officeSecurity: { enabled: false },
+        roomSettings: { roomName: 'Studio Room' },
+      },
+    });
+
+    class FakeWatchSocket extends EventEmitter {
+      constructor() {
+        super();
+        this.readyState = 1;
+        setImmediate(() => {
+          this.emit('open');
+          this.emit(
+            'message',
+            JSON.stringify({ type: 'init', clientId: 'watch-cli-1' }),
+          );
+        });
+      }
+      send() {}
+      close() {
+        this.readyState = 3;
+        this.emit('close', 1000, Buffer.alloc(0));
+      }
+      terminate() {
+        this.close();
+      }
+    }
+
+    const hostsConfigPath = path.join(
+      TEST_ROOT_DIR,
+      'watch-remember-hosts.json',
+    );
+    const outDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'watch-remember-out-'),
+    );
+
+    // 1. JSON mode with --remember studio
+    const jsonStdout = createCaptureStream();
+    const jsonStderr = createCaptureStream();
+    const jsonController = new AbortController();
+
+    const jsonPromise = runCli(
+      [
+        'watch',
+        '--no-autostart',
+        '--url',
+        watchUrl,
+        '--out',
+        outDir,
+        '--remember',
+        'studio',
+        '--json',
+      ],
+      {
+        stdout: jsonStdout,
+        stderr: jsonStderr,
+        hostsConfigPath,
+        probeImpl,
+        signal: jsonController.signal,
+        WebSocketImpl: FakeWatchSocket,
+      },
+    );
+
+    await waitForCondition(() => jsonStdout.getText().includes('"connected"'));
+    jsonController.abort();
+    const jsonExit = await jsonPromise;
+    assert.equal(jsonExit, 0, jsonStderr.getText());
+
+    const connectedEvent = JSON.parse(
+      jsonStdout.getText().trim().split('\n')[0],
+    );
+    assert.equal(connectedEvent.type, 'connected');
+    assert.ok(connectedEvent.rememberedHost);
+    assert.equal(connectedEvent.rememberedHost.alias, 'studio');
+    assert.equal(connectedEvent.rememberedHost.baseUrl, watchUrl);
+
+    const stored = loadHostProfiles({ configPath: hostsConfigPath });
+    assert.ok(stored.hosts.studio);
+    assert.equal(stored.hosts.studio.baseUrl, watchUrl);
+    assert.equal(stored.hosts.studio.hostname, 'studio-mac.local');
+
+    // 2. Text mode with --remember-as lab
+    const textStdout = createCaptureStream();
+    const textStderr = createCaptureStream();
+    const textController = new AbortController();
+
+    const textPromise = runCli(
+      [
+        'watch',
+        '--no-autostart',
+        '--url',
+        watchUrl,
+        '--out',
+        outDir,
+        '--remember-as',
+        'lab',
+      ],
+      {
+        stdout: textStdout,
+        stderr: textStderr,
+        hostsConfigPath,
+        probeImpl,
+        signal: textController.signal,
+        WebSocketImpl: FakeWatchSocket,
+      },
+    );
+
+    await waitForCondition(() =>
+      textStdout.getText().includes('Saved host profile "lab"'),
+    );
+    textController.abort();
+    const textExit = await textPromise;
+    assert.equal(textExit, 0, textStderr.getText());
+    assert.match(
+      textStdout.getText(),
+      new RegExp(
+        `Saved host profile "lab" \\(${watchUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\)\\.`,
+      ),
+    );
+
+    const storedAfter = loadHostProfiles({ configPath: hostsConfigPath });
+    assert.ok(storedAfter.hosts.lab);
+    assert.equal(storedAfter.hosts.lab.baseUrl, watchUrl);
+  });
 });

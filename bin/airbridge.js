@@ -1489,6 +1489,7 @@ async function runCli(argv, io = {}) {
       process.on('SIGINT', onSigInt);
       process.on('SIGTERM', onSigTerm);
 
+      let hasRemembered = false;
       try {
         await watchFiles({
           baseUrl: target.baseUrl,
@@ -1515,6 +1516,16 @@ async function runCli(argv, io = {}) {
           initialReconnectDelayMs: io.initialReconnectDelayMs,
           maxReconnectDelayMs: io.maxReconnectDelayMs,
           onConnected: ({ clientId, reconnected }) => {
+            let rememberedHost = null;
+            if (!reconnected && !hasRemembered) {
+              hasRemembered = true;
+              rememberedHost = maybeRememberTarget(
+                parsed,
+                target,
+                serverState,
+                profileOptions,
+              );
+            }
             if (parsed.json) {
               stdout.write(
                 `${JSON.stringify({
@@ -1524,6 +1535,7 @@ async function runCli(argv, io = {}) {
                   clientId,
                   reconnected,
                   serverStarted: serverState.started,
+                  ...(rememberedHost ? { rememberedHost } : {}),
                 })}\n`,
               );
             } else if (reconnected) {
@@ -1532,6 +1544,11 @@ async function runCli(argv, io = {}) {
               stdout.write(
                 `Watching ${target.baseUrl} -> ${outDir} (Ctrl+C to stop)\n`,
               );
+              if (rememberedHost) {
+                stdout.write(
+                  `Saved host profile "${rememberedHost.alias}" (${rememberedHost.baseUrl}).\n`,
+                );
+              }
             }
           },
           onFileReceived: ({
