@@ -12,6 +12,10 @@ const { pumpPacedToResponse } = require('../lib/bandwidthLimiter');
 const { normalizeTargetedFileKey } = require('../lib/stateStore');
 const { FileDigestCache } = require('../lib/digestCache');
 const {
+  deleteHierarchicalKeys,
+  renameHierarchicalKeys,
+} = require('../lib/pathMapUtils');
+const {
   normalizeCollisionPolicy,
   placeParallelFileWithPolicy,
 } = require('../lib/collisionPolicy');
@@ -4129,28 +4133,14 @@ function createFilesRouter(options) {
 
   function removeCachedFileSha256(relPaths) {
     const list = Array.isArray(relPaths) ? relPaths : [relPaths];
-    const keysToRemove = new Set();
-    for (const relPath of list) {
-      const relKey = digestCache.normalizeKey(relPath);
-      if (relKey) keysToRemove.add(relKey);
-    }
-    if (keysToRemove.size === 0) return;
+    const hasValidKey = list.some((relPath) =>
+      Boolean(digestCache.normalizeKey(relPath)),
+    );
+    if (!hasValidKey) return;
 
-    for (const key of keysToRemove) {
-      fileSha256Cache.delete(key);
-    }
-    if (fileSha256Cache.size > 0) {
-      for (const existingKey of Array.from(fileSha256Cache.keys())) {
-        let slashIdx = existingKey.indexOf('/');
-        while (slashIdx !== -1) {
-          if (keysToRemove.has(existingKey.slice(0, slashIdx))) {
-            fileSha256Cache.delete(existingKey);
-            break;
-          }
-          slashIdx = existingKey.indexOf('/', slashIdx + 1);
-        }
-      }
-    }
+    deleteHierarchicalKeys(fileSha256Cache, list, {
+      normalizeKey: (relPath) => digestCache.normalizeKey(relPath),
+    });
     digestCache.deletePaths(list);
   }
 
@@ -4159,20 +4149,12 @@ function createFilesRouter(options) {
     const newKey = digestCache.normalizeKey(newRelPath);
     if (!oldKey || !newKey || oldKey === newKey) return;
 
-    const direct = fileSha256Cache.get(oldKey);
-    if (direct) {
-      fileSha256Cache.delete(oldKey);
-      putInMemoryFileSha256(newKey, direct);
-    }
-    const oldPrefix = `${oldKey}/`;
-    const newPrefix = `${newKey}/`;
-    for (const [existingKey, entry] of Array.from(fileSha256Cache.entries())) {
-      if (existingKey.startsWith(oldPrefix)) {
-        const migratedKey = `${newPrefix}${existingKey.slice(oldPrefix.length)}`;
-        fileSha256Cache.delete(existingKey);
-        putInMemoryFileSha256(migratedKey, entry);
-      }
-    }
+    renameHierarchicalKeys(fileSha256Cache, oldKey, newKey, {
+      normalizeKey: (key) => key,
+      writeEntry: (targetKey, entry) => {
+        putInMemoryFileSha256(targetKey, entry);
+      },
+    });
     digestCache.rename(oldRelPath, newRelPath);
   }
 
