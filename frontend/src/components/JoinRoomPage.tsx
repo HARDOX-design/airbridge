@@ -8,6 +8,7 @@ import {
   translateOfficeStatus,
   useTranslation,
 } from '../i18n';
+import { getDeviceName, MAX_DEVICE_NAME_LENGTH, setDeviceName } from '../utils/device';
 import { isCapabilitySupported, type ServerCapabilities } from '../utils/serverCapabilities';
 import { serverUrl } from '../utils/serverUrl';
 import { AirBridgeEmblem } from './AirBridgeLogo';
@@ -43,20 +44,6 @@ interface ApprovalStatusResponse {
   expired?: boolean;
 }
 
-function inferDeviceName(): string {
-  try {
-    const saved = localStorage.getItem('airbridge_device_name');
-    if (saved) return saved;
-  } catch {}
-  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
-  if (/iPad|iPhone|iPod/.test(ua)) return 'iPhone';
-  if (/Android/.test(ua)) return 'Android Device';
-  if (/Macintosh/.test(ua)) return 'MacBook';
-  if (/Windows/.test(ua)) return 'Windows PC';
-  if (/Linux/.test(ua)) return 'Linux Device';
-  return 'Colleague Device';
-}
-
 function getStoredDeviceId(): string {
   try {
     return localStorage.getItem('airbridge_device_id') || '';
@@ -70,6 +57,7 @@ export const JoinRoomPage: React.FC = () => {
   const { t, locale } = useTranslation();
 
   const [digits, setDigits] = useState<string[]>(() => Array<string>(DIGIT_COUNT).fill(''));
+  const [deviceName, setDeviceNameState] = useState<string>(() => getDeviceName());
   const [submitting, setSubmitting] = useState(false);
   const [pendingApproval, setPendingApproval] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
@@ -292,6 +280,8 @@ export const JoinRoomPage: React.FC = () => {
       setStatusTone('neutral');
 
       const deviceId = getStoredDeviceId();
+      const resolvedDeviceName = setDeviceName(deviceName);
+      setDeviceNameState(resolvedDeviceName);
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (deviceId) {
         headers['x-airbridge-device-id'] = deviceId;
@@ -305,7 +295,7 @@ export const JoinRoomPage: React.FC = () => {
           body: JSON.stringify({
             code: pairingCode,
             deviceId: deviceId || undefined,
-            deviceName: inferDeviceName(),
+            deviceName: resolvedDeviceName,
           }),
         });
 
@@ -379,7 +369,7 @@ export const JoinRoomPage: React.FC = () => {
         setStatusTone('error');
       }
     },
-    [locale, pendingApproval, startApprovalWatch, submitting, t]
+    [deviceName, locale, pendingApproval, startApprovalWatch, submitting, t]
   );
 
   const handleSubmit = useCallback(
@@ -446,6 +436,28 @@ export const JoinRoomPage: React.FC = () => {
             renderErrorRegion={false}
             firstInputRef={firstDigitInputRef}
           />
+
+          <div className="mb-4 text-start">
+            <label
+              htmlFor="join-device-name"
+              className="block text-xs font-medium mb-1.5"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              {t('joinRoom.deviceNameLabel')}
+            </label>
+            <input
+              id="join-device-name"
+              data-testid="join-device-name"
+              type="text"
+              maxLength={MAX_DEVICE_NAME_LENGTH}
+              autoComplete="off"
+              value={deviceName}
+              onChange={(e) => setDeviceNameState(e.target.value)}
+              disabled={inputsDisabled}
+              placeholder={t('joinRoom.deviceNamePlaceholder')}
+              className="ab-input h-10 rounded-xl text-sm disabled:opacity-60 disabled:cursor-not-allowed"
+            />
+          </div>
 
           <button
             id="join-submit"

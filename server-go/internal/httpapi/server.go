@@ -64,6 +64,7 @@ type Server struct {
 	onStateChange          func()
 	onConfigChange         func()
 	onHistoryChange        func()
+	onAutostartChange      func(enabled bool)
 	configWriter           *persist.Writer
 	upd                    *updater.Updater
 	embedFS                fs.FS
@@ -97,37 +98,38 @@ type Server struct {
 }
 
 type Options struct {
-	State           *state.Store
-	Clips           *clipimg.Store
-	Hub             *hub.Hub
-	Uploads         *uploads.Manager
-	Preflight       *preflight.Manager
-	Security        *security.Manager
-	Shares          *share.Store
-	DirectPipe      *directpipe.Manager
-	OSClip          *osclip.Watcher
-	OnStateChange   func()
-	OnConfigChange  func()
-	OnHistoryChange func()
-	ConfigWriter    *persist.Writer
-	Updater         *updater.Updater
-	EmbedFS         fs.FS
-	TLSCertPEM      []byte
-	TLSFingerprint  string
-	TLSValidTo      string
-	TLSStatus       string
-	TLSError        string
-	HTTPSPort       int
-	RateLimiter     *ratelimit.Limiter
-	Lifecycle       LifecycleController
-	AutostartOpts   *autostart.Options
-	DetectNet       func(netinfo.NetworkSettings) netinfo.Info
-	OpenFileManager func(targetPath string, isDir bool) (string, error)
-	OpenBrowserURL  func(targetURL string) (string, error)
-	OpenFirewall    func() (bool, string, error)
-	PickFolder      func(ctx context.Context, initialPath string) (string, bool, error)
-	UpdateStatus    func() updater.Status
-	RelaunchProcess func(execPath string, args []string, env []string) error
+	State             *state.Store
+	Clips             *clipimg.Store
+	Hub               *hub.Hub
+	Uploads           *uploads.Manager
+	Preflight         *preflight.Manager
+	Security          *security.Manager
+	Shares            *share.Store
+	DirectPipe        *directpipe.Manager
+	OSClip            *osclip.Watcher
+	OnStateChange     func()
+	OnConfigChange    func()
+	OnHistoryChange   func()
+	OnAutostartChange func(enabled bool)
+	ConfigWriter      *persist.Writer
+	Updater           *updater.Updater
+	EmbedFS           fs.FS
+	TLSCertPEM        []byte
+	TLSFingerprint    string
+	TLSValidTo        string
+	TLSStatus         string
+	TLSError          string
+	HTTPSPort         int
+	RateLimiter       *ratelimit.Limiter
+	Lifecycle         LifecycleController
+	AutostartOpts     *autostart.Options
+	DetectNet         func(netinfo.NetworkSettings) netinfo.Info
+	OpenFileManager   func(targetPath string, isDir bool) (string, error)
+	OpenBrowserURL    func(targetURL string) (string, error)
+	OpenFirewall      func() (bool, string, error)
+	PickFolder        func(ctx context.Context, initialPath string) (string, bool, error)
+	UpdateStatus      func() updater.Status
+	RelaunchProcess   func(execPath string, args []string, env []string) error
 }
 
 func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Options) *Server {
@@ -152,6 +154,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	var onStateChange func()
 	var onConfigChange func()
 	var onHistoryChange func()
+	var onAutostartChange func(bool)
 	var configWriter *persist.Writer
 	var upd *updater.Updater
 	var embedFS fs.FS
@@ -184,6 +187,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		onStateChange = opts[0].OnStateChange
 		onConfigChange = opts[0].OnConfigChange
 		onHistoryChange = opts[0].OnHistoryChange
+		onAutostartChange = opts[0].OnAutostartChange
 		configWriter = opts[0].ConfigWriter
 		upd = opts[0].Updater
 		embedFS = opts[0].EmbedFS
@@ -227,45 +231,46 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	slot.refs.Store(1)
 
 	s := &Server{
-		cfg:             cfg,
-		storeSlot:       slot,
-		net:             info,
-		state:           st,
-		clips:           cs,
-		hub:             hb,
-		uploads:         up,
-		preflight:       pf,
-		sec:             sec,
-		shares:          sh,
-		direct:          dp,
-		osclip:          oc,
-		onStateChange:   onStateChange,
-		onConfigChange:  onConfigChange,
-		onHistoryChange: onHistoryChange,
-		configWriter:    configWriter,
-		upd:             upd,
-		embedFS:         embedFS,
-		rateLimiter:     rl,
-		lifecycle:       lc,
-		autostartOpts:   autoOpts,
-		detectNetFn:     detectNet,
-		openFileManager: openFM,
-		openBrowserURL:  openURL,
-		openFirewall:    openFW,
-		pickFolder:      pickFld,
-		updateStatusFn:  updateStatusFn,
-		relaunchFn:      relaunchFn,
-		httpPort:        cfg.Port,
-		httpsPort:       httpsPort,
-		tlsCertPEM:      tlsCertPEM,
-		tlsFingerprint:  tlsFingerprint,
-		tlsValidTo:      tlsValidTo,
-		tlsStatus:       tlsStatus,
-		tlsErrMsg:       tlsErrMsg,
-		thumbs:          thumbnails.New(thumbnails.Options{}),
-		pairingSSE:      newPairingSSEBroker(maxPairingSSEClientsTotal, maxPairingSSEClientsPerIP),
-		mux:             http.NewServeMux(),
-		pubAbs:          pubAbs,
+		cfg:               cfg,
+		storeSlot:         slot,
+		net:               info,
+		state:             st,
+		clips:             cs,
+		hub:               hb,
+		uploads:           up,
+		preflight:         pf,
+		sec:               sec,
+		shares:            sh,
+		direct:            dp,
+		osclip:            oc,
+		onStateChange:     onStateChange,
+		onConfigChange:    onConfigChange,
+		onHistoryChange:   onHistoryChange,
+		onAutostartChange: onAutostartChange,
+		configWriter:      configWriter,
+		upd:               upd,
+		embedFS:           embedFS,
+		rateLimiter:       rl,
+		lifecycle:         lc,
+		autostartOpts:     autoOpts,
+		detectNetFn:       detectNet,
+		openFileManager:   openFM,
+		openBrowserURL:    openURL,
+		openFirewall:      openFW,
+		pickFolder:        pickFld,
+		updateStatusFn:    updateStatusFn,
+		relaunchFn:        relaunchFn,
+		httpPort:          cfg.Port,
+		httpsPort:         httpsPort,
+		tlsCertPEM:        tlsCertPEM,
+		tlsFingerprint:    tlsFingerprint,
+		tlsValidTo:        tlsValidTo,
+		tlsStatus:         tlsStatus,
+		tlsErrMsg:         tlsErrMsg,
+		thumbs:            thumbnails.New(thumbnails.Options{}),
+		pairingSSE:        newPairingSSEBroker(maxPairingSSEClientsTotal, maxPairingSSEClientsPerIP),
+		mux:               http.NewServeMux(),
+		pubAbs:            pubAbs,
 	}
 	if s.configWriter == nil && s.onConfigChange == nil && s.onStateChange == nil && s.cfg.DataDir != "" {
 		s.configWriter = persist.NewWriter(0, func() error {

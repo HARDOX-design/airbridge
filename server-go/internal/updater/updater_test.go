@@ -195,39 +195,66 @@ func TestCheckAndUpdateValidTamperedAndDisallowedRedirect(t *testing.T) {
 }
 
 func TestStatusIsStandaloneSerialization(t *testing.T) {
-	t.Setenv("AIRBRIDGE_DISABLE_AUTO_UPDATE", "")
+	t.Run("standalone active", func(t *testing.T) {
+		t.Setenv("AIRBRIDGE_DISABLE_AUTO_UPDATE", "")
+		u := New("1.2.0", true)
+		st := u.Status()
+		if !st.IsStandalone {
+			t.Fatalf("expected IsStandalone=true, got %+v", st)
+		}
+		raw, err := json.Marshal(st)
+		if err != nil {
+			t.Fatalf("marshal status: %v", err)
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatalf("unmarshal status: %v", err)
+		}
+		val, ok := decoded["isStandalone"].(bool)
+		if !ok || !val {
+			t.Fatalf("expected isStandalone=true in JSON, got %s", string(raw))
+		}
+	})
 
-	standalone := New("2.0.0", true)
-	rawStandalone, err := json.Marshal(standalone.Status())
-	if err != nil {
-		t.Fatal(err)
-	}
-	var parsedStandalone map[string]any
-	if err := json.Unmarshal(rawStandalone, &parsedStandalone); err != nil {
-		t.Fatal(err)
-	}
-	if parsedStandalone["isStandalone"] != true {
-		t.Fatalf("expected isStandalone=true in JSON, got %v", parsedStandalone)
-	}
+	t.Run("standalone with auto update disabled via env", func(t *testing.T) {
+		t.Setenv("AIRBRIDGE_DISABLE_AUTO_UPDATE", "1")
+		u := New("1.2.0", true)
+		st := u.Status()
+		if !st.IsStandalone || st.Enabled || st.Status != "disabled" {
+			t.Fatalf("expected IsStandalone=true, Enabled=false, Status=disabled; got %+v", st)
+		}
+		raw, err := json.Marshal(st)
+		if err != nil {
+			t.Fatalf("marshal status: %v", err)
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatalf("unmarshal status: %v", err)
+		}
+		val, ok := decoded["isStandalone"].(bool)
+		if !ok || !val {
+			t.Fatalf("expected isStandalone=true in JSON when disabled via env, got %s", string(raw))
+		}
+	})
 
-	nonStandalone := New("2.0.0", false)
-	rawNonStandalone, err := json.Marshal(nonStandalone.Status())
-	if err != nil {
-		t.Fatal(err)
-	}
-	var parsedNonStandalone map[string]any
-	if err := json.Unmarshal(rawNonStandalone, &parsedNonStandalone); err != nil {
-		t.Fatal(err)
-	}
-	if v, ok := parsedNonStandalone["isStandalone"]; !ok || v != false {
-		t.Fatalf("expected explicit isStandalone=false in JSON, got %v", parsedNonStandalone)
-	}
-
-	// AIRBRIDGE_DISABLE_AUTO_UPDATE=1 disables auto-update checks while preserving isStandalone=true.
-	t.Setenv("AIRBRIDGE_DISABLE_AUTO_UPDATE", "1")
-	disabledStandalone := New("2.0.0", true)
-	st := disabledStandalone.Status()
-	if !st.IsStandalone || st.Enabled || st.Status != "disabled" {
-		t.Fatalf("expected isStandalone=true, enabled=false, status=disabled; got %+v", st)
-	}
+	t.Run("non-standalone disabled", func(t *testing.T) {
+		t.Setenv("AIRBRIDGE_DISABLE_AUTO_UPDATE", "")
+		u := New("1.2.0", false)
+		st := u.Status()
+		if st.IsStandalone || st.Enabled || st.Status != "disabled" {
+			t.Fatalf("expected IsStandalone=false, Enabled=false, Status=disabled; got %+v", st)
+		}
+		raw, err := json.Marshal(st)
+		if err != nil {
+			t.Fatalf("marshal status: %v", err)
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatalf("unmarshal status: %v", err)
+		}
+		val, ok := decoded["isStandalone"].(bool)
+		if !ok || val {
+			t.Fatalf("expected isStandalone=false in JSON, got %s", string(raw))
+		}
+	})
 }

@@ -1223,3 +1223,58 @@ func TestUpdateStatusCapabilitiesAndApplyRestart(t *testing.T) {
 		t.Fatalf("expected AUTO_OPEN=false and AIRBRIDGE_NO_AUTO_OPEN=1 in relaunch env, got %v", gotEnv)
 	}
 }
+
+func TestPostAutostartInvokesOnAutostartChangeCallback(t *testing.T) {
+	autoHome := t.TempDir()
+	autoOpts := &autostart.Options{
+		Platform: "linux",
+		HomeDir:  autoHome,
+		ExecPath: "/usr/local/bin/airbridge",
+		WorkDir:  "/usr/local/bin",
+		RunCmd: func(string, ...string) (string, error) {
+			return "", nil
+		},
+	}
+
+	var observed []bool
+	env := newDesktopTestEnv(t, func(o *Options) {
+		o.AutostartOpts = autoOpts
+		o.OnAutostartChange = func(enabled bool) {
+			observed = append(observed, enabled)
+		}
+	})
+
+	// Unauthorized request does not invoke callback.
+	res, _ := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/network-settings/autostart", "", map[string]any{"enabled": true}, nil)
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 without host token, got %d", res.StatusCode)
+	}
+	if len(observed) != 0 {
+		t.Fatalf("expected no callback on 403, got %v", observed)
+	}
+
+	// Invalid payload does not invoke callback.
+	res, _ = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/network-settings/autostart", env.hostToken, map[string]any{"enabled": "invalid"}, nil)
+	if res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 on invalid enabled field, got %d", res.StatusCode)
+	}
+	if len(observed) != 0 {
+		t.Fatalf("expected no callback on 400, got %v", observed)
+	}
+
+	// Enable invokes callback with true.
+	res, body := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/network-settings/autostart", env.hostToken, map[string]any{"enabled": true}, nil)
+	if res.StatusCode != http.StatusOK || body["enabled"] != true {
+		t.Fatalf("expected 200 enabled=true, got %d: %v", res.StatusCode, body)
+	}
+
+	// Disable invokes callback with false.
+	res, body = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/network-settings/autostart", env.hostToken, map[string]any{"enabled": false}, nil)
+	if res.StatusCode != http.StatusOK || body["enabled"] != false {
+		t.Fatalf("expected 200 enabled=false, got %d: %v", res.StatusCode, body)
+	}
+
+	if len(observed) != 2 || !observed[0] || observed[1] {
+		t.Fatalf("expected OnAutostartChange calls [true, false], got %v", observed)
+	}
+}

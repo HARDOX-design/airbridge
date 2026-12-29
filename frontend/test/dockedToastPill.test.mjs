@@ -260,7 +260,9 @@ function HarnessInner() {
       onToggleTheme: () => {},
       onOpenQR: () => {},
       onUpdateName: () => {},
-      onRingPhone: () => {},
+      onRingDevice: (_target, _targetDeviceId, targetLabel) => {
+        showToast(targetLabel ? 'Ringing ' + targetLabel : 'Ringing all mobile devices', 'info');
+      },
       onPingMac: () => {},
       onShowToast: showToast,
     }),
@@ -460,8 +462,8 @@ async function run() {
       'Clicking docked toast dismiss button must not collapse the expanded Dynamic Island'
     );
 
-    // Triggering a drawer action (Ring Device) while expanded displays a docked toast without closing drawer
-    await page.getByRole('button', { name: /Ring Device/i }).click();
+    // Triggering a drawer action (Ring all mobile devices) while expanded displays a docked toast without closing drawer
+    await page.getByRole('button', { name: /Ring all mobile devices/i }).click();
     await toastPill.waitFor({ state: 'visible' });
     assert.equal(await expandBtn.getAttribute('aria-expanded'), 'true');
     await dismissBtn.click();

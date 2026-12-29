@@ -320,7 +320,7 @@ function HeaderRenameHarness() {
       onToggleTheme: () => {},
       onOpenQR: () => {},
       onUpdateName: () => {},
-      onRingPhone: () => {},
+      onRingDevice: () => {},
       onPingMac: () => {},
       peerPreferences,
       onSetPeerNickname: handleSetPeerNickname,

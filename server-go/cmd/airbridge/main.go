@@ -252,6 +252,9 @@ func main() {
 		}
 	}
 
+	var autostartEnabled atomic.Bool
+	var trayMgrPtr atomic.Pointer[tray.Manager]
+
 	opts := httpapi.Options{
 		State:           st,
 		Clips:           clipStore,
@@ -264,13 +267,19 @@ func main() {
 		ConfigWriter:    configWriter,
 		OnConfigChange:  configWriter.MarkDirty,
 		OnHistoryChange: historyWriter.MarkDirty,
-		Updater:         upd,
-		EmbedFS:         embedded,
-		HTTPSPort:       httpsPort,
-		TLSStatus:       tlsStatus,
-		TLSError:        tlsErrMsg,
-		RateLimiter:     rl,
-		DetectNet:       netinfo.DetectWithSettings,
+		OnAutostartChange: func(enabled bool) {
+			autostartEnabled.Store(enabled)
+			if tm := trayMgrPtr.Load(); tm != nil {
+				tm.Refresh()
+			}
+		},
+		Updater:     upd,
+		EmbedFS:     embedded,
+		HTTPSPort:   httpsPort,
+		TLSStatus:   tlsStatus,
+		TLSError:    tlsErrMsg,
+		RateLimiter: rl,
+		DetectNet:   netinfo.DetectWithSettings,
 	}
 	if tlsBundle != nil {
 		opts.TLSCertPEM = tlsBundle.CertPEM
@@ -347,7 +356,6 @@ func main() {
 	}
 	tunedHTTPLn := &tunedListener{Listener: httpLn}
 
-	var trayMgr *tray.Manager
 	lc := lifecycle.New(lifecycle.Config{
 		Host:      cfg.Host,
 		DataDir:   cfg.DataDir,
@@ -366,13 +374,16 @@ func main() {
 		HTTPSErrorLog: httpsErrLog,
 		OnRuntimeUpdated: func(newHTTPPort, newHTTPSPort int, bundle *tlscert.Bundle, status, errMsg string) {
 			api.UpdateRuntime(newHTTPPort, newHTTPSPort, bundle, status, errMsg)
+			if tm := trayMgrPtr.Load(); tm != nil {
+				tm.Refresh()
+			}
 		},
 		OnDrainWS: func(payload map[string]any, closeCode uint16, reason string) {
 			hb.CloseAllWithEvent(payload, closeCode, reason)
 		},
 		OnStop: func() {
-			if trayMgr != nil {
-				trayMgr.Stop()
+			if tm := trayMgrPtr.Load(); tm != nil {
+				tm.Stop()
 			}
 			stopCleanup()
 			sh.CloseAllSSE()
@@ -387,23 +398,24 @@ func main() {
 	if tray.ShouldEnable(os.Args[1:], os.Getenv, runtime.GOOS) {
 		exePath, _ := os.Executable()
 		if helperPath := tray.FindHelper(runtime.GOOS, os.Getenv, exePath); helperPath != "" {
-			var autostartEnabled atomic.Bool
 			if status, statusErr := autostart.GetStatus(autostart.Options{}); statusErr == nil {
 				autostartEnabled.Store(status.Enabled)
 			}
-			trayMgr = tray.New(tray.Config{
+			var trayRestarting atomic.Bool
+			resolveLiveURLs := func() (string, string, int) {
+				liveNet := netinfo.DetectWithSettings(st.NetworkSettings())
+				return resolveTrayURLs(liveNet, info.PrimaryIP, lc.ActiveRuntime(), listenPort)
+			}
+			trayMgr := tray.New(tray.Config{
 				HelperPath: helperPath,
 				Snapshot: func() tray.Snapshot {
-					rt := lc.ActiveRuntime()
-					port := rt.HTTPPort
-					if port <= 0 {
-						port = listenPort
-					}
+					lanURL, httpsURL, _ := resolveLiveURLs()
 					off := sec.OfficeStatus()
 					hc := st.HostClipboardSync()
 					rs := st.RoomSettings()
 					return tray.Snapshot{
-						LANURL:              fmt.Sprintf("http://%s:%d", info.PrimaryIP, port),
+						LANURL:              lanURL,
+						HTTPSURL:            httpsURL,
 						ConnectedPeers:      hb.ConnectedCount(),
 						OfficePINEnabled:    off.Enabled,
 						OfficePIN:           off.PIN,
@@ -411,78 +423,76 @@ func main() {
 						ExcludePasswords:    hc.ExcludePasswords,
 						AllowClipboard:      rs.AllowClipboard,
 						AutostartEnabled:    autostartEnabled.Load(),
+						Restarting:          trayRestarting.Load() || lc.IsRebinding(),
 					}
 				},
 				OnAction: func(actionID string) {
-					rt := lc.ActiveRuntime()
-					port := rt.HTTPPort
-					if port <= 0 {
-						port = listenPort
-					}
-					lanURL := fmt.Sprintf("http://%s:%d", info.PrimaryIP, port)
-					switch actionID {
-					case "open_dashboard":
-						if err := openBrowser(fmt.Sprintf("http://localhost:%d", port)); err != nil {
-							log.Printf("warning: failed to open dashboard: %v", err)
-						}
-					case "copy_lan_url":
-						clipWatcher.SetLastText(lanURL)
-						if err := clipWatcher.WriteText(lanURL); err != nil {
-							log.Printf("warning: failed to copy LAN URL: %v", err)
-						}
-					case "copy_room_pin":
-						off := sec.OfficeStatus()
-						if off.Enabled && off.PIN != "" {
-							clipWatcher.SetLastText(off.PIN)
-							if err := clipWatcher.WriteText(off.PIN); err != nil {
-								log.Printf("warning: failed to copy Room PIN: %v", err)
+					tm := trayMgrPtr.Load()
+					handleTrayAction(actionID, trayActionDeps{
+						resolveURLs: resolveLiveURLs,
+						openBrowser: openBrowser,
+						writeClipboard: func(text string) error {
+							clipWatcher.SetLastText(text)
+							return clipWatcher.WriteText(text)
+						},
+						officeStatus: func() (bool, string) {
+							off := sec.OfficeStatus()
+							return off.Enabled, off.PIN
+						},
+						toggleHostClip: func() {
+							cur := st.HostClipboardSync()
+							nextPaused := !cur.Paused
+							prev, next := st.UpdateHostClipboardSync(&nextPaused, nil)
+							if prev.Paused && !next.Paused {
+								clipWatcher.Reseed()
 							}
-						}
-					case "toggle_host_clipboard_sync":
-						cur := st.HostClipboardSync()
-						nextPaused := !cur.Paused
-						prev, next := st.UpdateHostClipboardSync(&nextPaused, nil)
-						if prev.Paused && !next.Paused {
-							clipWatcher.Reseed()
-						}
-						clipWatcher.NotifyStateChanged()
-						trayMgr.Refresh()
-					case "toggle_exclude_passwords":
-						cur := st.HostClipboardSync()
-						nextExclude := !cur.ExcludePasswords
-						st.UpdateHostClipboardSync(nil, &nextExclude)
-						clipWatcher.NotifyStateChanged()
-						trayMgr.Refresh()
-					case "toggle_room_clipboard":
-						rs := st.RoomSettings()
-						rs.AllowClipboard = !rs.AllowClipboard
-						updated := st.SetRoomSettings(rs)
-						configWriter.MarkDirty()
-						hb.Broadcast(map[string]any{
-							"type":         "room_settings_updated",
-							"roomSettings": updated,
-						})
-						clipWatcher.NotifyStateChanged()
-						trayMgr.Refresh()
-					case "toggle_autostart":
-						var status autostart.Status
-						var autoErr error
-						if autostartEnabled.Load() {
-							status, autoErr = autostart.Disable(autostart.Options{})
-						} else {
-							status, autoErr = autostart.Enable(autostart.Options{})
-						}
-						if autoErr != nil {
-							log.Printf("warning: failed to toggle autostart: %v", autoErr)
-						} else {
+							clipWatcher.NotifyStateChanged()
+						},
+						toggleExcludePwd: func() {
+							cur := st.HostClipboardSync()
+							nextExclude := !cur.ExcludePasswords
+							st.UpdateHostClipboardSync(nil, &nextExclude)
+							clipWatcher.NotifyStateChanged()
+						},
+						toggleRoomClip: func() {
+							rs := st.RoomSettings()
+							rs.AllowClipboard = !rs.AllowClipboard
+							updated := st.SetRoomSettings(rs)
+							configWriter.MarkDirty()
+							hb.Broadcast(map[string]any{
+								"type":         "room_settings_updated",
+								"roomSettings": updated,
+							})
+							clipWatcher.NotifyStateChanged()
+						},
+						toggleAutostart: func() error {
+							var status autostart.Status
+							var autoErr error
+							if autostartEnabled.Load() {
+								status, autoErr = autostart.Disable(autostart.Options{})
+							} else {
+								status, autoErr = autostart.Enable(autostart.Options{})
+							}
+							if autoErr != nil {
+								return autoErr
+							}
 							autostartEnabled.Store(status.Enabled)
-						}
-						trayMgr.Refresh()
-					case "quit_airbridge":
-						go func() { _ = lc.Stop() }()
-					}
+							return nil
+						},
+						isRebinding: lc.IsRebinding,
+						isStopping:  lc.IsStopping,
+						rebind: func() lifecycle.RebindResult {
+							return lc.Rebind(st.NetworkSettings(), false)
+						},
+						stop:          lc.Stop,
+						restarting:    &trayRestarting,
+						setFeedback:   tm.SetFeedback,
+						clearFeedback: tm.ClearFeedback,
+						refresh:       tm.Refresh,
+					})
 				},
 			})
+			trayMgrPtr.Store(trayMgr)
 			if trayMgr.Start(cleanupCtx) {
 				defer trayMgr.Stop()
 			}
@@ -596,4 +606,140 @@ func (f tlsNoiseFilter) Write(p []byte) (int, error) {
 		return len(p), nil
 	}
 	return f.out.Write(p)
+}
+
+func resolveTrayURLs(liveNet netinfo.Info, fallbackIP string, rt netinfo.RuntimePorts, fallbackHTTPPort int) (lanURL string, httpsURL string, httpPort int) {
+	primaryIP := strings.TrimSpace(liveNet.PrimaryIP)
+	if primaryIP == "" {
+		primaryIP = strings.TrimSpace(fallbackIP)
+	}
+	if primaryIP == "" {
+		primaryIP = "localhost"
+	}
+	httpPort = rt.HTTPPort
+	if httpPort <= 0 {
+		httpPort = fallbackHTTPPort
+	}
+	lanURL = fmt.Sprintf("http://%s:%d", primaryIP, httpPort)
+	if rt.HTTPSEnabled && rt.HTTPSPort != nil && *rt.HTTPSPort > 0 {
+		httpsURL = fmt.Sprintf("https://%s:%d", primaryIP, *rt.HTTPSPort)
+	}
+	return lanURL, httpsURL, httpPort
+}
+
+type trayActionDeps struct {
+	resolveURLs      func() (lanURL string, httpsURL string, httpPort int)
+	openBrowser      func(url string) error
+	writeClipboard   func(text string) error
+	officeStatus     func() (enabled bool, pin string)
+	toggleHostClip   func()
+	toggleExcludePwd func()
+	toggleRoomClip   func()
+	toggleAutostart  func() error
+	isRebinding      func() bool
+	isStopping       func() bool
+	rebind           func() lifecycle.RebindResult
+	stop             func() error
+	restarting       *atomic.Bool
+	setFeedback      func(msg string)
+	clearFeedback    func()
+	refresh          func()
+}
+
+func handleTrayAction(actionID string, deps trayActionDeps) {
+	lanURL, _, port := deps.resolveURLs()
+	setFeedback := func(msg string) {
+		if deps.setFeedback != nil {
+			deps.setFeedback(msg)
+		}
+	}
+	clearFeedback := func() {
+		if deps.clearFeedback != nil {
+			deps.clearFeedback()
+		}
+	}
+	refresh := func() {
+		if deps.refresh != nil {
+			deps.refresh()
+		}
+	}
+
+	switch actionID {
+	case "open_dashboard":
+		if err := deps.openBrowser(fmt.Sprintf("http://localhost:%d", port)); err != nil {
+			log.Printf("warning: failed to open dashboard: %v", err)
+			setFeedback("Failed to open AirBridge")
+			return
+		}
+		clearFeedback()
+	case "copy_lan_url":
+		if err := deps.writeClipboard(lanURL); err != nil {
+			log.Printf("warning: failed to copy LAN URL: %v", err)
+			setFeedback("Failed to copy LAN URL")
+			return
+		}
+		clearFeedback()
+		refresh()
+	case "copy_room_pin":
+		enabled, pin := deps.officeStatus()
+		if !enabled || strings.TrimSpace(pin) == "" {
+			log.Printf("warning: failed to copy Room PIN: room PIN unavailable")
+			setFeedback("Room PIN unavailable")
+			return
+		}
+		if err := deps.writeClipboard(pin); err != nil {
+			log.Printf("warning: failed to copy Room PIN: %v", err)
+			setFeedback("Failed to copy Room PIN")
+			return
+		}
+		clearFeedback()
+	case "toggle_host_clipboard_sync":
+		deps.toggleHostClip()
+		clearFeedback()
+		refresh()
+	case "toggle_exclude_passwords":
+		deps.toggleExcludePwd()
+		clearFeedback()
+		refresh()
+	case "toggle_room_clipboard":
+		deps.toggleRoomClip()
+		clearFeedback()
+		refresh()
+	case "toggle_autostart":
+		if err := deps.toggleAutostart(); err != nil {
+			log.Printf("warning: failed to toggle autostart: %v", err)
+			setFeedback("Failed to update Launch at Startup")
+			return
+		}
+		clearFeedback()
+		refresh()
+	case "restart_server":
+		if (deps.isRebinding != nil && deps.isRebinding()) || (deps.isStopping != nil && deps.isStopping()) {
+			return
+		}
+		if deps.restarting != nil && !deps.restarting.CompareAndSwap(false, true) {
+			return
+		}
+		defer func() {
+			if deps.restarting != nil {
+				deps.restarting.Store(false)
+			}
+			refresh()
+		}()
+		clearFeedback()
+		refresh()
+		res := deps.rebind()
+		if !res.OK {
+			log.Printf("warning: failed to restart server: %s", res.Error)
+			setFeedback("Failed to restart server")
+		}
+	case "quit_airbridge":
+		clearFeedback()
+		go func() {
+			if err := deps.stop(); err != nil {
+				log.Printf("warning: failed to quit AirBridge: %v", err)
+				setFeedback("Failed to quit AirBridge")
+			}
+		}()
+	}
 }

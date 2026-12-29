@@ -700,7 +700,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
             <li>Confirm AirBridge is running on the host computer and listening on port <span className="font-mono font-semibold" style={{ color: 'var(--text-primary)' }}>{activeHttpPort}</span>.</li>
             <li>Ensure both devices are connected to the same Wi-Fi network (guest Wi-Fi often blocks peer-to-peer traffic with AP isolation).</li>
             <li>Temporarily pause VPN clients (Tailscale, WireGuard, corporate VPN) that reroute local LAN traffic.</li>
-            <li>Allow port <span className="font-mono font-semibold" style={{ color: 'var(--text-primary)' }}>{activeHttpPort}</span> in the host firewall using the command below, or switch to Hotspot / USB Cable mode.</li>
+            <li>Allow port <span className="font-mono font-semibold" style={{ color: 'var(--text-primary)' }}>{activeHttpPort}</span> in the host firewall using the command below, or connect both devices over a mobile hotspot or USB tethering and reload the host URL.</li>
           </ul>
         </section>
       )}

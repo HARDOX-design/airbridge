@@ -54,6 +54,7 @@ import { useTabList } from '../hooks/useTabList';
 import { useFocusTransition } from '../hooks/useFocusTransition';
 import { formatByteCount } from '../utils/formatDuration';
 import { isPreviewableFile } from '../utils/filePreview';
+import { isMobileDeviceOs, resolvePeerChatRingAction } from '../utils/targetedRing';
 import { partitionHiddenFiles, extractFilesFromList, scanDataTransferItems } from '../utils/folderUpload';
 import {
   EMPTY_CHANNEL_DRAFT,
@@ -835,11 +836,22 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   }, [visibleMessages.length, visibleOutboxMessages.length, activeChannelId]);
 
   const hasAnyPeerOnline = otherDevices.length > 0;
-  const hasMobilePeer = otherDevices.some((d) => d.os === 'Android' || d.os === 'iOS');
+  const hasMobilePeer = otherDevices.some((d) => isMobileDeviceOs(d.os));
   const isSelectedPeerOnline = isBroadcastChannel ? hasAnyPeerOnline : Boolean(selectedChannel?.isOnline);
   const isOfflineDm = !isBroadcastChannel && !isSelectedPeerOnline;
   const selectedPeerName = selectedChannel ? selectedChannel.name : activeChannelId;
   const selectedPeerOs = selectedChannel?.os || selectedPeerName || (isHost ? 'Android' : hostLabel);
+  const peerChatRingAction = resolvePeerChatRingAction({
+    isBroadcastChannel,
+    hasMobilePeer,
+    selectedChannel,
+    selectedPeerName,
+  });
+  const peerChatRingTitle = peerChatRingAction.isTargeted
+    ? t('tools.ringSpecificDevice', { name: selectedPeerName })
+    : isBroadcastChannel
+      ? t('commandPalette.ringAllMobile')
+      : t('tools.findPhone');
 
   useEffect(() => {
     if (!isActiveTab) return;
@@ -1599,12 +1611,20 @@ export const PeerChat: React.FC<PeerChatProps> = ({
             {isHost || isMac || isWindows ? (
               <button
                 type="button"
-                onClick={() => onRingDevice('mobile')}
-                disabled={!hasMobilePeer}
+                onClick={() => {
+                  if (peerChatRingAction.args) {
+                    onRingDevice(
+                      peerChatRingAction.args.target,
+                      peerChatRingAction.args.targetDeviceId,
+                      peerChatRingAction.args.targetLabel
+                    );
+                  }
+                }}
+                disabled={peerChatRingAction.disabled}
                 className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
-                title={t('tools.findPhone')}
+                title={peerChatRingTitle}
               >
-                <Volume2 className="w-3.5 h-3.5" style={{ color: 'var(--success)' }} />
+                <Volume2 className="w-3.5 h-3.5" style={{ color: 'var(--success)' }} aria-hidden="true" />
                 <span className="hidden sm:inline">{t('tools.ringDevice')}</span>
               </button>
             ) : (

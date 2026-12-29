@@ -3401,3 +3401,495 @@ describe('Batch target metadata endpoint and metadata-bypass behavior', () => {
     }
   });
 });
+
+describe('Progress pausing around interactive prompts and JSON-mode prompt suppression', () => {
+  function createTtyCaptureStream(columns = 120) {
+    const writes = [];
+    const stream = new Writable({
+      write(chunk, _encoding, callback) {
+        writes.push(Buffer.from(chunk).toString('utf8'));
+        callback();
+      },
+    });
+    stream.isTTY = true;
+    stream.columns = columns;
+    stream.getWrites = () => writes;
+    stream.getText = () => writes.join('');
+    return stream;
+  }
+
+  function createFakeTtyStdin() {
+    const stdin = new EventEmitter();
+    stdin.isTTY = true;
+    stdin.isRaw = false;
+    stdin.setRawMode = (mode) => {
+      stdin.isRaw = Boolean(mode);
+    };
+    stdin.resume = () => {};
+    stdin.pause = () => {};
+    return stdin;
+  }
+
+  it('pauses progress cleanly around share-link PIN prompt and host approval status', async () => {
+    const outDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'prompt-share-clean-'),
+    );
+    const stderr = createTtyCaptureStream();
+    const stdin = createFakeTtyStdin();
+    const progress = createProgressReporter({
+      stderr,
+      enabled: true,
+      throttleMs: 0,
+    });
+
+    // Respond with PIN once prompt is written to stderr
+    const origWrite = stderr._write.bind(stderr);
+    let pinSent = false;
+    stderr._write = (chunk, encoding, callback) => {
+      origWrite(chunk, encoding, callback);
+      if (
+        !pinSent &&
+        Buffer.from(chunk).toString('utf8').includes('Enter share link PIN: ')
+      ) {
+        pinSent = true;
+        setImmediate(() => stdin.emit('data', '4321\r'));
+      }
+    };
+
+    let pollCount = 0;
+    const res = await downloadTargets({
+      baseUrl: 'http://127.0.0.1:5050',
+      targets: ['http://127.0.0.1:5050/s/tok_pin_approval'],
+      outDir,
+      stdin,
+      stderr,
+      progress,
+      approvalPollIntervalMs: 10,
+      fetchImpl: async (url, init = {}) => {
+        if (url.endsWith('/api/share/tok_pin_approval/meta')) {
+          return createFakeResponse(
+            200,
+            {
+              name: 'secret.txt',
+              requirePin: true,
+              verified: false,
+              autoAccept: false,
+              isDirectory: false,
+              isBundle: false,
+            },
+            { 'content-type': 'application/json' },
+          );
+        }
+        if (
+          url.endsWith('/api/share/tok_pin_approval/verify') &&
+          init.method === 'POST'
+        ) {
+          const body = JSON.parse(init.body);
+          assert.equal(body.pin, '4321');
+          return createFakeResponse(
+            200,
+            { verified: true, accessToken: 'acc_123' },
+            { 'content-type': 'application/json' },
+          );
+        }
+        if (
+          url.endsWith('/api/share/tok_pin_approval/request-access') &&
+          init.method === 'POST'
+        ) {
+          return createFakeResponse(
+            200,
+            { status: 'pending', requestId: 'req_1' },
+            { 'content-type': 'application/json' },
+          );
+        }
+        if (url.endsWith('/api/share/tok_pin_approval/request-status/req_1')) {
+          pollCount += 1;
+          if (pollCount === 1) {
+            return createFakeResponse(
+              200,
+              { status: 'pending' },
+              { 'content-type': 'application/json' },
+            );
+          }
+          return createFakeResponse(
+            200,
+            { status: 'approved', approvalToken: 'appr_456' },
+            { 'content-type': 'application/json' },
+          );
+        }
+        if (url.endsWith('/api/share/tok_pin_approval/download')) {
+          return createFakeResponse(200, 'approved payload', {
+            'content-type': 'text/plain',
+            'content-length': '16',
+          });
+        }
+        throw new Error(`Unexpected request: ${init.method || 'GET'} ${url}`);
+      },
+    });
+
+    assert.equal(res.files.length, 1);
+    assert.equal(
+      fs.readFileSync(path.join(outDir, 'secret.txt'), 'utf8'),
+      'approved payload',
+    );
+
+    const writes = stderr.getWrites();
+    const pinIdx = writes.findIndex((w) =>
+      w.includes('Enter share link PIN: '),
+    );
+    const approvalIdx = writes.findIndex((w) =>
+      w.includes('Waiting for host approval...\n'),
+    );
+    assert.ok(
+      pinIdx > 0,
+      `Expected PIN prompt in stderr: ${JSON.stringify(writes)}`,
+    );
+    assert.ok(
+      approvalIdx > pinIdx,
+      `Expected approval line after PIN prompt: ${JSON.stringify(writes)}`,
+    );
+    // Progress line must be cleared right before the PIN prompt
+    assert.equal(writes[pinIdx - 1], '\r\x1b[K');
+    // No progress bar writes between PIN prompt and approval status line
+    const between = writes.slice(pinIdx, approvalIdx + 1);
+    assert.ok(
+      between.every((w) => !w.includes('Downloading')),
+      `Progress must stay paused between PIN and approval prompts: ${JSON.stringify(between)}`,
+    );
+  });
+
+  it('pauses progress during concurrent .abenc passphrase entry without flicker for flag passphrases and resumes on Ctrl+C', async () => {
+    const { encryptBufferAesGcm } = require('../lib/e2ee');
+    const passphrase = 'correct-horse-battery';
+    const { bytes: encryptedBuf } = await encryptBufferAesGcm(
+      Buffer.from('decrypted secret content'),
+      passphrase,
+      { name: 'secret.txt' },
+    );
+
+    // 1. Concurrent download: encrypted file prompts while sibling file streams bytes
+    const outDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'prompt-concurrent-enc-'),
+    );
+    const stderr = createTtyCaptureStream();
+    const stdin = createFakeTtyStdin();
+    const progress = createProgressReporter({
+      stderr,
+      enabled: true,
+      throttleMs: 0,
+    });
+
+    let promptSeen = false;
+    let releaseSiblingChunk;
+    const siblingChunkGate = new Promise((resolve) => {
+      releaseSiblingChunk = resolve;
+    });
+    let siblingChunkSent;
+    const siblingChunkSentPromise = new Promise((resolve) => {
+      siblingChunkSent = resolve;
+    });
+
+    const origWrite = stderr._write.bind(stderr);
+    stderr._write = (chunk, encoding, callback) => {
+      origWrite(chunk, encoding, callback);
+      if (
+        !promptSeen &&
+        Buffer.from(chunk)
+          .toString('utf8')
+          .includes('Enter decryption passphrase: ')
+      ) {
+        promptSeen = true;
+        // Let sibling stream emit bytes while prompt is open, then enter passphrase
+        releaseSiblingChunk();
+        siblingChunkSentPromise.then(() => {
+          setImmediate(() => stdin.emit('data', `${passphrase}\r`));
+        });
+      }
+    };
+
+    const res = await downloadTargets({
+      baseUrl: 'http://127.0.0.1:5050',
+      targets: ['secret.txt.abenc', 'sibling.bin'],
+      outDir,
+      concurrency: 2,
+      stdin,
+      stderr,
+      progress,
+      fetchImpl: async (url, init = {}) => {
+        if (url.endsWith('/api/files/stat') && init.method === 'POST') {
+          return createFakeResponse(
+            200,
+            {
+              items: [
+                {
+                  path: 'secret.txt.abenc',
+                  exists: true,
+                  isDirectory: false,
+                  size: encryptedBuf.length,
+                },
+                {
+                  path: 'sibling.bin',
+                  exists: true,
+                  isDirectory: false,
+                  size: 16,
+                },
+              ],
+            },
+            { 'content-type': 'application/json' },
+          );
+        }
+        if (url.endsWith('/api/files/secret.txt.abenc')) {
+          return createFakeResponse(200, encryptedBuf, {
+            'content-type': 'application/octet-stream',
+            'content-length': String(encryptedBuf.length),
+          });
+        }
+        if (url.endsWith('/api/files/sibling.bin')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: {
+              get(name) {
+                const k = String(name).toLowerCase();
+                if (k === 'content-type') return 'application/octet-stream';
+                if (k === 'content-length') return '16';
+                return null;
+              },
+            },
+            body: {
+              async *[Symbol.asyncIterator]() {
+                yield Buffer.from('12345678');
+                await siblingChunkGate;
+                yield Buffer.from('abcdefgh');
+                siblingChunkSent();
+              },
+            },
+          };
+        }
+        throw new Error(`Unexpected request: ${init.method || 'GET'} ${url}`);
+      },
+    });
+
+    assert.equal(res.files.length, 2);
+    assert.equal(
+      fs.readFileSync(path.join(outDir, 'secret.txt'), 'utf8'),
+      'decrypted secret content',
+    );
+    assert.equal(
+      fs.readFileSync(path.join(outDir, 'sibling.bin'), 'utf8'),
+      '12345678abcdefgh',
+    );
+
+    const writes = stderr.getWrites();
+    const promptIdx = writes.findIndex((w) =>
+      w.includes('Enter decryption passphrase: '),
+    );
+    assert.ok(
+      promptIdx > 0,
+      `Expected passphrase prompt: ${JSON.stringify(writes)}`,
+    );
+    assert.equal(writes[promptIdx - 1], '\r\x1b[K');
+    // Immediately following the prompt must be the newline from promptHiddenInput — no progress writes in between
+    assert.equal(
+      writes[promptIdx + 1],
+      '\n',
+      `Sibling transfer must not overwrite passphrase prompt: ${JSON.stringify(writes.slice(promptIdx, promptIdx + 4))}`,
+    );
+
+    // 2. Non-interactive flag passphrase does NOT pause/flicker progress
+    const outDirFlag = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'prompt-flag-no-flicker-'),
+    );
+    let pauseCalls = 0;
+    const baseProgress = createProgressReporter({
+      stderr: createTtyCaptureStream(),
+      enabled: true,
+      throttleMs: 0,
+    });
+    const trackedProgress = {
+      ...baseProgress,
+      pause() {
+        pauseCalls += 1;
+        baseProgress.pause();
+      },
+    };
+
+    await downloadTargets({
+      baseUrl: 'http://127.0.0.1:5050',
+      targets: ['secret.txt.abenc'],
+      outDir: outDirFlag,
+      passphrase,
+      progress: trackedProgress,
+      fetchImpl: async (url) => {
+        if (url.endsWith('/api/files/secret.txt.abenc')) {
+          return createFakeResponse(200, encryptedBuf, {
+            'content-type': 'application/octet-stream',
+            'content-length': String(encryptedBuf.length),
+          });
+        }
+        throw new Error(`Unexpected request: ${url}`);
+      },
+    });
+    assert.equal(
+      pauseCalls,
+      0,
+      'Providing --passphrase must not pause/flicker progress',
+    );
+
+    // 3. Ctrl+C during passphrase prompt still runs resume() in finally
+    const outDirCancel = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'prompt-cancel-resume-'),
+    );
+    const cancelStderr = createTtyCaptureStream();
+    const cancelStdin = createFakeTtyStdin();
+    let cancelPauseCount = 0;
+    let cancelResumeCount = 0;
+    const cancelBase = createProgressReporter({
+      stderr: cancelStderr,
+      enabled: true,
+      throttleMs: 0,
+    });
+    const cancelProgress = {
+      ...cancelBase,
+      pause() {
+        cancelPauseCount += 1;
+        cancelBase.pause();
+      },
+      resume() {
+        cancelResumeCount += 1;
+        cancelBase.resume();
+      },
+    };
+
+    const origCancelWrite = cancelStderr._write.bind(cancelStderr);
+    let ctrlCSent = false;
+    cancelStderr._write = (chunk, encoding, callback) => {
+      origCancelWrite(chunk, encoding, callback);
+      if (
+        !ctrlCSent &&
+        Buffer.from(chunk)
+          .toString('utf8')
+          .includes('Enter decryption passphrase: ')
+      ) {
+        ctrlCSent = true;
+        setImmediate(() => cancelStdin.emit('data', '\u0003'));
+      }
+    };
+
+    await assert.rejects(
+      () =>
+        downloadTargets({
+          baseUrl: 'http://127.0.0.1:5050',
+          targets: ['secret.txt.abenc'],
+          outDir: outDirCancel,
+          stdin: cancelStdin,
+          stderr: cancelStderr,
+          progress: cancelProgress,
+          fetchImpl: async (url) => {
+            if (url.endsWith('/api/files/secret.txt.abenc')) {
+              return createFakeResponse(200, encryptedBuf, {
+                'content-type': 'application/octet-stream',
+                'content-length': String(encryptedBuf.length),
+              });
+            }
+            throw new Error(`Unexpected request: ${url}`);
+          },
+        }),
+      /Input cancelled/i,
+    );
+    assert.equal(cancelPauseCount, 1);
+    assert.equal(cancelResumeCount, 1);
+  });
+
+  it('fails fast without blocking on TTY prompts in --json mode for share-link PIN, .abenc decrypt, and send --encrypt', async () => {
+    const { encryptBufferAesGcm } = require('../lib/e2ee');
+    const { bytes: encryptedBuf } = await encryptBufferAesGcm(
+      Buffer.from('json-mode-secret'),
+      'secret-pass',
+      { name: 'doc.txt' },
+    );
+
+    // 1. Share-link PIN in --json mode fails fast even when stdin.isTTY === true
+    const pinOutDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'json-pin-'));
+    const pinStdin = createFakeTtyStdin();
+    const pinStderr = createTtyCaptureStream();
+    await assert.rejects(
+      () =>
+        downloadTargets({
+          baseUrl: 'http://127.0.0.1:5050',
+          targets: ['http://127.0.0.1:5050/s/tok_json_pin'],
+          outDir: pinOutDir,
+          stdin: pinStdin,
+          stderr: pinStderr,
+          json: true,
+          fetchImpl: async (url) => {
+            if (url.endsWith('/api/share/tok_json_pin/meta')) {
+              return createFakeResponse(
+                200,
+                {
+                  name: 'locked.txt',
+                  requirePin: true,
+                  verified: false,
+                  autoAccept: true,
+                },
+                { 'content-type': 'application/json' },
+              );
+            }
+            throw new Error(`Unexpected request: ${url}`);
+          },
+        }),
+      /This share link requires a PIN/i,
+    );
+    assert.equal(pinStderr.getText(), '');
+
+    // 2. .abenc decryption in --json mode fails fast even when stdin.isTTY === true
+    const encOutDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'json-enc-'));
+    const encStdin = createFakeTtyStdin();
+    const encStderr = createTtyCaptureStream();
+    await assert.rejects(
+      () =>
+        downloadTargets({
+          baseUrl: 'http://127.0.0.1:5050',
+          targets: ['doc.txt.abenc'],
+          outDir: encOutDir,
+          stdin: encStdin,
+          stderr: encStderr,
+          json: true,
+          fetchImpl: async (url) => {
+            if (url.endsWith('/api/files/doc.txt.abenc')) {
+              return createFakeResponse(200, encryptedBuf, {
+                'content-type': 'application/octet-stream',
+                'content-length': String(encryptedBuf.length),
+              });
+            }
+            throw new Error(`Unexpected request: ${url}`);
+          },
+        }),
+      /Passphrase required to decrypt \.abenc file in non-interactive mode/i,
+    );
+    assert.equal(encStderr.getText(), '');
+
+    // 3. send --encrypt --json fails fast even when stdin.isTTY === true
+    const sendFile = path.join(TEST_ROOT_DIR, 'plain-send-json.txt');
+    fs.writeFileSync(sendFile, 'hello json encrypt');
+    const sendStdin = createFakeTtyStdin();
+    const sendStdout = createCaptureStream();
+    const sendStderr = createTtyCaptureStream();
+    const exitCode = await runCli(['send', '--encrypt', '--json', sendFile], {
+      stdin: sendStdin,
+      stdout: sendStdout,
+      stderr: sendStderr,
+      env: {},
+    });
+    assert.equal(exitCode, 1);
+    assert.equal(sendStdout.getText(), '');
+    assert.match(
+      sendStderr.getText(),
+      /Passphrase required to encrypt with --encrypt in non-interactive mode/i,
+    );
+    assert.equal(
+      sendStderr.getText().includes('Enter encryption passphrase:'),
+      false,
+    );
+  });
+});
