@@ -20,7 +20,7 @@ export interface DockedUndoPillProps {
   islandPillActive: string;
   islandSurfaceStyle: React.CSSProperties;
   islandCompactShadow: string;
-  undoPillRef: React.MutableRefObject<HTMLDivElement | null>;
+  undoPillRef: React.RefObject<HTMLDivElement | null>;
   onPauseUndoTimers?: () => void;
   onResumeUndoTimers?: () => void;
   onSetUndoPinned?: (pinned: boolean) => void;
