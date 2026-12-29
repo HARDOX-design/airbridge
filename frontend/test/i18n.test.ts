@@ -917,6 +917,35 @@ describe('i18n core locale resolution & typed catalogs', () => {
       'directDrop.peerDeclined',
       'directDrop.alwaysAcceptingToast',
       'directDrop.autoAcceptOffToast',
+      'directDrop.statusReady',
+      'directDrop.statusQueued',
+      'directDrop.statusSending',
+      'directDrop.statusReceiving',
+      'directDrop.statusDone',
+      'directDrop.statusFailed',
+      'directDrop.statusSkipped',
+      'directDrop.composerHeading',
+      'directDrop.wantsToSendFolder',
+      'directDrop.wantsToSendFileOne',
+      'directDrop.wantsToSendFileMany',
+      'directDrop.batchSubtitleIncoming',
+      'directDrop.batchSubtitleFailed',
+      'directDrop.batchSubtitleComplete',
+      'directDrop.batchSubtitleP2p',
+      'directDrop.batchSubtitleRelay',
+      'directDrop.batchSubtitleWaitingOne',
+      'directDrop.batchSubtitleWaitingMany',
+      'directDrop.batchSubtitleConnecting',
+      'directDrop.acceptSelected',
+      'directDrop.retryFailed',
+      'troubleshooter.hostClipboardLabel',
+      'troubleshooter.hostClipboardReady',
+      'troubleshooter.hostClipboardPartialTextOnly',
+      'troubleshooter.hostClipboardPartial',
+      'troubleshooter.hostClipboardHeadless',
+      'troubleshooter.hostClipboardUnavailable',
+      'troubleshooter.hostClipboardDisplay',
+      'troubleshooter.hostClipboardTools',
       'radar.dropReadError',
       'radar.instantSendTitle',
       'radar.instantSendOn',
@@ -934,6 +963,13 @@ describe('i18n core locale resolution & typed catalogs', () => {
       peerName: 'MacBook Pro',
       filename: 'report.pdf',
       count: 3,
+      selected: 2,
+      total: 4,
+      done: 2,
+      failed: 1,
+      percent: 50,
+      displayServer: 'x11',
+      tools: 'xclip, xsel',
       status: 503,
       duration: '1.2s',
       seconds: 12,
@@ -958,6 +994,26 @@ describe('i18n core locale resolution & typed catalogs', () => {
           translate(locale, 'directDrop.wantsToSend', sampleParams),
           translate('en', 'directDrop.wantsToSend', sampleParams),
           `${locale}: directDrop.wantsToSend must be localized`
+        );
+        assert.notEqual(
+          translate(locale, 'directDrop.composerHeading', sampleParams),
+          translate('en', 'directDrop.composerHeading', sampleParams),
+          `${locale}: directDrop.composerHeading must be localized`
+        );
+        assert.notEqual(
+          translate(locale, 'directDrop.acceptSelected', sampleParams),
+          translate('en', 'directDrop.acceptSelected', sampleParams),
+          `${locale}: directDrop.acceptSelected must be localized`
+        );
+        assert.notEqual(
+          translate(locale, 'troubleshooter.hostClipboardLabel'),
+          translate('en', 'troubleshooter.hostClipboardLabel'),
+          `${locale}: troubleshooter.hostClipboardLabel must be localized`
+        );
+        assert.notEqual(
+          translate(locale, 'troubleshooter.hostClipboardReady'),
+          translate('en', 'troubleshooter.hostClipboardReady'),
+          `${locale}: troubleshooter.hostClipboardReady must be localized`
         );
         assert.notEqual(
           translate(locale, 'radar.instantSendOn'),
@@ -995,8 +1051,23 @@ describe('i18n core locale resolution & typed catalogs', () => {
     assert.ok(directDropSrc.includes("t('common.cancel')"));
     assert.ok(directDropSrc.includes("t('common.done')"));
     assert.ok(directDropSrc.includes("t('directDrop.wantsToSend'"));
+    assert.ok(directDropSrc.includes("t('directDrop.composerHeading'"));
+    assert.ok(directDropSrc.includes("t('directDrop.statusReady')"));
+    assert.ok(directDropSrc.includes("t('directDrop.acceptSelected'"));
+    assert.ok(directDropSrc.includes("t('directDrop.retryFailed'"));
     assert.ok(directDropSrc.includes('getDeferredEnglishLang(locale)'));
     assert.ok(directDropSrc.includes('lang={state.errorLang}'));
+
+    const troubleshooterSrc = readSrc('../src/components/NetworkTroubleshooterModal.tsx');
+    assert.ok(troubleshooterSrc.includes("t('troubleshooter.hostClipboardLabel')"));
+    assert.ok(troubleshooterSrc.includes("t('troubleshooter.hostClipboardReady')"));
+    assert.ok(troubleshooterSrc.includes("t('troubleshooter.hostClipboardPartialTextOnly')"));
+    assert.ok(troubleshooterSrc.includes("t('troubleshooter.hostClipboardPartial')"));
+    assert.ok(troubleshooterSrc.includes("t('troubleshooter.hostClipboardHeadless')"));
+    assert.ok(troubleshooterSrc.includes("t('troubleshooter.hostClipboardUnavailable'"));
+    assert.ok(troubleshooterSrc.includes("t('troubleshooter.hostClipboardDisplay'"));
+    assert.ok(troubleshooterSrc.includes("t('troubleshooter.hostClipboardTools'"));
+    assert.ok(troubleshooterSrc.includes('lang={getFallbackLang(locale, true)}'));
 
     const radarSrc = readSrc('../src/components/AirDropRadar.tsx');
     assert.ok(radarSrc.includes("t('radar.instantSendTitle')"));
@@ -1252,34 +1323,78 @@ describe('i18n core locale resolution & typed catalogs', () => {
             (s) => s.replace(/[^\n]/g, ' ')
           );
 
-        const titleAttrRe = /\btitle\s*=\s*(["'])([^"']+)\1/g;
+        const attrLiteralRe = /(?<![.\w-])(title|label|aria-label)\s*=\s*(["'])([^"']+)\2/g;
         let m: RegExpExecArray | null;
-        while ((m = titleAttrRe.exec(stripped)) !== null) {
-          if (hasEnglishWords(m[2])) {
-            issues.push(`L${lineAt(m.index)} title: ${JSON.stringify(m[2].slice(0, 60))}`);
+        while ((m = attrLiteralRe.exec(stripped)) !== null) {
+          const beforeAttr = stripped.slice(Math.max(0, m.index - 16), m.index);
+          if (/\b(?:const|let|var)\s+$/.test(beforeAttr)) continue;
+          if (hasEnglishWords(m[3])) {
+            issues.push(`L${lineAt(m.index)} ${m[1]}: ${JSON.stringify(m[3].slice(0, 60))}`);
           }
         }
 
-        const jsxLeafTextRe = />([^<>{};]+)<\/[A-Za-z][A-Za-z0-9.]*\s*>/g;
-        while ((m = jsxLeafTextRe.exec(stripped)) !== null) {
-          if (m.index > 0 && stripped[m.index - 1] === '=') continue;
-          if (hasEnglishWords(m[1])) {
-            issues.push(`L${lineAt(m.index)} JSXText: ${JSON.stringify(m[1].trim().slice(0, 60))}`);
-          }
-        }
-
-        const jsxExprRe = />\s*\{/g;
-        while ((m = jsxExprRe.exec(stripped)) !== null) {
-          if (m.index > 0 && stripped[m.index - 1] === '=') continue;
+        const attrExprRe = /(?<![.\w-])(title|label|aria-label)\s*=\s*\{/g;
+        while ((m = attrExprRe.exec(stripped)) !== null) {
+          const beforeAttr = stripped.slice(Math.max(0, m.index - 16), m.index);
+          if (/\b(?:const|let|var)\s+$/.test(beforeAttr)) continue;
           const openBraceIdx = m.index + m[0].length - 1;
-          const { content: expr, endIdx } = extractBalanced(stripped, openBraceIdx, '{', '}');
-          const after = stripped.slice(endIdx + 1, endIdx + 30);
-          if (
-            /^\s*<\/[A-Za-z]/.test(after) &&
-            !/<[A-Za-z]/.test(expr) &&
-            exprHasUntaggedEnglishLiteral(expr)
-          ) {
-            issues.push(`L${lineAt(m.index)} JSXExpr: ${expr.replace(/\s+/g, ' ').slice(0, 70)}`);
+          const { content: expr } = extractBalanced(stripped, openBraceIdx, '{', '}');
+          if (exprHasUntaggedEnglishLiteral(expr)) {
+            issues.push(`L${lineAt(m.index)} ${m[1]}: ${expr.replace(/\s+/g, ' ').slice(0, 70)}`);
+          }
+        }
+
+        // Scan JSX leaf element children (plain text, expressions, and mixed text-and-expression nodes)
+        for (let i = 0; i < stripped.length; i++) {
+          if (stripped[i] !== '>') continue;
+          if (i > 0 && (stripped[i - 1] === '=' || stripped[i - 1] === '/')) continue;
+          if (/<\/[A-Za-z][A-Za-z0-9.]*\s*>$/.test(stripped.slice(Math.max(0, i - 40), i + 1))) continue;
+
+          const textChunks: Array<{ text: string; idx: number }> = [];
+          const exprChunks: Array<{ expr: string; idx: number }> = [];
+          let pos = i + 1;
+          let chunkStart = pos;
+          let validLeaf = false;
+
+          while (pos < stripped.length) {
+            const ch = stripped[pos];
+            if (ch === ';' || ch === '}') break;
+            if (ch === '{') {
+              if (pos > chunkStart) {
+                textChunks.push({ text: stripped.slice(chunkStart, pos), idx: chunkStart });
+              }
+              const { content: expr, endIdx } = extractBalanced(stripped, pos, '{', '}');
+              if (endIdx <= pos || /<[A-Za-z]/.test(expr)) break;
+              exprChunks.push({ expr, idx: pos });
+              pos = endIdx + 1;
+              chunkStart = pos;
+              continue;
+            }
+            if (ch === '<') {
+              if (/^<\/[A-Za-z][A-Za-z0-9.]*\s*>/.test(stripped.slice(pos, pos + 40))) {
+                if (pos > chunkStart) {
+                  textChunks.push({ text: stripped.slice(chunkStart, pos), idx: chunkStart });
+                }
+                validLeaf = true;
+              }
+              break;
+            }
+            pos++;
+          }
+
+          if (!validLeaf) continue;
+
+          const isMixed = exprChunks.length > 0;
+          for (const chunk of textChunks) {
+            if (hasEnglishWords(chunk.text)) {
+              const kind = isMixed ? 'JSXMixedText' : 'JSXText';
+              issues.push(`L${lineAt(chunk.idx)} ${kind}: ${JSON.stringify(chunk.text.trim().slice(0, 60))}`);
+            }
+          }
+          for (const chunk of exprChunks) {
+            if (exprHasUntaggedEnglishLiteral(chunk.expr)) {
+              issues.push(`L${lineAt(chunk.idx)} JSXExpr: ${chunk.expr.replace(/\s+/g, ' ').slice(0, 70)}`);
+            }
           }
         }
       }
@@ -1299,6 +1414,57 @@ describe('i18n core locale resolution & typed catalogs', () => {
     assert.ok(
       scanUntaggedEnglish('return <button title="Auto accept" />;', { checkJsx: true, checkToast: true }).length > 0,
       'Guard must flag untagged hardcoded title attribute'
+    );
+    assert.ok(
+      scanUntaggedEnglish('return <h3>Send to {peerName}</h3>;', { checkJsx: true, checkToast: true }).length > 0,
+      'Guard must flag mixed JSX text-and-expression nodes (leading text)'
+    );
+    assert.ok(
+      scanUntaggedEnglish('return <span>Accept selected ({count} · {size})</span>;', {
+        checkJsx: true,
+        checkToast: true,
+      }).length > 0,
+      'Guard must flag mixed JSX text-and-expression nodes (button label)'
+    );
+    assert.ok(
+      scanUntaggedEnglish('return <span>{count} files</span>;', { checkJsx: true, checkToast: true }).length > 0,
+      'Guard must flag mixed JSX text-and-expression nodes (trailing text)'
+    );
+    assert.ok(
+      scanUntaggedEnglish('return <ProgressBar label="Transfer progress" />;', {
+        checkJsx: true,
+        checkToast: true,
+      }).length > 0,
+      'Guard must flag untagged hardcoded label string prop'
+    );
+    assert.ok(
+      scanUntaggedEnglish('return <ProgressBar label={`Transfer progress for ${row.name}`} />;', {
+        checkJsx: true,
+        checkToast: true,
+      }).length > 0,
+      'Guard must flag untagged hardcoded label template prop'
+    );
+    assert.ok(
+      scanUntaggedEnglish('return <button aria-label="Close modal" />;', {
+        checkJsx: true,
+        checkToast: true,
+      }).length > 0,
+      'Guard must flag untagged hardcoded aria-label string prop'
+    );
+    assert.ok(
+      scanUntaggedEnglish('return <button aria-label={`Close ${name}`} />;', {
+        checkJsx: true,
+        checkToast: true,
+      }).length > 0,
+      'Guard must flag untagged hardcoded aria-label template prop'
+    );
+    assert.deepEqual(
+      scanUntaggedEnglish(
+        "return <ProgressBar label={t('directDrop.progressLabel', { filename: row.name })} aria-label={t('common.close')} />;",
+        { checkJsx: true, checkToast: true }
+      ),
+      [],
+      'Guard must allow localized label and aria-label props'
     );
     assert.ok(
       scanUntaggedEnglish("showToast('Direct transfer failed', 'error');", { checkJsx: true, checkToast: true }).length > 0,
@@ -1426,6 +1592,53 @@ describe('i18n core locale resolution & typed catalogs', () => {
       strictViolations,
       [],
       `Found i18n guard violations in strictly localized files:\n${strictViolations.join('\n')}`
+    );
+
+    // 1b. Regression guard on NetworkTroubleshooterModal.tsx Host Clipboard diagnostics card
+    const troubleshooterContent = fs.readFileSync(
+      path.join(srcDir, 'components/NetworkTroubleshooterModal.tsx'),
+      'utf8'
+    );
+    const hostClipboardMemoMatch = troubleshooterContent.match(
+      /const hostClipboardCheck = useMemo[\s\S]*?\}, \[[^\]]*\]\);/
+    );
+    assert.ok(hostClipboardMemoMatch, 'Expected hostClipboardCheck useMemo block in NetworkTroubleshooterModal.tsx');
+    const hostClipboardLiteralIssues: string[] = [];
+    for (const field of ['label', 'summary', 'detail']) {
+      const fieldRe = new RegExp(`\\b${field}\\s*:\\s*(?:'([^']+)'|"([^"]+)"|\`([^\`]+)\`)`, 'g');
+      let fm: RegExpExecArray | null;
+      while ((fm = fieldRe.exec(hostClipboardMemoMatch[0])) !== null) {
+        const raw = fm[1] ?? fm[2] ?? stripTemplateExprs(fm[3] ?? '');
+        if (hasEnglishWords(raw)) {
+          hostClipboardLiteralIssues.push(`hostClipboardCheck.${field}: ${raw}`);
+        }
+      }
+    }
+    assert.deepEqual(
+      hostClipboardLiteralIssues,
+      [],
+      `Found hardcoded English in NetworkTroubleshooterModal.tsx hostClipboardCheck:\n${hostClipboardLiteralIssues.join('\n')}`
+    );
+    const hostClipboardCardStart = troubleshooterContent.indexOf('{hostClipboardCheck && (');
+    assert.ok(hostClipboardCardStart >= 0, 'Expected host-clipboard-status-card JSX block in NetworkTroubleshooterModal.tsx');
+    const hostClipboardCardBlock = extractBalanced(
+      troubleshooterContent,
+      hostClipboardCardStart,
+      '{',
+      '}'
+    ).content;
+    assert.ok(
+      hostClipboardCardBlock.includes('data-testid="host-clipboard-status-card"'),
+      'Expected host-clipboard-status-card testid in NetworkTroubleshooterModal.tsx'
+    );
+    assert.deepEqual(
+      scanUntaggedEnglish(hostClipboardCardBlock, { checkJsx: true, checkToast: false }),
+      [],
+      'Found untagged English in NetworkTroubleshooterModal.tsx Host Clipboard card'
+    );
+    assert.ok(
+      /lang=\{getFallbackLang\(locale,\s*true\)\}/.test(hostClipboardCardBlock),
+      'NetworkTroubleshooterModal.tsx hostClipboardCheck.hint must tag lang={getFallbackLang(locale, true)}'
     );
 
     // 2. Component-wide showToast regression guard across frontend/src/components/
