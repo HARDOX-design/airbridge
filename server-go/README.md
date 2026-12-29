@@ -149,6 +149,7 @@ When Office Room PIN is enabled, all `/api/*` routes require authorization **exc
 | `GET /api/info` | Public | Host metadata, LAN IPs, URLs, `httpsPort`/`httpsUrl`/`tlsFingerprint`, disk headroom, `roomSettings`, `officeSecurity`, and host-only token/lists on loopback. |
 | `GET /api/update/status` | Public | Current auto-updater state (`disabled`, `idle`, `checking`, `up_to_date`, `downloading`, `ready`, `error`). |
 | `POST /api/update/check` | Host only | Triggers an immediate update check against `releases/latest`. |
+| `POST /api/update/apply-restart` | Host only | Restarts a standalone AirBridge build to apply a downloaded update in-place. |
 | `GET /api/office/tls-cert` | Public | Downloads the self-signed public cert (`airbridge-cert.pem`). Never returns `key.pem`. |
 | `GET /api/diagnostics`, `POST /api/diagnostics/open-firewall` | Host only | Returns host network/firewall diagnostics and opens host firewall rules. |
 | `GET\|POST /api/network-settings`, `POST /api/network-settings/restart`, `POST /api/network-settings/stop` | Host only | Reads/updates port & adapter settings and restarts or stops the host server. |
@@ -236,7 +237,7 @@ Accepts `?id=`, `?deviceId=`, or `X-Device-Id` for persistent device IDs and `?n
 Before replacing the Node.js `v1.2.0` release workflow, these remaining deltas from `server/` still need Go implementations:
 
 - **Office/host helpers**: `POST /api/office/download-token`.
-- **Desktop/settings helpers**: `POST /api/host/stage`, `GET /api/battery`, `POST /api/update/apply-restart`.
+- **Desktop/settings helpers**: `POST /api/host/stage`, `GET /api/battery`.
 - **Optional**: Pure-Go mDNS responder (`_http._tcp.local`).
 
 ## Contributing a Route
