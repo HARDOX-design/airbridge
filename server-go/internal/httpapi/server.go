@@ -48,34 +48,38 @@ type vaultSlot struct {
 }
 
 type Server struct {
-	cfg             config.Config
-	storeMu         sync.RWMutex
-	storeSlot       *vaultSlot
-	net             netinfo.Info
-	state           *state.Store
-	clips           *clipimg.Store
-	hub             *hub.Hub
-	uploads         *uploads.Manager
-	preflight       *preflight.Manager
-	sec             *security.Manager
-	shares          *share.Store
-	direct          *directpipe.Manager
-	osclip          *osclip.Watcher
-	onStateChange   func()
-	onConfigChange  func()
-	onHistoryChange func()
-	configWriter    *persist.Writer
-	upd             *updater.Updater
-	embedFS         fs.FS
-	rateLimiter     *ratelimit.Limiter
-	lifecycle       LifecycleController
-	autostartOpts   *autostart.Options
-	detectNetFn     func(netinfo.NetworkSettings) netinfo.Info
-	openFileManager func(targetPath string, isDir bool) (string, error)
-	openBrowserURL  func(targetURL string) (string, error)
-	openFirewall    func() (bool, string, error)
-	pickFolder      func(ctx context.Context, initialPath string) (string, bool, error)
-	pickFolderBusy  atomic.Bool
+	cfg                    config.Config
+	storeMu                sync.RWMutex
+	storeSlot              *vaultSlot
+	net                    netinfo.Info
+	state                  *state.Store
+	clips                  *clipimg.Store
+	hub                    *hub.Hub
+	uploads                *uploads.Manager
+	preflight              *preflight.Manager
+	sec                    *security.Manager
+	shares                 *share.Store
+	direct                 *directpipe.Manager
+	osclip                 *osclip.Watcher
+	onStateChange          func()
+	onConfigChange         func()
+	onHistoryChange        func()
+	configWriter           *persist.Writer
+	upd                    *updater.Updater
+	embedFS                fs.FS
+	rateLimiter            *ratelimit.Limiter
+	lifecycle              LifecycleController
+	autostartOpts          *autostart.Options
+	detectNetFn            func(netinfo.NetworkSettings) netinfo.Info
+	openFileManager        func(targetPath string, isDir bool) (string, error)
+	openBrowserURL         func(targetURL string) (string, error)
+	openFirewall           func() (bool, string, error)
+	pickFolder             func(ctx context.Context, initialPath string) (string, bool, error)
+	pickFolderBusy         atomic.Bool
+	updateStatusFn         func() updater.Status
+	relaunchFn             func(execPath string, args []string, env []string) error
+	updateRestartScheduled atomic.Bool
+	relaunchWG             sync.WaitGroup
 
 	runtimeMu      sync.RWMutex
 	httpPort       int
@@ -122,6 +126,8 @@ type Options struct {
 	OpenBrowserURL  func(targetURL string) (string, error)
 	OpenFirewall    func() (bool, string, error)
 	PickFolder      func(ctx context.Context, initialPath string) (string, bool, error)
+	UpdateStatus    func() updater.Status
+	RelaunchProcess func(execPath string, args []string, env []string) error
 }
 
 func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Options) *Server {
@@ -163,6 +169,8 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	var openURL func(string) (string, error)
 	var openFW func() (bool, string, error)
 	var pickFld func(context.Context, string) (string, bool, error)
+	var updateStatusFn func() updater.Status
+	var relaunchFn func(string, []string, []string) error
 	if len(opts) > 0 {
 		st = opts[0].State
 		cs = opts[0].Clips
@@ -193,6 +201,8 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		openURL = opts[0].OpenBrowserURL
 		openFW = opts[0].OpenFirewall
 		pickFld = opts[0].PickFolder
+		updateStatusFn = opts[0].UpdateStatus
+		relaunchFn = opts[0].RelaunchProcess
 	}
 	if st == nil {
 		st = state.New()
@@ -243,6 +253,8 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		openBrowserURL:  openURL,
 		openFirewall:    openFW,
 		pickFolder:      pickFld,
+		updateStatusFn:  updateStatusFn,
+		relaunchFn:      relaunchFn,
 		httpPort:        cfg.Port,
 		httpsPort:       httpsPort,
 		tlsCertPEM:      tlsCertPEM,
@@ -345,6 +357,18 @@ func (s *Server) SetLifecycle(lc LifecycleController) {
 	s.runtimeMu.Lock()
 	s.lifecycle = lc
 	s.runtimeMu.Unlock()
+}
+
+func (s *Server) activeLifecycle() LifecycleController {
+	s.runtimeMu.RLock()
+	lc := s.lifecycle
+	s.runtimeMu.RUnlock()
+	return lc
+}
+
+// WaitPendingRelaunch blocks until any scheduled update-restart relaunch finishes spawning.
+func (s *Server) WaitPendingRelaunch() {
+	s.relaunchWG.Wait()
 }
 
 func (s *Server) activePorts() (int, int) {
@@ -607,14 +631,30 @@ func (s *Server) hostClipboardCapabilities() osclip.Capabilities {
 	return osclip.New(osclip.Config{}).Capabilities()
 }
 
+func (s *Server) currentUpdateStatus() updater.Status {
+	if s.updateStatusFn != nil {
+		return s.updateStatusFn()
+	}
+	if s.upd != nil {
+		return s.upd.Status()
+	}
+	return updater.Status{
+		Status:         "disabled",
+		Enabled:        false,
+		IsStandalone:   false,
+		CurrentVersion: s.cfg.Version,
+	}
+}
+
 func (s *Server) serverCapabilities() map[string]bool {
+	canApplyUpdateRestart := s.activeLifecycle() != nil && s.currentUpdateStatus().IsStandalone
 	return map[string]bool{
 		"qrJoinTickets":      true,
 		"pairingEvents":      true,
 		"roomSettings":       true,
 		"receiveReview":      true,
 		"vaultDestination":   true,
-		"updateApplyRestart": false,
+		"updateApplyRestart": canApplyUpdateRestart,
 		"networkSettings":    true,
 		"autostart":          true,
 		"hostDiagnostics":    true,
@@ -649,15 +689,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateStatus(w http.ResponseWriter, _ *http.Request) {
-	if s.upd != nil {
-		writeJSON(w, http.StatusOK, s.upd.Status())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":         "disabled",
-		"enabled":        false,
-		"currentVersion": s.cfg.Version,
-	})
+	writeJSON(w, http.StatusOK, s.currentUpdateStatus())
 }
 
 func (s *Server) saveConfigState() {

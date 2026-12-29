@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,6 +29,7 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/ratelimit"
 	"github.com/ursishant/airbridge/server-go/internal/security"
 	"github.com/ursishant/airbridge/server-go/internal/state"
+	"github.com/ursishant/airbridge/server-go/internal/updater"
 	"github.com/ursishant/airbridge/server-go/internal/vault"
 )
 
@@ -473,6 +475,7 @@ type mockLifecycle struct {
 	canStage     bool
 	checkPortsFn func(netinfo.NetworkSettings) (string, string, int, string, bool)
 	rebindFn     func(netinfo.NetworkSettings, bool) lifecycle.RebindResult
+	stopFn       func() error
 }
 
 func (m *mockLifecycle) ActiveRuntime() netinfo.RuntimePorts { return m.runtime }
@@ -495,6 +498,9 @@ func (m *mockLifecycle) Rebind(target netinfo.NetworkSettings, deferTeardown boo
 }
 func (m *mockLifecycle) Stop() error {
 	m.stopped.Store(true)
+	if m.stopFn != nil {
+		return m.stopFn()
+	}
 	return nil
 }
 
@@ -1026,5 +1032,194 @@ func TestNetworkSettingsRestartStagedAndNonStagedExecution(t *testing.T) {
 	}
 	if !foundNonStagedAudit {
 		t.Fatalf("expected non-staged restart audit entry, got %+v", env.sec.AuditLog())
+	}
+}
+
+func TestUpdateStatusCapabilitiesAndApplyRestart(t *testing.T) {
+	// 1. Default (nil updater, nil lifecycle): isStandalone=false and updateApplyRestart=false.
+	envDefault := newDesktopTestEnv(t)
+	res, statusBody := doDesktopHostJSON(t, http.MethodGet, envDefault.srv.URL+"/api/update/status", "", nil, nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 from /api/update/status, got %d", res.StatusCode)
+	}
+	if v, ok := statusBody["isStandalone"]; !ok || v != false {
+		t.Fatalf("expected fallback isStandalone=false, got %v", statusBody)
+	}
+	res, infoBody := doDesktopHostJSON(t, http.MethodGet, envDefault.srv.URL+"/api/info", "", nil, nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 from /api/info, got %d", res.StatusCode)
+	}
+	caps, _ := infoBody["capabilities"].(map[string]any)
+	if caps["updateApplyRestart"] != false {
+		t.Fatalf("expected updateApplyRestart=false without standalone/lifecycle, got %v", caps["updateApplyRestart"])
+	}
+
+	// 2. Standalone updater without lifecycle -> isStandalone=true, updateApplyRestart=false, POST -> 503.
+	envStandaloneNoLC := newDesktopTestEnv(t, func(o *Options) {
+		o.Updater = updater.New("2.0.0", true)
+	})
+	res, statusBody = doDesktopHostJSON(t, http.MethodGet, envStandaloneNoLC.srv.URL+"/api/update/status", "", nil, nil)
+	if res.StatusCode != http.StatusOK || statusBody["isStandalone"] != true {
+		t.Fatalf("expected isStandalone=true from standalone updater, got %d: %v", res.StatusCode, statusBody)
+	}
+	res, infoBody = doDesktopHostJSON(t, http.MethodGet, envStandaloneNoLC.srv.URL+"/api/info", "", nil, nil)
+	caps, _ = infoBody["capabilities"].(map[string]any)
+	if caps["updateApplyRestart"] != false {
+		t.Fatalf("expected updateApplyRestart=false when lifecycle is nil, got %v", caps["updateApplyRestart"])
+	}
+	res, body := doDesktopHostJSON(t, http.MethodPost, envStandaloneNoLC.srv.URL+"/api/update/apply-restart", envStandaloneNoLC.hostToken, nil, nil)
+	if res.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when lifecycle is nil, got %d: %v", res.StatusCode, body)
+	}
+
+	// 3. Non-standalone updater with lifecycle -> updateApplyRestart=false, POST -> 400.
+	mockLCNonStandalone := &mockLifecycle{runtime: netinfo.RuntimePorts{HTTPPort: 5050}}
+	envNonStandalone := newDesktopTestEnv(t, func(o *Options) {
+		o.Updater = updater.New("2.0.0", false)
+		o.Lifecycle = mockLCNonStandalone
+	})
+	res, infoBody = doDesktopHostJSON(t, http.MethodGet, envNonStandalone.srv.URL+"/api/info", "", nil, nil)
+	caps, _ = infoBody["capabilities"].(map[string]any)
+	if caps["updateApplyRestart"] != false {
+		t.Fatalf("expected updateApplyRestart=false for non-standalone build, got %v", caps["updateApplyRestart"])
+	}
+	res, body = doDesktopHostJSON(t, http.MethodPost, envNonStandalone.srv.URL+"/api/update/apply-restart", envNonStandalone.hostToken, nil, nil)
+	if res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for non-standalone build, got %d: %v", res.StatusCode, body)
+	}
+
+	// 4. Standalone + lifecycle: test auth (403), conflicts (409), not-ready (409), and success (200) + stop-before-relaunch ordering.
+	var currentStatus atomic.Value
+	currentStatus.Store(updater.Status{
+		Status:         "downloading",
+		Enabled:        true,
+		IsStandalone:   true,
+		CurrentVersion: "2.0.0",
+		LatestVersion:  "2.1.0",
+	})
+
+	var eventsMu sync.Mutex
+	var events []string
+	relaunchDone := make(chan struct{}, 1)
+	var relaunchExec string
+	var relaunchEnv []string
+
+	mockLC := &mockLifecycle{
+		runtime: netinfo.RuntimePorts{HTTPPort: 5050},
+		stopFn: func() error {
+			eventsMu.Lock()
+			events = append(events, "stop")
+			eventsMu.Unlock()
+			return nil
+		},
+	}
+
+	env := newDesktopTestEnv(t, func(o *Options) {
+		o.Lifecycle = mockLC
+		o.UpdateStatus = func() updater.Status {
+			return currentStatus.Load().(updater.Status)
+		}
+		o.RelaunchProcess = func(execPath string, _ []string, envVars []string) error {
+			eventsMu.Lock()
+			events = append(events, "relaunch")
+			relaunchExec = execPath
+			relaunchEnv = append([]string(nil), envVars...)
+			eventsMu.Unlock()
+			relaunchDone <- struct{}{}
+			return nil
+		}
+	})
+
+	// Capabilities should advertise updateApplyRestart=true.
+	res, infoBody = doDesktopHostJSON(t, http.MethodGet, env.srv.URL+"/api/info", "", nil, nil)
+	caps, _ = infoBody["capabilities"].(map[string]any)
+	if caps["updateApplyRestart"] != true {
+		t.Fatalf("expected updateApplyRestart=true for standalone build with lifecycle, got %v", caps["updateApplyRestart"])
+	}
+
+	// Missing host token -> 403.
+	res, _ = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/update/apply-restart", "", nil, nil)
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 without host token, got %d", res.StatusCode)
+	}
+
+	// Simulated peer -> 403.
+	res, _ = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/update/apply-restart?simulatePeer=1", env.hostToken, nil, nil)
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for simulated peer, got %d", res.StatusCode)
+	}
+
+	// Rebinding or stopping -> 409.
+	mockLC.rebinding = true
+	res, body = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/update/apply-restart", env.hostToken, nil, nil)
+	if res.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 while rebinding, got %d: %v", res.StatusCode, body)
+	}
+	mockLC.rebinding = false
+	mockLC.stopping = true
+	res, body = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/update/apply-restart", env.hostToken, nil, nil)
+	if res.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 while stopping, got %d: %v", res.StatusCode, body)
+	}
+	mockLC.stopping = false
+
+	// Status != ready -> 409.
+	res, body = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/update/apply-restart", env.hostToken, nil, nil)
+	if res.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 when update status is downloading, got %d: %v", res.StatusCode, body)
+	}
+
+	// Mark update ready -> 200, second call -> 409, stop runs before relaunch, env suppresses auto-open.
+	currentStatus.Store(updater.Status{
+		Status:            "ready",
+		Enabled:           true,
+		IsStandalone:      true,
+		CurrentVersion:    "2.0.0",
+		LatestVersion:     "2.1.0",
+		DownloadedVersion: "2.1.0",
+	})
+
+	res, body = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/update/apply-restart", env.hostToken, nil, nil)
+	if res.StatusCode != http.StatusOK || body["success"] != true || body["restarting"] != true {
+		t.Fatalf("expected 200 {success:true, restarting:true}, got %d: %v", res.StatusCode, body)
+	}
+
+	// Duplicate call while restart is scheduled -> 409.
+	res, body = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/update/apply-restart", env.hostToken, nil, nil)
+	if res.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 on duplicate apply-restart, got %d: %v", res.StatusCode, body)
+	}
+
+	select {
+	case <-relaunchDone:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("timed out waiting for relaunch callback")
+	}
+	env.api.WaitPendingRelaunch()
+
+	eventsMu.Lock()
+	gotEvents := append([]string(nil), events...)
+	gotExec := relaunchExec
+	gotEnv := append([]string(nil), relaunchEnv...)
+	eventsMu.Unlock()
+
+	if len(gotEvents) != 2 || gotEvents[0] != "stop" || gotEvents[1] != "relaunch" {
+		t.Fatalf("expected [stop relaunch] ordering, got %v", gotEvents)
+	}
+	if gotExec == "" {
+		t.Fatal("expected non-empty executable path in relaunch callback")
+	}
+	hasAutoOpenFalse := false
+	hasNoAutoOpen1 := false
+	for _, entry := range gotEnv {
+		if entry == "AUTO_OPEN=false" {
+			hasAutoOpenFalse = true
+		}
+		if entry == "AIRBRIDGE_NO_AUTO_OPEN=1" {
+			hasNoAutoOpen1 = true
+		}
+	}
+	if !hasAutoOpenFalse || !hasNoAutoOpen1 {
+		t.Fatalf("expected AUTO_OPEN=false and AIRBRIDGE_NO_AUTO_OPEN=1 in relaunch env, got %v", gotEnv)
 	}
 }

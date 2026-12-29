@@ -193,3 +193,41 @@ func TestCheckAndUpdateValidTamperedAndDisallowedRedirect(t *testing.T) {
 		t.Fatalf("expected disallowed redirect error, got %+v", st3)
 	}
 }
+
+func TestStatusIsStandaloneSerialization(t *testing.T) {
+	t.Setenv("AIRBRIDGE_DISABLE_AUTO_UPDATE", "")
+
+	standalone := New("2.0.0", true)
+	rawStandalone, err := json.Marshal(standalone.Status())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsedStandalone map[string]any
+	if err := json.Unmarshal(rawStandalone, &parsedStandalone); err != nil {
+		t.Fatal(err)
+	}
+	if parsedStandalone["isStandalone"] != true {
+		t.Fatalf("expected isStandalone=true in JSON, got %v", parsedStandalone)
+	}
+
+	nonStandalone := New("2.0.0", false)
+	rawNonStandalone, err := json.Marshal(nonStandalone.Status())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsedNonStandalone map[string]any
+	if err := json.Unmarshal(rawNonStandalone, &parsedNonStandalone); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := parsedNonStandalone["isStandalone"]; !ok || v != false {
+		t.Fatalf("expected explicit isStandalone=false in JSON, got %v", parsedNonStandalone)
+	}
+
+	// AIRBRIDGE_DISABLE_AUTO_UPDATE=1 disables auto-update checks while preserving isStandalone=true.
+	t.Setenv("AIRBRIDGE_DISABLE_AUTO_UPDATE", "1")
+	disabledStandalone := New("2.0.0", true)
+	st := disabledStandalone.Status()
+	if !st.IsStandalone || st.Enabled || st.Status != "disabled" {
+		t.Fatalf("expected isStandalone=true, enabled=false, status=disabled; got %+v", st)
+	}
+}

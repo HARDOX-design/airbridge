@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -45,6 +46,7 @@ func (s *Server) registerDesktopSettingsRoutes() {
 	s.mux.HandleFunc("POST /api/network-settings", s.handlePostNetworkSettings)
 	s.mux.HandleFunc("POST /api/network-settings/restart", s.handleNetworkSettingsRestart)
 	s.mux.HandleFunc("POST /api/network-settings/stop", s.handleNetworkSettingsStop)
+	s.mux.HandleFunc("POST /api/update/apply-restart", s.handleUpdateApplyRestart)
 
 	s.mux.HandleFunc("GET /api/network-settings/autostart", s.handleGetAutostart)
 	s.mux.HandleFunc("POST /api/network-settings/autostart", s.handlePostAutostart)
@@ -815,14 +817,15 @@ func (s *Server) preflightLifecycleAction(w http.ResponseWriter, r *http.Request
 		})
 		return netinfo.RuntimePorts{}, false
 	}
-	if s.lifecycle == nil {
+	lc := s.activeLifecycle()
+	if lc == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 			"error": "Server lifecycle manager is unavailable",
 		})
 		return netinfo.RuntimePorts{}, false
 	}
 	activeRuntime := s.activeRuntimePorts()
-	if s.lifecycle.IsRebinding() || s.lifecycle.IsStopping() {
+	if lc.IsRebinding() || lc.IsStopping() {
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"error":         "Server is already restarting or stopping",
 			"activeRuntime": activeRuntime,
@@ -964,6 +967,128 @@ func (s *Server) handleNetworkSettingsStop(w http.ResponseWriter, r *http.Reques
 	flushAndRunAfterDelay(w, func() {
 		_ = s.lifecycle.Stop()
 	})
+}
+
+func (s *Server) handleUpdateApplyRestart(w http.ResponseWriter, r *http.Request) {
+	activeRuntime, ok := s.preflightLifecycleAction(w, r, "Only the host machine can restart AirBridge to apply updates")
+	if !ok {
+		return
+	}
+
+	if s.updateRestartScheduled.Load() {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":         "Server is already restarting or stopping",
+			"activeRuntime": activeRuntime,
+		})
+		return
+	}
+
+	updateStatus := s.currentUpdateStatus()
+	if !updateStatus.IsStandalone {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "In-app update restart is only available for standalone AirBridge builds",
+		})
+		return
+	}
+	if updateStatus.Status != "ready" {
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error": "No downloaded update is ready to apply",
+		})
+		return
+	}
+
+	if !s.updateRestartScheduled.CompareAndSwap(false, true) {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":         "Server is already restarting or stopping",
+			"activeRuntime": activeRuntime,
+		})
+		return
+	}
+
+	lc := s.activeLifecycle()
+	s.sec.LogAudit(
+		"update_apply_restart",
+		clientIP(r),
+		fmt.Sprintf("Host requested update apply-restart on HTTP %d", activeRuntime.HTTPPort),
+	)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":    true,
+		"restarting": true,
+	})
+
+	s.relaunchWG.Add(1)
+	flushAndRunAfterDelay(w, func() {
+		defer s.relaunchWG.Done()
+		if lc == nil {
+			s.updateRestartScheduled.Store(false)
+			return
+		}
+		if err := lc.Stop(); err != nil {
+			s.updateRestartScheduled.Store(false)
+			log.Printf("warning: failed to stop server for update restart: %v", err)
+			return
+		}
+		if err := s.relaunchUpdatedBinary(); err != nil {
+			s.updateRestartScheduled.Store(false)
+			log.Printf("warning: failed to relaunch updated AirBridge binary: %v", err)
+		}
+	})
+}
+
+func (s *Server) relaunchUpdatedBinary() error {
+	execPath := ""
+	if s.upd != nil {
+		execPath = strings.TrimSpace(s.upd.ExecPath())
+	}
+	if execPath == "" {
+		if exe, err := os.Executable(); err == nil {
+			execPath = strings.TrimSpace(exe)
+		}
+	}
+	if runtime.GOOS == "linux" {
+		execPath = strings.TrimSuffix(execPath, " (deleted)")
+	}
+	if execPath == "" {
+		return errors.New("unable to resolve executable path for update restart")
+	}
+
+	args := append([]string(nil), os.Args[1:]...)
+	env := buildRelaunchEnv(os.Environ())
+
+	if s.relaunchFn != nil {
+		return s.relaunchFn(execPath, args, env)
+	}
+	return defaultRelaunchProcess(execPath, args, env)
+}
+
+func buildRelaunchEnv(base []string) []string {
+	out := make([]string, 0, len(base)+2)
+	for _, entry := range base {
+		key, _, found := strings.Cut(entry, "=")
+		if found && (strings.EqualFold(key, "AUTO_OPEN") || strings.EqualFold(key, "AIRBRIDGE_NO_AUTO_OPEN")) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	out = append(out, "AUTO_OPEN=false", "AIRBRIDGE_NO_AUTO_OPEN=1")
+	return out
+}
+
+func defaultRelaunchProcess(execPath string, args []string, env []string) error {
+	cmd := exec.Command(execPath, args...)
+	cmd.Env = env
+	cmd.Stdin = nil
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	configureDetachedProcess(cmd)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	if cmd.Process != nil {
+		_ = cmd.Process.Release()
+	}
+	return nil
 }
 
 func (s *Server) autostartOptions() autostart.Options {

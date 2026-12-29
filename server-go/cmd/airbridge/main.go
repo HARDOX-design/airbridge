@@ -541,6 +541,7 @@ func main() {
 		}
 	case <-lc.StopChan():
 		log.Printf("server stopped via host API")
+		api.WaitPendingRelaunch()
 	case sig := <-sigCh:
 		log.Printf("received %s, shutting down gracefully", sig)
 		_ = lc.Stop()

@@ -313,7 +313,7 @@ func TestInfoCapabilitiesAndUnmatchedAPI(t *testing.T) {
 		path   string
 	}{
 		{http.MethodGet, "/api"},
-		{http.MethodPost, "/api/update/apply-restart"},
+		{http.MethodPost, "/api/nonexistent-endpoint"},
 	}
 	for _, tc := range unmatchedCases {
 		req, err := http.NewRequest(tc.method, srv.URL+tc.path, nil)

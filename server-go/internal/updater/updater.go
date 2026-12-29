@@ -41,6 +41,7 @@ var allowedHosts = map[string]struct{}{
 type Status struct {
 	Status            string `json:"status"`
 	Enabled           bool   `json:"enabled"`
+	IsStandalone      bool   `json:"isStandalone"`
 	CurrentVersion    string `json:"currentVersion"`
 	LatestVersion     string `json:"latestVersion,omitempty"`
 	DownloadedVersion string `json:"downloadedVersion,omitempty"`
@@ -175,8 +176,9 @@ type Updater struct {
 	status Status
 }
 
-func New(currentVersion string, enabled bool) *Updater {
+func New(currentVersion string, isStandalone bool) *Updater {
 	execPath, _ := os.Executable()
+	enabled := isStandalone
 	t, ok := ResolveTarget(runtime.GOOS, runtime.GOARCH)
 	if !ok {
 		enabled = false
@@ -198,9 +200,14 @@ func New(currentVersion string, enabled bool) *Updater {
 		status: Status{
 			Status:         initStatus,
 			Enabled:        enabled,
+			IsStandalone:   isStandalone,
 			CurrentVersion: currentVersion,
 		},
 	}
+}
+
+func (u *Updater) ExecPath() string {
+	return u.execPath
 }
 
 func (u *Updater) Status() Status {
