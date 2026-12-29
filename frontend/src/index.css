@@ -35,6 +35,20 @@
   --btn-accent-bg: #1D4ED8;
   --btn-accent-hover: #1E40AF;
   --btn-on-solid: #FFFFFF;
+  --preview-backdrop: rgba(244, 245, 248, 0.94);
+  --preview-surface: #FFFFFF;
+  --preview-stage: #F4F5F8;
+  --preview-dock: #FFFFFF;
+  --preview-border: rgba(17, 24, 39, 0.12);
+  --preview-btn-bg: rgba(17, 24, 39, 0.06);
+  --preview-btn-hover: rgba(17, 24, 39, 0.12);
+  --preview-text: #111827;
+  --preview-text-muted: #4B5563;
+  --preview-slider-track: rgba(17, 24, 39, 0.24);
+  --preview-slider-buffer: rgba(17, 24, 39, 0.18);
+  --preview-slider-fill: var(--accent);
+  --preview-overlay: rgba(255, 255, 255, 0.85);
+  --preview-code-text: #1F2937;
   --ab-radius-card: 16px;
   --ab-radius-card-sm: 12px;
   --ab-radius-btn: 10px;
@@ -135,6 +149,37 @@ html[data-layout-width="wide"] .ab-main-container {
   --btn-accent-bg: #60A5FA;
   --btn-accent-hover: #93C5FD;
   --btn-on-solid: #FFFFFF;
+  --preview-backdrop: rgba(0, 0, 0, 0.92);
+  --preview-surface: rgba(20, 20, 22, 0.95);
+  --preview-stage: #0C0C0E;
+  --preview-dock: rgba(22, 22, 26, 0.95);
+  --preview-border: rgba(255, 255, 255, 0.10);
+  --preview-btn-bg: rgba(255, 255, 255, 0.10);
+  --preview-btn-hover: rgba(255, 255, 255, 0.20);
+  --preview-text: #FFFFFF;
+  --preview-text-muted: #A1A1AA;
+  --preview-slider-track: rgba(255, 255, 255, 0.40);
+  --preview-slider-buffer: rgba(255, 255, 255, 0.25);
+  --preview-slider-fill: #60A5FA;
+  --preview-overlay: rgba(12, 12, 14, 0.75);
+  --preview-code-text: #E2E8F0;
+}
+
+.ab-preview-dark {
+  --preview-backdrop: rgba(0, 0, 0, 0.92);
+  --preview-surface: rgba(20, 20, 22, 0.95);
+  --preview-stage: #0C0C0E;
+  --preview-dock: rgba(22, 22, 26, 0.95);
+  --preview-border: rgba(255, 255, 255, 0.10);
+  --preview-btn-bg: rgba(255, 255, 255, 0.10);
+  --preview-btn-hover: rgba(255, 255, 255, 0.20);
+  --preview-text: #FFFFFF;
+  --preview-text-muted: #A1A1AA;
+  --preview-slider-track: rgba(255, 255, 255, 0.40);
+  --preview-slider-buffer: rgba(255, 255, 255, 0.25);
+  --preview-slider-fill: #60A5FA;
+  --preview-overlay: rgba(12, 12, 14, 0.75);
+  --preview-code-text: #E2E8F0;
 }
 
 @layer base {

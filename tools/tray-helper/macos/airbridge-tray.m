@@ -23,36 +23,67 @@ static void emitJsonLine(NSDictionary *payload) {
 static NSImage *createAirBridgeTemplateIcon(void) {
   NSSize size = NSMakeSize(18.0, 18.0);
   NSImage *image = [NSImage imageWithSize:size
-                                  flipped:NO
+                                  flipped:YES
                            drawingHandler:^BOOL(NSRect dstRect) {
                              (void)dstRect;
-                             [[NSColor blackColor] setStroke];
                              [[NSColor blackColor] setFill];
 
-                             // Outer bridge arc
-                             NSBezierPath *arc1 = [NSBezierPath bezierPath];
-                             [arc1 setLineWidth:1.7];
-                             [arc1 setLineCapStyle:NSLineCapStyleRound];
-                             [arc1 appendBezierPathWithArcWithCenter:NSMakePoint(9.0, 5.0)
-                                                              radius:7.0
-                                                          startAngle:35.0
-                                                            endAngle:145.0];
-                             [arc1 stroke];
+                             // Exact AirBridge emblem from docs/brand/airbridge-emblem.svg (viewBox 0 0 1000 1000).
+                             const CGFloat s = 15.0 / 680.0;
+                             const CGFloat ox = 9.0 - 500.0 * s;
+                             const CGFloat oy = 9.0 - 500.0 * s;
+                             NSPoint (^pt)(CGFloat, CGFloat) = ^NSPoint(CGFloat x, CGFloat y) {
+                               return NSMakePoint(ox + x * s, oy + y * s);
+                             };
 
-                             // Inner bridge arc
-                             NSBezierPath *arc2 = [NSBezierPath bezierPath];
-                             [arc2 setLineWidth:1.7];
-                             [arc2 setLineCapStyle:NSLineCapStyleRound];
-                             [arc2 appendBezierPathWithArcWithCenter:NSMakePoint(9.0, 5.0)
-                                                              radius:4.0
-                                                          startAngle:35.0
-                                                            endAngle:145.0];
-                             [arc2 stroke];
+                             NSBezierPath *left = [NSBezierPath bezierPath];
+                             [left moveToPoint:pt(160, 290)];
+                             [left curveToPoint:pt(225, 225) controlPoint1:pt(160, 245) controlPoint2:pt(185, 225)];
+                             [left lineToPoint:pt(425, 272)];
+                             [left curveToPoint:pt(470, 325) controlPoint1:pt(455, 278) controlPoint2:pt(470, 295)];
+                             [left lineToPoint:pt(470, 435)];
+                             [left curveToPoint:pt(385, 470) controlPoint1:pt(440, 448) controlPoint2:pt(412, 460)];
+                             [left lineToPoint:pt(385, 390)];
+                             [left curveToPoint:pt(355, 352) controlPoint1:pt(385, 370) controlPoint2:pt(375, 358)];
+                             [left lineToPoint:pt(270, 330)];
+                             [left curveToPoint:pt(245, 358) controlPoint1:pt(250, 325) controlPoint2:pt(245, 338)];
+                             [left lineToPoint:pt(245, 642)];
+                             [left curveToPoint:pt(270, 670) controlPoint1:pt(245, 662) controlPoint2:pt(250, 675)];
+                             [left lineToPoint:pt(355, 648)];
+                             [left curveToPoint:pt(385, 610) controlPoint1:pt(375, 642) controlPoint2:pt(385, 630)];
+                             [left lineToPoint:pt(385, 530)];
+                             [left curveToPoint:pt(470, 510) controlPoint1:pt(412, 520) controlPoint2:pt(440, 512)];
+                             [left lineToPoint:pt(470, 675)];
+                             [left curveToPoint:pt(425, 728) controlPoint1:pt(470, 705) controlPoint2:pt(455, 722)];
+                             [left lineToPoint:pt(225, 775)];
+                             [left curveToPoint:pt(160, 710) controlPoint1:pt(185, 775) controlPoint2:pt(160, 755)];
+                             [left closePath];
+                             [left fill];
 
-                             // Center node dot
-                             NSBezierPath *dot =
-                                 [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(7.4, 3.4, 3.2, 3.2)];
-                             [dot fill];
+                             NSBezierPath *right = [NSBezierPath bezierPath];
+                             [right moveToPoint:pt(840, 290)];
+                             [right curveToPoint:pt(775, 225) controlPoint1:pt(840, 245) controlPoint2:pt(815, 225)];
+                             [right lineToPoint:pt(575, 272)];
+                             [right curveToPoint:pt(530, 325) controlPoint1:pt(545, 278) controlPoint2:pt(530, 295)];
+                             [right lineToPoint:pt(530, 435)];
+                             [right curveToPoint:pt(615, 470) controlPoint1:pt(560, 448) controlPoint2:pt(588, 460)];
+                             [right lineToPoint:pt(615, 390)];
+                             [right curveToPoint:pt(645, 352) controlPoint1:pt(615, 370) controlPoint2:pt(625, 358)];
+                             [right lineToPoint:pt(730, 330)];
+                             [right curveToPoint:pt(755, 358) controlPoint1:pt(750, 325) controlPoint2:pt(755, 338)];
+                             [right lineToPoint:pt(755, 642)];
+                             [right curveToPoint:pt(730, 670) controlPoint1:pt(755, 662) controlPoint2:pt(750, 675)];
+                             [right lineToPoint:pt(645, 648)];
+                             [right curveToPoint:pt(615, 610) controlPoint1:pt(625, 642) controlPoint2:pt(615, 630)];
+                             [right lineToPoint:pt(615, 530)];
+                             [right curveToPoint:pt(530, 510) controlPoint1:pt(588, 520) controlPoint2:pt(560, 512)];
+                             [right lineToPoint:pt(530, 675)];
+                             [right curveToPoint:pt(575, 728) controlPoint1:pt(530, 705) controlPoint2:pt(545, 722)];
+                             [right lineToPoint:pt(775, 775)];
+                             [right curveToPoint:pt(840, 710) controlPoint1:pt(815, 775) controlPoint2:pt(840, 755)];
+                             [right closePath];
+                             [right fill];
+
                              return YES;
                            }];
   [image setTemplate:YES];

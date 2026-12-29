@@ -199,7 +199,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
       ariaLabelledBy={titleId}
       barePanel
       wrapperClassName="fixed inset-0 z-50 flex flex-col items-center justify-center p-3 sm:p-6"
-      backdropClassName="!bg-black/92 !backdrop-blur-none"
+      backdropClassName="!bg-[var(--preview-backdrop)] !backdrop-blur-none"
       className="w-full h-full flex flex-col items-center justify-center"
       panelInitial={{ opacity: 0 }}
       panelAnimate={{ opacity: 1 }}
@@ -215,10 +215,10 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -10 }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-5xl flex items-center justify-between gap-3 px-4 py-3 mb-3 rounded-2xl bg-[#141416]/95 border border-white/10 text-white shadow-2xl"
+            className="w-full max-w-5xl flex items-center justify-between gap-3 px-4 py-3 mb-3 rounded-2xl bg-[var(--preview-surface)] border border-[var(--preview-border)] text-[var(--preview-text)] shadow-2xl"
           >
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-white/[0.08] border border-white/10 flex items-center justify-center shrink-0 text-zinc-200">
+              <div className="w-9 h-9 rounded-xl bg-[var(--preview-btn-bg)] border border-[var(--preview-border)] flex items-center justify-center shrink-0 text-[var(--preview-text)]">
                 {kind === 'image' && <ImageIcon className="w-4 h-4" />}
                 {kind === 'video' && <Film className="w-4 h-4" />}
                 {kind === 'audio' && <Music className="w-4 h-4" />}
@@ -226,10 +226,10 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                 {(kind === 'pdf' || kind === 'unknown') && <FileText className="w-4 h-4" />}
               </div>
               <div className="min-w-0">
-                <p id={titleId} className="font-display text-xs sm:text-sm font-bold truncate text-white">
+                <p id={titleId} className="font-display text-xs sm:text-sm font-bold truncate text-[var(--preview-text)]">
                   {file.name}
                 </p>
-                <p className="font-mono text-[10px] text-zinc-400">
+                <p className="font-mono text-[10px] text-[var(--preview-text-muted)]">
                   {formatByteCount(file.size)}
                   {previewableList.length > 1 && ` · ${currentIdx + 1}/${previewableList.length}`}
                 </p>
@@ -242,7 +242,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                   href={mediaUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white transition-colors"
+                  className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--preview-btn-bg)] hover:bg-[var(--preview-btn-hover)] text-xs font-semibold text-[var(--preview-text)] transition-colors"
                   title={t('common.open')}
                 >
                   <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
@@ -256,7 +256,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                   onClick={() => setZoomed((z) => !z)}
                   aria-pressed={zoomed}
                   aria-label={zoomed ? `${t('filePreview.zoomOut')} ${file.name}` : `${t('filePreview.zoomIn')} ${file.name}`}
-                  className="apple-press p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#60A5FA] focus-visible:ring-offset-2 focus-visible:ring-offset-[#121621]"
+                  className="apple-press p-2 rounded-xl bg-[var(--preview-btn-bg)] hover:bg-[var(--preview-btn-hover)] text-[var(--preview-text)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--preview-surface)]"
                   title={zoomed ? t('filePreview.resetZoom') : t('filePreview.zoomIn')}
                 >
                   {zoomed ? <ZoomOut className="w-4 h-4" /> : <ZoomIn className="w-4 h-4" />}
@@ -266,7 +266,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
               {kind === 'code' && textContent && (
                 <button
                   onClick={handleCopySnippet}
-                  className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white transition-colors"
+                  className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--preview-btn-bg)] hover:bg-[var(--preview-btn-hover)] text-xs font-semibold text-[var(--preview-text)] transition-colors"
                 >
                   {copiedText ? <Check className="w-3.5 h-3.5 text-[#10B981]" /> : <Copy className="w-3.5 h-3.5" />}
                   <span className="hidden sm:inline">{copiedText ? t('common.copied') : t('common.copy')}</span>
@@ -284,7 +284,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
               <button
                 ref={closeButtonRef}
                 onClick={onClose}
-                className="group apple-press p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
+                className="group apple-press p-2 rounded-xl bg-[var(--preview-btn-bg)] hover:bg-[var(--preview-btn-hover)] text-[var(--preview-text)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                 aria-label={t('common.close')}
               >
                 <X className="w-4 h-4 transition-transform duration-200 group-hover:rotate-90" aria-hidden="true" />
@@ -303,7 +303,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                 type="button"
                 onClick={handleSelectPrev}
                 aria-label={`${t('common.previous')}: ${prevFile.name}`}
-                className="apple-press flex absolute start-2 z-20 p-2.5 sm:p-3 rounded-full bg-black/70 hover:bg-black/85 text-white border border-white/15 backdrop-blur-md transition-colors"
+                className="apple-press flex absolute start-2 z-20 p-2.5 sm:p-3 rounded-full bg-[var(--preview-surface)] hover:bg-[var(--preview-btn-hover)] text-[var(--preview-text)] border border-[var(--preview-border)] shadow-lg transition-colors"
                 title={`${t('common.previous')}: ${prevFile.name}`}
               >
                 <ChevronLeft className="w-4 h-4 sm:w-5 sm:h-5 rtl:rotate-180" />
@@ -315,7 +315,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               transition={{ duration: 0.12, ease: [0.16, 1, 0.3, 1] }}
-              className="w-full h-full max-h-[78vh] rounded-3xl overflow-hidden bg-[#0C0C0E] border border-white/10 shadow-2xl flex items-center justify-center"
+              className="w-full h-full max-h-[78vh] rounded-3xl overflow-hidden bg-[var(--preview-stage)] border border-[var(--preview-border)] shadow-2xl flex items-center justify-center"
             >
               <MediaPreviewSurface
                 key={fileKey ?? file.path}
@@ -339,7 +339,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                 type="button"
                 onClick={handleSelectNext}
                 aria-label={`${t('common.next')}: ${nextFile.name}`}
-                className="apple-press flex absolute end-2 z-20 p-2.5 sm:p-3 rounded-full bg-black/70 hover:bg-black/85 text-white border border-white/15 backdrop-blur-md transition-colors"
+                className="apple-press flex absolute end-2 z-20 p-2.5 sm:p-3 rounded-full bg-[var(--preview-surface)] hover:bg-[var(--preview-btn-hover)] text-[var(--preview-text)] border border-[var(--preview-border)] shadow-lg transition-colors"
                 title={`${t('common.next')}: ${nextFile.name}`}
               >
                 <ChevronRight className="w-4 h-4 sm:w-5 sm:h-5 rtl:rotate-180" />

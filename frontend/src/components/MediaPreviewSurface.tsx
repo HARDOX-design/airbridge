@@ -39,6 +39,7 @@ export interface MediaPreviewSurfaceProps {
   codeErrorLang?: string;
   codeContent?: string | null;
   onRetryCode?: () => void;
+  surfaceTone?: 'surface' | 'dark';
 }
 
 type SurfaceStatus = 'loading' | 'ready' | 'error';
@@ -489,7 +490,7 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
       tabIndex={-1}
       data-testid="video-preview-player"
       className={`w-full h-full flex flex-col items-center justify-center gap-3 focus:outline-none ab-focus-inset ${
-        isFullscreen ? 'bg-black p-4' : 'p-3 sm:p-4'
+        isFullscreen ? 'ab-preview-dark bg-black p-4' : 'p-3 sm:p-4'
       }`}
     >
       {/* Clean unobstructed video frame (no native overlay covering subtitles) */}
@@ -560,7 +561,7 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
       </div>
 
       {/* Dedicated control dock below the video frame */}
-      <div className="w-full max-w-2xl shrink-0 rounded-2xl bg-[#16161A]/95 border border-white/10 px-3.5 py-2.5 space-y-2 shadow-xl">
+      <div className="w-full max-w-2xl shrink-0 rounded-2xl bg-[var(--preview-dock)] border border-[var(--preview-border)] px-3.5 py-2.5 space-y-2 shadow-xl">
         {/* Interactive timeline scrubber */}
         <AccessibleRangeSlider
           min={0}
@@ -599,7 +600,7 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
               onClick={() => seekBy(-10)}
               aria-label={t('filePreview.skipBack')}
               title={t('filePreview.skipBack')}
-              className="apple-press w-7 h-7 !rounded-full text-zinc-300 hover:text-white hover:bg-white/10 transition-colors"
+              className="apple-press w-7 h-7 !rounded-full text-[var(--preview-text-muted)] hover:text-[var(--preview-text)] hover:bg-[var(--preview-btn-bg)] transition-colors"
             >
               <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
             </CompactButton>
@@ -610,7 +611,7 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
               onClick={() => seekBy(10)}
               aria-label={t('filePreview.skipForward')}
               title={t('filePreview.skipForward')}
-              className="apple-press w-7 h-7 !rounded-full text-zinc-300 hover:text-white hover:bg-white/10 transition-colors"
+              className="apple-press w-7 h-7 !rounded-full text-[var(--preview-text-muted)] hover:text-[var(--preview-text)] hover:bg-[var(--preview-btn-bg)] transition-colors"
             >
               <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
             </CompactButton>
@@ -621,7 +622,7 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
               onClick={toggleMute}
               aria-label={isMuted || volume === 0 ? t('filePreview.unmute') : t('filePreview.mute')}
               title={isMuted || volume === 0 ? t('filePreview.unmute') : t('filePreview.mute')}
-              className="apple-press w-7 h-7 !rounded-full text-zinc-300 hover:text-white hover:bg-white/10 transition-colors"
+              className="apple-press w-7 h-7 !rounded-full text-[var(--preview-text-muted)] hover:text-[var(--preview-text)] hover:bg-[var(--preview-btn-bg)] transition-colors"
             >
               {isMuted || volume === 0 ? (
                 <VolumeX className="w-3.5 h-3.5" aria-hidden="true" />
@@ -644,8 +645,8 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
               className="hidden sm:flex w-16"
             />
 
-            <span className="ms-1 font-mono text-[11px] tabular-nums text-zinc-300 whitespace-nowrap">
-              {formatMediaTime(currentTime)} <span className="text-zinc-500">/</span> {formatMediaTime(duration)}
+            <span className="ms-1 font-mono text-[11px] tabular-nums text-[var(--preview-text)] whitespace-nowrap">
+              {formatMediaTime(currentTime)} <span className="text-[var(--preview-text-muted)]">/</span> {formatMediaTime(duration)}
             </span>
           </div>
 
@@ -656,7 +657,7 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
               onClick={cycleSpeed}
               aria-label={t('filePreview.speedAriaLabel', { rate: rateText })}
               title={t('filePreview.speed')}
-              className="apple-press h-7 px-2 !rounded-full text-[11px] font-mono font-semibold tabular-nums text-zinc-200 bg-white/[0.06] hover:bg-white/15 border border-white/10 transition-colors"
+              className="apple-press h-7 px-2 !rounded-full text-[11px] font-mono font-semibold tabular-nums text-[var(--preview-text)] bg-[var(--preview-btn-bg)] hover:bg-[var(--preview-btn-hover)] border border-[var(--preview-border)] transition-colors"
             >
               {rateText}
             </CompactButton>
@@ -670,8 +671,8 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
               title={t('filePreview.loop')}
               className={`apple-press w-7 h-7 !rounded-full transition-colors ${
                 loop
-                  ? 'bg-white/15 text-[#60A5FA]'
-                  : 'text-zinc-300 hover:text-white hover:bg-white/10'
+                  ? 'bg-[var(--preview-btn-hover)] text-[var(--preview-slider-fill)]'
+                  : 'text-[var(--preview-text-muted)] hover:text-[var(--preview-text)] hover:bg-[var(--preview-btn-bg)]'
               }`}
             >
               <Repeat className="w-3.5 h-3.5" aria-hidden="true" />
@@ -687,8 +688,8 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
                 title={t('filePreview.pip')}
                 className={`apple-press w-7 h-7 !rounded-full transition-colors ${
                   isPip
-                    ? 'bg-white/15 text-[#60A5FA]'
-                    : 'text-zinc-300 hover:text-white hover:bg-white/10'
+                    ? 'bg-[var(--preview-btn-hover)] text-[var(--preview-slider-fill)]'
+                    : 'text-[var(--preview-text-muted)] hover:text-[var(--preview-text)] hover:bg-[var(--preview-btn-bg)]'
                 }`}
               >
                 <PictureInPicture2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -701,7 +702,7 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
               onClick={() => void toggleFullscreen()}
               aria-label={isFullscreen ? t('filePreview.exitFullscreen') : t('filePreview.fullscreen')}
               title={isFullscreen ? t('filePreview.exitFullscreen') : t('filePreview.fullscreen')}
-              className="apple-press w-7 h-7 !rounded-full text-zinc-300 hover:text-white hover:bg-white/10 transition-colors"
+              className="apple-press w-7 h-7 !rounded-full text-[var(--preview-text-muted)] hover:text-[var(--preview-text)] hover:bg-[var(--preview-btn-bg)] transition-colors"
             >
               {isFullscreen ? (
                 <Minimize2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -728,6 +729,7 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
   codeErrorLang,
   codeContent = null,
   onRetryCode,
+  surfaceTone = 'surface',
 }) => {
   const { t } = useTranslation();
   const [retryNonce, setRetryNonce] = useState(0);
@@ -844,12 +846,12 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
       <ScrollableRegion
         role="region"
         aria-label={t('filePreview.regionAriaLabel', { name: fileName })}
-        className="w-full h-[76vh] overflow-auto rounded-3xl p-4 sm:p-6 font-mono text-xs text-slate-200 leading-relaxed text-left"
+        className="w-full h-[76vh] overflow-auto rounded-3xl p-4 sm:p-6 font-mono text-xs text-[var(--preview-code-text)] leading-relaxed text-left"
       >
         {codeLoading ? (
           <div
             data-testid="preview-loading-overlay"
-            className="h-full flex items-center justify-center gap-2 text-slate-300"
+            className="h-full flex items-center justify-center gap-2 text-[var(--preview-text-muted)]"
           >
             <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
             <span>{t('filePreview.loadingMedia')}</span>
@@ -858,7 +860,7 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
           <div className="h-full flex items-center justify-center">
             <AsyncStateNotice
               variant="error"
-              tone="dark"
+              tone={surfaceTone}
               title={t('filePreview.loadError')}
               description={t('filePreview.mediaUnavailableHint')}
               detail={codeError}
@@ -881,7 +883,7 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
       <div className="w-full h-full min-h-[280px] p-6 flex items-center justify-center">
         <AsyncStateNotice
           variant="error"
-          tone="dark"
+          tone={surfaceTone}
           title={t('filePreview.loadError')}
           description={t('filePreview.mediaUnavailableHint')}
           detail={mediaError}
@@ -901,9 +903,9 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
       {showLoadingOverlay && (
         <div
           data-testid="preview-loading-overlay"
-          className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-2.5 bg-[#0C0C0E]/75 text-zinc-200"
+          className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-2.5 bg-[var(--preview-overlay)] text-[var(--preview-text)]"
         >
-          <Loader2 className="w-6 h-6 animate-spin" style={{ color: '#60A5FA' }} aria-hidden="true" />
+          <Loader2 className="w-6 h-6 animate-spin" style={{ color: 'var(--preview-slider-fill)' }} aria-hidden="true" />
           <span className="text-xs font-medium">{t('filePreview.loadingMedia')}</span>
         </div>
       )}
@@ -959,17 +961,17 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
 
       {kind === 'audio' && (
         <div className="w-full max-w-md p-8 text-center space-y-6">
-          <div className="mx-auto w-24 h-24 rounded-2xl bg-white/[0.06] border border-white/10 flex items-center justify-center">
+          <div className="mx-auto w-24 h-24 rounded-2xl bg-[var(--preview-btn-bg)] border border-[var(--preview-border)] flex items-center justify-center">
             <div className="flex items-end gap-1.5 h-10">
-              <span className="w-1.5 h-8 bg-zinc-200 rounded-full animate-eq-bar" style={{ animationDelay: '0ms' }} />
-              <span className="w-1.5 h-10 bg-zinc-200 rounded-full animate-eq-bar" style={{ animationDelay: '180ms' }} />
-              <span className="w-1.5 h-6 bg-zinc-200 rounded-full animate-eq-bar" style={{ animationDelay: '340ms' }} />
-              <span className="w-1.5 h-9 bg-zinc-200 rounded-full animate-eq-bar" style={{ animationDelay: '120ms' }} />
+              <span className="w-1.5 h-8 bg-[var(--preview-text)] rounded-full animate-eq-bar" style={{ animationDelay: '0ms' }} />
+              <span className="w-1.5 h-10 bg-[var(--preview-text)] rounded-full animate-eq-bar" style={{ animationDelay: '180ms' }} />
+              <span className="w-1.5 h-6 bg-[var(--preview-text)] rounded-full animate-eq-bar" style={{ animationDelay: '340ms' }} />
+              <span className="w-1.5 h-9 bg-[var(--preview-text)] rounded-full animate-eq-bar" style={{ animationDelay: '120ms' }} />
             </div>
           </div>
           <div>
-            <h4 className="font-display text-base font-bold text-white truncate">{fileName}</h4>
-            <DeferredEnglishText as="p" className="font-mono text-xs text-zinc-400 mt-1">
+            <h4 className="font-display text-base font-bold text-[var(--preview-text)] truncate">{fileName}</h4>
+            <DeferredEnglishText as="p" className="font-mono text-xs text-[var(--preview-text-muted)] mt-1">
               Streaming directly over local Wi-Fi
             </DeferredEnglishText>
           </div>

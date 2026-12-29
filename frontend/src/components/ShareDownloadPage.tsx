@@ -3280,7 +3280,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                   animate={{ opacity: 1, scale: 1 }}
                   exit={{ opacity: 0, scale: 0.97 }}
                   transition={{ duration: 0.2 }}
-                  className="w-full h-full max-h-[82vh] flex items-center justify-center rounded-3xl overflow-hidden bg-[#0B0E14] border border-white/10 shadow-2xl"
+                  className="ab-preview-dark w-full h-full max-h-[82vh] flex items-center justify-center rounded-3xl overflow-hidden bg-[#0B0E14] border border-white/10 shadow-2xl"
                 >
                   <MediaPreviewSurface
                     kind={previewKind}
@@ -3293,6 +3293,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                     codeError={previewCodeError}
                     codeContent={previewCodeContent}
                     onRetryCode={handleRetryPreviewCode}
+                    surfaceTone="dark"
                   />
                 </m.div>
               </div>
