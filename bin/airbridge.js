@@ -256,7 +256,17 @@ async function runCli(argv, io = {}) {
   }
 
   if (parsed.help) {
-    stdout.write(`${getHelpText()}\n`);
+    const helpCommand = parsed.invokedCommand || parsed.command;
+    const helpAction =
+      parsed.hostsAction ||
+      parsed.serviceAction ||
+      parsed.autostartAction ||
+      parsed.contextMenuAction ||
+      parsed.completionShell ||
+      null;
+    stdout.write(
+      `${getHelpText(helpCommand, helpAction ? { action: helpAction } : undefined)}\n`,
+    );
     return 0;
   }
 
