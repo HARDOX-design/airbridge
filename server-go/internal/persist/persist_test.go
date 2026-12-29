@@ -494,3 +494,63 @@ func BenchmarkClipboardBurstCoalesced(b *testing.B) {
 	}
 	b.ReportMetric(float64(totalWrites)/float64(b.N), "writes/burst")
 }
+
+func TestBuildSnapshotPopulatesAllNineFields(t *testing.T) {
+	st := state.New()
+	sec := security.New()
+	sh := share.New()
+
+	want := sampleConfigSnapshot()
+	sec.RestoreOffice(want.OfficeSecurity, want.ApprovedDevices, want.TargetedFiles)
+	clip := st.NewTextClip("hello-clip", "MacBook", "dev-host", 1700000000000)
+	st.Restore([]state.ClipboardItem{clip}, []state.ChatMessage{
+		{
+			ID:        "msg-1",
+			Text:      "hello-chat",
+			From:      "MacBook",
+			Timestamp: 1700000000001,
+		},
+	})
+	st.SetRoomSettings(*want.RoomSettings)
+	st.SetNetworkSettings(*want.NetworkSettings)
+	st.SetVaultDestination(want.VaultDestination)
+	sh.Restore(want.ShareLinks)
+
+	snap := BuildSnapshot(st, sec, sh)
+	cfg := BuildConfigSnapshot(st, sec, sh)
+	hist := BuildHistorySnapshot(st)
+
+	if !snap.OfficeSecurity.Enabled || !snap.OfficeSecurity.RequireApproval {
+		t.Fatalf("OfficeSecurity mismatch: %+v", snap.OfficeSecurity)
+	}
+	if len(snap.ApprovedDevices) != 2 {
+		t.Fatalf("ApprovedDevices mismatch: %+v", snap.ApprovedDevices)
+	}
+	if len(snap.TargetedFiles) != 1 || len(snap.TargetedFiles["secret.pdf"].RecipientIDs) != 1 {
+		t.Fatalf("TargetedFiles mismatch: %+v", snap.TargetedFiles)
+	}
+	if len(snap.Clipboard) != 1 || snap.Clipboard[0].Text != "hello-clip" {
+		t.Fatalf("Clipboard mismatch: %+v", snap.Clipboard)
+	}
+	if len(snap.Chat) != 1 || snap.Chat[0].Text != "hello-chat" {
+		t.Fatalf("Chat mismatch: %+v", snap.Chat)
+	}
+	if len(snap.ShareLinks) != 1 || snap.ShareLinks[0].Token != "tok-1" {
+		t.Fatalf("ShareLinks mismatch: %+v", snap.ShareLinks)
+	}
+	if snap.RoomSettings == nil || snap.RoomSettings.RoomName != "Studio" || !snap.RoomSettings.RequireReceiveReview {
+		t.Fatalf("RoomSettings mismatch: %+v", snap.RoomSettings)
+	}
+	if snap.NetworkSettings == nil || snap.NetworkSettings.HTTPPort != 5050 || snap.NetworkSettings.HTTPSPort != 5443 {
+		t.Fatalf("NetworkSettings mismatch: %+v", snap.NetworkSettings)
+	}
+	if snap.VaultDestination != want.VaultDestination {
+		t.Fatalf("VaultDestination mismatch: %q", snap.VaultDestination)
+	}
+	if cfg.VaultDestination != snap.VaultDestination || len(cfg.ShareLinks) != 1 || cfg.RoomSettings == nil || cfg.NetworkSettings == nil {
+		t.Fatalf("BuildConfigSnapshot mismatch: %+v", cfg)
+	}
+	if len(hist.Clipboard) != 1 || len(hist.Chat) != 1 {
+		t.Fatalf("BuildHistorySnapshot mismatch: %+v", hist)
+	}
+}

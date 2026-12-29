@@ -70,6 +70,46 @@ func (s Snapshot) History() HistorySnapshot {
 	}
 }
 
+// BuildConfigSnapshot assembles the persisted control-plane config snapshot from live stores.
+func BuildConfigSnapshot(st *state.Store, sec *security.Manager, sh *share.Store) ConfigSnapshot {
+	rs := st.RoomSettings()
+	ns := st.NetworkSettings()
+	return ConfigSnapshot{
+		OfficeSecurity:   sec.OfficeStatus(),
+		ApprovedDevices:  sec.ApprovedList(),
+		TargetedFiles:    sec.TargetedSnapshot(),
+		ShareLinks:       sh.Snapshot(),
+		RoomSettings:     &rs,
+		NetworkSettings:  &ns,
+		VaultDestination: st.VaultDestination(),
+	}
+}
+
+// BuildHistorySnapshot assembles the persisted clipboard and chat history snapshot from live state.
+func BuildHistorySnapshot(st *state.Store) HistorySnapshot {
+	return HistorySnapshot{
+		Clipboard: st.ClipboardHistory(),
+		Chat:      st.AllChatHistory(),
+	}
+}
+
+// BuildSnapshot assembles all nine persisted Snapshot fields from the live stores.
+func BuildSnapshot(st *state.Store, sec *security.Manager, sh *share.Store) Snapshot {
+	cfg := BuildConfigSnapshot(st, sec, sh)
+	hist := BuildHistorySnapshot(st)
+	return Snapshot{
+		OfficeSecurity:   cfg.OfficeSecurity,
+		ApprovedDevices:  cfg.ApprovedDevices,
+		TargetedFiles:    cfg.TargetedFiles,
+		Clipboard:        hist.Clipboard,
+		Chat:             hist.Chat,
+		ShareLinks:       cfg.ShareLinks,
+		RoomSettings:     cfg.RoomSettings,
+		NetworkSettings:  cfg.NetworkSettings,
+		VaultDestination: cfg.VaultDestination,
+	}
+}
+
 // StatePath returns the legacy monolithic state.json path.
 func StatePath(dataDir string) string {
 	return filepath.Join(dataDir, "state.json")
