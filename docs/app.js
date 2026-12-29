@@ -1701,6 +1701,8 @@
   const dockLinks = Array.from(document.querySelectorAll('.dock-link'));
   let curNav = navLinks[0] || null;
   let curHit = 'demo';
+  let navLockHit = null;
+  let navLockUntil = 0;
   function setActiveSection(hit) {
     curHit = hit;
     const m = navLinks.find((a) => a.getAttribute('href') === `#${hit}`);
@@ -1721,11 +1723,16 @@
       else a.removeAttribute('aria-current');
     });
   }
+  function selectSectionFromLink(id) {
+    navLockHit = id;
+    navLockUntil = Date.now() + 900;
+    setActiveSection(id);
+  }
   navLinks.forEach((a) => {
     a.addEventListener('mouseenter', () => slide(navBox, navPill, a));
     a.addEventListener('click', () => {
       const id = (a.getAttribute('href') || '').replace(/^#/, '');
-      if (id) setActiveSection(id);
+      if (id) selectSectionFromLink(id);
     });
   });
   navBox?.addEventListener('mouseleave', () => {
@@ -1734,7 +1741,7 @@
   dockLinks.forEach((a) =>
     a.addEventListener('click', () => {
       const id = (a.getAttribute('href') || '').replace(/^#/, '');
-      if (id) setActiveSection(id);
+      if (id) selectSectionFromLink(id);
     }),
   );
   const scrollLine = document.getElementById('scroll-line');
@@ -1755,6 +1762,13 @@
       if (islandHdr) islandHdr.classList.toggle('is-scrolled', y > 40);
       let hit = 'demo';
       for (const sec of secIds) if (sec.offsetTop <= y + 260) hit = sec.id;
+      if (navLockHit) {
+        if (hit === navLockHit || Date.now() >= navLockUntil) {
+          navLockHit = null;
+        } else {
+          return;
+        }
+      }
       if (hit !== curHit) setActiveSection(hit);
     },
     { passive: true },
