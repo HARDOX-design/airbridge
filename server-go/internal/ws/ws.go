@@ -52,12 +52,15 @@ func IsUpgrade(r *http.Request) bool {
 
 // Conn is a minimal RFC 6455 server-side WebSocket connection using only stdlib.
 type Conn struct {
-	conn       net.Conn
-	rw         *bufio.ReadWriter
-	maxPayload int
-	wmu        sync.Mutex
-	closedMu   sync.Mutex
-	closed     bool
+	conn         net.Conn
+	rw           *bufio.ReadWriter
+	maxPayload   int
+	wmu          sync.Mutex
+	writeTimeout time.Duration
+	pongMu       sync.RWMutex
+	onPong       func([]byte)
+	closedMu     sync.Mutex
+	closed       bool
 }
 
 // Upgrade performs an RFC 6455 server handshake on w and r.
@@ -147,6 +150,12 @@ func (c *Conn) ReadText() ([]byte, error) {
 			_ = c.writeFrame(opcodePong, payload)
 		case opcodePong:
 			// Keepalive pong received.
+			c.pongMu.RLock()
+			fn := c.onPong
+			c.pongMu.RUnlock()
+			if fn != nil {
+				fn(payload)
+			}
 		case opcodeClose:
 			_ = c.WriteClose(1000, "")
 			return nil, ErrClosed
@@ -258,6 +267,33 @@ func (c *Conn) readFrame() (bool, byte, []byte, error) {
 	return fin, opcode, payload, nil
 }
 
+// SetReadDeadline sets the read deadline on the underlying network connection.
+func (c *Conn) SetReadDeadline(t time.Time) error {
+	return c.conn.SetReadDeadline(t)
+}
+
+// SetWriteTimeout configures the per-frame write timeout. Non-positive values use the 10s default.
+func (c *Conn) SetWriteTimeout(d time.Duration) {
+	c.wmu.Lock()
+	c.writeTimeout = d
+	c.wmu.Unlock()
+}
+
+// SetPongHandler registers a callback invoked whenever a Pong control frame is received by ReadText.
+func (c *Conn) SetPongHandler(fn func([]byte)) {
+	c.pongMu.Lock()
+	c.onPong = fn
+	c.pongMu.Unlock()
+}
+
+// WritePing sends a WebSocket Ping control frame (payload truncated to RFC 6455 125-byte limit).
+func (c *Conn) WritePing(payload []byte) error {
+	if len(payload) > 125 {
+		payload = payload[:125]
+	}
+	return c.writeFrame(opcodePing, payload)
+}
+
 // WriteText writes a complete unmasked UTF-8 text frame.
 func (c *Conn) WriteText(data []byte) error {
 	return c.writeFrame(opcodeText, data)
@@ -292,7 +328,11 @@ func (c *Conn) writeFrame(opcode byte, payload []byte) error {
 		return ErrClosed
 	}
 
-	_ = c.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	timeout := c.writeTimeout
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	_ = c.conn.SetWriteDeadline(time.Now().Add(timeout))
 	var hdr [10]byte
 	hdr[0] = 0x80 | opcode
 	n := 2
