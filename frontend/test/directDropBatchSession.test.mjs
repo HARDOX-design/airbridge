@@ -24,7 +24,7 @@ const HARNESS_HTML = `<!doctype html>
 </html>`;
 
 const HARNESS_ENTRY = `
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { LazyMotion, domAnimation } from 'framer-motion';
 import '/src/index.css';
@@ -34,25 +34,32 @@ import { DirectDropManager } from '/src/components/DirectDropManager.tsx';
 window.__sentSignals = [];
 window.__vaultFallbacks = [];
 window.__toasts = [];
-window.__dispatchDirectEvent = (detail) => {
-  window.dispatchEvent(new CustomEvent('airbridge_direct_event', { detail }));
-};
 
 function BatchHarness() {
   const [pendingSend, setPendingSend] = useState(null);
   const [composerRequest, setComposerRequest] = useState(null);
 
-  window.__startPendingSend = (peerId, peerName, specs) => {
-    const files = specs.map((s) => new File([new Uint8Array(s.size)], s.name, { type: s.mime || 'application/octet-stream' }));
-    setPendingSend({ peerId, peerName, files, nonce: Date.now() + Math.random() });
-  };
-  window.__openComposer = (peerId, peerName, specs) => {
-    const items = specs.map((s) => ({
-      file: new File([new Uint8Array(s.size)], s.name, { type: s.mime || 'application/octet-stream' }),
-      relativePath: s.relativePath || s.name,
-    }));
-    setComposerRequest({ peerId, peerName, items, nonce: Date.now() + Math.random() });
-  };
+  useEffect(() => {
+    window.__dispatchDirectEvent = (detail) => {
+      window.dispatchEvent(new CustomEvent('airbridge_direct_event', { detail }));
+    };
+    window.__startPendingSend = (peerId, peerName, specs) => {
+      const files = specs.map((s) => new File([new Uint8Array(s.size)], s.name, { type: s.mime || 'application/octet-stream' }));
+      setPendingSend({ peerId, peerName, files, nonce: Date.now() + Math.random() });
+    };
+    window.__openComposer = (peerId, peerName, specs) => {
+      const items = specs.map((s) => ({
+        file: new File([new Uint8Array(s.size)], s.name, { type: s.mime || 'application/octet-stream' }),
+        relativePath: s.relativePath || s.name,
+      }));
+      setComposerRequest({ peerId, peerName, items, nonce: Date.now() + Math.random() });
+    };
+    return () => {
+      delete window.__dispatchDirectEvent;
+      delete window.__startPendingSend;
+      delete window.__openComposer;
+    };
+  }, []);
 
   return React.createElement(
     React.StrictMode,
@@ -772,7 +779,11 @@ async function testCancelEmitsBatchCancelAndClosesReceiver(browser, baseUrl) {
     );
     assert.ok(gapOffer);
 
-    await gapPage.clock.pauseAt(Date.now());
+    // Pin wall-clock time first so real-time ticks during Playwright IPC cannot
+    // advance the browser clock past pauseTimestamp before pauseAt() runs.
+    const pauseTimestamp = Date.now();
+    await gapPage.clock.setFixedTime(pauseTimestamp);
+    await gapPage.clock.pauseAt(pauseTimestamp);
     await gapPage.evaluate((batchId) => {
       window.__dispatchDirectEvent({
         type: 'direct_signal',
