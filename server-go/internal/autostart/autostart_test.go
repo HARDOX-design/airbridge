@@ -128,7 +128,7 @@ func TestWindowsLegacyStartupShortcutCleanup(t *testing.T) {
 	if err != nil || !en.Enabled {
 		t.Fatalf("unexpected enable result: %+v, err=%v", en, err)
 	}
-	if _, err := os.Stat(legacyPath); !os.IsNotExist(err) {
+	if _, err := os.Stat(legacyPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected legacy AirBridge.lnk to be removed on Enable")
 	}
 	if _, err := os.Stat(filepath.Join(startupDir, WindowsStartupScriptName)); err != nil {
@@ -143,10 +143,10 @@ func TestWindowsLegacyStartupShortcutCleanup(t *testing.T) {
 	if err != nil || dis.Enabled || dis.Removed == nil || !*dis.Removed {
 		t.Fatalf("unexpected disable result: %+v, err=%v", dis, err)
 	}
-	if _, err := os.Stat(legacyPath); !os.IsNotExist(err) {
+	if _, err := os.Stat(legacyPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected legacy AirBridge.lnk to be removed on Disable")
 	}
-	if _, err := os.Stat(filepath.Join(startupDir, WindowsStartupScriptName)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(startupDir, WindowsStartupScriptName)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected AirBridge.vbs to be removed on Disable")
 	}
 }
