@@ -349,7 +349,7 @@ function HarnessApp() {
           onToggleTheme: () => {},
           onOpenQR: () => {},
           onUpdateName: () => {},
-          onRingPhone: () => {},
+          onRingDevice: () => {},
           onPingMac: () => {},
           onShowToast: showToast,
         }),

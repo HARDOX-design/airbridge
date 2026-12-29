@@ -7,6 +7,14 @@ import {
   shouldRingCurrentDevice,
 } from '../src/utils/ringDevice.ts';
 import {
+  RING_ALL_MOBILE_VALUE,
+  buildRingDeviceArgs,
+  getMobileRingTarget,
+  isMobileDeviceOs,
+  resolvePeerChatRingAction,
+  resolveSelectedRingTargetId,
+} from '../src/utils/targetedRing.ts';
+import {
   buildRingPickerPeers,
   getVaultDownloadFilename,
   getVaultItemActionKinds,
@@ -223,6 +231,173 @@ describe('Command Palette sub-action & navigation helpers', () => {
         { id: 'peer-b', displayName: 'QA Pixel', rawName: 'Beta Phone' },
         { id: 'peer-a', displayName: 'Demo Android', rawName: 'Android Phone' },
       ]
+    );
+  });
+});
+
+describe('Targeted device ringing across Remote Tools, Header, and Peer Chat', () => {
+  const samplePeers = buildRingPickerPeers(
+    [
+      { id: 'peer-ios-1', name: 'iPhone 16 Pro', os: 'iOS' },
+      { id: 'peer-android-1', name: 'Pixel 9', os: 'Android' },
+    ],
+    {
+      'peer-ios-1': {
+        deviceId: 'peer-ios-1',
+        isFavorite: true,
+        nickname: 'Work iPhone',
+        lastKnownName: 'iPhone 16 Pro',
+        lastKnownOs: 'iOS',
+        pinnedAt: 100,
+        lastSeenAt: 1000,
+      },
+    }
+  );
+
+  it('classifies mobile OS and maps to ios/android ring targets', () => {
+    assert.equal(isMobileDeviceOs('iOS'), true);
+    assert.equal(isMobileDeviceOs('Android'), true);
+    assert.equal(isMobileDeviceOs('macOS'), false);
+    assert.equal(isMobileDeviceOs('Windows'), false);
+    assert.equal(isMobileDeviceOs(undefined), false);
+    assert.equal(getMobileRingTarget('iOS'), 'ios');
+    assert.equal(getMobileRingTarget('Android'), 'android');
+  });
+
+  it('defaults selector to the first connected mobile peer and builds targeted payloads', () => {
+    const effectiveId = resolveSelectedRingTargetId('', samplePeers);
+    assert.equal(effectiveId, 'peer-ios-1');
+    assert.deepEqual(buildRingDeviceArgs(effectiveId, samplePeers), {
+      target: 'ios',
+      targetDeviceId: 'peer-ios-1',
+      targetLabel: 'Work iPhone',
+    });
+
+    assert.deepEqual(buildRingDeviceArgs('peer-android-1', samplePeers), {
+      target: 'android',
+      targetDeviceId: 'peer-android-1',
+      targetLabel: 'Pixel 9',
+    });
+  });
+
+  it('falls back to the next connected mobile peer or Ring all when the selected peer disconnects', () => {
+    const remainingPeers = samplePeers.slice(1);
+    const nextId = resolveSelectedRingTargetId('peer-ios-1', remainingPeers);
+    assert.equal(nextId, 'peer-android-1');
+    assert.deepEqual(buildRingDeviceArgs(nextId, remainingPeers), {
+      target: 'android',
+      targetDeviceId: 'peer-android-1',
+      targetLabel: 'Pixel 9',
+    });
+
+    // When all mobile peers disconnect, fall back to RING_ALL_MOBILE_VALUE instead of sending a stale ID
+    const emptyId = resolveSelectedRingTargetId('peer-android-1', []);
+    assert.equal(emptyId, RING_ALL_MOBILE_VALUE);
+    assert.deepEqual(buildRingDeviceArgs(emptyId, []), { target: 'mobile' });
+  });
+
+  it('preserves explicit Ring all mobile devices selection', () => {
+    const effectiveId = resolveSelectedRingTargetId(RING_ALL_MOBILE_VALUE, samplePeers);
+    assert.equal(effectiveId, RING_ALL_MOBILE_VALUE);
+    assert.deepEqual(buildRingDeviceArgs(effectiveId, samplePeers), {
+      target: 'mobile',
+    });
+  });
+
+  it('scopes PeerChat ring button to active online mobile DM peer and disables for offline or desktop DMs', () => {
+    assert.deepEqual(
+      resolvePeerChatRingAction({
+        isBroadcastChannel: false,
+        hasMobilePeer: true,
+        selectedChannel: { id: 'peer-ios-1', os: 'iOS', isOnline: true },
+        selectedPeerName: 'Work iPhone',
+      }),
+      {
+        disabled: false,
+        isTargeted: true,
+        args: {
+          target: 'ios',
+          targetDeviceId: 'peer-ios-1',
+          targetLabel: 'Work iPhone',
+        },
+      }
+    );
+
+    assert.deepEqual(
+      resolvePeerChatRingAction({
+        isBroadcastChannel: false,
+        hasMobilePeer: true,
+        selectedChannel: { id: 'peer-android-1', os: 'Android', isOnline: true },
+        selectedPeerName: 'Pixel 9',
+      }),
+      {
+        disabled: false,
+        isTargeted: true,
+        args: {
+          target: 'android',
+          targetDeviceId: 'peer-android-1',
+          targetLabel: 'Pixel 9',
+        },
+      }
+    );
+
+    // Offline mobile DM peer: must disable instead of broadcasting to other mobile peers
+    assert.deepEqual(
+      resolvePeerChatRingAction({
+        isBroadcastChannel: false,
+        hasMobilePeer: true,
+        selectedChannel: { id: 'peer-ios-1', os: 'iOS', isOnline: false },
+        selectedPeerName: 'Work iPhone',
+      }),
+      {
+        disabled: true,
+        isTargeted: false,
+        args: null,
+      }
+    );
+
+    // Online desktop DM peer: must disable instead of broadcasting to mobile peers
+    assert.deepEqual(
+      resolvePeerChatRingAction({
+        isBroadcastChannel: false,
+        hasMobilePeer: true,
+        selectedChannel: { id: 'peer-win-1', os: 'Windows', isOnline: true },
+        selectedPeerName: 'Work PC',
+      }),
+      {
+        disabled: true,
+        isTargeted: false,
+        args: null,
+      }
+    );
+
+    // Broadcast channel: keeps explicit mobile broadcast when a mobile peer is online
+    assert.deepEqual(
+      resolvePeerChatRingAction({
+        isBroadcastChannel: true,
+        hasMobilePeer: true,
+        selectedChannel: null,
+        selectedPeerName: 'broadcast',
+      }),
+      {
+        disabled: false,
+        isTargeted: false,
+        args: { target: 'mobile' },
+      }
+    );
+
+    assert.deepEqual(
+      resolvePeerChatRingAction({
+        isBroadcastChannel: true,
+        hasMobilePeer: false,
+        selectedChannel: null,
+        selectedPeerName: 'broadcast',
+      }),
+      {
+        disabled: true,
+        isTargeted: false,
+        args: null,
+      }
     );
   });
 });
