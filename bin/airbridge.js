@@ -1878,6 +1878,7 @@ async function runCli(argv, io = {}) {
           stdin,
           stderr,
           signal: io.signal || null,
+          allowInteractive: !parsed.json,
           promptLabel: 'Enter encryption passphrase: ',
           nonInteractiveError:
             'Passphrase required to encrypt with --encrypt in non-interactive mode. Provide --passphrase-env, --passphrase-file, or --passphrase.',
