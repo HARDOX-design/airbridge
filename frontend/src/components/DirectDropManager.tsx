@@ -217,7 +217,6 @@ function getStatusMeta(
 
 export interface DirectDropManagerProps {
   myDeviceName: string;
-  inviteTimeoutMs?: number;
   sendDirectSignal: (targetId: string, signal: Record<string, unknown>) => boolean;
   pendingSend: { peerId: string; peerName: string; files: File[]; nonce: number } | null;
   onClearPendingSend: () => void;
@@ -234,7 +233,6 @@ export interface DirectDropManagerProps {
 
 const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   myDeviceName,
-  inviteTimeoutMs = INVITE_ACCEPT_TIMEOUT_MS,
   sendDirectSignal,
   pendingSend,
   onClearPendingSend,
@@ -411,10 +409,6 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
       const registry = getTransportRegistry();
       const handle = registry.getOrCreate(transferId);
       registry.clearInviteTimer(transferId);
-      const timeoutMs =
-        Number.isFinite(inviteTimeoutMs) && inviteTimeoutMs > 0
-          ? inviteTimeoutMs
-          : INVITE_ACCEPT_TIMEOUT_MS;
       handle.inviteTimer = setTimeout(() => {
         handle.inviteTimer = null;
         if (handle.signal.aborted) return;
@@ -431,7 +425,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
           error: t('directDrop.inviteTimeout', { peerName: q.peerName }),
           errorLang: undefined,
         });
-      }, timeoutMs);
+      }, INVITE_ACCEPT_TIMEOUT_MS);
       dispatch({
         type: 'START_SEND',
         transferId,
@@ -447,7 +441,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
       });
       return true;
     },
-    [clearQueueTimer, getTransportRegistry, inviteTimeoutMs, sendDirectSignal, showToast, t]
+    [clearQueueTimer, getTransportRegistry, sendDirectSignal, showToast, t]
   );
 
   const advanceSendQueue = useCallback(() => {
@@ -1065,10 +1059,6 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     const registry = getTransportRegistry();
     const handle = registry.getOrCreate(transferId);
     registry.clearInviteTimer(transferId);
-    const timeoutMs =
-      Number.isFinite(inviteTimeoutMs) && inviteTimeoutMs > 0
-        ? inviteTimeoutMs
-        : INVITE_ACCEPT_TIMEOUT_MS;
     handle.inviteTimer = setTimeout(() => {
       handle.inviteTimer = null;
       if (handle.signal.aborted) return;
@@ -1084,12 +1074,11 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
         errorLang: undefined,
       });
       failBatchFileSend(nextRow.fileId, timeoutMsg);
-    }, timeoutMs);
+    }, INVITE_ACCEPT_TIMEOUT_MS);
     return true;
   }, [
     failBatchFileSend,
     getTransportRegistry,
-    inviteTimeoutMs,
     locale,
     sendDirectSignal,
     syncBatchRows,

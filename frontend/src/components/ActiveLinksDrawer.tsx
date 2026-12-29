@@ -4,8 +4,6 @@ import type { ServerInfo } from '../hooks/useWebSocket';
 import {
   filterPendingShareRequests,
   type ShareLinkRecord,
-  type ShareLinkRevokeResult,
-  type ShareRequestDecisionResult,
 } from '../hooks/useShareLinks';
 import { useShareLinksContext } from '../hooks/useShareLinksContext';
 import { AccessibleModal } from './AccessibleModal';
@@ -20,42 +18,26 @@ import { useTranslation } from '../i18n';
 interface ActiveLinksDrawerProps {
   isOpen: boolean;
   onClose: () => void;
-  links?: ShareLinkRecord[];
   serverInfo?: ServerInfo | null;
   onEditLink: (link: ShareLinkRecord) => void;
-  onRevokeLink?: (id: string) => Promise<boolean | ShareLinkRevokeResult>;
-  onDecideRequest?: (
-    linkId: string,
-    requestId: string,
-    decision: 'accept' | 'decline'
-  ) => Promise<boolean | ShareRequestDecisionResult>;
-  decidingRequestId?: string | null;
   showToast?: (msg: string) => void;
 }
 
 export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
   isOpen,
   onClose,
-  links,
   serverInfo,
   onEditLink,
-  onRevokeLink,
-  onDecideRequest,
-  decidingRequestId,
   showToast,
 }) => {
   const { t } = useTranslation();
   const titleId = useId();
   const shareLinksContext = useShareLinksContext();
-  const resolvedLinks = links ?? shareLinksContext.links;
-  const effectiveDecidingRequestId =
-    decidingRequestId !== undefined ? decidingRequestId : shareLinksContext.decidingShareRequestId;
   const [expiryClockMs, setExpiryClockMs] = useState(() => Date.now());
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
-  const [localDecidingRequestId, setLocalDecidingRequestId] = useState<string | null>(null);
 
-  const nextExpiryAt = getEarliestActiveExpiry(resolvedLinks, expiryClockMs);
+  const nextExpiryAt = getEarliestActiveExpiry(shareLinksContext.links, expiryClockMs);
 
   useEffect(() => {
     if (!isOpen || nextExpiryAt === null) return;
@@ -70,7 +52,7 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
       ? serverOrigin()
       : '';
 
-  const activeLinks = resolvedLinks.filter(
+  const activeLinks = shareLinksContext.links.filter(
     (item) => !item.revoked && item.expiresAt > expiryClockMs
   );
 
@@ -89,21 +71,7 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
   const handleRevoke = async (item: ShareLinkRecord) => {
     setRevokingId(item.id);
     try {
-      if (onRevokeLink) {
-        const result = await onRevokeLink(item.id);
-        const ok = typeof result === 'boolean' ? result : result.ok;
-        if (ok) {
-          showToast?.(t('shareLink.revoked'));
-        } else {
-          const errorMsg =
-            typeof result === 'object' && result?.error
-              ? result.error
-              : 'Could not revoke share link';
-          showToast?.(errorMsg);
-        }
-      } else {
-        await shareLinksContext.revokeShareLink(item.id, { showToast });
-      }
+      await shareLinksContext.revokeShareLink(item.id, { showToast });
     } finally {
       setRevokingId((curr) => (curr === item.id ? null : curr));
     }
@@ -114,15 +82,6 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
     requestId: string,
     decision: 'accept' | 'decline'
   ) => {
-    if (onDecideRequest) {
-      setLocalDecidingRequestId(requestId);
-      try {
-        await onDecideRequest(linkId, requestId, decision);
-      } finally {
-        setLocalDecidingRequestId((curr) => (curr === requestId ? null : curr));
-      }
-      return;
-    }
     await shareLinksContext.decideShareRequest(linkId, requestId, decision, { showToast });
   };
 
@@ -311,8 +270,7 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                           >
                             {pendingRequests.map((reqItem) => {
                               const isDeciding =
-                                effectiveDecidingRequestId === reqItem.id ||
-                                localDecidingRequestId === reqItem.id;
+                                shareLinksContext.decidingShareRequestId === reqItem.id;
                               return (
                                 <ShareRequestCard
                                   key={reqItem.id}

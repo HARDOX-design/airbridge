@@ -2089,7 +2089,6 @@ const RoomDashboardContent: React.FC = () => {
                 fallback={
                   <TabLoadingShell
                     title={t('pairing.heading')}
-                    subtitle={t('pairing.subheading')}
                     onCancel={() => setPairingStageDismissed(true)}
                     cancelLabel={t('pairing.skipToDropzone')}
                   />
@@ -2346,7 +2345,6 @@ const RoomDashboardContent: React.FC = () => {
               fallback={
                 <TabLoadingShell
                   title={t('clipboard.title')}
-                  subtitle={t('clipboard.subtitle')}
                   onCancel={() => handleTabChange('files')}
                 />
               }
@@ -2386,7 +2384,6 @@ const RoomDashboardContent: React.FC = () => {
               fallback={
                 <TabLoadingShell
                   title={t('chat.title')}
-                  subtitle={t('chat.subtitle')}
                   onCancel={() => handleTabChange('files')}
                 />
               }
@@ -2445,7 +2442,6 @@ const RoomDashboardContent: React.FC = () => {
               fallback={
                 <TabLoadingShell
                   title={t('tools.title')}
-                  subtitle={t('tools.subtitle')}
                   onCancel={() => handleTabChange('files')}
                 />
               }
