@@ -1790,7 +1790,7 @@ const RoomDashboardContent: React.FC = () => {
         onOpenSecuritySettings={() => setIsOfficeSecurityOpen(true)}
         onOpenCommandPalette={() => setIsCommandOpen(true)}
         onUpdateName={updateDeviceName}
-        onRingPhone={() => ringDevice('mobile')}
+        onRingDevice={ringDevice}
         onPingMac={pingHost}
         onShowToast={showToast}
       />
@@ -2313,6 +2313,7 @@ const RoomDashboardContent: React.FC = () => {
               roomSettings={roomSettings}
               onUpdateRoomSettings={updateRoomSettings}
               onUpdateVaultDestination={updateVaultDestination}
+              onPickVaultFolder={pickVaultFolder}
               files={vaultFilesList}
               vaultStatus={vaultStatus}
               vaultError={vaultError}
@@ -2457,7 +2458,7 @@ const RoomDashboardContent: React.FC = () => {
                 roomDirectory={roomDirectory}
                 myDeviceId={myDeviceId}
                 serverInfo={serverInfo}
-                onRingPhone={() => ringDevice('mobile')}
+                onRingDevice={ringDevice}
                 onPingMac={pingMac}
                 onSendUrlToDevice={sendUrlToDevice}
                 onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}

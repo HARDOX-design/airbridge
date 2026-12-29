@@ -1,7 +1,14 @@
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
 import { ExternalLink, Globe, QrCode, Send, WifiOff } from 'lucide-react';
-import type { ConnectedDevice, RoomDirectoryEntry, ServerInfo, ShowToastOptions } from '../hooks/useWebSocket';
+import type { ConnectedDevice, RingTarget, RoomDirectoryEntry, ServerInfo, ShowToastOptions } from '../hooks/useWebSocket';
 import { deduplicateDevices } from '../hooks/useWebSocket';
+import { buildRingPickerPeers } from '../utils/commandPalette';
+import {
+  RING_ALL_MOBILE_VALUE,
+  buildRingDeviceArgs,
+  isMobileDeviceOs,
+  resolveSelectedRingTargetId,
+} from '../utils/targetedRing';
 import { requestHostAction } from '../utils/hostActions';
 import { isCapabilitySupported } from '../utils/serverCapabilities';
 import { normalizeHandoffUrl } from '../utils/urlLinks';
@@ -18,7 +25,7 @@ interface DeviceRemoteToolsProps {
   roomDirectory?: RoomDirectoryEntry[];
   myDeviceId?: string;
   serverInfo?: ServerInfo | null;
-  onRingPhone: () => void;
+  onRingDevice: (target: RingTarget, targetDeviceId?: string, targetLabel?: string) => void;
   onPingMac: () => void;
   onSendUrlToDevice?: (targetDeviceId: string, url: string, targetLabel?: string) => boolean;
   onUpdateRoomDirectoryEntry?: (
@@ -46,7 +53,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   roomDirectory = [],
   myDeviceId,
   serverInfo,
-  onRingPhone,
+  onRingDevice,
   onPingMac,
   onSendUrlToDevice,
   onUpdateRoomDirectoryEntry,
@@ -61,8 +68,10 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   onOpenDiagnostics,
 }) => {
   const { t, locale } = useTranslation();
+  const ringTargetSelectId = useId();
   const [remoteUrl, setRemoteUrl] = useState('');
   const [selectedUrlTargetId, setSelectedUrlTargetId] = useState<string>('');
+  const [selectedRingTargetId, setSelectedRingTargetId] = useState<string>('');
   const [isRingingLocal, setIsRingingLocal] = useState(false);
   const [fallbackConnectedAt] = useState(() => Date.now());
 
@@ -76,9 +85,21 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   const otherDevices = myDeviceId
     ? cleanDevices.filter((d) => d.id !== myDeviceId)
     : cleanDevices;
-  const mobilePeers = otherDevices.filter((d) => d.os === 'Android' || d.os === 'iOS');
+  const mobilePeers = otherDevices.filter((d) => isMobileDeviceOs(d.os));
+  const resolvedMobilePeers = buildRingPickerPeers(
+    mobilePeers,
+    peerPreferences,
+    roomDirectory
+  );
+  const effectiveRingTargetId = resolveSelectedRingTargetId(
+    selectedRingTargetId,
+    resolvedMobilePeers
+  );
+  const selectedRingPeer = resolvedMobilePeers.find(
+    (entry) => entry.device.id === effectiveRingTargetId
+  );
   const hasRemotePeers = otherDevices.length > 0;
-  const hasMobilePeers = mobilePeers.length > 0;
+  const hasMobilePeers = resolvedMobilePeers.length > 0;
 
   const effectiveUrlTargetId =
     selectedUrlTargetId === LOCAL_HOST_TARGET && canOpenUrlOnHost
@@ -158,18 +179,20 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
     }
   };
 
-  const triggerRingPhone = () => {
-    if (!isConnected) return;
-    setIsRingingLocal(true);
-    onRingPhone();
-    showToast(t('tools.ringingPairedPhones'), 'info');
-    setTimeout(() => setIsRingingLocal(false), 5000);
-  };
-
   const triggerPingMac = () => {
     if (!isConnected) return;
     onPingMac();
     showToast(t('tools.chimePlayedOnHost', { host: hostLabel }), 'info');
+  };
+  const triggerRingPhone = () => {
+    if (!isConnected || !hasMobilePeers) return;
+    const { target, targetDeviceId, targetLabel } = buildRingDeviceArgs(
+      effectiveRingTargetId,
+      resolvedMobilePeers
+    );
+    setIsRingingLocal(true);
+    onRingDevice(target, targetDeviceId, targetLabel);
+    setTimeout(() => setIsRingingLocal(false), 5000);
   };
   const displayDevices: ConnectedDevice[] =
     cleanDevices.length > 0
@@ -283,7 +306,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
         </div>
 
         <div className="ab-card divide-y" style={{ borderColor: 'var(--border)' }}>
-          <div className="p-4 flex items-center justify-between gap-3" style={{ borderColor: 'var(--border)' }}>
+          <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3" style={{ borderColor: 'var(--border)' }}>
             <div className="flex items-center gap-3 min-w-0">
               <M3VibrateIcon className="w-5 h-5 shrink-0" style={{ color: isConnected ? 'var(--success)' : 'var(--text-tertiary)' }} />
               <div className="min-w-0">
@@ -296,19 +319,45 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={triggerRingPhone}
-              disabled={!isConnected || !hasMobilePeers || isRingingLocal}
-              title={t('tools.findPhone')}
-              className={`shrink-0 ${
-                isRingingLocal
-                  ? 'ab-btn bg-rose-600 text-white h-9 px-4 text-xs'
-                  : 'ab-btn ab-btn-primary h-9 px-4 text-xs'
-              }`}
-            >
-              {t('tools.ringDevice')}
-            </button>
+            <div className="flex items-center gap-2 shrink-0 flex-wrap sm:flex-nowrap">
+              <label htmlFor={ringTargetSelectId} className="sr-only">
+                {t('tools.ringTargetDeviceAria')}
+              </label>
+              <select
+                id={ringTargetSelectId}
+                value={effectiveRingTargetId}
+                onChange={(e) => setSelectedRingTargetId(e.target.value)}
+                disabled={!isConnected || !hasMobilePeers}
+                className="ab-input h-9 px-2.5 text-xs min-w-[10rem] max-w-[14rem]"
+              >
+                {resolvedMobilePeers.map(({ device, displayName }) => (
+                  <option key={device.id} value={device.id}>
+                    {`${displayName} (${device.os})`}
+                  </option>
+                ))}
+                <option value={RING_ALL_MOBILE_VALUE}>
+                  {t('commandPalette.ringAllMobile')}
+                </option>
+              </select>
+
+              <button
+                type="button"
+                onClick={triggerRingPhone}
+                disabled={!isConnected || !hasMobilePeers || isRingingLocal}
+                title={
+                  selectedRingPeer
+                    ? t('tools.ringSpecificDevice', { name: selectedRingPeer.displayName })
+                    : t('commandPalette.ringAllMobile')
+                }
+                className={`shrink-0 ${
+                  isRingingLocal
+                    ? 'ab-btn bg-rose-600 text-white h-9 px-4 text-xs'
+                    : 'ab-btn ab-btn-primary h-9 px-4 text-xs'
+                }`}
+              >
+                {t('tools.ringDevice')}
+              </button>
+            </div>
           </div>
 
           <div className="p-4 flex items-center justify-between gap-3" style={{ borderColor: 'var(--border)' }}>

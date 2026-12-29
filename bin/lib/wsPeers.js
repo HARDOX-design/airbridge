@@ -46,12 +46,12 @@ function resolveWebSocketCtor(options = {}) {
   const commandLabel = options.commandName || 'airbridge peers';
   if (preferWsPackage) {
     throw new Error(
-      `Custom TLS options (--ca-cert, --fingerprint, --insecure) for "${commandLabel}" require the "ws" package. Install server dependencies (cd server && npm install).`,
+      `Custom TLS options (--ca-cert, --fingerprint, --insecure) for "${commandLabel}" require the "ws" package. Install "ws" in the CLI environment (e.g. npm install ws) and retry.`,
     );
   }
 
   throw new Error(
-    `WebSocket support is unavailable for "${commandLabel}". Use Node.js 22+ or install server dependencies (cd server && npm install).`,
+    `WebSocket support is unavailable for "${commandLabel}". Upgrade to Node.js 22+ or install the "ws" package in the CLI environment (e.g. npm install ws).`,
   );
 }
 

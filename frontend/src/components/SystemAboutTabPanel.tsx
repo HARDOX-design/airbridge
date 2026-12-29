@@ -298,35 +298,34 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
                   </code>{' '}
                   {t('aboutUpdates.readyCalloutBodyAfter')}
                 </p>
-                {isStandaloneUpdate &&
-                  (canApplyUpdateRestart ? (
-                    <div className="mt-2.5">
-                      <button
-                        type="button"
-                        data-testid="about-updates-restart-btn"
-                        onClick={onApplyUpdateRestart}
-                        disabled={isApplyingUpdateRestart || isStoppingServer || isRestartingServer}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 min-h-[32px] rounded-full bg-[#92400E] hover:bg-[#78350F] text-white dark:bg-amber-400 dark:hover:bg-amber-300 dark:text-zinc-950 text-xs font-semibold transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
-                      >
-                        <RefreshCw
-                          className={`w-3.5 h-3.5 ${isApplyingUpdateRestart ? 'animate-spin' : ''}`}
-                          aria-hidden="true"
-                        />
-                        <span>
-                          {isApplyingUpdateRestart
-                            ? t('aboutUpdates.restartingToApply')
-                            : t('aboutUpdates.restartToApply')}
-                        </span>
-                      </button>
-                    </div>
-                  ) : (
-                    <p
-                      data-testid="about-updates-manual-restart-note"
-                      className="mt-1.5 font-medium text-[#78350F] dark:text-amber-300"
+                {isStandaloneUpdate && canApplyUpdateRestart ? (
+                  <div className="mt-2.5">
+                    <button
+                      type="button"
+                      data-testid="about-updates-restart-btn"
+                      onClick={onApplyUpdateRestart}
+                      disabled={isApplyingUpdateRestart || isStoppingServer || isRestartingServer}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 min-h-[32px] rounded-full bg-[#92400E] hover:bg-[#78350F] text-white dark:bg-amber-400 dark:hover:bg-amber-300 dark:text-zinc-950 text-xs font-semibold transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                     >
-                      {t('aboutUpdates.manualRestartGuidance')}
-                    </p>
-                  ))}
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${isApplyingUpdateRestart ? 'animate-spin' : ''}`}
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {isApplyingUpdateRestart
+                          ? t('aboutUpdates.restartingToApply')
+                          : t('aboutUpdates.restartToApply')}
+                      </span>
+                    </button>
+                  </div>
+                ) : !canApplyUpdateRestart ? (
+                  <p
+                    data-testid="about-updates-manual-restart-note"
+                    className="mt-1.5 font-medium text-[#78350F] dark:text-amber-300"
+                  >
+                    {t('aboutUpdates.manualRestartGuidance')}
+                  </p>
+                ) : null}
               </div>
             </div>
           )}
