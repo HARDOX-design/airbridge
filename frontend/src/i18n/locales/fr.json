@@ -1527,5 +1527,8 @@
   "directDrop.batchItemsCount": "{count} éléments",
   "directDrop.selectAll": "Tout sélectionner",
   "directDrop.deselectAll": "Tout désélectionner",
-  "roomDir.sendDirectDropMenu": "Envoyer des fichiers ou un dossier (Direct Drop)"
+  "roomDir.sendDirectDropMenu": "Envoyer des fichiers ou un dossier (Direct Drop)",
+  "directDrop.stagedFilesListAria": "Fichiers préparés",
+  "directDrop.batchFilesListAria": "Fichiers de transfert",
+  "directDrop.removeStagedFileAria": "Retirer {name}"
 }

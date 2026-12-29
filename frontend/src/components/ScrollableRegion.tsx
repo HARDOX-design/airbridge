@@ -20,6 +20,7 @@ export type ScrollableRegionProps = {
   className?: string;
   style?: React.CSSProperties;
   id?: string;
+  'data-testid'?: string;
   'aria-describedby'?: string;
   children: React.ReactNode;
 } & ScrollableRegionAccessibleName;
@@ -41,6 +42,7 @@ export const ScrollableRegion: React.FC<ScrollableRegionProps> = ({
   className = '',
   style,
   id,
+  'data-testid': dataTestId,
   'aria-label': ariaLabel,
   'aria-labelledby': ariaLabelledBy,
   'aria-describedby': ariaDescribedBy,
@@ -52,6 +54,7 @@ export const ScrollableRegion: React.FC<ScrollableRegionProps> = ({
     return (
       <pre
         id={id}
+        data-testid={dataTestId}
         role={role}
         tabIndex={tabIndex}
         aria-label={ariaLabel}
@@ -68,6 +71,7 @@ export const ScrollableRegion: React.FC<ScrollableRegionProps> = ({
   return (
     <div
       id={id}
+      data-testid={dataTestId}
       role={role}
       tabIndex={tabIndex}
       aria-label={ariaLabel}

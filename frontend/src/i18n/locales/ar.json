@@ -1527,5 +1527,8 @@
   "directDrop.batchItemsCount": "{count} عناصر",
   "directDrop.selectAll": "تحديد الكل",
   "directDrop.deselectAll": "إلغاء تحديد الكل",
-  "roomDir.sendDirectDropMenu": "إرسال ملفات أو مجلد (Direct Drop)"
+  "roomDir.sendDirectDropMenu": "إرسال ملفات أو مجلد (Direct Drop)",
+  "directDrop.stagedFilesListAria": "الملفات المجهزة",
+  "directDrop.batchFilesListAria": "ملفات النقل",
+  "directDrop.removeStagedFileAria": "إزالة {name}"
 }

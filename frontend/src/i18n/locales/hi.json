@@ -1527,5 +1527,8 @@
   "directDrop.batchItemsCount": "{count} आइटम",
   "directDrop.selectAll": "सभी चुनें",
   "directDrop.deselectAll": "सभी हटाएं",
-  "roomDir.sendDirectDropMenu": "फ़ाइलें या फ़ोल्डर भेजें (Direct Drop)"
+  "roomDir.sendDirectDropMenu": "फ़ाइलें या फ़ोल्डर भेजें (Direct Drop)",
+  "directDrop.stagedFilesListAria": "तैयार फ़ाइलें",
+  "directDrop.batchFilesListAria": "ट्रांसफ़र फ़ाइलें",
+  "directDrop.removeStagedFileAria": "{name} हटाएँ"
 }

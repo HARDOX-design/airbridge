@@ -1527,5 +1527,8 @@
   "directDrop.batchItemsCount": "{count} 项",
   "directDrop.selectAll": "全选",
   "directDrop.deselectAll": "取消全选",
-  "roomDir.sendDirectDropMenu": "发送文件或文件夹（Direct Drop）"
+  "roomDir.sendDirectDropMenu": "发送文件或文件夹（Direct Drop）",
+  "directDrop.stagedFilesListAria": "待发送文件",
+  "directDrop.batchFilesListAria": "传输文件",
+  "directDrop.removeStagedFileAria": "移除 {name}"
 }
