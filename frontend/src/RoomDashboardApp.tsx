@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo, Suspense } from 'react';
 import { LazyMotion, m, AnimatePresence, MotionConfig } from 'framer-motion';
-import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check, Activity, WifiOff, Link2, Power, ExternalLink, FileText } from 'lucide-react';
+import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check, Activity, WifiOff, Link2, Power, ExternalLink, FileText, ShieldCheck } from 'lucide-react';
 import { Header } from './components/Header';
 import { isCapabilitySupported } from './utils/serverCapabilities';
 import { SlidingIndicator } from './components/SlidingIndicator';
@@ -38,6 +38,8 @@ import {
 } from './utils/clipboard';
 import { SoundEffects } from './components/SoundEffects';
 import { useFocusTransition } from './hooks/useFocusTransition';
+import { useHostClipboardPolicy } from './hooks/useHostClipboardPolicy';
+import type { HostClipboardSyncState, HostClipboardSyncUpdateResult } from './utils/hostClipboardSync';
 import { focusFallbackElement } from './utils/focusManagement';
 
 import { InlineLoadingShell, ModalLoadingShell, TabLoadingShell } from './components/LoadingShells';
@@ -770,14 +772,19 @@ const RoomDashboardContent: React.FC = () => {
       return true;
     }
   });
-  const [hostAutoClipSyncOverride, setHostAutoClipSyncOverride] = useState<boolean | null>(null);
-  const [isUpdatingHostClipSync, setIsUpdatingHostClipSync] = useState(false);
-  const serverHostAutoClipSync =
-    serverInfo?.isHost && serverInfo.hostClipboardSync
-      ? !serverInfo.hostClipboardSync.paused
-      : true;
+  const {
+    policy: hostClipboardPolicy,
+    isUpdating: isUpdatingHostClipboardPolicy,
+    updatePolicy: updateHostClipboardPolicy,
+  } = useHostClipboardPolicy({
+    isHost: Boolean(serverInfo?.isHost),
+    initialPolicy: serverInfo?.hostClipboardSync,
+    isConnected,
+    isSettingsModalOpen: isOfficeSecurityOpen,
+    getHeaders: getAuthHeaders,
+  });
   const autoClipSync = serverInfo?.isHost
-    ? (hostAutoClipSyncOverride ?? serverHostAutoClipSync)
+    ? !hostClipboardPolicy.paused
     : peerAutoClipSync;
   const [quickPasteDraft, setQuickPasteDraft] = useState('');
   const [sharedClipboardDraft, setSharedClipboardDraft] = useState('');
@@ -808,40 +815,39 @@ const RoomDashboardContent: React.FC = () => {
   const [copiedLatestClip, setCopiedLatestClip] = useState(false);
   const lastSyncedClipRef = useRef<string>(clipboardItems[0]?.text || '');
 
+  const handleUpdateHostClipboardPolicy = useCallback(
+    async (
+      patch: Partial<HostClipboardSyncState>,
+    ): Promise<HostClipboardSyncUpdateResult> => {
+      const result = await updateHostClipboardPolicy(patch);
+      if (!result.ok) {
+        showToast(result.error || t('app.hostClipSyncUpdateFailed'), 'error', {
+          lang: getFallbackLang(locale, true),
+        });
+        return result;
+      }
+      if (typeof patch.paused === 'boolean') {
+        showToast(
+          !result.policy.paused ? t('app.autoClipSyncOn') : t('app.autoClipSyncPaused'),
+          'info',
+        );
+      } else if (typeof patch.excludePasswords === 'boolean') {
+        showToast(
+          result.policy.excludePasswords
+            ? t('app.hostClipExcludePasswordsOn')
+            : t('app.hostClipExcludePasswordsOff'),
+          'info',
+        );
+      }
+      return result;
+    },
+    [updateHostClipboardPolicy, showToast, t, locale],
+  );
+
   const toggleAutoClipSync = () => {
     if (serverInfo?.isHost) {
-      if (isUpdatingHostClipSync) return;
-      const prev = autoClipSync;
-      const next = !prev;
-      setHostAutoClipSyncOverride(next);
-      setIsUpdatingHostClipSync(true);
-      void import('./utils/hostClipboardSync')
-        .then(({ patchHostClipboardSyncPolicy }) =>
-          patchHostClipboardSyncPolicy(
-            { paused: !next },
-            { headers: getAuthHeaders() },
-          ),
-        )
-        .then((result) => {
-          if (!result.ok) {
-            setHostAutoClipSyncOverride(prev);
-            showToast(result.error, 'error', { lang: getFallbackLang(locale, true) });
-            return;
-          }
-          const resolvedActive = !result.policy.paused;
-          setHostAutoClipSyncOverride(resolvedActive);
-          showToast(
-            resolvedActive ? t('app.autoClipSyncOn') : t('app.autoClipSyncPaused'),
-            'info',
-          );
-        })
-        .catch(() => {
-          setHostAutoClipSyncOverride(prev);
-          showToast(t('app.hostClipSyncUpdateFailed'), 'error');
-        })
-        .finally(() => {
-          setIsUpdatingHostClipSync(false);
-        });
+      if (isUpdatingHostClipboardPolicy) return;
+      void handleUpdateHostClipboardPolicy({ paused: !hostClipboardPolicy.paused });
       return;
     }
 
@@ -2161,8 +2167,9 @@ const RoomDashboardContent: React.FC = () => {
                     type="button"
                     role="switch"
                     aria-checked={autoClipSync}
+                    disabled={Boolean(serverInfo?.isHost && isUpdatingHostClipboardPolicy)}
                     onClick={toggleAutoClipSync}
-                    className="apple-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors"
+                    className="apple-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors disabled:opacity-60"
                     style={{
                       background: autoClipSync ? 'rgba(16, 185, 129, 0.12)' : 'var(--surface-alt)',
                       borderColor: autoClipSync ? 'rgba(16, 185, 129, 0.3)' : 'var(--border)',
@@ -2173,6 +2180,39 @@ const RoomDashboardContent: React.FC = () => {
                     <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full ${autoClipSync ? 'bg-emerald-500' : 'bg-zinc-400'}`} />
                     <span>{autoClipSync ? t('app.liveClipOn') : t('app.liveClipOff')}</span>
                   </button>
+                  {serverInfo?.isHost && (
+                    <button
+                      type="button"
+                      data-testid="host-clipboard-privacy-indicator"
+                      onClick={() => setIsOfficeSecurityOpen(true)}
+                      aria-label={t('app.hostClipPrivacyButtonAria', {
+                        status: hostClipboardPolicy.excludePasswords
+                          ? t('app.hostClipPrivacyProtected')
+                          : t('app.hostClipPrivacyOpen'),
+                      })}
+                      title={t('officeSecurity.hostClipboardTitle')}
+                      className="apple-press inline-flex items-center gap-1 min-h-[26px] px-2 py-1 rounded-full text-[11px] font-medium border transition-colors cursor-pointer"
+                      style={{
+                        background: 'var(--surface-alt)',
+                        borderColor: 'var(--border)',
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      <ShieldCheck
+                        aria-hidden="true"
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          hostClipboardPolicy.excludePasswords
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-amber-600 dark:text-amber-400'
+                        }`}
+                      />
+                      <span className="hidden md:inline">
+                        {hostClipboardPolicy.excludePasswords
+                          ? t('app.hostClipPrivacyProtected')
+                          : t('app.hostClipPrivacyOpen')}
+                      </span>
+                    </button>
+                  )}
                   {clipboardItems[0] && (
                     <button
                       type="button"
@@ -2612,6 +2652,9 @@ const RoomDashboardContent: React.FC = () => {
             onPickVaultFolder={pickVaultFolder}
             onConfigureSecurity={configureOfficeSecurity}
             onApproveDevice={handleApproveDevice}
+            hostClipboardPolicy={hostClipboardPolicy}
+            isUpdatingHostClipboardPolicy={isUpdatingHostClipboardPolicy}
+            onUpdateHostClipboardPolicy={handleUpdateHostClipboardPolicy}
             onServerStopped={() => markServerStopped()}
             showToast={showToast}
           />

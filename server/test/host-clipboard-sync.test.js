@@ -13,6 +13,7 @@ process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 
 const { server, stateStore } = require('../index');
+const { StateStore } = require('../lib/stateStore');
 const { BOOT_HOST_SECRET } = require('../middleware/auth');
 const { createClipboardRouter } = require('../routes/clipboard');
 
@@ -249,6 +250,67 @@ describe('Host clipboard sync policy API (Node)', () => {
       assert.equal(writtenImages.length, 1);
     } finally {
       await new Promise((resolve) => testServer.close(resolve));
+    }
+  });
+
+  it('persists hostClipboardSync paused and excludePasswords across StateStore restarts', async () => {
+    const persistDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-host-clip-persist-'),
+    );
+    try {
+      const store1 = new StateStore({ appDataDir: persistDir });
+      assert.deepEqual(store1.getHostClipboardSync(), {
+        paused: false,
+        excludePasswords: true,
+      });
+
+      const updated = await store1.updateHostClipboardSync({
+        paused: true,
+        excludePasswords: false,
+      });
+      assert.deepEqual(updated, { paused: true, excludePasswords: false });
+      await store1.flush();
+
+      const store2 = new StateStore({ appDataDir: persistDir });
+      assert.deepEqual(store2.getHostClipboardSync(), {
+        paused: true,
+        excludePasswords: false,
+      });
+
+      // Partial update preserves the untouched field
+      const updated2 = await store2.updateHostClipboardSync({ paused: false });
+      assert.deepEqual(updated2, { paused: false, excludePasswords: false });
+      await store2.flush();
+
+      const store3 = new StateStore({ appDataDir: persistDir });
+      assert.deepEqual(store3.getHostClipboardSync(), {
+        paused: false,
+        excludePasswords: false,
+      });
+    } finally {
+      fs.rmSync(persistDir, { recursive: true, force: true });
+    }
+  });
+
+  it('initializes older state files without hostClipboardSync to paused:false and excludePasswords:true', () => {
+    const legacyDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-host-clip-legacy-'),
+    );
+    try {
+      fs.writeFileSync(
+        path.join(legacyDir, '.airbridge_state.json'),
+        JSON.stringify({
+          roomSettings: { roomName: 'Legacy Room' },
+        }),
+        'utf8',
+      );
+      const store = new StateStore({ appDataDir: legacyDir });
+      assert.deepEqual(store.getHostClipboardSync(), {
+        paused: false,
+        excludePasswords: true,
+      });
+    } finally {
+      fs.rmSync(legacyDir, { recursive: true, force: true });
     }
   });
 });

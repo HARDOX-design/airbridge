@@ -2326,7 +2326,11 @@ wss.on('connection', (ws, req, wsAuthContext) => {
 
           await stateStore.recordClipboardItem(clipItem);
 
-          if (!ws.isHost && !hostClipboardSync.paused && text.trim()) {
+          if (
+            !ws.isHost &&
+            !getHostClipboardSyncPolicy().paused &&
+            text.trim()
+          ) {
             lastSyncedOsClip = text;
             writeOsClipboard(text);
           }
@@ -2648,31 +2652,19 @@ wss.on('connection', (ws, req, wsAuthContext) => {
 
 let lastSyncedOsClip = '';
 let lastSyncedOsClipImageHash = '';
-const hostClipboardSync = {
-  paused: false,
-  excludePasswords: true,
-};
 
 function getHostClipboardSyncPolicy() {
-  return {
-    paused: hostClipboardSync.paused,
-    excludePasswords: hostClipboardSync.excludePasswords,
-  };
+  return stateStore.getHostClipboardSync();
 }
 
 async function updateHostClipboardSyncPolicy(patch = {}) {
-  const wasPaused = hostClipboardSync.paused;
-  if (typeof patch.paused === 'boolean') {
-    hostClipboardSync.paused = patch.paused;
-  }
-  if (typeof patch.excludePasswords === 'boolean') {
-    hostClipboardSync.excludePasswords = patch.excludePasswords;
-  }
-  const resumed = wasPaused && !hostClipboardSync.paused;
+  const prev = getHostClipboardSyncPolicy();
+  const next = await stateStore.updateHostClipboardSync(patch);
+  const resumed = prev.paused && !next.paused;
   if (osClipboardPoller) {
     await osClipboardPoller.refresh({ reseed: resumed });
   }
-  return getHostClipboardSyncPolicy();
+  return next;
 }
 
 let osClipboardPoller = null;

@@ -7,6 +7,11 @@ import { getAuthHeaders } from '../utils/device';
 import { appendJoinTicket, mintJoinTicket } from '../utils/pairing';
 import { formatApiError, isCapabilitySupported } from '../utils/serverCapabilities';
 import type { PickVaultFolderResult, RoomSettings } from '../hooks/useWebSocket';
+import {
+  DEFAULT_HOST_CLIPBOARD_SYNC_POLICY,
+  type HostClipboardSyncState,
+  type HostClipboardSyncUpdateResult,
+} from '../utils/hostClipboardSync';
 import { AccessibleModal } from './AccessibleModal';
 import { ConfirmModal } from './ConfirmModal';
 import { SlidingIndicator } from './SlidingIndicator';
@@ -80,6 +85,11 @@ interface OfficeSecuritySettingsModalProps {
   onPickVaultFolder?: (initialPath?: string) => Promise<PickVaultFolderResult>;
   onConfigureSecurity: (enabled: boolean, pin?: string, requireApproval?: boolean) => Promise<boolean>;
   onApproveDevice?: (deviceId: string, approved: boolean) => Promise<boolean>;
+  hostClipboardPolicy?: HostClipboardSyncState;
+  isUpdatingHostClipboardPolicy?: boolean;
+  onUpdateHostClipboardPolicy?: (
+    patch: Partial<HostClipboardSyncState>,
+  ) => Promise<HostClipboardSyncUpdateResult>;
   onServerStopped?: () => void;
   showToast: (msg: string) => void;
 }
@@ -97,6 +107,9 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   onPickVaultFolder,
   onConfigureSecurity,
   onApproveDevice,
+  hostClipboardPolicy,
+  isUpdatingHostClipboardPolicy = false,
+  onUpdateHostClipboardPolicy,
   onServerStopped,
   showToast,
 }) => {
@@ -1712,6 +1725,13 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               hasPickVaultFolder={Boolean(onPickVaultFolder) && canPickVaultFolder}
               hasUpdateRoomSettings={Boolean(onUpdateRoomSettings) && canUpdateRoomSettings}
               hasApproveDevice={Boolean(onApproveDevice)}
+              hostClipboardPolicy={
+                hostClipboardPolicy ??
+                serverInfo?.hostClipboardSync ??
+                DEFAULT_HOST_CLIPBOARD_SYNC_POLICY
+              }
+              isUpdatingHostClipboardPolicy={isUpdatingHostClipboardPolicy}
+              onUpdateHostClipboardPolicy={onUpdateHostClipboardPolicy}
               onToggleProtection={() => void handleToggle()}
               onDefaultFolderInputChange={(value) => {
                 setDefaultFolderInput(value);

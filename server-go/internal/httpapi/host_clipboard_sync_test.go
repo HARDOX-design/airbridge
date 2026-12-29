@@ -204,3 +204,34 @@ func TestHostClipboardSyncPolicyEndpointAndAuth(t *testing.T) {
 		t.Fatalf("expected 200 for host PATCH resume, got %d", resumeRec.Code)
 	}
 }
+
+func TestHostClipboardSyncPatchPersistsConfig(t *testing.T) {
+	srv, st, sec := newHostSyncTestServer(t)
+	persistCalls := 0
+	srv.onConfigChange = func() {
+		persistCalls++
+	}
+	handler := srv.Handler()
+
+	req := httptest.NewRequest(
+		http.MethodPatch,
+		"/api/clipboard/host-sync",
+		strings.NewReader(`{"paused":true,"excludePasswords":false}`),
+	)
+	req.RemoteAddr = "127.0.0.1:12345"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Airbridge-Host-Token", sec.HostSecret())
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	if persistCalls != 1 {
+		t.Fatalf("expected OnConfigChange to be called once, got %d", persistCalls)
+	}
+	got := st.HostClipboardSync()
+	if !got.Paused || got.ExcludePasswords {
+		t.Fatalf("unexpected persisted policy in state: %+v", got)
+	}
+}

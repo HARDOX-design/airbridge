@@ -160,16 +160,20 @@ type Store struct {
 	vaultDestination  string
 }
 
+func DefaultHostClipboardSyncPolicy() HostClipboardSyncPolicy {
+	return HostClipboardSyncPolicy{
+		Paused:           false,
+		ExcludePasswords: true,
+	}
+}
+
 func New() *Store {
 	return &Store{
-		clipboard:       []ClipboardItem{},
-		chat:            []ChatMessage{},
-		roomSettings:    DefaultRoomSettings(),
-		networkSettings: netinfo.DefaultNetworkSettings(),
-		hostClipboardSync: HostClipboardSyncPolicy{
-			Paused:           false,
-			ExcludePasswords: true,
-		},
+		clipboard:         []ClipboardItem{},
+		chat:              []ChatMessage{},
+		roomSettings:      DefaultRoomSettings(),
+		networkSettings:   netinfo.DefaultNetworkSettings(),
+		hostClipboardSync: DefaultHostClipboardSyncPolicy(),
 	}
 }
 
@@ -183,6 +187,13 @@ func (s *Store) HostClipboardSync() HostClipboardSyncPolicy {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.hostClipboardSync
+}
+
+func (s *Store) SetHostClipboardSync(policy HostClipboardSyncPolicy) HostClipboardSyncPolicy {
+	s.mu.Lock()
+	s.hostClipboardSync = policy
+	s.mu.Unlock()
+	return policy
 }
 
 func (s *Store) UpdateHostClipboardSync(paused *bool, excludePasswords *bool) (prev, next HostClipboardSyncPolicy) {

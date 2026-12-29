@@ -104,6 +104,9 @@ func main() {
 		if snap.RoomSettings != nil {
 			st.SetRoomSettings(*snap.RoomSettings)
 		}
+		if snap.HostClipboardSync != nil {
+			st.SetHostClipboardSync(*snap.HostClipboardSync)
+		}
 		if strings.TrimSpace(snap.VaultDestination) != "" {
 			st.SetVaultDestination(snap.VaultDestination)
 		}
@@ -442,6 +445,7 @@ func main() {
 						cur := st.HostClipboardSync()
 						nextPaused := !cur.Paused
 						prev, next := st.UpdateHostClipboardSync(&nextPaused, nil)
+						configWriter.MarkDirty()
 						if prev.Paused && !next.Paused {
 							clipWatcher.Reseed()
 						}
@@ -451,6 +455,7 @@ func main() {
 						cur := st.HostClipboardSync()
 						nextExclude := !cur.ExcludePasswords
 						st.UpdateHostClipboardSync(nil, &nextExclude)
+						configWriter.MarkDirty()
 						clipWatcher.NotifyStateChanged()
 						trayMgr.Refresh()
 					case "toggle_room_clipboard":
