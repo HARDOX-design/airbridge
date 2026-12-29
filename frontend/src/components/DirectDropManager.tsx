@@ -194,24 +194,28 @@ function renderFileTypeIcon(name: string, mime: string, muted: boolean): React.R
 
 function getStatusMeta(
   status: DirectBatchFileStatus,
-  role: BatchSessionView['role']
+  role: BatchSessionView['role'],
+  t: ReturnType<typeof useTranslation>['t']
 ): { label: string; color: string } {
   switch (status) {
     case 'ready':
-      return { label: 'Ready', color: 'var(--status-success-text)' };
+      return { label: t('directDrop.statusReady'), color: 'var(--status-success-text)' };
     case 'queued':
-      return { label: 'Queued', color: 'var(--text-secondary)' };
+      return { label: t('directDrop.statusQueued'), color: 'var(--text-secondary)' };
     case 'sending':
-      return { label: 'Sending', color: 'var(--accent)' };
+      return { label: t('directDrop.statusSending'), color: 'var(--accent)' };
     case 'receiving':
-      return { label: role === 'sending' ? 'Sending' : 'Receiving', color: 'var(--accent)' };
+      return {
+        label: role === 'sending' ? t('directDrop.statusSending') : t('directDrop.statusReceiving'),
+        color: 'var(--accent)',
+      };
     case 'done':
-      return { label: 'Done', color: 'var(--status-success-text)' };
+      return { label: t('directDrop.statusDone'), color: 'var(--status-success-text)' };
     case 'failed':
-      return { label: 'Failed', color: 'var(--status-danger-text)' };
+      return { label: t('directDrop.statusFailed'), color: 'var(--status-danger-text)' };
     case 'skipped':
     default:
-      return { label: 'Skipped', color: 'var(--text-secondary)' };
+      return { label: t('directDrop.statusSkipped'), color: 'var(--text-secondary)' };
   }
 }
 
@@ -2229,7 +2233,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
             </span>
             <div className="min-w-0">
               <h3 id={titleId} className="text-base font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-                Send to {composerPeer.peerName}
+                {t('directDrop.composerHeading', { peerName: composerPeer.peerName })}
               </h3>
               <p
                 className="text-xs font-mono tabular-nums mt-0.5"
@@ -2496,25 +2500,63 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
       (!isIncoming && !isAllFinished && !hasBatchError);
     const headingText = isIncoming
       ? batchSession.folderName
-        ? `${batchSession.peerName} wants to send a folder`
-        : `${batchSession.peerName} wants to send ${batchSession.rows.length} ${batchSession.rows.length === 1 ? 'file' : 'files'}`
+        ? t('directDrop.wantsToSendFolder', { peerName: batchSession.peerName })
+        : batchSession.rows.length === 1
+          ? t('directDrop.wantsToSendFileOne', {
+              peerName: batchSession.peerName,
+              count: batchSession.rows.length,
+            })
+          : t('directDrop.wantsToSendFileMany', {
+              peerName: batchSession.peerName,
+              count: batchSession.rows.length,
+            })
       : isSender
-        ? `Direct Drop to ${batchSession.peerName}`
-        : `Receiving from ${batchSession.peerName}`;
+        ? t('directDrop.sendingTo', { peerName: batchSession.peerName })
+        : t('directDrop.receivingFrom', { peerName: batchSession.peerName });
 
     const subtitleText = isIncoming
-      ? `Direct Drop Session · ${sel.selectedCount} of ${sel.totalCount} selected · ${formatByteCount(sel.selectedBytes)}`
+      ? t('directDrop.batchSubtitleIncoming', {
+          selected: sel.selectedCount,
+          total: sel.totalCount,
+          size: formatByteCount(sel.selectedBytes),
+        })
       : hasBatchError
-        ? `Failed · ${prog.failedCount} failed · ${prog.doneCount} done`
+        ? t('directDrop.batchSubtitleFailed', {
+            failed: prog.failedCount,
+            done: prog.doneCount,
+          })
         : isAllFinished
-          ? `Complete · ${prog.doneCount} of ${prog.activeTotalCount} transferred · ${formatByteCount(prog.expectedBytes)}`
+          ? t('directDrop.batchSubtitleComplete', {
+              done: prog.doneCount,
+              total: prog.activeTotalCount,
+              size: formatByteCount(prog.expectedBytes),
+            })
           : state.phase === 'transferring_p2p'
-            ? `Direct LAN P2P · ${prog.doneCount}/${prog.activeTotalCount} · ${overallPct}%`
+            ? t('directDrop.batchSubtitleP2p', {
+                done: prog.doneCount,
+                total: prog.activeTotalCount,
+                percent: overallPct,
+              })
             : state.phase === 'transferring_pipe'
-              ? `Live Relay · ${prog.doneCount}/${prog.activeTotalCount} · ${overallPct}%`
+              ? t('directDrop.batchSubtitleRelay', {
+                  done: prog.doneCount,
+                  total: prog.activeTotalCount,
+                  percent: overallPct,
+                })
               : isSender && !batchSession.negotiated
-                ? `Waiting for ${batchSession.peerName} to accept · ${batchSession.rows.length} files`
-                : `Connecting... · ${prog.doneCount}/${prog.activeTotalCount}`;
+                ? batchSession.rows.length === 1
+                  ? t('directDrop.batchSubtitleWaitingOne', {
+                      peerName: batchSession.peerName,
+                      count: batchSession.rows.length,
+                    })
+                  : t('directDrop.batchSubtitleWaitingMany', {
+                      peerName: batchSession.peerName,
+                      count: batchSession.rows.length,
+                    })
+                : t('directDrop.batchSubtitleConnecting', {
+                    done: prog.doneCount,
+                    total: prog.activeTotalCount,
+                  });
 
     return (
       <AccessibleModal
@@ -2605,7 +2647,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
             {batchSession.rows.map((row) => {
               const isMuted = isIncoming ? !row.selected : row.status === 'skipped';
               const subpath = getDisplayFolderSubpath(row.relativePath, batchSession.folderName);
-              const statusMeta = getStatusMeta(row.status, batchSession.role);
+              const statusMeta = getStatusMeta(row.status, batchSession.role, t);
               const rowPct =
                 row.size > 0 ? Math.min(100, Math.round((row.transferred / row.size) * 100)) : 0;
 
@@ -2647,7 +2689,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                         {formatByteCount(row.size)}
                       </span>
                       <span
-                        className="text-xs font-medium w-14 text-right"
+                        className="text-xs font-medium min-w-[56px] text-end whitespace-nowrap"
                         style={{ color: statusMeta.color }}
                       >
                         {statusMeta.label}
@@ -2712,7 +2754,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                         </button>
                       ) : (
                         <span
-                          className="text-xs font-medium min-w-[56px] text-right"
+                          className="text-xs font-medium min-w-[56px] text-end whitespace-nowrap"
                           style={{ color: statusMeta.color }}
                         >
                           {statusMeta.label}
@@ -2723,7 +2765,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                   {(row.status === 'sending' || row.status === 'receiving') && (
                     <ProgressBar
                       value={rowPct}
-                      label={`Transfer progress for ${row.name}`}
+                      label={t('directDrop.progressLabel', { filename: row.name || t('directDrop.defaultFile') })}
                       valueText={`${rowPct}%`}
                       trackClassName="w-full h-1 rounded-full mt-2 overflow-hidden"
                       trackStyle={{ background: 'var(--border)' }}
@@ -2805,8 +2847,11 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                 data-testid="batch-accept-btn"
               >
                 <Check className="w-4 h-4" aria-hidden="true" />
-                <span className="tabular-nums">
-                  Accept selected ({sel.selectedCount} · {formatByteCount(sel.selectedBytes)})
+                <span className="tabular-nums truncate">
+                  {t('directDrop.acceptSelected', {
+                    count: sel.selectedCount,
+                    size: formatByteCount(sel.selectedBytes),
+                  })}
                 </span>
               </button>
             </>
@@ -2833,7 +2878,9 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                   data-testid="batch-retry-failed-btn"
                 >
                   <RotateCw className="w-4 h-4" aria-hidden="true" />
-                  <span className="tabular-nums">Retry failed ({prog.failedCount})</span>
+                  <span className="tabular-nums truncate">
+                    {t('directDrop.retryFailed', { count: prog.failedCount })}
+                  </span>
                 </button>
               )}
             </>
