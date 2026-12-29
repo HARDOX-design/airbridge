@@ -117,7 +117,7 @@ function DynamicIslandHarness() {
       onToggleTheme: () => setTheme((t) => (t === 'dark' ? 'light' : 'dark')),
       onOpenQR: () => {},
       onUpdateName: () => {},
-      onRingPhone: () => {},
+      onRingDevice: () => {},
       onPingMac: () => {},
     }),
     React.createElement(

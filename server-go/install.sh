@@ -13,7 +13,7 @@ UPLOADS_DIR="${AIRBRIDGE_UPLOADS_DIR:-$HOME/Downloads/AirBridge}"
 
 FROM_BIN=""
 RELEASE_TAG=""
-ENABLE_AUTOSTART=1
+ENABLE_AUTOSTART=0
 OPEN_BROWSER=1
 DO_UNINSTALL=0
 
@@ -30,7 +30,8 @@ Options:
   --https-port <port> HTTPS port (default: 5443)
   --app-dir <dir>     macOS .app install directory (default: /Applications)
   --app-name <name>   macOS .app bundle name (default: AirBridge.app)
-  --no-autostart      Do not register login auto-start service
+  --autostart         Opt in to registering login auto-start service
+  --no-autostart      Do not register login auto-start service (default)
   --no-open           Do not open the browser after install
   --uninstall         Stop service and remove installed binary/app (keeps downloaded files)
   -h, --help          Show this help
@@ -62,6 +63,10 @@ while [[ $# -gt 0 ]]; do
     --app-name)
       APP_NAME="${2:-}"
       shift 2
+      ;;
+    --autostart)
+      ENABLE_AUTOSTART=1
+      shift
       ;;
     --no-autostart)
       ENABLE_AUTOSTART=0

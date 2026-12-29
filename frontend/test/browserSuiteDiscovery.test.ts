@@ -19,7 +19,7 @@ test('isBrowserSuiteFile matches only *.test.mjs and *.audit.mjs files', () => {
   assert.equal(isBrowserSuiteFile('aria.test.ts'), false);
 });
 
-test('discoverUnregisteredBrowserSuites selects the three unwired suites and excludes helpers and already-wired suites', () => {
+test('discoverUnregisteredBrowserSuites selects the unwired suites and excludes helpers and already-wired suites', () => {
   const { allSuites, wiredSuites, unregisteredSuites } =
     discoverUnregisteredBrowserSuites();
 
@@ -27,6 +27,7 @@ test('discoverUnregisteredBrowserSuites selects the three unwired suites and exc
     'test/directDropBatchSession.test.mjs',
     'test/directDropRelayRace.test.mjs',
     'test/saveFolderPicker.test.mjs',
+    'test/systemAboutManualRestart.test.mjs',
   ]);
 
   assert.equal(allSuites.includes('test/liveRegionHelpers.mjs'), false);

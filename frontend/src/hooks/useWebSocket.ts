@@ -14,6 +14,7 @@ import {
   getDeviceId,
   setDeviceId,
   getDeviceName,
+  setDeviceName as persistDeviceName,
   getHostToken,
   setHostToken,
   getOfficePin,
@@ -695,21 +696,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   else if (isIOS) myOs = 'iOS';
   else if (isLinux) myOs = 'Linux';
 
-  let defaultDeviceName = 'Office Device';
-  if (isWindows) defaultDeviceName = 'Windows PC';
-  else if (isMac) defaultDeviceName = 'MacBook';
-  else if (isAndroid) {
-    const model = ua.match(/\b([A-Z0-9_-]+)\s+Build/i)?.[1];
-    defaultDeviceName = model ? `${model} (Android)` : 'Android Phone';
-  } else if (isIOS) {
-    defaultDeviceName = /ipad/i.test(ua) ? 'iPad' : 'iPhone';
-  } else if (isLinux) {
-    defaultDeviceName = 'Linux PC';
-  }
-
-  const [deviceName, setDeviceName] = useState(
-    () => localStorage.getItem('airbridge_device_name') || defaultDeviceName
-  );
+  const [deviceName, setDeviceName] = useState(() => getDeviceName());
 
   const deviceNameRef = useRef(deviceName);
   useEffect(() => {
@@ -2574,10 +2561,19 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   }, [connect, initialQueryAuth, refreshInfo, showToast, markDirectoryOffline]);
 
   // Office PIN Verification
-  const verifyAndSetOfficePin = useCallback(async (pin: string): Promise<{ success: boolean; pendingApproval?: boolean; message?: string } | boolean> => {
-    const cleanPin = pin.trim();
-    const devId = myDeviceIdRef.current || getDeviceId();
-    const devName = deviceNameRef.current || getDeviceName();
+  const verifyAndSetOfficePin = useCallback(
+    async (
+      pin: string,
+      customDeviceName?: string
+    ): Promise<{ success: boolean; pendingApproval?: boolean; message?: string } | boolean> => {
+      const cleanPin = pin.trim();
+      const devId = myDeviceIdRef.current || getDeviceId();
+      let devName = deviceNameRef.current || getDeviceName();
+      if (customDeviceName !== undefined) {
+        devName = persistDeviceName(customDeviceName);
+        deviceNameRef.current = devName;
+        setDeviceName(devName);
+      }
 
     try {
       const res = await fetch(serverUrl('/api/office/verify-pin'), {

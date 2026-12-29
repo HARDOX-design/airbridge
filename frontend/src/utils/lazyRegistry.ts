@@ -127,6 +127,10 @@ export const LazyVaultFolderModal = createLazyComponent(() =>
   import('../components/VaultFolderModal.tsx').then((m) => ({ default: m.VaultFolderModal }))
 );
 
+export const LazyVaultOptionsPopover = createLazyComponent(() =>
+  import('../components/VaultOptionsPopover.tsx').then((m) => ({ default: m.VaultOptionsPopover }))
+);
+
 export const LazyFilePreviewModal = createLazyComponent(() =>
   import('../components/FilePreviewModal.tsx').then((m) => ({ default: m.FilePreviewModal }))
 );
