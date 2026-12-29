@@ -10,7 +10,7 @@ export interface DockedToastPillProps {
   islandText: string;
   islandSurfaceStyle: React.CSSProperties;
   islandCompactShadow: string;
-  toastPillRef: React.MutableRefObject<HTMLDivElement | null>;
+  toastPillRef: React.RefObject<HTMLDivElement | null>;
   onPauseStandardToast?: () => void;
   onResumeStandardToast?: () => void;
   onDismissToast?: () => void;
