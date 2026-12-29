@@ -1554,6 +1554,7 @@
   "directDrop.batchSubtitleConnecting": "Verbindung wird hergestellt... · {done}/{total}",
   "directDrop.acceptSelected": "Auswahl annehmen ({count} · {size})",
   "directDrop.retryFailed": "Fehlgeschlagene wiederholen ({count})",
+  "directDrop.resendBatch": "Stapel erneut senden",
   "troubleshooter.hostClipboardLabel": "Host-Zwischenablage",
   "troubleshooter.hostClipboardReady": "Host-Zwischenablage bereit (Text & Bilder)",
   "troubleshooter.hostClipboardPartialTextOnly": "Text-Zwischenablage bereit · Bild-Zwischenablage nicht verfügbar",

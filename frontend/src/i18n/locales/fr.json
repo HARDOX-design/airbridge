@@ -1554,6 +1554,7 @@
   "directDrop.batchSubtitleConnecting": "Connexion... · {done}/{total}",
   "directDrop.acceptSelected": "Accepter la sélection ({count} · {size})",
   "directDrop.retryFailed": "Réessayer les échecs ({count})",
+  "directDrop.resendBatch": "Renvoyer le lot",
   "troubleshooter.hostClipboardLabel": "Presse-papiers de l'hôte",
   "troubleshooter.hostClipboardReady": "Presse-papiers de l'hôte prêt (texte et images)",
   "troubleshooter.hostClipboardPartialTextOnly": "Presse-papiers texte prêt · presse-papiers image indisponible",

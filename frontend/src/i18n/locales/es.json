@@ -1554,6 +1554,7 @@
   "directDrop.batchSubtitleConnecting": "Conectando... · {done}/{total}",
   "directDrop.acceptSelected": "Aceptar seleccionados ({count} · {size})",
   "directDrop.retryFailed": "Reintentar fallidos ({count})",
+  "directDrop.resendBatch": "Reenviar lote",
   "troubleshooter.hostClipboardLabel": "Portapapeles del host",
   "troubleshooter.hostClipboardReady": "Portapapeles del host listo (texto e imágenes)",
   "troubleshooter.hostClipboardPartialTextOnly": "Portapapeles de texto listo · portapapeles de imágenes no disponible",

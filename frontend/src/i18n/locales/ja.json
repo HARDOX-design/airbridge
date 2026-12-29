@@ -1554,6 +1554,7 @@
   "directDrop.batchSubtitleConnecting": "接続中... · {done}/{total}",
   "directDrop.acceptSelected": "選択項目を受信 ({count} · {size})",
   "directDrop.retryFailed": "失敗した項目を再試行 ({count})",
+  "directDrop.resendBatch": "バッチを再送信",
   "troubleshooter.hostClipboardLabel": "ホストクリップボード",
   "troubleshooter.hostClipboardReady": "ホストクリップボード準備完了（テキスト・画像）",
   "troubleshooter.hostClipboardPartialTextOnly": "テキストクリップボード準備完了 · 画像クリップボード利用不可",
