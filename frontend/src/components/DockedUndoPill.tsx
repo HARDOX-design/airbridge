@@ -1,8 +1,8 @@
-import React, { useCallback, useEffect, useRef } from 'react';
+import React, { useCallback, useRef } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 import type { ToastInfo } from '../hooks/useWebSocket';
 import { CompactButton } from './CompactButton';
-import { useFocusTransition } from '../hooks/useFocusTransition';
+import { useDockedPillFocus } from '../hooks/useDockedPillFocus';
 import { useAnnouncer } from '../hooks/useAnnouncer';
 import { findFallbackRoomDirectoryFocusTarget } from '../utils/roomDirectory';
 import { useTranslation } from '../i18n';
@@ -45,93 +45,44 @@ const DockedUndoPill: React.FC<DockedUndoPillProps> = ({
   onSetUndoPinned,
 }) => {
   const { t } = useTranslation();
-  const { scheduleFocus } = useFocusTransition();
   const { announcePolite } = useAnnouncer();
 
-  const isUndoHoveredRef = useRef(false);
-  const isUndoFocusedRef = useRef(false);
-  const hadFocusInsideUndoPillRef = useRef(false);
-  const lastUndoToastRef = useRef<ToastInfo | null>(null);
   const lastUndoCloseReasonRef = useRef<'undo' | 'dismiss' | null>(null);
 
-  useEffect(() => {
-    const prevToast = lastUndoToastRef.current;
-    if (activeUndoToast) {
-      if (prevToast?.id !== activeUndoToast.id) {
+  const {
+    handlePointerEnter,
+    handlePointerLeave,
+    handleFocusCapture,
+    handleBlurCapture,
+  } = useDockedPillFocus({
+    toast: activeUndoToast,
+    onPause: onPauseUndoTimers,
+    onResume: onResumeUndoTimers,
+    onToastChange: (nextToast, prevToast) => {
+      if (prevToast?.id !== nextToast.id) {
         lastUndoCloseReasonRef.current = null;
       }
-      lastUndoToastRef.current = activeUndoToast;
-      return;
-    }
-
-    isUndoHoveredRef.current = false;
-    isUndoFocusedRef.current = false;
-    if (!prevToast) return;
-
-    const closeReason = lastUndoCloseReasonRef.current ?? 'expire';
-    lastUndoToastRef.current = null;
-    lastUndoCloseReasonRef.current = null;
-
-    if (closeReason === 'expire') {
-      announcePolite(t('undoPill.removalCompleted'));
-    }
-
-    const wasFocused = hadFocusInsideUndoPillRef.current;
-    hadFocusInsideUndoPillRef.current = false;
-
-    if (wasFocused) {
-      const resolvePrimary =
-        closeReason === 'undo'
-          ? () =>
-              prevToast.restoreFocusTarget?.() ??
-              prevToast.dismissFocusTarget?.() ??
-              findFallbackRoomDirectoryFocusTarget()
-          : () =>
-              prevToast.dismissFocusTarget?.() ??
-              findFallbackRoomDirectoryFocusTarget();
-      scheduleFocus(resolvePrimary, {
-        fallback: () =>
-          document.getElementById('main-content') ??
-          document.querySelector<HTMLElement>('main'),
-        allowProgrammaticTabIndex: true,
-      });
-    }
-  }, [activeUndoToast, announcePolite, scheduleFocus, t]);
-
-  const handlePointerEnter = useCallback(() => {
-    isUndoHoveredRef.current = true;
-    onPauseUndoTimers?.();
-  }, [onPauseUndoTimers]);
-
-  const handlePointerLeave = useCallback(() => {
-    isUndoHoveredRef.current = false;
-    if (!isUndoFocusedRef.current) {
-      onResumeUndoTimers?.();
-    }
-  }, [onResumeUndoTimers]);
-
-  const handleFocusCapture = useCallback(() => {
-    isUndoFocusedRef.current = true;
-    hadFocusInsideUndoPillRef.current = true;
-    onPauseUndoTimers?.();
-  }, [onPauseUndoTimers]);
-
-  const handleBlurCapture = useCallback(
-    (e: React.FocusEvent<HTMLDivElement>) => {
-      const relatedTarget = e.relatedTarget as Node | null;
-      if (relatedTarget && e.currentTarget.contains(relatedTarget)) {
-        return;
-      }
-      isUndoFocusedRef.current = false;
-      if (relatedTarget) {
-        hadFocusInsideUndoPillRef.current = false;
-      }
-      if (!isUndoHoveredRef.current) {
-        onResumeUndoTimers?.();
-      }
     },
-    [onResumeUndoTimers]
-  );
+    onClose: ({ previousToast, getPreEntryTarget }) => {
+      const closeReason = lastUndoCloseReasonRef.current ?? 'expire';
+      lastUndoCloseReasonRef.current = null;
+
+      if (closeReason === 'expire') {
+        announcePolite(t('undoPill.removalCompleted'));
+      }
+
+      return closeReason === 'undo'
+        ? () =>
+            previousToast.restoreFocusTarget?.() ??
+            previousToast.dismissFocusTarget?.() ??
+            findFallbackRoomDirectoryFocusTarget() ??
+            getPreEntryTarget()
+        : () =>
+            previousToast.dismissFocusTarget?.() ??
+            findFallbackRoomDirectoryFocusTarget() ??
+            getPreEntryTarget();
+    },
+  });
 
   const handleUndoClick = useCallback(() => {
     if (!activeUndoToast?.onAction) return;
