@@ -23,7 +23,7 @@ const HARNESS_HTML = `<!doctype html>
 </html>`;
 
 const HARNESS_ENTRY = `
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { LazyMotion, domAnimation } from 'framer-motion';
 import '/src/index.css';
@@ -117,15 +117,6 @@ window.__dispatchDirectEvent = (detail) => {
 };
 
 let nonceCounter = 0;
-let setPendingSendGlobal = null;
-window.__startPendingSend = (peerId, peerName, fileSpecs) => {
-  nonceCounter += 1;
-  const files = fileSpecs.map((spec) => {
-    const buf = new Uint8Array(spec.size);
-    return new File([buf], spec.name, { type: spec.type || 'application/octet-stream' });
-  });
-  setPendingSendGlobal({ peerId, peerName, files, nonce: nonceCounter });
-};
 
 window.__resetHarness = () => {
   window.__toasts = [];
@@ -137,7 +128,20 @@ window.__resetHarness = () => {
 
 function RelayRaceHarness() {
   const [pendingSend, setPendingSend] = useState(null);
-  setPendingSendGlobal = setPendingSend;
+
+  useEffect(() => {
+    window.__startPendingSend = (peerId, peerName, fileSpecs) => {
+      nonceCounter += 1;
+      const files = fileSpecs.map((spec) => {
+        const buf = new Uint8Array(spec.size);
+        return new File([buf], spec.name, { type: spec.type || 'application/octet-stream' });
+      });
+      setPendingSend({ peerId, peerName, files, nonce: nonceCounter });
+    };
+    return () => {
+      delete window.__startPendingSend;
+    };
+  }, []);
 
   return React.createElement(
     React.StrictMode,
