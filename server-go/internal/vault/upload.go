@@ -129,21 +129,6 @@ func (s *Store) SaveStreamRel(rawRel, policy string, r io.Reader) (string, int64
 	return targetPosix, written, false, nil
 }
 
-// SaveStream writes an uploaded file with collision auto-suffixing without buffering it in memory.
-func (s *Store) SaveStream(rawName string, r io.Reader) (string, int64, error) {
-	base := sanitizeFilename(rawName)
-	f, target, err := s.createUniqueFile("", base)
-	if err != nil {
-		return "", 0, err
-	}
-	written, err := s.writeStreamToFile(f, target, r, true)
-	if err != nil {
-		return "", 0, err
-	}
-	s.InvalidateListCache()
-	return target, written, nil
-}
-
 func (s *Store) createUniqueFile(dirPosix, base string) (*os.File, string, error) {
 	ext := path.Ext(base)
 	stem := strings.TrimSuffix(base, ext)

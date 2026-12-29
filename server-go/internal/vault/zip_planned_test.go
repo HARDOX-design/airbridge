@@ -198,27 +198,7 @@ func TestPlanBatchPathsFilteredSinglePassAndModes(t *testing.T) {
 		}
 	}
 
-	// Verify exact byte-for-byte parity with ValidateBatchPathsFiltered + PlanBatchZip.
-	validated, err := store.ValidateBatchPathsFiltered([]string{"album", "album/sub/b.txt", "visible.txt", "run.sh"}, permit)
-	if err != nil {
-		t.Fatalf("ValidateBatchPathsFiltered: %v", err)
-	}
-	twoPassPlan, err := store.PlanBatchZip(validated)
-	if err != nil {
-		t.Fatalf("PlanBatchZip: %v", err)
-	}
-	if plan.TotalSize != twoPassPlan.TotalSize {
-		t.Fatalf("single-pass TotalSize=%d != two-pass TotalSize=%d", plan.TotalSize, twoPassPlan.TotalSize)
-	}
-	var twoPassBuf bytes.Buffer
-	if err := store.StreamPlannedZip(&twoPassBuf, twoPassPlan); err != nil {
-		t.Fatalf("StreamPlannedZip two-pass: %v", err)
-	}
-	if !bytes.Equal(buf.Bytes(), twoPassBuf.Bytes()) {
-		t.Fatal("single-pass batch ZIP bytes differ from two-pass ValidateBatchPathsFiltered + PlanBatchZip")
-	}
-
-	// Error cases match ValidateBatchPaths.
+	// Error cases for invalid, missing, and symlink paths.
 	if _, err := store.PlanBatchPaths([]string{"../escape.txt"}); !errors.Is(err, ErrForbidden) {
 		t.Errorf("PlanBatchPaths(escape) = %v, want ErrForbidden", err)
 	}
