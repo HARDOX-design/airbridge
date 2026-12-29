@@ -356,24 +356,23 @@ describe('bin/lib/args.js consolidated option parsing and action validation', ()
     });
   });
 
-  it('declares positional bounds and allowed option groups for every command in CLI_SPEC', () => {
-    const knownGroups = new Set(CLI_SPEC.options.map((opt) => opt.group));
-    for (const opt of CLI_SPEC.options) {
-      assert.equal(typeof opt.group, 'string');
-      assert.ok(opt.group.length > 0);
-    }
-
+  it('declares positional bounds and allowed commands for every option and command in CLI_SPEC', () => {
+    const knownCommands = new Set(CLI_SPEC.commands.map((cmd) => cmd.name));
     for (const cmd of CLI_SPEC.commands) {
       assert.equal(typeof cmd.minPositionals, 'number');
       assert.ok(
         cmd.maxPositionals === null || typeof cmd.maxPositionals === 'number',
       );
-      assert.ok(Array.isArray(cmd.allowedOptionGroups));
-      assert.ok(cmd.allowedOptionGroups.includes('global'));
-      for (const group of cmd.allowedOptionGroups) {
+    }
+
+    for (const opt of CLI_SPEC.options) {
+      assert.equal(typeof opt.group, 'string');
+      assert.ok(opt.group.length > 0);
+      assert.ok(Array.isArray(opt.commands) && opt.commands.length > 0);
+      for (const cmdName of opt.commands) {
         assert.ok(
-          knownGroups.has(group),
-          `Unknown option group "${group}" on command "${cmd.name}"`,
+          cmdName === '*' || knownCommands.has(cmdName),
+          `Unknown command "${cmdName}" on option "${opt.flags.join(', ')}"`,
         );
       }
     }
@@ -542,6 +541,22 @@ describe('bin/lib/args.js consolidated option parsing and action validation', ()
       () => parseArgs(['discover', '--url', 'http://127.0.0.1:5050'], {}),
       /Cannot use --url with "discover"/,
     );
+    assert.throws(
+      () => parseArgs(['watch', '--stdout'], {}),
+      /Cannot use --stdout with "watch".*only supported with "get"/,
+    );
+    assert.throws(
+      () => parseArgs(['watch', '-o', '-'], {}),
+      /Cannot use -o - \/ --out - \(stdout\) with "watch"/,
+    );
+    assert.throws(
+      () => parseArgs(['watch', '--out', '-'], {}),
+      /Cannot use -o - \/ --out - \(stdout\) with "watch"/,
+    );
+    assert.throws(
+      () => parseArgs(['watch', '--out=-'], {}),
+      /Cannot use -o - \/ --out - \(stdout\) with "watch"/,
+    );
   });
 
   it('does not treat environment variables as explicit flags on local-only commands', () => {
@@ -622,6 +637,14 @@ describe('bin/lib/args.js consolidated option parsing and action validation', ()
       {
         args: ['send', '--zip', 'file.txt'],
         pattern: /Cannot use --zip with "send"/,
+      },
+      {
+        args: ['watch', '-o', '-'],
+        pattern: /Cannot use -o - \/ --out - \(stdout\) with "watch"/,
+      },
+      {
+        args: ['watch', '--out=-'],
+        pattern: /Cannot use -o - \/ --out - \(stdout\) with "watch"/,
       },
     ];
 

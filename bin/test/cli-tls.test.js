@@ -1748,3 +1748,356 @@ describe('Streaming FormData and Blob uploads with fixed Content-Length', () => 
     }
   });
 });
+
+describe('Saved host profile TLS persistence and automatic HTTPS/WSS verification', () => {
+  const { loadHostProfiles } = require('../lib/hostProfiles');
+  let tmpDir;
+  let certBundle;
+  let rotatedCertBundle;
+  let mockServer;
+  let httpsBaseUrl;
+
+  before(async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ab-tls-profiles-'));
+    const certDir = path.join(tmpDir, 'cert');
+    const rotatedDir = path.join(tmpDir, 'rotated-cert');
+    fs.mkdirSync(certDir);
+    fs.mkdirSync(rotatedDir);
+
+    certBundle = generateSelfSignedCert(certDir, 'IP:127.0.0.1,DNS:localhost');
+    rotatedCertBundle = generateSelfSignedCert(
+      rotatedDir,
+      'IP:127.0.0.1,DNS:localhost',
+    );
+
+    mockServer = createMockHttpsAirBridgeServer(certBundle);
+    await new Promise((resolve) => {
+      mockServer.server.listen(0, '127.0.0.1', resolve);
+    });
+    const { port } = mockServer.server.address();
+    httpsBaseUrl = `https://127.0.0.1:${port}`;
+  });
+
+  after(async () => {
+    if (mockServer) {
+      mockServer.server.closeAllConnections?.();
+      await new Promise((resolve) => mockServer.wss.close(resolve));
+      await new Promise((resolve) => mockServer.server.close(resolve));
+    }
+    if (tmpDir) {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('persists --fingerprint via hosts add and automatically verifies status, ls, send, get, and watch', async () => {
+    const cfgPath = path.join(tmpDir, 'fp-hosts', 'hosts.json');
+    const rawHexFp = certBundle.fingerprint256.replace(/:/g, '').toLowerCase();
+
+    // 1. hosts add saves normalized fingerprint and prints confirmation
+    const addIo = createCaptureIo({ hostsConfigPath: cfgPath, env: {} });
+    assert.equal(
+      await runCli(
+        [
+          'hosts',
+          'add',
+          'studio',
+          '--url',
+          httpsBaseUrl,
+          '--fingerprint',
+          rawHexFp,
+          '--default',
+        ],
+        addIo,
+      ),
+      0,
+      `hosts add failed: ${addIo.getErr()}`,
+    );
+    assert.match(addIo.getOut(), /Saved host profile "studio"/);
+    assert.match(
+      addIo.getOut(),
+      new RegExp(`Fingerprint:\\s+${certBundle.fingerprint256}`),
+    );
+    assert.match(addIo.getOut(), /Status:\s+reachable/);
+
+    const store = loadHostProfiles({ configPath: cfgPath });
+    assert.equal(store.hosts.studio.fingerprint, certBundle.fingerprint256);
+
+    // 2. status --host-alias studio connects without --fingerprint
+    const statusIo = createCaptureIo({ hostsConfigPath: cfgPath, env: {} });
+    assert.equal(
+      await runCli(['status', '--host-alias', 'studio'], statusIo),
+      0,
+      `status failed: ${statusIo.getErr()}`,
+    );
+    assert.match(statusIo.getOut(), /AirBridge server: running/);
+
+    // 3. send via default saved host without --fingerprint
+    const sampleFile = path.join(tmpDir, 'saved-profile.txt');
+    fs.writeFileSync(sampleFile, 'Hello saved pinned HTTPS host!\n', 'utf8');
+    const sendIo = createCaptureIo({
+      hostsConfigPath: cfgPath,
+      env: {},
+      disableLocalStage: true,
+    });
+    assert.equal(
+      await runCli(['send', sampleFile, '--no-progress'], sendIo),
+      0,
+      `send failed: ${sendIo.getErr()}`,
+    );
+    assert.match(sendIo.getOut(), /Uploaded 1 file/);
+
+    // 4. ls via --host-alias studio without --fingerprint
+    const lsIo = createCaptureIo({ hostsConfigPath: cfgPath, env: {} });
+    assert.equal(
+      await runCli(['ls', '--host-alias', 'studio'], lsIo),
+      0,
+      `ls failed: ${lsIo.getErr()}`,
+    );
+    assert.match(lsIo.getOut(), /saved-profile\.txt/);
+
+    // 5. get via --host-alias studio without --fingerprint
+    const outDir = path.join(tmpDir, 'out-saved-fp');
+    fs.mkdirSync(outDir, { recursive: true });
+    const getIo = createCaptureIo({ hostsConfigPath: cfgPath, env: {} });
+    assert.equal(
+      await runCli(
+        [
+          'get',
+          'saved-profile.txt',
+          '--host-alias',
+          'studio',
+          '--out',
+          outDir,
+          '--no-progress',
+        ],
+        getIo,
+      ),
+      0,
+      `get failed: ${getIo.getErr()}`,
+    );
+    assert.equal(
+      fs.readFileSync(path.join(outDir, 'saved-profile.txt'), 'utf8'),
+      'Hello saved pinned HTTPS host!\n',
+    );
+
+    // 6. watch via --host-alias studio without --fingerprint (WSS pinned verification)
+    const watchOutDir = path.join(tmpDir, 'out-watch-fp');
+    fs.mkdirSync(watchOutDir, { recursive: true });
+    const watchAbort = new AbortController();
+    let watchOut = '';
+    let watchErr = '';
+    const watchIo = {
+      hostsConfigPath: cfgPath,
+      env: {},
+      signal: watchAbort.signal,
+      stdin: { isTTY: true },
+      stdout: {
+        isTTY: false,
+        write: (chunk) => {
+          watchOut += String(chunk);
+          if (watchOut.includes('"type":"connected"')) {
+            watchAbort.abort();
+          }
+        },
+      },
+      stderr: {
+        isTTY: false,
+        write: (chunk) => {
+          watchErr += String(chunk);
+        },
+      },
+    };
+    const watchExit = await runCli(
+      ['watch', '--host-alias', 'studio', '--out', watchOutDir, '--json'],
+      watchIo,
+    );
+    assert.equal(watchExit, 0, `watch failed: ${watchErr}`);
+    assert.match(watchOut, /"type":"connected"/);
+  });
+
+  it('persists resolved --ca-cert via hosts add and --remember, and errors clearly if the saved CA file is deleted', async () => {
+    const cfgPath = path.join(tmpDir, 'ca-hosts', 'hosts.json');
+    const copyDir = path.join(tmpDir, 'ca-copy-dir');
+    fs.mkdirSync(copyDir, { recursive: true });
+    const tempCertPath = path.join(copyDir, 'temp-ca.pem');
+    fs.copyFileSync(certBundle.certPath, tempCertPath);
+
+    // 1. hosts add with relative --ca-cert resolves to absolute path and prints CA Cert
+    const addIo = createCaptureIo({
+      hostsConfigPath: cfgPath,
+      cwd: copyDir,
+      env: {},
+    });
+    assert.equal(
+      await runCli(
+        [
+          'hosts',
+          'add',
+          'ca-studio',
+          '--url',
+          httpsBaseUrl,
+          '--ca-cert',
+          './temp-ca.pem',
+        ],
+        addIo,
+      ),
+      0,
+      `hosts add --ca-cert failed: ${addIo.getErr()}`,
+    );
+    assert.match(addIo.getOut(), /CA Cert:\s+/);
+    assert.ok(addIo.getOut().includes(tempCertPath));
+
+    const store = loadHostProfiles({ configPath: cfgPath });
+    assert.equal(store.hosts['ca-studio'].caCert, tempCertPath);
+
+    // 2. Subsequent ls from a different cwd uses saved absolute caCert automatically
+    const otherCwd = path.join(tmpDir, 'other-cwd');
+    fs.mkdirSync(otherCwd, { recursive: true });
+    const lsIo = createCaptureIo({
+      hostsConfigPath: cfgPath,
+      cwd: otherCwd,
+      env: {},
+    });
+    assert.equal(
+      await runCli(['ls', '--host-alias', 'ca-studio'], lsIo),
+      0,
+      `ls with saved caCert failed: ${lsIo.getErr()}`,
+    );
+
+    // 3. --remember saves fingerprint on successful HTTPS command
+    const remIo = createCaptureIo({
+      hostsConfigPath: cfgPath,
+      cwd: otherCwd,
+      env: {},
+    });
+    assert.equal(
+      await runCli(
+        [
+          'ls',
+          '--url',
+          httpsBaseUrl,
+          '--fingerprint',
+          certBundle.fingerprint256,
+          '--remember=rem-studio',
+        ],
+        remIo,
+      ),
+      0,
+      `ls --remember failed: ${remIo.getErr()}`,
+    );
+    const storeAfterRem = loadHostProfiles({ configPath: cfgPath });
+    assert.equal(
+      storeAfterRem.hosts['rem-studio'].fingerprint,
+      certBundle.fingerprint256,
+    );
+
+    const remReuseIo = createCaptureIo({ hostsConfigPath: cfgPath, env: {} });
+    assert.equal(
+      await runCli(['ls', '--host-alias', 'rem-studio'], remReuseIo),
+      0,
+      `ls --host-alias rem-studio failed: ${remReuseIo.getErr()}`,
+    );
+
+    // 4. Deleting the saved CA file causes loadCaCertPem to fail with a clear path error
+    fs.unlinkSync(tempCertPath);
+    const missingCaIo = createCaptureIo({
+      hostsConfigPath: cfgPath,
+      cwd: otherCwd,
+      env: {},
+    });
+    assert.equal(
+      await runCli(['ls', '--host-alias', 'ca-studio'], missingCaIo),
+      1,
+    );
+    assert.match(missingCaIo.getErr(), /Cannot read --ca-cert file/);
+    assert.ok(missingCaIo.getErr().includes(tempCertPath));
+    assert.match(missingCaIo.getErr(), /file not found/);
+
+    // 5. CLI --ca-cert flag overrides broken/deleted saved caCert
+    const overrideCaIo = createCaptureIo({
+      hostsConfigPath: cfgPath,
+      cwd: otherCwd,
+      env: {},
+    });
+    assert.equal(
+      await runCli(
+        ['ls', '--host-alias', 'ca-studio', '--ca-cert', certBundle.certPath],
+        overrideCaIo,
+      ),
+      0,
+      `CLI --ca-cert override failed: ${overrideCaIo.getErr()}`,
+    );
+  });
+
+  it('fails closed on rotated certificate mismatch with re-pin guidance and allows --fingerprint CLI override', async () => {
+    const cfgPath = path.join(tmpDir, 'rotated-hosts', 'hosts.json');
+
+    // Save profile pinned to an older/rotated certificate fingerprint
+    const addIo = createCaptureIo({ hostsConfigPath: cfgPath, env: {} });
+    assert.equal(
+      await runCli(
+        [
+          'hosts',
+          'add',
+          'rotated',
+          '--url',
+          httpsBaseUrl,
+          '--fingerprint',
+          rotatedCertBundle.fingerprint256,
+        ],
+        addIo,
+      ),
+      0,
+    );
+    assert.match(addIo.getOut(), /not reachable right now/);
+
+    // 1. ls fails closed with ERR_TLS_FINGERPRINT_MISMATCH, expected/received fingerprints, and re-pin instructions
+    mockServer.resetRequestCount();
+    const lsFailIo = createCaptureIo({ hostsConfigPath: cfgPath, env: {} });
+    assert.equal(await runCli(['ls', '--host-alias', 'rotated'], lsFailIo), 1);
+    assert.equal(
+      mockServer.getRequestCount(),
+      0,
+      'Must fail closed before sending any HTTP request on fingerprint mismatch',
+    );
+    assert.match(lsFailIo.getErr(), /fingerprint mismatch/i);
+    assert.ok(lsFailIo.getErr().includes(rotatedCertBundle.fingerprint256));
+    assert.ok(lsFailIo.getErr().includes(certBundle.fingerprint256));
+    assert.match(
+      lsFailIo.getErr(),
+      /airbridge hosts add rotated --url .* --fingerprint <sha256>/,
+    );
+    assert.match(lsFailIo.getErr(), /--fingerprint <sha256>/);
+
+    // 2. status reports ERR_TLS_FINGERPRINT_MISMATCH with expected/received fingerprints and re-pin instructions
+    const statusFailIo = createCaptureIo({ hostsConfigPath: cfgPath, env: {} });
+    assert.equal(
+      await runCli(['status', '--host-alias', 'rotated'], statusFailIo),
+      0,
+    );
+    assert.match(statusFailIo.getOut(), /ERR_TLS_FINGERPRINT_MISMATCH/);
+    assert.ok(statusFailIo.getOut().includes(rotatedCertBundle.fingerprint256));
+    assert.ok(statusFailIo.getOut().includes(certBundle.fingerprint256));
+    assert.match(
+      statusFailIo.getOut(),
+      /airbridge hosts add rotated --url .* --fingerprint <sha256>/,
+    );
+
+    // 3. CLI --fingerprint overrides stored stale fingerprint
+    const overrideIo = createCaptureIo({ hostsConfigPath: cfgPath, env: {} });
+    assert.equal(
+      await runCli(
+        [
+          'ls',
+          '--host-alias',
+          'rotated',
+          '--fingerprint',
+          certBundle.fingerprint256,
+        ],
+        overrideIo,
+      ),
+      0,
+      `CLI --fingerprint override failed: ${overrideIo.getErr()}`,
+    );
+  });
+});

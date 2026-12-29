@@ -9,15 +9,16 @@ VERSION="${VERSION:-1.2.0}"
 PUBLIC_SRC="${PUBLIC_SRC:-$REPO_ROOT/server/public}"
 OUT_DIR="${OUT_DIR:-$GO_DIR/dist}"
 STAGE_DIR="$GO_DIR/internal/embedui/web"
-LDFLAGS="-s -w -X github.com/ursishant/airbridge/server-go/internal/config.Version=$VERSION"
+TARGET_SCRIPT="$SCRIPT_DIR/build-target.sh"
 
 if [[ ! -f "$PUBLIC_SRC/index.html" ]]; then
   echo "error: missing built frontend at $PUBLIC_SRC/index.html (set PUBLIC_SRC=/path/to/public)" >&2
   exit 1
 fi
 
+WORK_DIR="$(mktemp -d)"
 cleanup() {
-  rm -rf "$STAGE_DIR"
+  rm -rf "$STAGE_DIR" "$WORK_DIR"
 }
 trap cleanup EXIT
 
@@ -25,38 +26,31 @@ rm -rf "$STAGE_DIR" "$OUT_DIR"
 mkdir -p "$STAGE_DIR" "$OUT_DIR"
 cp -R "$PUBLIC_SRC"/. "$STAGE_DIR"/
 
-TARGETS=(
-  "darwin arm64 macos-arm64 tar.xz AirBridge-macos-arm64"
-  "darwin amd64 macos-x64 tar.xz AirBridge-macos-x64"
-  "linux arm64 linux-arm64 tar.xz AirBridge-linux-arm64"
-  "linux amd64 linux-x64 tar.xz AirBridge-linux-x64"
-  "windows amd64 windows-x64 zip AirBridge-windows-x64.exe"
-)
+TARGETS=()
+while IFS= read -r target; do
+  TARGETS+=("$target")
+done < <("$TARGET_SCRIPT" list-targets)
 
-cd "$GO_DIR"
-for entry in "${TARGETS[@]}"; do
-  read -r goos goarch label fmt bin_name <<< "$entry"
-  stage_bin="$OUT_DIR/$bin_name"
-  archive="AirBridge-v${VERSION}-${label}.${fmt}"
-  echo "Building $archive ($goos/$goarch)..."
-  CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
-    go build -tags embed_ui -trimpath -ldflags="$LDFLAGS" -o "$stage_bin" ./cmd/airbridge
-  raw_bytes=$(wc -c < "$stage_bin" | tr -d ' ')
-  if [[ "$fmt" == "tar.xz" ]]; then
-    XZ_OPT=-9 tar -C "$OUT_DIR" -cJf "$OUT_DIR/$archive" "$bin_name"
-  else
-    (cd "$OUT_DIR" && zip -9 -q "$archive" "$bin_name")
-  fi
-  rm -f "$stage_bin"
-  comp_bytes=$(wc -c < "$OUT_DIR/$archive" | tr -d ' ')
-  echo "  raw=${raw_bytes}B  compressed=${comp_bytes}B  archive=$archive"
+for target in "${TARGETS[@]}"; do
+  "$TARGET_SCRIPT" compile \
+    --target "$target" \
+    --version "$VERSION" \
+    --work-dir "$WORK_DIR" \
+    --skip-stage
+  "$TARGET_SCRIPT" package \
+    --target "$target" \
+    --version "$VERSION" \
+    --work-dir "$WORK_DIR" \
+    --out-dir "$OUT_DIR"
+  rm -rf "${WORK_DIR:?}"/*
 done
 
-if command -v sha256sum >/dev/null 2>&1; then
-  (cd "$OUT_DIR" && sha256sum AirBridge-v* | LC_ALL=C sort -k2 > SHA256SUMS.txt)
-else
-  (cd "$OUT_DIR" && shasum -a 256 AirBridge-v* | LC_ALL=C sort -k2 > SHA256SUMS.txt)
-fi
+(
+  cd "$OUT_DIR"
+  LC_ALL=C sort -k2 SHA256SUMS-*.txt > SHA256SUMS.tmp
+  rm -f SHA256SUMS-*.txt
+  mv SHA256SUMS.tmp SHA256SUMS.txt
+)
 
 escaped_version="${VERSION//\\/\\\\}"
 escaped_version="${escaped_version//\"/\\\"}"

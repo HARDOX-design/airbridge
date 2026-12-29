@@ -29,743 +29,1156 @@ const VALID_TOGGLE_ACTIONS = new Set([
 const CLI_SPEC = Object.freeze({
   program: 'airbridge',
   shells: SUPPORTED_COMPLETION_SHELLS,
+  commandGroups: Object.freeze([
+    'Transfer',
+    'Clipboard',
+    'Discovery & Hosts',
+    'Server & Service',
+    'System & Shell',
+  ]),
+  optionGroups: Object.freeze([
+    'Connection & TLS',
+    'Transfer & Speed',
+    'Download & Watch',
+    'Upload & QR Share',
+    'Encryption (E2EE)',
+    'Discovery & Hosts',
+    'Clipboard',
+    'System & Output',
+  ]),
   commands: Object.freeze([
     Object.freeze({
       name: 'send',
       aliases: Object.freeze([]),
+      group: 'Transfer',
       description: 'Send files, folders, or stdin to AirBridge',
       positionalType: 'files',
       minPositionals: 0,
       maxPositionals: null,
-      allowedOptionGroups: Object.freeze([
-        'global',
-        'json',
-        'connectionAddress',
-        'port',
-        'hostAlias',
-        'pin',
-        'tls',
-        'autostart',
-        'remember',
-        'notify',
-        'sender',
-        'progress',
-        'concurrency',
-        'throttle',
-        'resume',
-        'passphrase',
-        'send',
-        'qr',
+      usage: Object.freeze([
+        'airbridge [send] [options] <file-or-folder...>',
+        'airbridge send [options] -',
+      ]),
+      examples: Object.freeze([
+        'airbridge send ./report.pdf ./photos',
+        'airbridge send --qr --qr-pin 1234 ./archive.zip',
+        'echo "hello" | airbridge send --name note.txt -',
+      ]),
+      notes: Object.freeze([
+        'Piped stdin uploads require an explicit "send" subcommand or "-" target (e.g. "cmd | airbridge send --qr" or "cmd | airbridge - --qr").',
       ]),
     }),
     Object.freeze({
       name: 'ls',
       aliases: Object.freeze([]),
+      group: 'Transfer',
       description: 'List shared files and folders',
       positionalType: 'none',
       minPositionals: 0,
       maxPositionals: 0,
-      allowedOptionGroups: Object.freeze([
-        'global',
-        'json',
-        'connectionAddress',
-        'port',
-        'hostAlias',
-        'pin',
-        'tls',
-        'autostart',
-        'remember',
+      usage: Object.freeze(['airbridge ls [options]']),
+      examples: Object.freeze([
+        'airbridge ls',
+        'airbridge ls --host-alias studio --json',
       ]),
     }),
     Object.freeze({
       name: 'get',
       aliases: Object.freeze(['pull']),
+      group: 'Transfer',
       description: 'Download shared files or folders',
       positionalType: 'remote',
       minPositionals: 0,
       maxPositionals: null,
-      allowedOptionGroups: Object.freeze([
-        'global',
-        'json',
-        'connectionAddress',
-        'port',
-        'hostAlias',
-        'pin',
-        'tls',
-        'autostart',
-        'remember',
-        'notify',
-        'sender',
-        'progress',
-        'concurrency',
-        'throttle',
-        'resume',
-        'passphrase',
-        'receive',
-        'getOnly',
+      usage: Object.freeze([
+        'airbridge get|pull [options] <remote-path|share-url...>',
+        'airbridge get|pull --all [--zip] [--out <dir>] [options]',
+      ]),
+      examples: Object.freeze([
+        'airbridge get report.pdf --out ./downloads',
+        'airbridge pull --all --zip --out ./backup',
+        'airbridge get --stdout notes.txt',
       ]),
     }),
     Object.freeze({
       name: 'watch',
       aliases: Object.freeze(['receive']),
+      group: 'Transfer',
       description: 'Watch for incoming shared files and download them',
       positionalType: 'none',
       minPositionals: 0,
       maxPositionals: 0,
-      allowedOptionGroups: Object.freeze([
-        'global',
-        'json',
-        'connectionAddress',
-        'port',
-        'hostAlias',
-        'pin',
-        'tls',
-        'autostart',
-        'remember',
-        'notify',
-        'sender',
-        'concurrency',
-        'passphrase',
-        'receive',
+      usage: Object.freeze(['airbridge watch|receive [--out <dir>] [options]']),
+      examples: Object.freeze([
+        'airbridge watch --out ./incoming',
+        'airbridge receive --rename --notify',
       ]),
     }),
     Object.freeze({
       name: 'peers',
       aliases: Object.freeze(['devices']),
+      group: 'Discovery & Hosts',
       description: 'List connected peer devices',
       positionalType: 'none',
       minPositionals: 0,
       maxPositionals: 0,
-      allowedOptionGroups: Object.freeze([
-        'global',
-        'json',
-        'connectionAddress',
-        'port',
-        'hostAlias',
-        'pin',
-        'tls',
-        'autostart',
-        'remember',
+      usage: Object.freeze(['airbridge peers|devices [options]']),
+      examples: Object.freeze([
+        'airbridge peers',
+        'airbridge devices --host-alias studio --json',
+      ]),
+      notes: Object.freeze([
+        '"airbridge peers" opens a short-lived WebSocket connection to read connected device IDs.',
+        'This briefly appears as a room join and requires Node.js 22+ or the "ws" package installed in your CLI environment.',
       ]),
     }),
     Object.freeze({
       name: 'discover',
       aliases: Object.freeze(['scan']),
+      group: 'Discovery & Hosts',
       description: 'Discover AirBridge servers on the local network',
       positionalType: 'none',
       minPositionals: 0,
       maxPositionals: 0,
-      allowedOptionGroups: Object.freeze([
-        'global',
-        'json',
-        'discover',
-        'remember',
-        'pin',
+      usage: Object.freeze([
+        'airbridge discover|scan [--timeout <ms>] [--remember] [--remember-as <alias>] [--json]',
+      ]),
+      examples: Object.freeze([
+        'airbridge discover',
+        'airbridge scan --timeout 4000 --remember',
       ]),
     }),
     Object.freeze({
       name: 'hosts',
       aliases: Object.freeze([]),
+      group: 'Discovery & Hosts',
       description: 'Manage saved AirBridge host profiles',
       positionalType: 'enum',
       values: Object.freeze(['list', 'add', 'remove', 'default']),
       minPositionals: 0,
       maxPositionals: 3,
-      allowedOptionGroups: Object.freeze([
-        'global',
-        'json',
-        'connectionAddress',
-        'port',
-        'pin',
-        'tls',
-        'hosts',
+      usage: Object.freeze([
+        'airbridge hosts list [--json]',
+        'airbridge hosts add <alias> <url|--url <url>> [--pin <pin>] [--hostname <name>] [--default] [--json]',
+        'airbridge hosts remove <alias> [--json]',
+        'airbridge hosts default [<alias>|--clear] [--json]',
+      ]),
+      subactions: Object.freeze([
+        Object.freeze({
+          name: 'list',
+          usage: 'airbridge hosts list [--json]',
+          description: 'List saved host profiles',
+        }),
+        Object.freeze({
+          name: 'add',
+          usage:
+            'airbridge hosts add <alias> <url|--url <url>> [--pin <pin>] [--hostname <name>] [--default] [--json]',
+          description: 'Save or update a host profile',
+        }),
+        Object.freeze({
+          name: 'remove',
+          usage: 'airbridge hosts remove <alias> [--json]',
+          description: 'Remove a saved host profile',
+        }),
+        Object.freeze({
+          name: 'default',
+          usage: 'airbridge hosts default [<alias>|--clear] [--json]',
+          description: 'Show, set, or clear the default host profile',
+        }),
+      ]),
+      examples: Object.freeze([
+        'airbridge hosts list',
+        'airbridge hosts add studio http://192.168.1.20:5050 --default',
+        'airbridge hosts add office --url https://192.168.1.30:5443 --pin 1234',
+        'airbridge hosts remove studio',
+        'airbridge hosts default --clear',
       ]),
     }),
     Object.freeze({
       name: 'clipboard',
       aliases: Object.freeze([]),
+      group: 'Clipboard',
       description: 'Push or read synced clipboard text',
       positionalType: 'string',
       minPositionals: 0,
       maxPositionals: 1,
-      allowedOptionGroups: Object.freeze([
-        'global',
-        'json',
-        'connectionAddress',
-        'port',
-        'hostAlias',
-        'pin',
-        'tls',
-        'autostart',
-        'remember',
-        'notify',
-        'sender',
-        'clipboard',
+      usage: Object.freeze([
+        'airbridge -t <text|-> [options]',
+        'airbridge clipboard <text|-> [options]',
+        'airbridge clipboard [--get] [options]',
+      ]),
+      examples: Object.freeze([
+        'airbridge clipboard "hello team"',
+        'echo "snippet" | airbridge -t -',
+        'airbridge clipboard --get',
       ]),
     }),
     Object.freeze({
       name: 'paste',
       aliases: Object.freeze([]),
+      group: 'Clipboard',
       description: 'Read latest synced clipboard text',
       positionalType: 'none',
       minPositionals: 0,
       maxPositionals: 0,
-      allowedOptionGroups: Object.freeze([
-        'global',
-        'json',
-        'connectionAddress',
-        'port',
-        'hostAlias',
-        'pin',
-        'tls',
-        'autostart',
-        'remember',
+      usage: Object.freeze(['airbridge paste [options]']),
+      examples: Object.freeze([
+        'airbridge paste',
+        'airbridge paste --host-alias studio --json',
       ]),
     }),
     Object.freeze({
       name: 'start',
       aliases: Object.freeze([]),
+      group: 'Server & Service',
       description: 'Start the local AirBridge server',
       positionalType: 'none',
       minPositionals: 0,
       maxPositionals: 0,
-      allowedOptionGroups: Object.freeze([
-        'global',
-        'json',
-        'connectionAddress',
-        'port',
-        'hostAlias',
-        'pin',
-        'tls',
+      usage: Object.freeze(['airbridge start [options]']),
+      examples: Object.freeze([
+        'airbridge start',
+        'airbridge start --port 6060 --json',
       ]),
     }),
     Object.freeze({
       name: 'stop',
       aliases: Object.freeze([]),
+      group: 'Server & Service',
       description: 'Stop the local AirBridge server',
       positionalType: 'none',
       minPositionals: 0,
       maxPositionals: 0,
-      allowedOptionGroups: Object.freeze([
-        'global',
-        'json',
-        'connectionAddress',
-        'port',
-        'hostAlias',
-        'pin',
-        'tls',
-      ]),
+      usage: Object.freeze(['airbridge stop [options]']),
+      examples: Object.freeze(['airbridge stop', 'airbridge stop --port 6060']),
     }),
     Object.freeze({
       name: 'restart',
       aliases: Object.freeze([]),
+      group: 'Server & Service',
       description: 'Restart the local AirBridge server',
       positionalType: 'none',
       minPositionals: 0,
       maxPositionals: 0,
-      allowedOptionGroups: Object.freeze([
-        'global',
-        'json',
-        'connectionAddress',
-        'port',
-        'hostAlias',
-        'pin',
-        'tls',
+      usage: Object.freeze(['airbridge restart [options]']),
+      examples: Object.freeze([
+        'airbridge restart',
+        'airbridge restart --port 6060 --json',
       ]),
     }),
     Object.freeze({
       name: 'status',
       aliases: Object.freeze([]),
-      description: 'Show local AirBridge server status',
+      group: 'Server & Service',
+      description:
+        'Show local or remote AirBridge server status (--host-alias, --url, --host)',
       positionalType: 'none',
       minPositionals: 0,
       maxPositionals: 0,
-      allowedOptionGroups: Object.freeze([
-        'global',
-        'json',
-        'connectionAddress',
-        'port',
-        'hostAlias',
-        'pin',
-        'tls',
+      usage: Object.freeze(['airbridge status [options]']),
+      examples: Object.freeze([
+        'airbridge status',
+        'airbridge status --host-alias studio',
+        'airbridge status --url https://192.168.1.20:5443 --ca-cert ./ca.pem',
       ]),
     }),
     Object.freeze({
       name: 'service',
       aliases: Object.freeze([]),
+      group: 'Server & Service',
       description: 'Install, uninstall, or inspect the background service',
       positionalType: 'enum',
       values: Object.freeze(['install', 'uninstall', 'port']),
       minPositionals: 1,
       maxPositionals: 1,
-      allowedOptionGroups: Object.freeze([
-        'global',
-        'json',
-        'port',
-        'service',
-        'platform',
+      usage: Object.freeze([
+        'airbridge service <install|uninstall|port> [--no-context-menu] [--platform <darwin|win32|linux>] [--json]',
+      ]),
+      subactions: Object.freeze([
+        Object.freeze({
+          name: 'install',
+          usage:
+            'airbridge service install [-p <port>] [--no-context-menu] [--platform <os>] [--json]',
+          description:
+            'Install background service, autostart, and OS context menu',
+        }),
+        Object.freeze({
+          name: 'uninstall',
+          usage:
+            'airbridge service uninstall [-p <port>] [--no-context-menu] [--platform <os>] [--json]',
+          description: 'Stop and remove background service and OS integrations',
+        }),
+        Object.freeze({
+          name: 'port',
+          usage:
+            'airbridge service port [-p <port>] [--platform <os>] [--json]',
+          description: 'Print the configured AirBridge HTTP port',
+        }),
+      ]),
+      examples: Object.freeze([
+        'airbridge service install',
+        'airbridge service uninstall --no-context-menu',
+        'airbridge service port --json',
       ]),
     }),
     Object.freeze({
       name: 'autostart',
       aliases: Object.freeze([]),
+      group: 'Server & Service',
       description: 'Manage launch at startup',
       positionalType: 'enum',
       values: Object.freeze(['on', 'off', 'status']),
       minPositionals: 0,
       maxPositionals: 1,
-      allowedOptionGroups: Object.freeze(['global', 'json', 'platform']),
+      usage: Object.freeze([
+        'airbridge autostart <on|off|status> [--platform <darwin|win32|linux>]',
+      ]),
+      subactions: Object.freeze([
+        Object.freeze({
+          name: 'on',
+          usage: 'airbridge autostart on [--platform <os>] [--json]',
+          description: 'Enable launching AirBridge at system startup',
+        }),
+        Object.freeze({
+          name: 'off',
+          usage: 'airbridge autostart off [--platform <os>] [--json]',
+          description: 'Disable launching AirBridge at system startup',
+        }),
+        Object.freeze({
+          name: 'status',
+          usage: 'airbridge autostart status [--platform <os>] [--json]',
+          description: 'Show current launch-at-startup status',
+        }),
+      ]),
+      examples: Object.freeze([
+        'airbridge autostart on',
+        'airbridge autostart status --json',
+      ]),
     }),
     Object.freeze({
       name: 'context-menu',
       aliases: Object.freeze([]),
+      group: 'System & Shell',
       description: 'Manage OS file manager context menu integration',
       positionalType: 'enum',
       values: Object.freeze(['on', 'off', 'status']),
       minPositionals: 0,
       maxPositionals: 1,
-      allowedOptionGroups: Object.freeze(['global', 'json', 'platform']),
+      usage: Object.freeze([
+        'airbridge context-menu <on|off|status> [--platform <darwin|win32|linux>]',
+      ]),
+      subactions: Object.freeze([
+        Object.freeze({
+          name: 'on',
+          usage: 'airbridge context-menu on [--platform <os>] [--json]',
+          description: 'Enable OS file manager context menu integration',
+        }),
+        Object.freeze({
+          name: 'off',
+          usage: 'airbridge context-menu off [--platform <os>] [--json]',
+          description: 'Disable OS file manager context menu integration',
+        }),
+        Object.freeze({
+          name: 'status',
+          usage: 'airbridge context-menu status [--platform <os>] [--json]',
+          description: 'Show OS file manager context menu status',
+        }),
+      ]),
+      examples: Object.freeze([
+        'airbridge context-menu on',
+        'airbridge context-menu status --json',
+      ]),
     }),
     Object.freeze({
       name: 'install-context-menu',
       aliases: Object.freeze([]),
+      group: 'System & Shell',
       description: 'Install OS file manager context menu integration',
       positionalType: 'none',
       minPositionals: 0,
       maxPositionals: 0,
-      allowedOptionGroups: Object.freeze(['global', 'json', 'platform']),
+      usage: Object.freeze([
+        'airbridge install-context-menu [--platform <darwin|win32|linux>]',
+      ]),
+      examples: Object.freeze(['airbridge install-context-menu']),
     }),
     Object.freeze({
       name: 'uninstall-context-menu',
       aliases: Object.freeze([]),
+      group: 'System & Shell',
       description: 'Remove OS file manager context menu integration',
       positionalType: 'none',
       minPositionals: 0,
       maxPositionals: 0,
-      allowedOptionGroups: Object.freeze(['global', 'json', 'platform']),
+      usage: Object.freeze([
+        'airbridge uninstall-context-menu [--platform <darwin|win32|linux>]',
+      ]),
+      examples: Object.freeze(['airbridge uninstall-context-menu']),
     }),
     Object.freeze({
       name: 'completions',
       aliases: Object.freeze([]),
+      group: 'System & Shell',
       description: 'Generate shell completion script (bash, zsh, fish)',
       positionalType: 'enum',
       values: SUPPORTED_COMPLETION_SHELLS,
       minPositionals: 1,
       maxPositionals: 1,
-      allowedOptionGroups: Object.freeze(['global']),
+      usage: Object.freeze(['airbridge completions <bash|zsh|fish>']),
+      subactions: Object.freeze([
+        Object.freeze({
+          name: 'bash',
+          usage: 'airbridge completions bash',
+          description: 'Print Bash completion script',
+        }),
+        Object.freeze({
+          name: 'zsh',
+          usage: 'airbridge completions zsh',
+          description: 'Print Zsh completion script',
+        }),
+        Object.freeze({
+          name: 'fish',
+          usage: 'airbridge completions fish',
+          description: 'Print Fish completion script',
+        }),
+      ]),
+      examples: Object.freeze([
+        'eval "$(airbridge completions bash)"',
+        'airbridge completions zsh > ~/.zsh/completions/_airbridge',
+        'airbridge completions fish > ~/.config/fish/completions/airbridge.fish',
+      ]),
     }),
   ]),
   options: Object.freeze([
     Object.freeze({
       flags: Object.freeze(['-t', '--text']),
-      group: 'clipboard',
       valueType: 'string',
       valueHint: '<text|->',
       repeatable: false,
+      group: 'Clipboard',
+      commands: Object.freeze(['clipboard']),
       description: 'Push text (or "-" for stdin) to the live clipboard',
     }),
     Object.freeze({
       flags: Object.freeze(['--get']),
-      group: 'clipboard',
       valueType: 'boolean',
       repeatable: false,
+      group: 'Clipboard',
+      commands: Object.freeze(['clipboard']),
       description: 'Read latest synced clipboard text (with "clipboard")',
     }),
     Object.freeze({
       flags: Object.freeze(['-o', '--out']),
-      group: 'receive',
       valueType: 'dir',
       valueHint: '<dir|->',
       repeatable: false,
+      group: 'Download & Watch',
+      commands: Object.freeze(['get', 'watch']),
       description:
         'Output directory for "get"/"watch" (use "-" with "get" for stdout)',
     }),
     Object.freeze({
       flags: Object.freeze(['--stdout']),
-      group: 'getOnly',
       valueType: 'boolean',
       repeatable: false,
+      group: 'Download & Watch',
+      commands: Object.freeze(['get']),
       description: 'Write downloaded bytes directly to stdout (same as -o -)',
     }),
     Object.freeze({
       flags: Object.freeze(['--zip']),
-      group: 'getOnly',
       valueType: 'boolean',
       repeatable: false,
+      group: 'Download & Watch',
+      commands: Object.freeze(['get']),
       description: 'Download folder or --all as a ZIP archive',
     }),
     Object.freeze({
       flags: Object.freeze(['--all']),
-      group: 'getOnly',
       valueType: 'boolean',
       repeatable: false,
+      group: 'Download & Watch',
+      commands: Object.freeze(['get']),
       description: 'Download all shared files/folders (with "get")',
     }),
     Object.freeze({
       flags: Object.freeze(['--overwrite']),
-      group: 'receive',
       valueType: 'boolean',
       repeatable: false,
+      group: 'Download & Watch',
+      commands: Object.freeze(['get', 'watch']),
       description: 'Overwrite existing local files when downloading',
     }),
     Object.freeze({
       flags: Object.freeze(['--rename']),
-      group: 'receive',
       valueType: 'boolean',
       repeatable: false,
+      group: 'Download & Watch',
+      commands: Object.freeze(['get', 'watch']),
       description:
         'Save colliding downloads as "name (1).ext" instead of failing',
     }),
     Object.freeze({
       flags: Object.freeze(['--resume']),
-      group: 'resume',
       valueType: 'boolean',
       repeatable: false,
+      group: 'Transfer & Speed',
+      commands: Object.freeze(['send', 'get']),
       description:
         'Resume partially uploaded large files or partially downloaded files when possible',
     }),
     Object.freeze({
       flags: Object.freeze(['--concurrency']),
-      group: 'concurrency',
       valueType: 'number',
       valueHint: '<n>',
       repeatable: false,
-      description: `Max parallel downloads for multi-file pulls (default: ${DEFAULT_CONCURRENCY})`,
+      group: 'Transfer & Speed',
+      commands: Object.freeze(['send', 'get', 'watch']),
+      description: `Max parallel downloads or chunk uploads for "get", "send", and "watch" (default: ${DEFAULT_CONCURRENCY})`,
     }),
     Object.freeze({
       flags: Object.freeze(['--throttle']),
-      group: 'throttle',
       valueType: 'string',
       valueHint: '<rate>',
       repeatable: false,
+      group: 'Transfer & Speed',
+      commands: Object.freeze(['send', 'get']),
       description:
         'Cap transfer speed for "send"/"get" (e.g. 500k, 2m, 1g; 0 = unlimited)',
     }),
     Object.freeze({
       flags: Object.freeze(['--no-archive-stream']),
-      group: 'getOnly',
       valueType: 'boolean',
       repeatable: false,
+      group: 'Download & Watch',
+      commands: Object.freeze(['get']),
       description: 'Disable streaming ZIP extraction for folder/--all pulls',
     }),
     Object.freeze({
       flags: Object.freeze(['--encrypt']),
-      group: 'send',
       valueType: 'boolean',
       repeatable: false,
+      group: 'Encryption (E2EE)',
+      commands: Object.freeze(['send']),
       description:
         'Encrypt uploaded files or stdin with ABENC2 (AES-256-GCM) before sending',
     }),
     Object.freeze({
       flags: Object.freeze(['--decrypt']),
-      group: 'receive',
       valueType: 'boolean',
       repeatable: false,
+      group: 'Encryption (E2EE)',
+      commands: Object.freeze(['get', 'watch']),
       description:
         'Decrypt downloaded ABENC1/ABENC2 payloads (auto-enabled for .abenc files)',
     }),
     Object.freeze({
       flags: Object.freeze(['--keep-encrypted']),
-      group: 'receive',
       valueType: 'boolean',
       repeatable: false,
+      group: 'Encryption (E2EE)',
+      commands: Object.freeze(['get', 'watch']),
       description:
         'Keep downloaded .abenc files encrypted without decrypting them (for "get"/"watch")',
     }),
     Object.freeze({
       flags: Object.freeze(['--passphrase']),
-      group: 'passphrase',
       valueType: 'string',
       valueHint: '<passphrase>',
       repeatable: false,
+      group: 'Encryption (E2EE)',
+      commands: Object.freeze(['send', 'get', 'watch']),
       description:
         'Passphrase for encrypting/decrypting .abenc files (prefer --passphrase-env or --passphrase-file)',
     }),
     Object.freeze({
       flags: Object.freeze(['--passphrase-env']),
-      group: 'passphrase',
       valueType: 'string',
       valueHint: '<var>',
       repeatable: false,
+      group: 'Encryption (E2EE)',
+      commands: Object.freeze(['send', 'get', 'watch']),
       description:
         'Environment variable name containing the .abenc encryption/decryption passphrase',
     }),
     Object.freeze({
       flags: Object.freeze(['--passphrase-file']),
-      group: 'passphrase',
       valueType: 'file',
       valueHint: '<path>',
       repeatable: false,
+      group: 'Encryption (E2EE)',
+      commands: Object.freeze(['send', 'get', 'watch']),
       description: 'Read .abenc encryption/decryption passphrase from a file',
     }),
     Object.freeze({
       flags: Object.freeze(['--to', '--target', '--device']),
-      group: 'send',
       valueType: 'string',
       valueHint: '<ids>',
       repeatable: true,
+      group: 'Upload & QR Share',
+      commands: Object.freeze(['send']),
       description:
         'Restrict upload to comma-separated device ID(s) (repeatable)',
     }),
     Object.freeze({
       flags: Object.freeze(['--name']),
-      group: 'send',
       valueType: 'string',
       valueHint: '<filename>',
       repeatable: false,
+      group: 'Upload & QR Share',
+      commands: Object.freeze(['send']),
       description: 'Filename for piped stdin uploads (use "-" or pipe stdin)',
     }),
     Object.freeze({
       flags: Object.freeze(['--exclude']),
-      group: 'send',
       valueType: 'string',
       valueHint: '<pattern>',
       repeatable: true,
+      group: 'Upload & QR Share',
+      commands: Object.freeze(['send']),
       description: 'Exclude files/folders matching glob pattern (repeatable)',
     }),
     Object.freeze({
       flags: Object.freeze(['--exclude-file']),
-      group: 'send',
       valueType: 'file',
       valueHint: '<path>',
       repeatable: true,
+      group: 'Upload & QR Share',
+      commands: Object.freeze(['send']),
       description: 'Read exclude glob patterns from file (repeatable)',
     }),
     Object.freeze({
       flags: Object.freeze(['--qr']),
-      group: 'qr',
       valueType: 'boolean',
       repeatable: false,
+      group: 'Upload & QR Share',
+      commands: Object.freeze(['send']),
       description: 'Create a share link and print a LAN QR code after sending',
     }),
     Object.freeze({
       flags: Object.freeze(['--qr-pin']),
-      group: 'qr',
       valueType: 'string',
       valueHint: '<4-digit-pin>',
       repeatable: false,
+      group: 'Upload & QR Share',
+      commands: Object.freeze(['send']),
       description: 'Protect the --qr share link with a 4-digit PIN',
     }),
     Object.freeze({
       flags: Object.freeze(['--qr-expire']),
-      group: 'qr',
       valueType: 'enum',
       valueHint: `<${QR_EXPIRE_PRESETS.join('|')}>`,
       values: QR_EXPIRE_PRESETS,
       repeatable: false,
+      group: 'Upload & QR Share',
+      commands: Object.freeze(['send']),
       description: 'Expiry preset for --qr share link (default: 1h)',
     }),
     Object.freeze({
       flags: Object.freeze(['--qr-max-downloads']),
-      group: 'qr',
       valueType: 'number',
       valueHint: `<1-${MAX_QR_DOWNLOADS}>`,
       repeatable: false,
+      group: 'Upload & QR Share',
+      commands: Object.freeze(['send']),
       description: `Cap total downloads for the --qr share link (1-${MAX_QR_DOWNLOADS})`,
     }),
     Object.freeze({
       flags: Object.freeze(['--qr-single-use']),
-      group: 'qr',
       valueType: 'boolean',
       repeatable: false,
+      group: 'Upload & QR Share',
+      commands: Object.freeze(['send']),
       description: 'Limit the --qr share link to a single download',
     }),
     Object.freeze({
       flags: Object.freeze(['--no-progress']),
-      group: 'progress',
       valueType: 'boolean',
       repeatable: false,
+      group: 'Transfer & Speed',
+      commands: Object.freeze(['send', 'get']),
       description: 'Disable live progress bars on stderr',
     }),
     Object.freeze({
       flags: Object.freeze(['--timeout']),
-      group: 'discover',
       valueType: 'number',
       valueHint: '<ms>',
       repeatable: false,
+      group: 'Discovery & Hosts',
+      commands: Object.freeze(['discover']),
       description: `Discovery window in milliseconds for "discover" (default: ${DEFAULT_DISCOVER_TIMEOUT_MS})`,
     }),
     Object.freeze({
       flags: Object.freeze(['--host-alias']),
-      group: 'hostAlias',
       valueType: 'string',
       valueHint: '<name>',
       repeatable: false,
+      group: 'Discovery & Hosts',
+      commands: Object.freeze([
+        'send',
+        'ls',
+        'get',
+        'watch',
+        'peers',
+        'clipboard',
+        'paste',
+        'start',
+        'stop',
+        'restart',
+        'status',
+      ]),
       description: 'Target a saved host profile from hosts.json',
     }),
     Object.freeze({
       flags: Object.freeze(['--remember']),
-      group: 'remember',
       valueType: 'boolean',
       repeatable: false,
+      group: 'Discovery & Hosts',
+      commands: Object.freeze([
+        'send',
+        'ls',
+        'get',
+        'watch',
+        'peers',
+        'discover',
+        'clipboard',
+        'paste',
+      ]),
       description:
         'Save the remote host profile after a successful command (or --remember=<alias>)',
     }),
     Object.freeze({
       flags: Object.freeze(['--remember-as']),
-      group: 'remember',
       valueType: 'string',
       valueHint: '<alias>',
       repeatable: false,
+      group: 'Discovery & Hosts',
+      commands: Object.freeze([
+        'send',
+        'ls',
+        'get',
+        'watch',
+        'peers',
+        'discover',
+        'clipboard',
+        'paste',
+      ]),
       description:
         'Save the remote host profile under an explicit alias after a successful command',
     }),
     Object.freeze({
       flags: Object.freeze(['--hostname']),
-      group: 'hosts',
       valueType: 'string',
       valueHint: '<name>',
       repeatable: false,
+      group: 'Discovery & Hosts',
+      commands: Object.freeze(['hosts']),
       description: 'Optional mDNS/LAN hostname when saving a host profile',
     }),
     Object.freeze({
       flags: Object.freeze(['--default']),
-      group: 'hosts',
       valueType: 'boolean',
       repeatable: false,
+      group: 'Discovery & Hosts',
+      commands: Object.freeze(['hosts']),
       description: 'Mark a saved host as the default target (with "hosts add")',
     }),
     Object.freeze({
       flags: Object.freeze(['--clear']),
-      group: 'hosts',
       valueType: 'boolean',
       repeatable: false,
+      group: 'Discovery & Hosts',
+      commands: Object.freeze(['hosts']),
       description: 'Clear the default saved host (with "hosts default")',
     }),
     Object.freeze({
       flags: Object.freeze(['--host']),
-      group: 'connectionAddress',
       valueType: 'string',
       valueHint: '<host>',
       repeatable: false,
-      description: 'AirBridge server host (default: 127.0.0.1)',
+      group: 'Connection & TLS',
+      commands: Object.freeze([
+        'send',
+        'ls',
+        'get',
+        'watch',
+        'peers',
+        'hosts',
+        'clipboard',
+        'paste',
+        'start',
+        'stop',
+        'restart',
+        'status',
+      ]),
+      description:
+        'AirBridge server host (default: AIRBRIDGE_HOST or 127.0.0.1)',
     }),
     Object.freeze({
       flags: Object.freeze(['-p', '--port']),
-      group: 'port',
       valueType: 'number',
       valueHint: '<port>',
       repeatable: false,
-      description: 'AirBridge server port (default: PORT env or 5050)',
+      group: 'Connection & TLS',
+      commands: Object.freeze([
+        'send',
+        'ls',
+        'get',
+        'watch',
+        'peers',
+        'hosts',
+        'clipboard',
+        'paste',
+        'start',
+        'stop',
+        'restart',
+        'status',
+        'service',
+      ]),
+      description:
+        'AirBridge server port (default: AIRBRIDGE_PORT, PORT, or 5050)',
     }),
     Object.freeze({
       flags: Object.freeze(['--url']),
-      group: 'connectionAddress',
       valueType: 'string',
       valueHint: '<url>',
       repeatable: false,
+      group: 'Connection & TLS',
+      commands: Object.freeze([
+        'send',
+        'ls',
+        'get',
+        'watch',
+        'peers',
+        'hosts',
+        'clipboard',
+        'paste',
+        'start',
+        'stop',
+        'restart',
+        'status',
+      ]),
       description: 'Full AirBridge server base URL (overrides --host/--port)',
     }),
     Object.freeze({
       flags: Object.freeze(['--pin']),
-      group: 'pin',
       valueType: 'string',
       valueHint: '<pin>',
       repeatable: false,
-      description: 'Office Security Room PIN for remote hosts',
+      group: 'Connection & TLS',
+      commands: Object.freeze([
+        'send',
+        'ls',
+        'get',
+        'watch',
+        'peers',
+        'discover',
+        'hosts',
+        'clipboard',
+        'paste',
+      ]),
+      description:
+        'Office Security Room PIN (prefer AIRBRIDGE_PIN env for safety)',
     }),
     Object.freeze({
       flags: Object.freeze(['--ca-cert']),
-      group: 'tls',
       valueType: 'file',
       valueHint: '<path>',
       repeatable: false,
+      group: 'Connection & TLS',
+      commands: Object.freeze([
+        'send',
+        'ls',
+        'get',
+        'watch',
+        'peers',
+        'hosts',
+        'clipboard',
+        'paste',
+        'start',
+        'stop',
+        'restart',
+        'status',
+      ]),
       description: 'Custom CA or server PEM certificate file for HTTPS hosts',
     }),
     Object.freeze({
       flags: Object.freeze(['--fingerprint']),
-      group: 'tls',
       valueType: 'string',
       valueHint: '<sha256>',
       repeatable: false,
+      group: 'Connection & TLS',
+      commands: Object.freeze([
+        'send',
+        'ls',
+        'get',
+        'watch',
+        'peers',
+        'hosts',
+        'clipboard',
+        'paste',
+        'start',
+        'stop',
+        'restart',
+        'status',
+      ]),
       description:
         'Expected SHA-256 TLS certificate fingerprint for HTTPS hosts',
     }),
     Object.freeze({
       flags: Object.freeze(['--insecure']),
-      group: 'tls',
       valueType: 'boolean',
       repeatable: false,
+      group: 'Connection & TLS',
+      commands: Object.freeze([
+        'send',
+        'ls',
+        'get',
+        'watch',
+        'peers',
+        'hosts',
+        'clipboard',
+        'paste',
+        'start',
+        'stop',
+        'restart',
+        'status',
+      ]),
       description: 'Skip TLS certificate verification for HTTPS hosts (unsafe)',
     }),
     Object.freeze({
       flags: Object.freeze(['--sender']),
-      group: 'sender',
       valueType: 'string',
       valueHint: '<name>',
       repeatable: false,
+      group: 'System & Output',
+      commands: Object.freeze(['send', 'get', 'watch', 'clipboard']),
       description: 'Sender display name (default: machine hostname)',
     }),
     Object.freeze({
       flags: Object.freeze(['--notify']),
-      group: 'notify',
       valueType: 'boolean',
       repeatable: false,
+      group: 'System & Output',
+      commands: Object.freeze(['send', 'get', 'watch', 'clipboard']),
       description: 'Show a native desktop notification when done',
     }),
     Object.freeze({
       flags: Object.freeze(['--no-autostart']),
-      group: 'autostart',
       valueType: 'boolean',
       repeatable: false,
+      group: 'Connection & TLS',
+      commands: Object.freeze([
+        'send',
+        'ls',
+        'get',
+        'watch',
+        'peers',
+        'clipboard',
+        'paste',
+      ]),
       description: 'Do not auto-start the local AirBridge server',
     }),
     Object.freeze({
       flags: Object.freeze(['--no-context-menu']),
-      group: 'service',
       valueType: 'boolean',
       repeatable: false,
+      group: 'System & Output',
+      commands: Object.freeze(['service']),
       description:
         'Skip installing or removing OS context menu integration (with "service")',
     }),
     Object.freeze({
       flags: Object.freeze(['--json']),
-      group: 'json',
       valueType: 'boolean',
       repeatable: false,
+      group: 'System & Output',
+      commands: Object.freeze([
+        'send',
+        'ls',
+        'get',
+        'watch',
+        'peers',
+        'discover',
+        'hosts',
+        'clipboard',
+        'paste',
+        'start',
+        'stop',
+        'restart',
+        'status',
+        'service',
+        'autostart',
+        'context-menu',
+        'install-context-menu',
+        'uninstall-context-menu',
+      ]),
       description: 'Print JSON output',
     }),
     Object.freeze({
       flags: Object.freeze(['--platform']),
-      group: 'platform',
       valueType: 'enum',
       valueHint: '<os>',
       values: Object.freeze(['darwin', 'win32', 'linux']),
       repeatable: false,
+      group: 'System & Output',
+      commands: Object.freeze([
+        'service',
+        'autostart',
+        'context-menu',
+        'install-context-menu',
+        'uninstall-context-menu',
+      ]),
       description:
-        'Override platform for context-menu commands (darwin|win32|linux)',
+        'Override platform for "service", "autostart", and "context-menu" commands (darwin|win32|linux)',
     }),
     Object.freeze({
       flags: Object.freeze(['-h', '--help']),
-      group: 'global',
       valueType: 'boolean',
       repeatable: false,
-      description: 'Show this help message',
+      group: 'System & Output',
+      commands: Object.freeze(['*']),
+      description: 'Show help for the CLI or a specific subcommand',
     }),
     Object.freeze({
       flags: Object.freeze(['-v', '--version']),
-      group: 'global',
       valueType: 'boolean',
       repeatable: false,
+      group: 'System & Output',
+      commands: Object.freeze(['*']),
       description: 'Show CLI version',
     }),
   ]),
+  environment: Object.freeze([
+    Object.freeze({
+      name: 'AIRBRIDGE_URL',
+      description: 'Full remote AirBridge server base URL',
+      commands: Object.freeze([
+        'send',
+        'ls',
+        'get',
+        'watch',
+        'peers',
+        'hosts',
+        'clipboard',
+        'paste',
+        'status',
+      ]),
+    }),
+    Object.freeze({
+      name: 'AIRBRIDGE_HOST',
+      description: 'AirBridge server hostname or IP address',
+      commands: Object.freeze([
+        'send',
+        'ls',
+        'get',
+        'watch',
+        'peers',
+        'hosts',
+        'clipboard',
+        'paste',
+        'start',
+        'stop',
+        'restart',
+        'status',
+      ]),
+    }),
+    Object.freeze({
+      name: 'AIRBRIDGE_PORT',
+      description: 'AirBridge server HTTP port (falls back to PORT)',
+      commands: Object.freeze([
+        'send',
+        'ls',
+        'get',
+        'watch',
+        'peers',
+        'hosts',
+        'clipboard',
+        'paste',
+        'start',
+        'stop',
+        'restart',
+        'status',
+        'service',
+      ]),
+    }),
+    Object.freeze({
+      name: 'AIRBRIDGE_PIN',
+      description:
+        'Office Security Room PIN (avoids exposing PIN in process lists)',
+      commands: Object.freeze([
+        'send',
+        'ls',
+        'get',
+        'watch',
+        'peers',
+        'hosts',
+        'clipboard',
+        'paste',
+      ]),
+    }),
+    Object.freeze({
+      name: 'AIRBRIDGE_HOST_ALIAS',
+      description: 'Saved host profile alias from hosts.json',
+      commands: Object.freeze([
+        'send',
+        'ls',
+        'get',
+        'watch',
+        'peers',
+        'clipboard',
+        'paste',
+        'status',
+      ]),
+    }),
+    Object.freeze({
+      name: 'AIRBRIDGE_CA_CERT',
+      description:
+        'Path to custom CA or server PEM certificate file for HTTPS hosts',
+      commands: Object.freeze([
+        'send',
+        'ls',
+        'get',
+        'watch',
+        'peers',
+        'hosts',
+        'clipboard',
+        'paste',
+        'status',
+      ]),
+    }),
+    Object.freeze({
+      name: 'AIRBRIDGE_TLS_FINGERPRINT',
+      description:
+        'Expected SHA-256 TLS certificate fingerprint for HTTPS hosts',
+      commands: Object.freeze([
+        'send',
+        'ls',
+        'get',
+        'watch',
+        'peers',
+        'hosts',
+        'clipboard',
+        'paste',
+        'status',
+      ]),
+    }),
+  ]),
+  notes: Object.freeze([
+    'Run "airbridge <command> --help" for focused usage, options, and examples.',
+    'Piped stdin uploads require an explicit "send" subcommand or "-" target (e.g. "cmd | airbridge send --qr" or "cmd | airbridge - --qr").',
+    '"airbridge peers" opens a short-lived WebSocket connection to read connected device IDs.',
+    'This briefly appears as a room join and requires Node.js 22+ or the "ws" package installed in your CLI environment.',
+  ]),
 });
 
+const COMMAND_BY_NAME = new Map();
 const COMMAND_ALIASES = new Map();
-const COMMAND_SPECS = new Map();
-const COMMANDS_BY_OPTION_GROUP = new Map();
 for (const cmd of CLI_SPEC.commands) {
+  COMMAND_BY_NAME.set(cmd.name, cmd);
   COMMAND_ALIASES.set(cmd.name, cmd.name);
-  COMMAND_SPECS.set(cmd.name, cmd);
   for (const alias of cmd.aliases) {
     COMMAND_ALIASES.set(alias, cmd.name);
-  }
-  for (const group of cmd.allowedOptionGroups) {
-    if (!COMMANDS_BY_OPTION_GROUP.has(group)) {
-      COMMANDS_BY_OPTION_GROUP.set(group, []);
-    }
-    COMMANDS_BY_OPTION_GROUP.get(group).push(cmd.name);
   }
 }
 
@@ -835,11 +1248,13 @@ function formatUnexpectedPositionalsError(commandName, extras) {
   return `Unexpected positional argument(s) for "${commandName}": ${joined}.`;
 }
 
-function formatUnsupportedFlagError(flag, commandName, group) {
+function formatUnsupportedFlagError(flag, commandName, optionSpec) {
   if (commandName === 'watch' && flag === '--throttle') {
     return 'Cannot use --throttle with "watch". Use "airbridge get --throttle <rate>" for rate-limited downloads.';
   }
-  const supported = COMMANDS_BY_OPTION_GROUP.get(group) || [];
+  const supported = Array.isArray(optionSpec.commands)
+    ? optionSpec.commands.filter((cmd) => cmd !== '*')
+    : [];
   if (supported.length === 1) {
     return `Cannot use ${flag} with "${commandName}". ${flag} is only supported with "${supported[0]}".`;
   }
@@ -921,7 +1336,7 @@ function validateCommandPositionals(parsed, activeCommand) {
     return;
   }
 
-  const commandSpec = COMMAND_SPECS.get(activeCommand);
+  const commandSpec = COMMAND_BY_NAME.get(activeCommand);
   if (
     commandSpec &&
     commandSpec.maxPositionals === 0 &&
@@ -950,21 +1365,32 @@ function validateParsedCommand(parsed, { invokedCommand, explicitFlags }) {
 
   validateCommandPositionals(parsed, activeCommand);
 
-  const commandSpec = COMMAND_SPECS.get(activeCommand);
+  const commandSpec = COMMAND_BY_NAME.get(activeCommand);
   if (commandSpec) {
-    const allowedGroups = new Set(commandSpec.allowedOptionGroups);
     const seenFlags = new Set();
     for (const flag of explicitFlags) {
       if (seenFlags.has(flag)) continue;
       seenFlags.add(flag);
       const optionSpec = FLAG_TO_OPTION.get(flag);
       if (!optionSpec) continue;
-      if (!allowedGroups.has(optionSpec.group)) {
+      const allowedCommands = Array.isArray(optionSpec.commands)
+        ? optionSpec.commands
+        : [];
+      if (
+        !allowedCommands.includes('*') &&
+        !allowedCommands.includes(activeCommand)
+      ) {
         throw new Error(
-          formatUnsupportedFlagError(flag, activeCommand, optionSpec.group),
+          formatUnsupportedFlagError(flag, activeCommand, optionSpec),
         );
       }
     }
+  }
+
+  if (parsed.command === 'watch' && parsed.stdout) {
+    throw new Error(
+      'Cannot use -o - / --out - (stdout) with "watch". Use --out <dir> to set the download directory, or "airbridge get --stdout <file>" to stream a file to stdout.',
+    );
   }
 
   if (
@@ -1433,101 +1859,217 @@ function tryParseValueOption(argv, index, parsed, cliFlags) {
   return { matched: true, nextIndex: index + 1, flagName: arg };
 }
 
-function getHelpText() {
-  return [
-    'Usage:',
-    '  airbridge [send] [options] <file-or-folder...>',
-    '  airbridge send [options] -',
-    '  airbridge ls [options]',
-    '  airbridge get|pull [options] <remote-path|share-url...>',
-    '  airbridge get|pull --all [--zip] [--out <dir>] [options]',
-    '  airbridge watch|receive [--out <dir>] [options]',
-    '  airbridge peers|devices [options]',
-    '  airbridge discover|scan [--timeout <ms>] [--remember] [--remember-as <alias>] [--json]',
-    '  airbridge hosts <list|add|remove|default> [options]',
-    '  airbridge -t <text|-> [options]',
-    '  airbridge clipboard <text|-> [options]',
-    '  airbridge clipboard [--get] [options]',
-    '  airbridge paste [options]',
-    '  airbridge start [options]',
-    '  airbridge stop [options]',
-    '  airbridge restart [options]',
-    '  airbridge status [options]',
-    '  airbridge service <install|uninstall|port> [--no-context-menu] [--platform <darwin|win32|linux>] [--json]',
-    '  airbridge autostart <on|off|status> [--platform <darwin|win32|linux>]',
-    '  airbridge context-menu <on|off|status> [--platform <darwin|win32|linux>]',
-    '  airbridge install-context-menu [--platform <darwin|win32|linux>]',
-    '  airbridge uninstall-context-menu [--platform <darwin|win32|linux>]',
-    '  airbridge completions <bash|zsh|fish>',
-    '',
-    'Options:',
-    '  -t, --text <text|->         Push text (or "-" for stdin) to the live clipboard',
-    '  --get                       Read latest synced clipboard text (with "clipboard")',
-    '  -o, --out <dir|->           Output directory for "get"/"watch" (use "-" with "get" for stdout)',
-    '  --stdout                    Write downloaded bytes directly to stdout (same as -o -)',
-    '  --zip                       Download folder or --all as a ZIP archive',
-    '  --all                       Download all shared files/folders (with "get")',
-    '  --overwrite                 Overwrite existing local files when downloading',
-    '  --rename                    Save colliding downloads as "name (1).ext" instead of failing',
-    '  --resume                    Resume partially uploaded large files or partially downloaded files when possible',
-    `  --concurrency <n>           Max parallel downloads for multi-file pulls (default: ${DEFAULT_CONCURRENCY})`,
-    '  --throttle <rate>           Cap transfer speed for "send"/"get" (e.g. 500k, 2m, 1g; 0 = unlimited)',
-    '  --no-archive-stream         Disable streaming ZIP extraction for folder/--all pulls',
-    '  --encrypt                   Encrypt uploaded files or stdin with ABENC2 (AES-256-GCM) before sending',
-    '  --decrypt                   Decrypt downloaded ABENC1/ABENC2 payloads (auto-enabled for .abenc files)',
-    '  --keep-encrypted            Keep downloaded .abenc files encrypted without decrypting them (for "get"/"watch")',
-    '  --passphrase <passphrase>   Passphrase for encrypting/decrypting .abenc files (prefer --passphrase-env/--passphrase-file)',
-    '  --passphrase-env <var>      Environment variable name containing the .abenc encryption/decryption passphrase',
-    '  --passphrase-file <path>    Read .abenc encryption/decryption passphrase from a file',
-    '  --to, --target, --device <ids>',
-    '                              Restrict upload to comma-separated device ID(s) (repeatable)',
-    '  --name <filename>           Filename for piped stdin uploads only (use with "send" or "-")',
-    '  --exclude <pattern>         Exclude files/folders matching glob pattern (repeatable)',
-    '  --exclude-file <path>       Read exclude glob patterns from file (repeatable)',
-    '  --qr                        Create a share link and print a LAN QR code after sending',
-    '  --qr-pin <4-digit-pin>      Protect the --qr share link with a 4-digit PIN',
-    '  --qr-expire <15m|1h|24h|3d|7d>',
-    '                              Expiry preset for --qr share link (default: 1h)',
-    `  --qr-max-downloads <1-${MAX_QR_DOWNLOADS}> Cap total downloads for the --qr share link (1-${MAX_QR_DOWNLOADS})`,
-    '  --qr-single-use             Limit the --qr share link to a single download',
-    '  --no-progress               Disable live progress bars on stderr',
-    `  --timeout <ms>              Discovery window in milliseconds for "discover" (default: ${DEFAULT_DISCOVER_TIMEOUT_MS})`,
-    '  --host-alias <name>         Target a saved host profile from hosts.json',
-    '  --remember                  Save the remote host profile after a successful command (or --remember=<alias>)',
-    '  --remember-as <alias>       Save the remote host profile under an explicit alias after success',
-    '  --hostname <name>           Optional mDNS/LAN hostname when saving a host profile',
-    '  --default                   Mark a saved host as the default target (with "hosts add")',
-    '  --clear                     Clear the default saved host (with "hosts default")',
-    '  --host <host>               AirBridge server host (default: AIRBRIDGE_HOST or 127.0.0.1)',
-    '  -p, --port <port>           AirBridge server port (default: AIRBRIDGE_PORT, PORT, or 5050)',
-    '  --url <url>                 Full AirBridge server base URL (overrides --host/--port)',
-    '  --pin <pin>                 Office Security Room PIN (prefer AIRBRIDGE_PIN env for safety)',
-    '  --ca-cert <path>            Custom CA or server PEM certificate file for HTTPS hosts',
-    '  --fingerprint <sha256>      Expected SHA-256 TLS certificate fingerprint for HTTPS hosts',
-    '  --insecure                  Skip TLS certificate verification for HTTPS hosts (unsafe)',
-    '  --sender <name>             Sender display name (default: machine hostname)',
-    '  --notify                    Show a native desktop notification when done',
-    '  --no-autostart              Do not auto-start the local AirBridge server',
-    '  --no-context-menu           Skip installing or removing OS context menu integration (with "service")',
-    '  --json                      Print JSON output',
-    '  --platform <os>             Override platform for context-menu commands (darwin|win32|linux)',
-    '  -h, --help                  Show this help message',
-    '  -v, --version               Show CLI version',
-    '',
-    'Environment:',
-    '  AIRBRIDGE_URL               Full remote AirBridge server base URL',
-    '  AIRBRIDGE_HOST              AirBridge server hostname or IP address',
-    '  AIRBRIDGE_PORT              AirBridge server HTTP port (falls back to PORT)',
-    '  AIRBRIDGE_PIN               Office Security Room PIN (avoids exposing PIN in process lists)',
-    '  AIRBRIDGE_HOST_ALIAS        Saved host profile alias from hosts.json',
-    '  AIRBRIDGE_CA_CERT           Path to custom CA or server PEM certificate file for HTTPS hosts',
-    '  AIRBRIDGE_TLS_FINGERPRINT   Expected SHA-256 TLS certificate fingerprint for HTTPS hosts',
-    '',
-    'Notes:',
-    '  Piped stdin uploads require an explicit "send" subcommand or "-" target (e.g. "cmd | airbridge send --qr" or "cmd | airbridge - --qr").',
-    '  "airbridge peers" opens a short-lived WebSocket connection to read connected device IDs.',
-    '  This briefly appears as a room join and requires Node.js 22+ or installed server/node_modules/ws.',
-  ].join('\n');
+const HELP_OPTION_COL_WIDTH = 30;
+
+function formatOptionLine(opt) {
+  const flagsPart = opt.flags.join(', ');
+  const label = opt.valueHint ? `${flagsPart} ${opt.valueHint}` : flagsPart;
+  const prefix = `  ${label}`;
+  if (prefix.length >= HELP_OPTION_COL_WIDTH) {
+    return [prefix, `${' '.repeat(HELP_OPTION_COL_WIDTH)}${opt.description}`];
+  }
+  return [`${prefix.padEnd(HELP_OPTION_COL_WIDTH)}${opt.description}`];
+}
+
+function formatEnvLine(envEntry) {
+  const prefix = `  ${envEntry.name}`;
+  return `${prefix.padEnd(HELP_OPTION_COL_WIDTH)}${envEntry.description}`;
+}
+
+function normalizeHelpAction(action) {
+  if (typeof action !== 'string') return null;
+  const normalized = action.trim().toLowerCase();
+  if (!normalized) return null;
+  if (normalized === 'enable' || normalized === 'install') return 'on';
+  if (normalized === 'disable' || normalized === 'uninstall') return 'off';
+  if (normalized === 'ls') return 'list';
+  if (normalized === 'rm' || normalized === 'delete') return 'remove';
+  return normalized;
+}
+
+function resolveCommandSpec(commandName) {
+  if (typeof commandName !== 'string') return null;
+  const trimmed = commandName.trim().toLowerCase();
+  if (!trimmed) return null;
+  const canonical = COMMAND_ALIASES.get(trimmed);
+  if (!canonical) return null;
+  return COMMAND_BY_NAME.get(canonical) || null;
+}
+
+function getOptionsForCommand(commandName) {
+  return CLI_SPEC.options.filter((opt) => {
+    if (!Array.isArray(opt.commands)) return false;
+    return opt.commands.includes('*') || opt.commands.includes(commandName);
+  });
+}
+
+function renderGroupedOptions(options) {
+  const lines = [];
+  const grouped = new Map();
+  for (const group of CLI_SPEC.optionGroups) {
+    grouped.set(group, []);
+  }
+  for (const opt of options) {
+    const groupName = opt.group || 'General';
+    if (!grouped.has(groupName)) {
+      grouped.set(groupName, []);
+    }
+    grouped.get(groupName).push(opt);
+  }
+
+  let first = true;
+  for (const [groupName, groupOpts] of grouped.entries()) {
+    if (groupOpts.length === 0) continue;
+    if (!first) lines.push('');
+    first = false;
+    lines.push(` ${groupName}:`);
+    for (const opt of groupOpts) {
+      lines.push(...formatOptionLine(opt));
+    }
+  }
+  return lines;
+}
+
+function renderGlobalHelp() {
+  const lines = ['Usage:'];
+  const groupedCommands = new Map();
+  for (const group of CLI_SPEC.commandGroups) {
+    groupedCommands.set(group, []);
+  }
+  for (const cmd of CLI_SPEC.commands) {
+    const groupName = cmd.group || 'Commands';
+    if (!groupedCommands.has(groupName)) {
+      groupedCommands.set(groupName, []);
+    }
+    groupedCommands.get(groupName).push(cmd);
+  }
+
+  let firstGroup = true;
+  for (const [groupName, cmds] of groupedCommands.entries()) {
+    if (cmds.length === 0) continue;
+    if (!firstGroup) lines.push('');
+    firstGroup = false;
+    lines.push(` ${groupName}:`);
+    for (const cmd of cmds) {
+      for (const usageLine of cmd.usage || []) {
+        lines.push(`  ${usageLine}`);
+      }
+    }
+  }
+
+  lines.push('', 'Options:');
+  lines.push(...renderGroupedOptions(CLI_SPEC.options));
+
+  lines.push('', 'Environment:');
+  for (const envEntry of CLI_SPEC.environment) {
+    lines.push(formatEnvLine(envEntry));
+  }
+
+  lines.push('', 'Notes:');
+  for (const note of CLI_SPEC.notes) {
+    lines.push(`  ${note}`);
+  }
+
+  return lines.join('\n');
+}
+
+function renderCommandHelp(cmd, rawAction = null) {
+  const lines = [];
+  const aliasSuffix =
+    Array.isArray(cmd.aliases) && cmd.aliases.length > 0
+      ? ` (aliases: ${cmd.aliases.join(', ')})`
+      : '';
+  lines.push(
+    `${CLI_SPEC.program} ${cmd.name}${aliasSuffix} - ${cmd.description}`,
+  );
+
+  const matchedSubaction =
+    Array.isArray(cmd.subactions) && rawAction
+      ? cmd.subactions.find(
+          (sub) =>
+            sub.name === rawAction ||
+            sub.name === normalizeHelpAction(rawAction),
+        )
+      : null;
+
+  lines.push('', 'Usage:');
+  if (matchedSubaction) {
+    lines.push(`  ${matchedSubaction.usage}`);
+  } else {
+    for (const usageLine of cmd.usage || []) {
+      lines.push(`  ${usageLine}`);
+    }
+  }
+
+  if (Array.isArray(cmd.subactions) && cmd.subactions.length > 0) {
+    lines.push('', 'Actions:');
+    const subactionsToShow = matchedSubaction
+      ? [matchedSubaction]
+      : cmd.subactions;
+    for (const sub of subactionsToShow) {
+      lines.push(`  ${sub.name} - ${sub.description}`);
+      lines.push(`    ${sub.usage}`);
+    }
+  }
+
+  const commandOptions = getOptionsForCommand(cmd.name);
+  if (commandOptions.length > 0) {
+    lines.push('', 'Options:');
+    if (commandOptions.length > 10) {
+      lines.push(...renderGroupedOptions(commandOptions));
+    } else {
+      for (const opt of commandOptions) {
+        lines.push(...formatOptionLine(opt));
+      }
+    }
+  }
+
+  const envEntries = CLI_SPEC.environment.filter(
+    (entry) =>
+      Array.isArray(entry.commands) && entry.commands.includes(cmd.name),
+  );
+  if (envEntries.length > 0) {
+    lines.push('', 'Environment:');
+    for (const envEntry of envEntries) {
+      lines.push(formatEnvLine(envEntry));
+    }
+  }
+
+  if (Array.isArray(cmd.examples) && cmd.examples.length > 0) {
+    lines.push('', 'Examples:');
+    for (const example of cmd.examples) {
+      lines.push(`  ${example}`);
+    }
+  }
+
+  if (Array.isArray(cmd.notes) && cmd.notes.length > 0) {
+    lines.push('', 'Notes:');
+    for (const note of cmd.notes) {
+      lines.push(`  ${note}`);
+    }
+  }
+
+  return lines.join('\n');
+}
+
+function getHelpText(commandOrOptions = null, options = {}) {
+  let command = null;
+  let action = null;
+
+  if (commandOrOptions && typeof commandOrOptions === 'object') {
+    command = commandOrOptions.command || null;
+    action = commandOrOptions.action || null;
+  } else {
+    command = commandOrOptions;
+    action =
+      options && typeof options === 'object' ? options.action || null : null;
+  }
+
+  const cmdSpec = resolveCommandSpec(command);
+  if (cmdSpec) {
+    return renderCommandHelp(cmdSpec, action);
+  }
+  return renderGlobalHelp();
 }
 
 function parseArgs(argv, env = process.env) {
@@ -1577,6 +2119,7 @@ function parseArgs(argv, env = process.env) {
 
   const parsed = {
     command: null,
+    invokedCommand: null,
     serviceAction: null,
     contextMenuAction: null,
     autostartAction: null,
@@ -1872,6 +2415,7 @@ function parseArgs(argv, env = process.env) {
       invokedCommand = normalizedCommand;
       allowSpaceRememberAlias =
         NO_POSITIONAL_REMEMBER_COMMANDS.has(normalizedCommand);
+      parsed.invokedCommand = normalizedCommand;
       if (normalizedCommand === 'paste') {
         parsed.command = 'clipboard';
         parsed.get = true;

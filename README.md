@@ -43,10 +43,6 @@
 |:---:|:---:|
 | ![AirBridge Direct LAN Peer Chat in dark mode](docs/screenshots/chat-dark.png) | ![AirBridge Direct LAN Peer Chat in light mode](docs/screenshots/chat-light.png) |
 
-| On The Go (Install App, Hotspot & USB Cable Modes) |
-|:---:|
-| <img src="docs/screenshots/on-the-go-modal.png" width="760" alt="AirBridge On The Go modal with install steps, Hotspot Mode, USB Cable mode, and standalone download link" /> |
-
 </div>
 
 ---
@@ -80,7 +76,7 @@ AirBridge solves this friction. It runs a native host daemon on Windows, macOS, 
 ### 2. Dynamic Island Hub, Room Limits & Full Customization
 - **Theme-Adaptive Floating Dynamic Island**: Smoothly switches between a crisp frosted white capsule in Light Mode and deep obsidian in Dark Mode, expanding into a tabbed control hub (`Overview`, `Room & Limit`, `Customize`) and showing live upload progress and toast notifications.
 - **Customizable Room Capacity**: Hosts can rename the room, set an exact people limit (`Unlimited` or `1` to `100` participants) enforced over WebSocket and HTTP, kick devices, and toggle room-wide File Uploads, Clipboard Sync, or Peer Chat permissions in real time.
-- **UI Personalization & Fluid Micro-Interactions**: Live accent color switcher, Light/Dark mode, confetti toggle, alert sound mute, drop-zone density, `Cmd+K` / `Ctrl+K` Command Palette, and unified spring animations (`SlidingIndicator` segmented tabs, panel slide/fade transitions, morphing icons, rotating close controls, and checkable `On The Go` steps with `prefers-reduced-motion` support).
+- **UI Personalization & Fluid Micro-Interactions**: Live accent color switcher, Light/Dark mode, confetti toggle, alert sound mute, drop-zone density, `Cmd+K` / `Ctrl+K` Command Palette, and unified spring animations (`SlidingIndicator` segmented tabs, panel slide/fade transitions, morphing icons, and rotating close controls with `prefers-reduced-motion` support).
 
 ### 3. Office Wi-Fi Security, Room PIN & Host Approval Whitelist
 - **Subnet Privacy**: Protects your shared files and clipboard from unauthorized devices on shared office or co-working Wi-Fi networks.
@@ -140,9 +136,9 @@ Run AirBridge on your host computer without installing Node.js or cloning the re
 
 Standalone binaries are currently unsigned, so macOS Gatekeeper may block the first launch:
 
-1. **Automatic (recommended):** Run the one-line installer, which removes the quarantine flag automatically:
+1. **Automatic stable installer (recommended):** Verifies `SHA256SUMS.txt`, installs `v1.2.0` to `~/.local/bin/airbridge`, clears `com.apple.quarantine`, applies an ad-hoc signature, and leaves login autostart disabled:
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/server-go/install.sh | bash
+   curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash
    ```
 2. **Without Terminal:** Open AirBridge once and click **Done**, then go to **System Settings -> Privacy & Security**, scroll to **Security**, and click **Open Anyway**.
 3. **Terminal (direct download):**
@@ -166,12 +162,16 @@ Try the preview rewrite of the AirBridge backend written in pure Go (`server-go/
 | Windows (64-bit) | [AirBridge-v2.0.0-beta.1-windows-x64.zip](https://github.com/ursishant/airbridge/releases/download/go-beta-1/AirBridge-v2.0.0-beta.1-windows-x64.zip) | **4.4 MB** | -83.3% |
 | SHA-256 Checksums | [SHA256SUMS.txt](https://github.com/ursishant/airbridge/releases/download/go-beta-1/SHA256SUMS.txt) | < 1 KB | |
 
+- **Opt-in Go beta installer (macOS / Linux):** Pass `--channel go-beta --tag go-beta-1` explicitly (installs to `~/.local/bin/airbridge`; add `--autostart` only if you want a login background service):
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash -s -- --channel go-beta --tag go-beta-1
+  ```
 - **Run side-by-side without replacing `v1.2.0`**:
   ```bash
   tar -xJf AirBridge-v2.0.0-beta.1-macos-arm64.tar.xz
   PORT=5051 HTTPS_PORT=5444 ./AirBridge-macos-arm64
   ```
-- **Beta status**: Core HTTP/HTTPS, WebSockets, Room Directory, clipboard/chat, file vault, streaming ZIP, upload preflight, nested folders, resumable parallel chunks, Office PIN, share links, and auto-updater work; some desktop/host helpers (thumbnails, `room-settings`, `diagnostics`, `network-settings*`, native tray launching, mDNS, and share-request SSE) are not ported yet. Unsigned beta binaries (macOS may require `xattr -d com.apple.quarantine` on first run). See [server-go/README.md](server-go/README.md) for architecture, API reference, and build instructions.
+- **Beta status**: Core HTTP/HTTPS, WebSockets, Room Directory, clipboard/chat, file vault, thumbnails, streaming ZIP, upload preflight, nested folders, resumable parallel chunks, Office PIN & room settings, diagnostics, network settings, native tray launching, share links & share-request SSE, and auto-updater work; only a few helpers (`POST /api/office/download-token`, `POST /api/host/stage`, `GET /api/battery`, `POST /api/update/apply-restart`, and pure-Go mDNS) are not ported yet. Unsigned beta binaries (macOS may require `xattr -d com.apple.quarantine` on first run). See [server-go/README.md](server-go/README.md) for architecture, API reference, and build instructions.
 
 ---
 
@@ -356,7 +356,6 @@ airbridge clipboard "https://example.com" --host-alias studio
 airbridge clipboard --get   # or: airbridge paste
 
 # List connected peer IDs for targeted transfers
-# List connected peer IDs for targeted transfers
 airbridge peers --host-alias studio
 
 # Generate shell completions (Bash, Zsh, Fish)
@@ -457,14 +456,14 @@ If you ever wish to stop or completely remove AirBridge from your system:
         +--------------------------+-------------------------+
                                    |
                                    v
-        +----------------------------------------------------+
-        |            AirBridge High-Speed Core               |
-        |  - Express / Node.js Engine                        |
-        |  - Multi-Client WebSocket Mesh (Up to 50 Peers)    |
-        |  - Resumable Chunked Streamer (10GB+ files)        |
-        |  - Office Room PIN Authorization Gate              |
-        |  - Native OS Explorer / Finder Integration         |
-        +----------------------------------------------------+
+        +-------------------------------------------------------------+
+        |                 AirBridge High-Speed Core                   |
+        |  - Express / Node.js Engine                                 |
+        |  - Multi-Client WebSocket Mesh (Unlimited or 1-100 Peers)   |
+        |  - Resumable Chunked Streamer (10GB+ files)                 |
+        |  - Office Room PIN Authorization Gate                       |
+        |  - Native OS Explorer / Finder Integration                  |
+        +-------------------------------------------------------------+
 ```
 
 - **Frontend**: React 19, TypeScript, Tailwind CSS, Framer Motion, Lucide Icons.

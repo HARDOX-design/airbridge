@@ -1636,3 +1636,180 @@ describe('Interactive and non-interactive multi-host discover --remember', () =>
     );
   });
 });
+
+describe('Per-host TLS fingerprint and CA cert profile persistence and precedence', () => {
+  const fpA =
+    'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99';
+  const fpARaw = fpA.replace(/:/g, '').toLowerCase();
+  const fpB =
+    '11:22:33:44:55:66:77:88:99:00:AA:BB:CC:DD:EE:FF:11:22:33:44:55:66:77:88:99:00:AA:BB:CC:DD:EE:FF';
+  const fpC =
+    'FF:EE:DD:CC:BB:AA:99:88:77:66:55:44:33:22:11:00:FF:EE:DD:CC:BB:AA:99:88:77:66:55:44:33:22:11:00';
+
+  it('normalizes fingerprints, resolves relative caCert paths, preserves fields on partial updates, and drops malformed stored fingerprints', () => {
+    const workDir = path.join(TMP_ROOT, 'tls-profile-cwd');
+    fs.mkdirSync(workDir, { recursive: true });
+    const cfgPath = path.join(TMP_ROOT, 'tls-profiles', 'hosts.json');
+
+    const saved = upsertHostProfile(
+      {
+        alias: 'secure-studio',
+        baseUrl: 'https://192.168.1.20:5443/',
+        hostname: 'studio.local',
+        fingerprint: `sha256:${fpARaw}`,
+        caCert: './certs/studio.pem',
+      },
+      { configPath: cfgPath, cwd: workDir },
+    );
+
+    const expectedCaPath = path.resolve(workDir, './certs/studio.pem');
+    assert.equal(saved.profile.fingerprint, fpA);
+    assert.equal(saved.profile.caCert, expectedCaPath);
+    assert.equal(saved.redacted.fingerprint, fpA);
+    assert.equal(saved.redacted.caCert, expectedCaPath);
+
+    // Partial update without TLS fields preserves existing fingerprint and caCert
+    const updated = upsertHostProfile(
+      {
+        alias: 'secure-studio',
+        baseUrl: 'https://192.168.1.25:5443',
+      },
+      { configPath: cfgPath, cwd: workDir },
+    );
+    assert.equal(updated.profile.fingerprint, fpA);
+    assert.equal(updated.profile.caCert, expectedCaPath);
+
+    // Listed profiles expose fingerprint and caCert
+    const listed = listHostProfiles({ configPath: cfgPath });
+    assert.equal(listed.hosts.length, 1);
+    assert.equal(listed.hosts[0].fingerprint, fpA);
+    assert.equal(listed.hosts[0].caCert, expectedCaPath);
+
+    // Malformed fingerprint in hosts.json is dropped to null without breaking other profiles
+    const rawStore = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    rawStore.hosts.broken = {
+      alias: 'broken',
+      baseUrl: 'https://192.168.1.99:5443',
+      fingerprint: 'not-a-valid-sha256',
+      caCert: '/etc/airbridge/ca.pem',
+      updatedAt: new Date().toISOString(),
+    };
+    rawStore.hosts.legacy = {
+      alias: 'legacy',
+      baseUrl: 'http://192.168.1.10:5050',
+      updatedAt: new Date().toISOString(),
+    };
+    fs.writeFileSync(cfgPath, `${JSON.stringify(rawStore, null, 2)}\n`, 'utf8');
+
+    const reloaded = loadHostProfiles({ configPath: cfgPath });
+    assert.equal(reloaded.hosts['secure-studio'].fingerprint, fpA);
+    assert.equal(reloaded.hosts.broken.fingerprint, null);
+    assert.equal(reloaded.hosts.broken.caCert, '/etc/airbridge/ca.pem');
+    assert.equal(reloaded.hosts.legacy.fingerprint, null);
+    assert.equal(reloaded.hosts.legacy.caCert, null);
+  });
+
+  it('resolves fingerprint and caCert with the same deterministic precedence as pin', () => {
+    const cfgPath = path.join(TMP_ROOT, 'tls-precedence', 'hosts.json');
+    upsertHostProfile(
+      {
+        alias: 'studio',
+        baseUrl: 'https://192.168.1.20:5443',
+        fingerprint: fpA,
+        caCert: '/profile/studio-ca.pem',
+      },
+      { configPath: cfgPath },
+    );
+    upsertHostProfile(
+      {
+        alias: 'plain',
+        baseUrl: 'https://192.168.1.21:5443',
+      },
+      { configPath: cfgPath },
+    );
+    upsertHostProfile(
+      {
+        alias: 'office',
+        baseUrl: 'https://192.168.1.30:5443',
+        fingerprint: fpA,
+        caCert: '/profile/office-ca.pem',
+        setDefault: true,
+      },
+      { configPath: cfgPath },
+    );
+
+    const envTls = {
+      AIRBRIDGE_TLS_FINGERPRINT: fpB,
+      AIRBRIDGE_CA_CERT: '/env/ca.pem',
+    };
+
+    // --host-alias prefers profile TLS over env vars, falling back to env vars if profile lacks them
+    const aliasTarget = resolveCliConnectionTarget(
+      parseArgs(['ls', '--host-alias', 'studio'], envTls),
+      { configPath: cfgPath, env: envTls },
+    );
+    assert.equal(aliasTarget.fingerprint, fpA);
+    assert.equal(aliasTarget.caCert, '/profile/studio-ca.pem');
+
+    const plainAliasTarget = resolveCliConnectionTarget(
+      parseArgs(['ls', '--host-alias', 'plain'], envTls),
+      { configPath: cfgPath, env: envTls },
+    );
+    assert.equal(plainAliasTarget.fingerprint, fpB);
+    assert.equal(plainAliasTarget.caCert, '/env/ca.pem');
+
+    // Explicit CLI flags override profile and env vars
+    const cliOverrideTarget = resolveCliConnectionTarget(
+      parseArgs(
+        [
+          'ls',
+          '--host-alias',
+          'studio',
+          '--fingerprint',
+          fpC,
+          '--ca-cert',
+          '/cli/override.pem',
+        ],
+        envTls,
+      ),
+      { configPath: cfgPath, env: envTls },
+    );
+    assert.equal(cliOverrideTarget.fingerprint, fpC);
+    assert.equal(cliOverrideTarget.caCert, '/cli/override.pem');
+
+    // default-host uses profile TLS when env vars are absent, and prefers env vars when set
+    const defaultTarget = resolveCliConnectionTarget(parseArgs(['ls'], {}), {
+      configPath: cfgPath,
+      env: {},
+    });
+    assert.equal(defaultTarget.targetSource, 'default-host');
+    assert.equal(defaultTarget.fingerprint, fpA);
+    assert.equal(defaultTarget.caCert, '/profile/office-ca.pem');
+
+    const defaultEnvTarget = resolveCliConnectionTarget(
+      parseArgs(['ls'], envTls),
+      { configPath: cfgPath, env: envTls },
+    );
+    assert.equal(defaultEnvTarget.targetSource, 'default-host');
+    assert.equal(defaultEnvTarget.fingerprint, fpB);
+    assert.equal(defaultEnvTarget.caCert, '/env/ca.pem');
+
+    // AIRBRIDGE_HOST_ALIAS uses profile TLS when env TLS is absent, and prefers env TLS when set
+    const envAliasNoTls = { AIRBRIDGE_HOST_ALIAS: 'studio' };
+    const envAliasTarget = resolveCliConnectionTarget(
+      parseArgs(['ls'], envAliasNoTls),
+      { configPath: cfgPath, env: envAliasNoTls },
+    );
+    assert.equal(envAliasTarget.targetSource, 'env-host-alias');
+    assert.equal(envAliasTarget.fingerprint, fpA);
+    assert.equal(envAliasTarget.caCert, '/profile/studio-ca.pem');
+
+    const envAliasWithTls = { AIRBRIDGE_HOST_ALIAS: 'studio', ...envTls };
+    const envAliasOverrideTarget = resolveCliConnectionTarget(
+      parseArgs(['ls'], envAliasWithTls),
+      { configPath: cfgPath, env: envAliasWithTls },
+    );
+    assert.equal(envAliasOverrideTarget.fingerprint, fpB);
+    assert.equal(envAliasOverrideTarget.caCert, '/env/ca.pem');
+  });
+});

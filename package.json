@@ -17,6 +17,7 @@
     "setup": "cd server && npm install --ignore-scripts && cd ../frontend && npm install --ignore-scripts && npm run build",
     "build": "cd frontend && npm run build",
     "check:syntax": "node scripts/check-syntax.mjs",
+    "check:docs-parity": "node scripts/check-docs-parity.mjs",
     "check:server": "npm --prefix server run check",
     "check:versions": "node scripts/check-version-parity.mjs",
     "lint:non-frontend": "oxlint --deny-warnings bin server scripts tools/tray-helper docs",
@@ -24,7 +25,7 @@
     "format": "prettier --write \"bin/**/*.{js,cjs,mjs}\" \"server/**/*.{js,cjs,mjs}\" \"scripts/**/*.{js,cjs,mjs}\" \"tools/tray-helper/**/*.{js,cjs,mjs}\" \"docs/**/*.{js,cjs,mjs}\"",
     "hooks:install": "git config core.hooksPath .githooks",
     "test:cli": "cd bin && node --test",
-    "test:scripts": "node --test scripts/check-syntax.test.mjs scripts/release-scripts.test.mjs scripts/standalone-entry.test.mjs scripts/install-scripts.test.mjs",
+    "test:scripts": "node --test scripts/check-syntax.test.mjs scripts/check-docs-parity.test.mjs scripts/release-scripts.test.mjs scripts/standalone-entry.test.mjs scripts/install-scripts.test.mjs",
     "start": "node server/index.js",
     "dev": "node server/index.js"
   },
