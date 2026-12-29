@@ -557,10 +557,36 @@ func (s *Server) handleUploadParallel(w http.ResponseWriter, r *http.Request) {
 				"files": []map[string]any{{"name": path.Base(st.SavedName), "relativePath": st.SavedName, "size": st.SavedSize}},
 			})
 		}
-		writeJSON(w, http.StatusOK, parallelStatusPayload(st, true))
+		writeJSON(w, http.StatusOK, parallelChunkPayload(st, chunkIdx))
 		return
 	}
 	writeJSON(w, http.StatusBadRequest, map[string]string{"error": "No chunk file provided"})
+}
+
+func parallelChunkPayload(st uploads.Status, chunkIndex int) map[string]any {
+	out := map[string]any{
+		"success":       true,
+		"exists":        true,
+		"completed":     st.Status == "completed",
+		"aborted":       st.Status == "aborted",
+		"paused":        st.Status == "paused",
+		"fileId":        st.FileID,
+		"filename":      st.Filename,
+		"chunkIndex":    chunkIndex,
+		"receivedCount": st.ReceivedCount,
+		"totalChunks":   st.TotalChunks,
+		"status":        st.Status,
+	}
+	if st.SavedName != "" {
+		out["savedName"] = st.SavedName
+		out["savedSize"] = st.SavedSize
+		out["file"] = map[string]any{
+			"name":         path.Base(st.SavedName),
+			"relativePath": st.SavedName,
+			"size":         st.SavedSize,
+		}
+	}
+	return out
 }
 
 func parallelStatusPayload(st uploads.Status, exists bool) map[string]any {
@@ -573,6 +599,7 @@ func parallelStatusPayload(st uploads.Status, exists bool) map[string]any {
 		"fileId":         st.FileID,
 		"filename":       st.Filename,
 		"totalChunks":    st.TotalChunks,
+		"receivedCount":  st.ReceivedCount,
 		"receivedChunks": st.ReceivedChunks,
 		"status":         st.Status,
 	}
@@ -609,6 +636,7 @@ func (s *Server) handleUploadParallelStatus(w http.ResponseWriter, r *http.Reque
 				"completed":      false,
 				"aborted":        false,
 				"receivedChunks": []int{},
+				"receivedCount":  0,
 				"totalChunks":    0,
 				"chunkSize":      0,
 				"fileSize":       nil,

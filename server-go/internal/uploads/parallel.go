@@ -29,11 +29,11 @@ var uploadBufPool = sync.Pool{
 }
 
 type chunkSeqReader struct {
-	root   *os.Root
-	fileID string
-	total  int
-	idx    int
-	cur    *os.File
+	root     *os.Root
+	stageDir string
+	total    int
+	idx      int
+	cur      *os.File
 }
 
 func (c *chunkSeqReader) Read(p []byte) (int, error) {
@@ -42,7 +42,7 @@ func (c *chunkSeqReader) Read(p []byte) (int, error) {
 			if c.idx >= c.total {
 				return 0, io.EOF
 			}
-			partRel := filepath.Join(c.fileID, fmt.Sprintf("chunk-%d.part", c.idx))
+			partRel := filepath.Join(c.stageDir, fmt.Sprintf("chunk-%d.part", c.idx))
 			f, err := c.root.Open(partRel)
 			if err != nil {
 				return 0, err
@@ -87,6 +87,7 @@ type Status struct {
 	FileID         string `json:"fileId"`
 	Filename       string `json:"filename"`
 	TotalChunks    int    `json:"totalChunks"`
+	ReceivedCount  int    `json:"receivedCount"`
 	ReceivedChunks []int  `json:"receivedChunks"`
 	Status         string `json:"status"`
 	SavedName      string `json:"savedName,omitempty"`
@@ -94,18 +95,25 @@ type Status struct {
 }
 
 type transfer struct {
-	fileID      string
-	ownerID     string
-	filename    string
-	totalChunks int
-	received    map[int]struct{}
-	paused      bool
-	aborted     bool
-	merging     bool
-	completed   bool
-	savedName   string
-	savedSize   int64
-	updatedAt   time.Time
+	fileID         string
+	stageDir       string
+	ownerID        string
+	filename       string
+	totalChunks    int
+	received       map[int]struct{}
+	activeWrites   int
+	paused         bool
+	aborted        bool
+	merging        bool
+	completed      bool
+	cleanupPending bool
+	stageCleaned   bool
+	savedName      string
+	savedSize      int64
+	updatedAt      time.Time
+
+	dirOnce sync.Once
+	dirErr  error
 }
 
 // Manager coordinates resumable multi-chunk uploads strictly inside <dataDir>/chunks.
@@ -113,7 +121,12 @@ type Manager struct {
 	mu        sync.Mutex
 	dir       string
 	root      *os.Root
+	nextSeq   uint64
 	transfers map[string]*transfer
+
+	// Optional hooks for deterministic concurrency tests.
+	mkdirHook     func(stageDir string)
+	removeAllHook func(stageDir string)
 }
 
 func Open(dataDir string) (*Manager, error) {
@@ -143,6 +156,40 @@ func (m *Manager) Close() error {
 	return m.root.Close()
 }
 
+// claimStageCleanupLocked returns the stage directory to remove outside m.mu
+// once no chunk writes or merge are in flight for tr. Caller must hold m.mu.
+func (tr *transfer) claimStageCleanupLocked() string {
+	if tr.stageCleaned || tr.activeWrites > 0 || tr.merging {
+		return ""
+	}
+	tr.stageCleaned = true
+	tr.cleanupPending = false
+	return tr.stageDir
+}
+
+func (m *Manager) ensureStageDir(tr *transfer) error {
+	tr.dirOnce.Do(func() {
+		if m.mkdirHook != nil {
+			m.mkdirHook(tr.stageDir)
+		}
+		err := m.root.Mkdir(tr.stageDir, 0o700)
+		if err != nil && !errors.Is(err, os.ErrExist) {
+			tr.dirErr = err
+		}
+	})
+	return tr.dirErr
+}
+
+func (m *Manager) removeStageDir(stageDir string) {
+	if stageDir == "" {
+		return
+	}
+	if m.removeAllHook != nil {
+		m.removeAllHook(stageDir)
+	}
+	_ = m.root.RemoveAll(stageDir)
+}
+
 func (m *Manager) WriteChunkWithPolicy(fileID, ownerID, filename, collisionPolicy string, chunkIndex, totalChunks int, r io.Reader, store *vault.Store, canOverwrite func(normRel string) bool) (Status, bool, error) {
 	if !reFileID.MatchString(fileID) {
 		return Status{}, false, ErrInvalidFileID
@@ -157,12 +204,10 @@ func (m *Manager) WriteChunkWithPolicy(fileID, ownerID, filename, collisionPolic
 	m.mu.Lock()
 	tr, ok := m.transfers[fileID]
 	if !ok {
-		if err := m.root.Mkdir(fileID, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-			m.mu.Unlock()
-			return Status{}, false, err
-		}
+		m.nextSeq++
 		tr = &transfer{
 			fileID:      fileID,
+			stageDir:    fmt.Sprintf("%s-%d", fileID, m.nextSeq),
 			ownerID:     ownerID,
 			filename:    filename,
 			totalChunks: totalChunks,
@@ -180,7 +225,7 @@ func (m *Manager) WriteChunkWithPolicy(fileID, ownerID, filename, collisionPolic
 			return Status{}, false, ErrAborted
 		}
 		if tr.completed || tr.merging {
-			st := tr.snapshot()
+			st := tr.progress()
 			m.mu.Unlock()
 			return st, false, nil
 		}
@@ -191,11 +236,37 @@ func (m *Manager) WriteChunkWithPolicy(fileID, ownerID, filename, collisionPolic
 	}
 	tr.paused = false
 	tr.updatedAt = time.Now()
+	tr.activeWrites++
+	m.nextSeq++
+	writeSeq := m.nextSeq
+	stageDir := tr.stageDir
 	m.mu.Unlock()
 
-	chunkRel := filepath.Join(fileID, fmt.Sprintf("chunk-%d.part", chunkIndex))
-	f, err := m.root.OpenFile(chunkRel, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	releaseWriteOnErr := func(removeIfEmpty bool) string {
+		m.mu.Lock()
+		tr.activeWrites--
+		var cleanupDir string
+		if tr.cleanupPending {
+			cleanupDir = tr.claimStageCleanupLocked()
+		} else if removeIfEmpty && m.transfers[fileID] == tr && len(tr.received) == 0 && tr.activeWrites == 0 && !tr.aborted && !tr.completed && !tr.merging {
+			delete(m.transfers, fileID)
+		}
+		m.mu.Unlock()
+		return cleanupDir
+	}
+
+	if err := m.ensureStageDir(tr); err != nil {
+		cleanupDir := releaseWriteOnErr(true)
+		m.removeStageDir(cleanupDir)
+		return Status{}, false, err
+	}
+
+	tmpRel := filepath.Join(stageDir, fmt.Sprintf("chunk-%d-%d.tmp", chunkIndex, writeSeq))
+	chunkRel := filepath.Join(stageDir, fmt.Sprintf("chunk-%d.part", chunkIndex))
+	f, err := m.root.OpenFile(tmpRel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
+		cleanupDir := releaseWriteOnErr(false)
+		m.removeStageDir(cleanupDir)
 		return Status{}, false, err
 	}
 	bufPtr := uploadBufPool.Get().(*[]byte)
@@ -203,22 +274,60 @@ func (m *Manager) WriteChunkWithPolicy(fileID, ownerID, filename, collisionPolic
 	uploadBufPool.Put(bufPtr)
 	closeErr := f.Close()
 	if copyErr != nil || closeErr != nil {
-		_ = m.root.Remove(chunkRel)
+		_ = m.root.Remove(tmpRel)
+		cleanupDir := releaseWriteOnErr(false)
+		m.removeStageDir(cleanupDir)
 		if copyErr != nil {
 			return Status{}, false, copyErr
 		}
 		return Status{}, false, closeErr
 	}
 
-	m.mu.Lock()
-	tr, exists := m.transfers[fileID]
-	if !exists || tr.aborted {
+	if renameErr := m.root.Rename(tmpRel, chunkRel); renameErr != nil {
+		_ = m.root.Remove(tmpRel)
+		m.mu.Lock()
+		tr.activeWrites--
+		cur, exists := m.transfers[fileID]
+		var cleanupDir string
+		if tr.cleanupPending {
+			cleanupDir = tr.claimStageCleanupLocked()
+		}
+		if !exists || cur != tr || tr.aborted {
+			m.mu.Unlock()
+			m.removeStageDir(cleanupDir)
+			return Status{}, false, ErrAborted
+		}
+		if tr.completed || tr.merging {
+			st := tr.progress()
+			m.mu.Unlock()
+			m.removeStageDir(cleanupDir)
+			return st, false, nil
+		}
 		m.mu.Unlock()
+		m.removeStageDir(cleanupDir)
+		return Status{}, false, renameErr
+	}
+
+	m.mu.Lock()
+	tr.activeWrites--
+	cur, exists := m.transfers[fileID]
+	if !exists || cur != tr || tr.aborted {
+		var cleanupDir string
+		if tr.cleanupPending {
+			cleanupDir = tr.claimStageCleanupLocked()
+		}
+		m.mu.Unlock()
+		m.removeStageDir(cleanupDir)
 		return Status{}, false, ErrAborted
 	}
 	if tr.completed || tr.merging {
-		st := tr.snapshot()
+		st := tr.progress()
+		var cleanupDir string
+		if tr.cleanupPending {
+			cleanupDir = tr.claimStageCleanupLocked()
+		}
 		m.mu.Unlock()
+		m.removeStageDir(cleanupDir)
 		return st, false, nil
 	}
 	tr.received[chunkIndex] = struct{}{}
@@ -226,26 +335,25 @@ func (m *Manager) WriteChunkWithPolicy(fileID, ownerID, filename, collisionPolic
 	completeNow := len(tr.received) == tr.totalChunks
 	finalName := tr.filename
 	total := tr.totalChunks
-	if completeNow {
-		tr.merging = true
-	}
-	m.mu.Unlock()
-
 	if !completeNow {
-		return m.snapshotLocked(fileID), false, nil
+		st := tr.progress()
+		m.mu.Unlock()
+		return st, false, nil
 	}
+	tr.merging = true
+	m.mu.Unlock()
 
 	if strings.EqualFold(strings.TrimSpace(collisionPolicy), "overwrite") && canOverwrite != nil {
 		normRel, normErr := vault.SanitizeUploadRelPath(finalName)
 		if normErr != nil || (store.Exists(normRel) && !canOverwrite(normRel)) {
 			m.mu.Lock()
-			if cur, ok := m.transfers[fileID]; ok {
-				cur.merging = false
-				cur.aborted = true
-				cur.updatedAt = time.Now()
-			}
-			_ = m.root.RemoveAll(fileID)
+			tr.merging = false
+			tr.aborted = true
+			tr.cleanupPending = true
+			tr.updatedAt = time.Now()
+			cleanupDir := tr.claimStageCleanupLocked()
 			m.mu.Unlock()
+			m.removeStageDir(cleanupDir)
 			if normErr != nil {
 				return Status{}, false, vault.ErrForbidden
 			}
@@ -254,36 +362,50 @@ func (m *Manager) WriteChunkWithPolicy(fileID, ownerID, filename, collisionPolic
 	}
 
 	seq := &chunkSeqReader{
-		root:   m.root,
-		fileID: fileID,
-		total:  total,
+		root:     m.root,
+		stageDir: stageDir,
+		total:    total,
 	}
 	savedName, savedSize, _, saveErr := store.SaveStreamRel(finalName, collisionPolicy, seq)
 	_ = seq.Close()
 	if saveErr != nil {
 		m.mu.Lock()
-		if cur, ok := m.transfers[fileID]; ok {
-			cur.merging = false
+		tr.merging = false
+		aborted := tr.aborted
+		var cleanupDir string
+		if tr.cleanupPending {
+			cleanupDir = tr.claimStageCleanupLocked()
 		}
 		m.mu.Unlock()
+		m.removeStageDir(cleanupDir)
+		if aborted {
+			return Status{}, false, ErrAborted
+		}
 		return Status{}, false, saveErr
 	}
 
 	m.mu.Lock()
-	cur, ok := m.transfers[fileID]
-	if !ok || cur.aborted {
+	cur, ok = m.transfers[fileID]
+	if !ok || cur != tr || tr.aborted {
+		tr.merging = false
+		tr.cleanupPending = true
+		cleanupDir := tr.claimStageCleanupLocked()
 		m.mu.Unlock()
 		_ = store.Delete(savedName)
+		m.removeStageDir(cleanupDir)
 		return Status{}, false, ErrAborted
 	}
-	cur.merging = false
-	cur.completed = true
-	cur.savedName = savedName
-	cur.savedSize = savedSize
-	cur.updatedAt = time.Now()
-	_ = m.root.RemoveAll(fileID)
-	st := cur.snapshot()
+	tr.merging = false
+	tr.completed = true
+	tr.savedName = savedName
+	tr.savedSize = savedSize
+	tr.updatedAt = time.Now()
+	tr.cleanupPending = true
+	cleanupDir := tr.claimStageCleanupLocked()
+	st := tr.progress()
 	m.mu.Unlock()
+
+	m.removeStageDir(cleanupDir)
 	return st, true, nil
 }
 
@@ -331,47 +453,74 @@ func (m *Manager) Abort(fileID, ownerID string) error {
 		return ErrInvalidFileID
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	tr, ok := m.transfers[fileID]
 	if !ok {
+		m.mu.Unlock()
 		return ErrNotFound
 	}
 	if tr.ownerID != ownerID {
+		m.mu.Unlock()
 		return ErrForbidden
 	}
 	tr.aborted = true
+	tr.cleanupPending = true
 	tr.updatedAt = time.Now()
-	_ = m.root.RemoveAll(fileID)
+	cleanupDir := tr.claimStageCleanupLocked()
+	m.mu.Unlock()
+
+	m.removeStageDir(cleanupDir)
 	return nil
 }
 
 func (m *Manager) ReapExpired(maxAge time.Duration) int {
 	cutoff := time.Now().Add(-maxAge)
+	var dirsToRemove []string
 	removed := 0
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	for id, tr := range m.transfers {
-		if tr.merging {
+		if tr.merging || tr.activeWrites > 0 {
 			continue
 		}
 		if tr.updatedAt.Before(cutoff) {
-			if !tr.completed {
-				_ = m.root.RemoveAll(id)
+			tr.cleanupPending = true
+			if dir := tr.claimStageCleanupLocked(); dir != "" {
+				dirsToRemove = append(dirsToRemove, dir)
 			}
 			delete(m.transfers, id)
 			removed++
 		}
 	}
+	m.mu.Unlock()
+
+	for _, dir := range dirsToRemove {
+		m.removeStageDir(dir)
+	}
 	return removed
 }
 
-func (m *Manager) snapshotLocked(fileID string) Status {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if tr, ok := m.transfers[fileID]; ok {
-		return tr.snapshot()
+func (t *transfer) statusString() string {
+	if t.aborted {
+		return "aborted"
 	}
-	return Status{}
+	if t.completed {
+		return "completed"
+	}
+	if t.paused {
+		return "paused"
+	}
+	return "uploading"
+}
+
+func (t *transfer) progress() Status {
+	return Status{
+		FileID:        t.fileID,
+		Filename:      t.filename,
+		TotalChunks:   t.totalChunks,
+		ReceivedCount: len(t.received),
+		Status:        t.statusString(),
+		SavedName:     t.savedName,
+		SavedSize:     t.savedSize,
+	}
 }
 
 func (t *transfer) snapshot() Status {
@@ -380,23 +529,9 @@ func (t *transfer) snapshot() Status {
 		chunks = append(chunks, idx)
 	}
 	slices.Sort(chunks)
-	status := "uploading"
-	if t.aborted {
-		status = "aborted"
-	} else if t.completed {
-		status = "completed"
-	} else if t.paused {
-		status = "paused"
-	}
-	return Status{
-		FileID:         t.fileID,
-		Filename:       t.filename,
-		TotalChunks:    t.totalChunks,
-		ReceivedChunks: chunks,
-		Status:         status,
-		SavedName:      t.savedName,
-		SavedSize:      t.savedSize,
-	}
+	st := t.progress()
+	st.ReceivedChunks = chunks
+	return st
 }
 
 func ParseChunkInt(raw string) (int, error) {
