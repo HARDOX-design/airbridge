@@ -679,14 +679,14 @@ func RunUninstall(args []string, opts Options) error {
 	case "win32":
 		startMenu, desktop := windowsShortcutPaths(opts)
 		for _, p := range []string{startMenu, desktop} {
-			if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return fmt.Errorf("remove shortcut %q: %w", p, err)
 			}
 		}
 	}
 
 	if !*keepBinary && strings.TrimSpace(*binPath) != "" {
-		if err := os.Remove(*binPath); err != nil && !os.IsNotExist(err) {
+		if err := os.Remove(*binPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			if opts.Platform == "win32" {
 				// On Windows, a running binary cannot unlink itself; schedule deferred deletion.
 				cmdLine := fmt.Sprintf(`ping -n 2 127.0.0.1 >nul & del /f /q "%s"`, *binPath)
