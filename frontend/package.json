@@ -20,8 +20,8 @@
     "test:command-palette": "node test/commandPaletteFlows.test.mjs",
     "test:pairing-stage": "node test/pairingStage.test.mjs",
     "test:drag-drop": "node test/dragDropVisibility.test.mjs",
-    "test:docs-a11y": "node test/docs-a11y.audit.mjs && node test/docs-landing-a11y.audit.mjs && node test/docs-mobile-handoff.test.mjs",
-    "test:undo-flows": "node test/destructiveGuardsAndUndo.test.mjs && node test/dockedUndoPill.test.mjs && node test/dockedToastPill.test.mjs",
+    "test:docs-a11y": "node test/run-playwright-suites.mjs --label docs-a11y test/docs-a11y.audit.mjs test/docs-landing-a11y.audit.mjs test/docs-mobile-handoff.test.mjs",
+    "test:undo-flows": "node test/run-playwright-suites.mjs --label undo-flows test/destructiveGuardsAndUndo.test.mjs test/dockedUndoPill.test.mjs test/dockedToastPill.test.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
