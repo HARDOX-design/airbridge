@@ -54,8 +54,21 @@ func (s *Server) registerDesktopSettingsRoutes() {
 }
 
 // isVerifiedHostRequest enforces strict host-only authorization: loopback origin,
-// non-simulated peer, and constant-time verified boot host token.
+// non-simulated peer, and constant-time verified boot host token via header only.
 func (s *Server) isVerifiedHostRequest(r *http.Request) bool {
+	if !isLoopbackRequest(r) {
+		return false
+	}
+	if r.URL.Query().Get("simulatePeer") == "1" {
+		return false
+	}
+	token := strings.TrimSpace(r.Header.Get("x-airbridge-host-token"))
+	return s.sec.VerifyHostToken(token)
+}
+
+// isVerifiedHostSSERequest enforces host-only authorization for SSE endpoints
+// (EventSource cannot set custom headers, so ?hostToken= is permitted here only).
+func (s *Server) isVerifiedHostSSERequest(r *http.Request) bool {
 	if !isLoopbackRequest(r) {
 		return false
 	}

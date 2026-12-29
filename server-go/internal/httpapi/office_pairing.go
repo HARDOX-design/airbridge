@@ -56,7 +56,7 @@ func resolveOfficeDeviceName(candidates ...string) string {
 
 func (s *Server) notifyPairingCredentialConsumed(kind, devID, devName string) {
 	s.pairingSSE.emitCredentialConsumed(kind, devID, devName)
-	s.hub.Broadcast(map[string]any{
+	s.hub.BroadcastHostOnly(map[string]any{
 		"type":       "pairing_credential_consumed",
 		"kind":       kind,
 		"deviceName": devName,
@@ -80,7 +80,7 @@ func (s *Server) requestOfficeApproval(
 		return
 	}
 	s.sec.LogAudit(auditEvent, ip, devID)
-	s.hub.Broadcast(map[string]any{
+	s.hub.BroadcastHostOnly(map[string]any{
 		"type":    "device_approval_requested",
 		"device":  reqItem,
 		"request": reqItem,
@@ -226,7 +226,7 @@ func (s *Server) handleOfficeApproveDevice(w http.ResponseWriter, r *http.Reques
 	if approve {
 		status = "approved"
 	}
-	s.hub.Broadcast(map[string]any{
+	s.hub.BroadcastHostOnly(map[string]any{
 		"type":     "device_approval_resolved",
 		"deviceId": devID,
 		"approved": approve,
@@ -550,7 +550,7 @@ func (s *Server) handleOfficeRedeemTicket(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleOfficePairingEvents(w http.ResponseWriter, r *http.Request) {
-	isHost := s.isVerifiedHostRequest(r)
+	isHost := s.isVerifiedHostSSERequest(r)
 	devID := ""
 	if !isHost {
 		devID = s.resolveClientDeviceID(r)
