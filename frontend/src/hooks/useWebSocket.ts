@@ -33,6 +33,7 @@ import {
   clearChatHistory,
   clearClipboardHistory,
   deleteClipboardItem as deleteCachedClipboardItem,
+  deleteClipboardItems as deleteCachedClipboardItems,
   deleteOutboxMessage,
   hydrateHistory,
   putChatMessage,
@@ -2215,6 +2216,27 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               break;
             }
 
+            case 'clipboard_delete_batch': {
+              const rawIds: unknown[] = Array.isArray(data.ids)
+                ? data.ids
+                : data.payload && Array.isArray(data.payload.ids)
+                  ? data.payload.ids
+                  : [];
+              const deletedIds: string[] = Array.from(
+                new Set(
+                  rawIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+                )
+              );
+              if (deletedIds.length > 0) {
+                const deletedSet = new Set(deletedIds);
+                const next = clipboardItemsRef.current.filter((item) => !deletedSet.has(item.id));
+                clipboardItemsRef.current = next;
+                setClipboardItems(next);
+                void deleteCachedClipboardItems(deletedIds);
+              }
+              break;
+            }
+
             case 'clipboard_cleared': {
               clipboardClearEpochRef.current += 1;
               const preservedPinned = data.preservedPinned !== false;
@@ -2924,6 +2946,89 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       return false;
     }
   }, [showToast]);
+
+  const deleteClipboardItems = useCallback(async (
+    ids: string[]
+  ): Promise<{ deletedIds: string[]; failedIds: string[]; error?: string }> => {
+    const uniqueIds = Array.from(
+      new Set(ids.map((id) => (typeof id === 'string' ? id.trim() : '')).filter(Boolean))
+    );
+    if (uniqueIds.length === 0) {
+      return { deletedIds: [], failedIds: [] };
+    }
+
+    const applyBatchRemoval = (removedIds: string[]) => {
+      if (removedIds.length === 0) return;
+      const removedSet = new Set(removedIds);
+      const next = clipboardItemsRef.current.filter((item) => !removedSet.has(item.id));
+      clipboardItemsRef.current = next;
+      setClipboardItems(next);
+      void deleteCachedClipboardItems(removedIds);
+    };
+
+    try {
+      const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
+      if (officePinRef.current) headers['x-airbridge-pin'] = officePinRef.current;
+      const res = await fetch(serverUrl('/api/clipboard/delete-batch'), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ ids: uniqueIds }),
+      });
+      const data = await res.json().catch(() => ({}));
+
+      if (res.ok) {
+        const deletedIds = Array.isArray(data.deletedIds)
+          ? data.deletedIds.filter((id: unknown): id is string => typeof id === 'string' && id.length > 0)
+          : uniqueIds;
+        const notFoundIds = Array.isArray(data.notFoundIds)
+          ? data.notFoundIds.filter((id: unknown): id is string => typeof id === 'string' && id.length > 0)
+          : [];
+        const removedIds = Array.from(new Set([...deletedIds, ...notFoundIds]));
+        const finalRemoved = removedIds.length > 0 ? removedIds : uniqueIds;
+        applyBatchRemoval(finalRemoved);
+        return { deletedIds: finalRemoved, failedIds: [] };
+      }
+
+      if (res.status === 404 && Array.isArray(data.notFoundIds)) {
+        applyBatchRemoval(uniqueIds);
+        return { deletedIds: uniqueIds, failedIds: [] };
+      }
+
+      const isUnsupportedBatchEndpoint =
+        res.status === 405 ||
+        res.status === 501 ||
+        (res.status === 404 && !Array.isArray(data.notFoundIds) && !Array.isArray(data.deletedIds));
+
+      if (isUnsupportedBatchEndpoint) {
+        const fallbackHeaders = getAuthHeaders();
+        if (officePinRef.current) fallbackHeaders['x-airbridge-pin'] = officePinRef.current;
+        const deletedIds: string[] = [];
+        const failedIds: string[] = [];
+        for (const id of uniqueIds) {
+          try {
+            const singleRes = await fetch(serverUrl(`/api/clipboard/${encodeURIComponent(id)}`), {
+              method: 'DELETE',
+              headers: fallbackHeaders,
+            });
+            if (singleRes.ok || singleRes.status === 404) {
+              deletedIds.push(id);
+            } else {
+              failedIds.push(id);
+            }
+          } catch {
+            failedIds.push(id);
+          }
+        }
+        applyBatchRemoval(deletedIds);
+        return { deletedIds, failedIds };
+      }
+
+      const serverError = typeof data.error === 'string' && data.error.trim() ? data.error.trim() : undefined;
+      return { deletedIds: [], failedIds: uniqueIds, error: serverError };
+    } catch {
+      return { deletedIds: [], failedIds: uniqueIds };
+    }
+  }, []);
 
   const clearClipboard = useCallback(async (): Promise<boolean> => {
     if (isClearingClipboardRef.current) return false;
@@ -3842,6 +3947,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     sendClipboardImage,
     toggleClipboardPin,
     deleteClipboardItem,
+    deleteClipboardItems,
     clearClipboard,
     ringDevice,
     sendDirectSignal,

@@ -510,6 +510,9 @@ interface UniversalClipboardProps {
   onPasteFiles?: (clipboardData: DataTransfer | null) => boolean;
   onTogglePinClipboardItem?: (id: string, pinned?: boolean) => Promise<boolean> | void;
   onDeleteClipboardItem?: (id: string) => Promise<boolean> | void;
+  onDeleteClipboardItems?: (
+    ids: string[]
+  ) => Promise<{ deletedIds: string[]; failedIds: string[]; error?: string } | boolean> | void;
   onClearClipboard?: () => Promise<boolean> | void;
   myDeviceId?: string;
   isMac: boolean;
@@ -535,6 +538,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   onPasteFiles,
   onTogglePinClipboardItem,
   onDeleteClipboardItem,
+  onDeleteClipboardItems,
   onClearClipboard,
   myDeviceId,
   isMac,
@@ -736,44 +740,72 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
       return ok !== false;
     }
 
-    if (!onDeleteClipboardItem) return false;
+    if (!onDeleteClipboardItems && !onDeleteClipboardItem) return false;
     const targetIds = confirmState.targetIds;
     if (targetIds.length === 0) return true;
 
     let deletedCount = 0;
-    const failedIds: string[] = [];
+    let failedIds: string[] = [];
+    let batchError: string | undefined;
 
-    for (const id of targetIds) {
-      setDeletingIds((prev) => {
-        if (prev.has(id)) return prev;
-        const next = new Set(prev);
+    setDeletingIds((prev) => {
+      const next = new Set(prev);
+      for (const id of targetIds) {
         next.add(id);
-        return next;
-      });
-      try {
-        const result = await onDeleteClipboardItem(id);
-        if (result === false) {
-          failedIds.push(id);
-        } else {
-          deletedCount += 1;
-        }
-      } catch {
-        failedIds.push(id);
-      } finally {
-        setDeletingIds((prev) => {
-          if (!prev.has(id)) return prev;
-          const next = new Set(prev);
-          next.delete(id);
-          return next;
-        });
       }
+      return next;
+    });
+
+    try {
+      if (onDeleteClipboardItems) {
+        const result = await onDeleteClipboardItems(targetIds);
+        if (result === false) {
+          failedIds = [...targetIds];
+        } else if (result && typeof result === 'object') {
+          deletedCount = result.deletedIds.length;
+          failedIds = result.failedIds;
+          batchError = result.error;
+        } else {
+          deletedCount = targetIds.length;
+        }
+      } else if (onDeleteClipboardItem) {
+        for (const id of targetIds) {
+          try {
+            const result = await onDeleteClipboardItem(id);
+            if (result === false) {
+              failedIds.push(id);
+            } else {
+              deletedCount += 1;
+            }
+          } catch {
+            failedIds.push(id);
+          }
+        }
+      }
+    } catch (err) {
+      failedIds = [...targetIds];
+      if (err instanceof Error && err.message) {
+        batchError = err.message;
+      }
+    } finally {
+      setDeletingIds((prev) => {
+        let changed = false;
+        const next = new Set(prev);
+        for (const id of targetIds) {
+          if (next.delete(id)) {
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
     }
 
     if (failedIds.length === 0) {
+      const toastCount = deletedCount > 0 ? deletedCount : targetIds.length;
       showToast(
-        deletedCount === 1
+        toastCount === 1
           ? t('clipboard.clearedMatchingOne')
-          : t('clipboard.clearedMatchingMany', { count: deletedCount }),
+          : t('clipboard.clearedMatchingMany', { count: toastCount }),
         'info'
       );
       return true;
@@ -788,9 +820,9 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
             deleted: deletedCount,
             failed: failedIds.length,
           })
-        : t('clipboard.clearMatchingFailed')
+        : batchError || t('clipboard.clearMatchingFailed')
     );
-  }, [canClearClipboard, confirmState, onClearClipboard, onDeleteClipboardItem, showToast, t]);
+  }, [canClearClipboard, confirmState, onClearClipboard, onDeleteClipboardItem, onDeleteClipboardItems, showToast, t]);
 
   return (
     <div className="max-w-3xl mx-auto space-y-6">
@@ -911,7 +943,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
 
               {canClearClipboard &&
                 (isSearching
-                  ? onDeleteClipboardItem && matchingDeletableItems.length > 0 && (
+                  ? (onDeleteClipboardItems || onDeleteClipboardItem) && matchingDeletableItems.length > 0 && (
                       <button
                         type="button"
                         onClick={() =>

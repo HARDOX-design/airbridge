@@ -453,6 +453,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/clipboard/image/{id}", s.handleClipboardImageGet)
 	s.mux.HandleFunc("POST /api/clipboard/image/{id}/copy-host", s.handleClipboardImageCopyHost)
 	s.mux.HandleFunc("PATCH /api/clipboard/{id}/pin", s.handleClipboardPin)
+	s.mux.HandleFunc("POST /api/clipboard/delete-batch", s.handleClipboardDeleteBatch)
 	s.mux.HandleFunc("DELETE /api/clipboard/{id}", s.handleClipboardDelete)
 	s.mux.HandleFunc("POST /api/clipboard/clear", s.handleClipboardClear)
 
@@ -1551,6 +1552,84 @@ func (s *Server) handleClipboardPin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
 		"item":    updated,
+	})
+}
+
+const maxClipboardDeleteBatch = 200
+
+func (s *Server) handleClipboardDeleteBatch(w http.ResponseWriter, r *http.Request) {
+	if !requireJSONContentType(w, r) {
+		return
+	}
+	var body struct {
+		IDs []string `json:"ids"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Clipboard item IDs must be a non-empty array"})
+		return
+	}
+	if len(body.IDs) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Clipboard item IDs must be a non-empty array"})
+		return
+	}
+	if len(body.IDs) > maxClipboardDeleteBatch {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": fmt.Sprintf("Cannot delete more than %d clipboard items per request", maxClipboardDeleteBatch),
+		})
+		return
+	}
+
+	uniqueIDs := make([]string, 0, len(body.IDs))
+	seen := make(map[string]struct{}, len(body.IDs))
+	for _, rawID := range body.IDs {
+		trimmed := strings.TrimSpace(rawID)
+		if trimmed == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Clipboard item IDs must be non-empty strings"})
+			return
+		}
+		if _, dup := seen[trimmed]; !dup {
+			seen[trimmed] = struct{}{}
+			uniqueIDs = append(uniqueIDs, trimmed)
+		}
+	}
+
+	deleted, notFound, forbidden, err := s.state.DeleteClipboardBatch(uniqueIDs, s.isHostAuthorized(r), s.resolveClientDeviceID(r))
+	if err != nil {
+		switch {
+		case errors.Is(err, state.ErrForbidden):
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"error":        "Only the host or original sender can delete these clipboard items",
+				"forbiddenIds": forbidden,
+			})
+		case errors.Is(err, state.ErrClipNotFound):
+			writeJSON(w, http.StatusNotFound, map[string]any{
+				"error":       "Clipboard items not found",
+				"deletedIds":  []string{},
+				"notFoundIds": notFound,
+			})
+		default:
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to delete clipboard items"})
+		}
+		return
+	}
+
+	deletedIDs := make([]string, 0, len(deleted))
+	for _, item := range deleted {
+		deletedIDs = append(deletedIDs, item.ID)
+		if item.ImageID != "" && s.clips != nil {
+			s.clips.DeleteByID(item.ImageID)
+		}
+	}
+
+	s.hub.Broadcast(map[string]any{
+		"type": "clipboard_delete_batch",
+		"ids":  deletedIDs,
+	})
+	s.persistHistory()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":     true,
+		"deletedIds":  deletedIDs,
+		"notFoundIds": notFound,
 	})
 }
 

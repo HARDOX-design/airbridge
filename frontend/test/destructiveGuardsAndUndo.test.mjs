@@ -146,6 +146,8 @@ function HarnessApp() {
   const [pendingRemovals, setPendingRemovals] = useState([]);
   const [peerPreferences, setPeerPreferences] = useState(INITIAL_PREFS);
   const [activeToast, setActiveToast] = useState(null);
+  const [batchDeleteCalls, setBatchDeleteCalls] = useState([]);
+  const [singleDeleteCalls, setSingleDeleteCalls] = useState([]);
 
   // Async ConfirmModal test controls
   const [asyncModalOpen, setAsyncModalOpen] = useState(false);
@@ -174,6 +176,7 @@ function HarnessApp() {
   window.__setAsyncMode = (mode) => setAsyncMode(mode);
   window.__getClipIds = () => clips.map((c) => c.id);
   window.__getChatIds = () => chatMessages.map((m) => m.id);
+  window.__getClipboardDeleteStats = () => ({ batchDeleteCalls, singleDeleteCalls });
 
   return React.createElement(
     LiveAnnouncerProvider,
@@ -214,9 +217,17 @@ function HarnessApp() {
             items: clips,
             onSendClipboard: () => true,
             onDeleteClipboardItem: async (id) => {
+              setSingleDeleteCalls((prev) => [...prev, id]);
               await new Promise((r) => setTimeout(r, 25));
               setClips((prev) => prev.filter((item) => item.id !== id));
               return true;
+            },
+            onDeleteClipboardItems: async (ids) => {
+              setBatchDeleteCalls((prev) => [...prev, [...ids]]);
+              await new Promise((r) => setTimeout(r, 25));
+              const idSet = new Set(ids);
+              setClips((prev) => prev.filter((item) => !idSet.has(item.id)));
+              return { deletedIds: [...ids], failedIds: [] };
             },
             onClearClipboard: async () => {
               setClips((prev) => prev.filter((item) => item.pinned));
@@ -455,7 +466,11 @@ async function run() {
     await clipDialog.waitFor({ state: 'hidden' });
     const remainingClipIds = await page.evaluate(() => window.__getClipIds());
     assert.deepEqual(remainingClipIds.sort(), ['clip-inv-pinned', 'clip-other-1']);
-    console.log('  [PASS] UniversalClipboard Clear Matching deleted only 3 matching unpinned clips');
+    const deleteStats = await page.evaluate(() => window.__getClipboardDeleteStats());
+    assert.equal(deleteStats.batchDeleteCalls.length, 1);
+    assert.deepEqual([...deleteStats.batchDeleteCalls[0]].sort(), ['clip-inv-1', 'clip-inv-2', 'clip-inv-3']);
+    assert.equal(deleteStats.singleDeleteCalls.length, 0);
+    console.log('  [PASS] UniversalClipboard Clear Matching deleted 3 matching unpinned clips in a single batch call');
 
     // 4 & 5. RoomDirectoryCard: no inline undo strip on server removal + 5s global undo toast for local-only offline favorite
     console.log('4. Verifying RoomDirectoryCard global undo toast (no inline strip) & local favorite undo...');

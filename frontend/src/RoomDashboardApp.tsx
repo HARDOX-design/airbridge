@@ -406,6 +406,7 @@ const RoomDashboardContent: React.FC = () => {
     sendClipboardImage,
     toggleClipboardPin,
     deleteClipboardItem,
+    deleteClipboardItems,
     clearClipboard,
     ringDevice,
     sendDirectSignal,
@@ -2328,6 +2329,7 @@ const RoomDashboardContent: React.FC = () => {
                 onPasteFiles={handleClipboardFilePaste}
                 onTogglePinClipboardItem={toggleClipboardPin}
                 onDeleteClipboardItem={deleteClipboardItem}
+                onDeleteClipboardItems={deleteClipboardItems}
                 onClearClipboard={serverInfo?.isHost ? clearClipboard : undefined}
                 myDeviceId={myDeviceId}
                 isMac={isMac}

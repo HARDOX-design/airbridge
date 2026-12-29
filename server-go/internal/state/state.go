@@ -380,6 +380,54 @@ func (s *Store) DeleteClipboard(id string, isHost bool, requesterID string) (Cli
 	return target, nil
 }
 
+// DeleteClipboardBatch atomically validates and deletes multiple clipboard items.
+// If any existing target item is not authorized for deletion, it fails closed with ErrForbidden
+// without mutating state. If none of the requested IDs exist, it returns ErrClipNotFound.
+func (s *Store) DeleteClipboardBatch(ids []string, isHost bool, requesterID string) ([]ClipboardItem, []string, []string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	byID := make(map[string]ClipboardItem, len(s.clipboard))
+	for _, c := range s.clipboard {
+		byID[c.ID] = c
+	}
+
+	deletedSet := make(map[string]struct{}, len(ids))
+	deleted := make([]ClipboardItem, 0, len(ids))
+	notFound := make([]string, 0)
+	forbidden := make([]string, 0)
+
+	for _, id := range ids {
+		target, ok := byID[id]
+		if !ok {
+			notFound = append(notFound, id)
+			continue
+		}
+		if !isHost && (target.FromID == "" || target.FromID != requesterID) {
+			forbidden = append(forbidden, id)
+			continue
+		}
+		deletedSet[id] = struct{}{}
+		deleted = append(deleted, target)
+	}
+
+	if len(forbidden) > 0 {
+		return nil, notFound, forbidden, ErrForbidden
+	}
+	if len(deleted) == 0 {
+		return nil, notFound, nil, ErrClipNotFound
+	}
+
+	kept := make([]ClipboardItem, 0, len(s.clipboard)-len(deleted))
+	for _, c := range s.clipboard {
+		if _, remove := deletedSet[c.ID]; !remove {
+			kept = append(kept, c)
+		}
+	}
+	s.clipboard = kept
+	return deleted, notFound, nil, nil
+}
+
 // ClearClipboard removes unpinned clips (or all clips when includePinned is true).
 // Returns the number of preserved pinned clips and the remaining clipboard slice.
 func (s *Store) ClearClipboard(includePinned bool) (int, []ClipboardItem) {

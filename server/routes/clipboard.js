@@ -6,8 +6,10 @@ const {
   formatHostClipboardStatus,
 } = require('../lib/osClipboard');
 const {
+  MAX_CLIPBOARD_DELETE_BATCH,
   generateClipboardItemId,
   deleteClipboardItem,
+  deleteClipboardItemsBatch,
   clearClipboardHistory,
 } = require('../lib/clipboardMutations');
 const { MAX_PINNED_CLIPS } = require('../lib/stateStore');
@@ -469,6 +471,40 @@ function createClipboardRouter(options) {
     return res.json({ success: true, item: updated });
   });
 
+  router.post('/delete-batch', async (req, res) => {
+    const body =
+      req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+        ? req.body
+        : {};
+    const result = await deleteClipboardItemsBatch({
+      stateStore,
+      clipboardImageStore,
+      broadcast,
+      ids: body.ids,
+      isHost: isHostRequest(req, true),
+      requesterId: getClientDeviceId(req),
+    });
+    if (!result.ok) {
+      return res.status(result.status).json({
+        error: result.error,
+        ...(Array.isArray(result.forbiddenIds)
+          ? { forbiddenIds: result.forbiddenIds }
+          : {}),
+        ...(Array.isArray(result.deletedIds)
+          ? { deletedIds: result.deletedIds }
+          : {}),
+        ...(Array.isArray(result.notFoundIds)
+          ? { notFoundIds: result.notFoundIds }
+          : {}),
+      });
+    }
+    return res.json({
+      success: true,
+      deletedIds: result.deletedIds,
+      notFoundIds: result.notFoundIds,
+    });
+  });
+
   router.delete('/:id', async (req, res) => {
     const result = await deleteClipboardItem({
       stateStore,
@@ -511,4 +547,5 @@ module.exports = {
   createClipboardRouter,
   MAX_CLIPBOARD_BYTES,
   MAX_CLIPBOARD_IMAGE_BYTES,
+  MAX_CLIPBOARD_DELETE_BATCH,
 };

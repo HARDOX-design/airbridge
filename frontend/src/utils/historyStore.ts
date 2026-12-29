@@ -795,6 +795,16 @@ export async function replaceCachedClipboard(items: ClipboardItem[]): Promise<vo
 
 export async function deleteClipboardItem(id: string): Promise<void> {
   if (!id) return;
+  await deleteClipboardItems([id]);
+}
+
+export async function deleteClipboardItems(ids: string[]): Promise<void> {
+  if (!Array.isArray(ids) || ids.length === 0) return;
+  const uniqueIds = Array.from(
+    new Set(ids.filter((id): id is string => typeof id === 'string' && id.length > 0))
+  );
+  if (uniqueIds.length === 0) return;
+
   const gen = storeGenerations.clipboard;
   const db = await openHistoryDB();
   if (!db || storeGenerations.clipboard !== gen) return;
@@ -802,7 +812,10 @@ export async function deleteClipboardItem(id: string): Promise<void> {
   await new Promise<void>((resolve) => {
     try {
       const tx = db.transaction(STORE_CLIPBOARD, 'readwrite');
-      tx.objectStore(STORE_CLIPBOARD).delete(id);
+      const store = tx.objectStore(STORE_CLIPBOARD);
+      for (const id of uniqueIds) {
+        store.delete(id);
+      }
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
       tx.onabort = () => resolve();

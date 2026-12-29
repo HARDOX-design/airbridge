@@ -734,6 +734,23 @@ class StateStore {
         );
         break;
       }
+      case 'clipboard_delete_batch': {
+        const rawIds = Array.isArray(payload)
+          ? payload
+          : payload && typeof payload === 'object' && Array.isArray(payload.ids)
+            ? payload.ids
+            : [];
+        const idSet = new Set(
+          rawIds
+            .map((id) => (typeof id === 'string' ? id.trim() : ''))
+            .filter(Boolean),
+        );
+        if (idSet.size === 0) return;
+        this.state.clipboardHistory = this.state.clipboardHistory.filter(
+          (c) => c && !idSet.has(c.id),
+        );
+        break;
+      }
       case 'clipboard_clear': {
         const includePinned = Boolean(
           payload && typeof payload === 'object' && payload.includePinned,
@@ -1194,6 +1211,19 @@ class StateStore {
   recordClipboardDelete(id) {
     if (typeof id !== 'string' || !id.trim()) return Promise.resolve();
     return this.appendMutation('clipboard_delete', { id: id.trim() });
+  }
+
+  recordClipboardDeleteBatch(ids) {
+    if (!Array.isArray(ids)) return Promise.resolve();
+    const uniqueIds = Array.from(
+      new Set(
+        ids
+          .map((id) => (typeof id === 'string' ? id.trim() : ''))
+          .filter(Boolean),
+      ),
+    );
+    if (uniqueIds.length === 0) return Promise.resolve();
+    return this.appendMutation('clipboard_delete_batch', { ids: uniqueIds });
   }
 
   recordClipboardClear(options = null) {
