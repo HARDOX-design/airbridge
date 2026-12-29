@@ -22,6 +22,7 @@
     "test:drag-drop": "node test/dragDropVisibility.test.mjs",
     "test:docs-a11y": "node test/docs-a11y.audit.mjs && node test/docs-landing-a11y.audit.mjs && node test/docs-mobile-handoff.test.mjs",
     "test:undo-flows": "node test/destructiveGuardsAndUndo.test.mjs && node test/dockedUndoPill.test.mjs && node test/dockedToastPill.test.mjs",
+    "test:browser-suites": "node test/run-browser-suites.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
