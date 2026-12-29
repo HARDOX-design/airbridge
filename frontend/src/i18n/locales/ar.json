@@ -1549,6 +1549,7 @@
   "directDrop.batchSubtitleConnecting": "جارٍ الاتصال... · {done}/{total}",
   "directDrop.acceptSelected": "قبول المحدد ({count} · {size})",
   "directDrop.retryFailed": "إعادة محاولة الفاشل ({count})",
+  "directDrop.resendBatch": "إعادة إرسال الدفعة",
   "troubleshooter.hostClipboardLabel": "حافظة المضيف",
   "troubleshooter.hostClipboardReady": "حافظة المضيف جاهزة (النصوص والصور)",
   "troubleshooter.hostClipboardPartialTextOnly": "حافظة النصوص جاهزة · حافظة الصور غير متوفرة",

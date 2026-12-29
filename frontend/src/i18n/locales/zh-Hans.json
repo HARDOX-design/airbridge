@@ -1549,6 +1549,7 @@
   "directDrop.batchSubtitleConnecting": "正在连接... · {done}/{total}",
   "directDrop.acceptSelected": "接收所选 ({count} · {size})",
   "directDrop.retryFailed": "重试失败项 ({count})",
+  "directDrop.resendBatch": "重新发送批次",
   "troubleshooter.hostClipboardLabel": "主机剪贴板",
   "troubleshooter.hostClipboardReady": "主机剪贴板就绪（文本与图片）",
   "troubleshooter.hostClipboardPartialTextOnly": "文本剪贴板就绪 · 图片剪贴板不可用",

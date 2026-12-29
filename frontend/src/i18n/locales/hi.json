@@ -1549,6 +1549,7 @@
   "directDrop.batchSubtitleConnecting": "कनेक्ट हो रहा है... · {done}/{total}",
   "directDrop.acceptSelected": "चयनित स्वीकार करें ({count} · {size})",
   "directDrop.retryFailed": "विफल को पुनः प्रयास करें ({count})",
+  "directDrop.resendBatch": "बैच फिर से भेजें",
   "troubleshooter.hostClipboardLabel": "होस्ट क्लिपबोर्ड",
   "troubleshooter.hostClipboardReady": "होस्ट क्लिपबोर्ड तैयार है (टेक्स्ट और छवियां)",
   "troubleshooter.hostClipboardPartialTextOnly": "टेक्स्ट क्लिपबोर्ड तैयार है · छवि क्लिपबोर्ड अनुपलब्ध है",

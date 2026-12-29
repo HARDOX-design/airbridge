@@ -1549,6 +1549,7 @@
   "directDrop.batchSubtitleConnecting": "Connecting... · {done}/{total}",
   "directDrop.acceptSelected": "Accept selected ({count} · {size})",
   "directDrop.retryFailed": "Retry failed ({count})",
+  "directDrop.resendBatch": "Resend batch",
   "troubleshooter.hostClipboardLabel": "Host Clipboard",
   "troubleshooter.hostClipboardReady": "Host clipboard ready (text & images)",
   "troubleshooter.hostClipboardPartialTextOnly": "Text clipboard ready · image clipboard unavailable",
