@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1001,4 +1002,410 @@ func TestCapabilitiesAndXselImageRejection(t *testing.T) {
 	if winCaps.DisplayServer != "native" || winCaps.Status != "ready" || winCaps.Platform != "win32" {
 		t.Fatalf("unexpected windows capabilities: %+v", winCaps)
 	}
+}
+
+func TestCheckOnceUnchangedTextSkipsImageProbe(t *testing.T) {
+	var textReads atomic.Int32
+	var imgSigReads atomic.Int32
+	var gotText []string
+	var gotImg [][]byte
+
+	curText := "hello steady clipboard"
+	curSig := ""
+	curImg := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4}
+
+	w := New(Config{
+		Platform: "linux",
+		getenv: func(k string) string {
+			if k == "DISPLAY" {
+				return ":0"
+			}
+			return ""
+		},
+		lookPath: func(bin string) (string, error) {
+			if bin == "xclip" {
+				return "/usr/bin/xclip", nil
+			}
+			return "", errors.New("not found")
+		},
+		OnText:  func(s string) { gotText = append(gotText, s) },
+		OnImage: func(d []byte, _ string) { gotImg = append(gotImg, d) },
+		readText: func() string {
+			textReads.Add(1)
+			return curText
+		},
+		readImageSig: func() string {
+			imgSigReads.Add(1)
+			return curSig
+		},
+		readImageData: func(_ string) ([]byte, string, bool) {
+			return curImg, "shot.png", true
+		},
+	})
+
+	// Initial check discovers text (probes image first because no baseline exists yet).
+	w.CheckOnce()
+	if len(gotText) != 1 || gotText[0] != curText {
+		t.Fatalf("expected initial text sync, got %v", gotText)
+	}
+	textReads.Store(0)
+	imgSigReads.Store(0)
+
+	// Five consecutive unchanged ticks must only invoke readText once per tick and 0 image probes.
+	for i := 0; i < 5; i++ {
+		w.CheckOnce()
+	}
+	if got := textReads.Load(); got != 5 {
+		t.Fatalf("expected 5 readText calls for 5 unchanged ticks, got %d", got)
+	}
+	if got := imgSigReads.Load(); got != 0 {
+		t.Fatalf("expected 0 readImageSig calls for unchanged text, got %d", got)
+	}
+
+	// Changing to new text checks image sig once (to preserve image priority) without re-reading text.
+	textReads.Store(0)
+	imgSigReads.Store(0)
+	curText = "updated text"
+	w.CheckOnce()
+	if len(gotText) != 2 || gotText[1] != "updated text" {
+		t.Fatalf("expected updated text sync, got %v", gotText)
+	}
+	if textReads.Load() != 1 || imgSigReads.Load() != 1 {
+		t.Fatalf("expected 1 readText and 1 readImageSig on text change, got text=%d imgSig=%d", textReads.Load(), imgSigReads.Load())
+	}
+
+	// Replacing text with a screenshot (text becomes empty, image sig present) must still emit OnImage.
+	curText = ""
+	curSig = "LINUX:image/png:abc123"
+	w.CheckOnce()
+	if len(gotImg) != 1 {
+		t.Fatalf("expected screenshot to sync after text, got %d images", len(gotImg))
+	}
+}
+
+func TestFallbackPollingAdaptiveBackoffAndSnapBack(t *testing.T) {
+	var mu sync.Mutex
+	curText := "stable-text"
+	var intervals []time.Duration
+	intervalCh := make(chan time.Duration, 64)
+
+	w := New(Config{
+		Platform:     "linux",
+		PollEvery:    10 * time.Millisecond,
+		maxPollEvery: 40 * time.Millisecond,
+		getenv: func(k string) string {
+			if k == "DISPLAY" {
+				return ":0"
+			}
+			return ""
+		},
+		lookPath: func(bin string) (string, error) {
+			if bin == "xclip" {
+				return "/usr/bin/xclip", nil
+			}
+			return "", errors.New("not found")
+		},
+		CanSync: func() bool { return true },
+		readText: func() string {
+			mu.Lock()
+			defer mu.Unlock()
+			return curText
+		},
+		readImageSig: func() string { return "" },
+		onPollInterval: func(d time.Duration) {
+			mu.Lock()
+			intervals = append(intervals, d)
+			mu.Unlock()
+			select {
+			case intervalCh <- d:
+			default:
+			}
+		},
+	})
+	w.SetLastText("stable-text")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w.Start(ctx)
+	defer w.Stop()
+
+	waitForInterval := func(want time.Duration, timeout time.Duration) {
+		t.Helper()
+		deadline := time.After(timeout)
+		for {
+			select {
+			case got := <-intervalCh:
+				if got == want {
+					return
+				}
+			case <-deadline:
+				mu.Lock()
+				seen := append([]time.Duration(nil), intervals...)
+				mu.Unlock()
+				t.Fatalf("timed out waiting for poll interval %v; observed=%v", want, seen)
+			}
+		}
+	}
+
+	// Unchanged clipboard should back off: 10ms -> 20ms -> 40ms.
+	waitForInterval(20*time.Millisecond, 2*time.Second)
+	waitForInterval(40*time.Millisecond, 2*time.Second)
+
+	// Clipboard change must snap poll interval immediately back to base (10ms).
+	mu.Lock()
+	curText = "fresh-copy"
+	mu.Unlock()
+	waitForInterval(10*time.Millisecond, 2*time.Second)
+
+	// Let it back off to 40ms again, then verify activity signal (Reseed) snaps back to 10ms.
+	waitForInterval(40*time.Millisecond, 2*time.Second)
+	w.Reseed()
+	waitForInterval(10*time.Millisecond, 2*time.Second)
+}
+
+func TestPersistentWatcherRecoversAfterTransientFailures(t *testing.T) {
+	var attempts atomic.Int32
+	var pollTicks atomic.Int32
+	recoveredCh := make(chan struct{}, 1)
+	allowHealthyExit := make(chan struct{})
+
+	w := New(Config{
+		Platform:               "darwin",
+		PollEvery:              8 * time.Millisecond,
+		maxPollEvery:           32 * time.Millisecond,
+		recoveryCooldown:       45 * time.Millisecond,
+		maxRecoveryCooldown:    180 * time.Millisecond,
+		persistentHealthyAfter: 40 * time.Millisecond,
+		restartDelayBase:       5 * time.Millisecond,
+		CanSync:                func() bool { return true },
+		readText: func() string {
+			pollTicks.Add(1)
+			return "steady"
+		},
+		readImageSig: func() string { return "" },
+		execWatcher: func(ctx context.Context, _ bool) error {
+			n := attempts.Add(1)
+			if n <= 3 {
+				// First 3 attempts fail immediately to trigger fallback cooldown.
+				return errors.New("transient watcher exit")
+			}
+			if n == 4 {
+				// 4th attempt recovers after cooldown and stays healthy.
+				select {
+				case recoveredCh <- struct{}{}:
+				default:
+				}
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-allowHealthyExit:
+					return nil
+				}
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	})
+	w.SetLastText("steady")
+
+	// Verify exponential cooldown calculation is bounded.
+	if got := w.recoveryCooldownForCycle(0); got != 45*time.Millisecond {
+		t.Fatalf("cycle 0 cooldown=%v want 45ms", got)
+	}
+	if got := w.recoveryCooldownForCycle(1); got != 90*time.Millisecond {
+		t.Fatalf("cycle 1 cooldown=%v want 90ms", got)
+	}
+	if got := w.recoveryCooldownForCycle(2); got != 180*time.Millisecond {
+		t.Fatalf("cycle 2 cooldown=%v want 180ms", got)
+	}
+	if got := w.recoveryCooldownForCycle(10); got != 180*time.Millisecond {
+		t.Fatalf("cycle 10 cooldown=%v want capped 180ms", got)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w.Start(ctx)
+	defer w.Stop()
+
+	// Wait until persistent watcher recovers on attempt 4 after cooldown.
+	select {
+	case <-recoveredCh:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for persistent watcher recovery (attempts=%d pollTicks=%d)", attempts.Load(), pollTicks.Load())
+	}
+
+	if pollTicks.Load() == 0 {
+		t.Fatalf("expected fallback polling to run during cooldown before recovery")
+	}
+
+	w.mu.Lock()
+	inFallback := w.inFallback
+	w.mu.Unlock()
+	if inFallback {
+		t.Fatalf("expected inFallback=false after persistent watcher recovered")
+	}
+
+	// Keep attempt 4 alive past persistentHealthyAfter, then let it exit cleanly and confirm recovery state resets.
+	time.Sleep(55 * time.Millisecond)
+	close(allowHealthyExit)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		w.mu.Lock()
+		cycles := w.fallbackCycles
+		w.mu.Unlock()
+		if cycles == 0 && attempts.Load() >= 5 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected fallbackCycles reset to 0 after healthy watcher run; cycles=%d attempts=%d", cycles, attempts.Load())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestPersistentWatcherRecoveryResetsOnClientReconnect(t *testing.T) {
+	var canSync atomic.Bool
+	canSync.Store(true)
+
+	var attempts atomic.Int32
+	var shouldSucceed atomic.Bool
+	recoveredCh := make(chan int32, 4)
+
+	w := New(Config{
+		Platform:            "darwin",
+		PollEvery:           10 * time.Millisecond,
+		maxPollEvery:        40 * time.Millisecond,
+		recoveryCooldown:    10 * time.Second, // Long cooldown so recovery must come from reconnect, not timer.
+		maxRecoveryCooldown: 30 * time.Second,
+		restartDelayBase:    5 * time.Millisecond,
+		CanSync:             func() bool { return canSync.Load() },
+		readText:            func() string { return "steady" },
+		readImageSig:        func() string { return "" },
+		execWatcher: func(ctx context.Context, _ bool) error {
+			n := attempts.Add(1)
+			if !shouldSucceed.Load() {
+				return errors.New("transient failure")
+			}
+			select {
+			case recoveredCh <- n:
+			default:
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w.Start(ctx)
+	defer w.Stop()
+
+	// Wait until watcher enters fallback polling after 3 rapid failures.
+	waitInFallback := func() {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			w.mu.Lock()
+			fb := w.inFallback
+			w.mu.Unlock()
+			if fb {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting to enter fallback polling (attempts=%d)", attempts.Load())
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	waitInFallback()
+
+	// Case 1: Client disconnects (CanSync -> false) and reconnects (CanSync -> true).
+	// Recovery state must reset and immediately launch persistent watcher without waiting 10s.
+	shouldSucceed.Store(true)
+	canSync.Store(false)
+	w.NotifyStateChanged()
+	canSync.Store(true)
+	w.NotifyStateChanged()
+
+	select {
+	case <-recoveredCh:
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatalf("expected immediate persistent watcher recovery on client reconnect (attempts=%d)", attempts.Load())
+	}
+
+	// Case 2: Re-enter fallback, then trigger NotifyStateChanged while still connected (e.g. second client joins).
+	shouldSucceed.Store(false)
+	canSync.Store(false)
+	w.NotifyStateChanged()
+	canSync.Store(true)
+	w.NotifyStateChanged()
+	waitInFallback()
+
+	shouldSucceed.Store(true)
+	w.NotifyStateChanged()
+
+	select {
+	case <-recoveredCh:
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatalf("expected NotifyStateChanged during fallback to nudge persistent watcher recovery (attempts=%d)", attempts.Load())
+	}
+}
+
+func TestFallbackPollingAndRecoveryCleanShutdown(t *testing.T) {
+	// Shutdown via Stop() during active fallback polling.
+	w1 := New(Config{
+		Platform:            "darwin",
+		PollEvery:           10 * time.Millisecond,
+		maxPollEvery:        40 * time.Millisecond,
+		recoveryCooldown:    5 * time.Second,
+		maxRecoveryCooldown: 10 * time.Second,
+		restartDelayBase:    5 * time.Millisecond,
+		CanSync:             func() bool { return true },
+		readText:            func() string { return "text" },
+		readImageSig:        func() string { return "" },
+		execWatcher: func(context.Context, bool) error {
+			return errors.New("fail")
+		},
+	})
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	defer cancel1()
+	w1.Start(ctx1)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		w1.mu.Lock()
+		fb := w1.inFallback
+		w1.mu.Unlock()
+		if fb {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for w1 to enter fallback")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	w1.Stop()
+	w1.mu.Lock()
+	if w1.watcherRunning || w1.inFallback || !w1.stopped {
+		w1.mu.Unlock()
+		t.Fatalf("expected clean stopped state on w1")
+	}
+	w1.mu.Unlock()
+
+	// Shutdown via parent context cancellation during restart backoff.
+	w2 := New(Config{
+		Platform:         "darwin",
+		restartDelayBase: 5 * time.Second,
+		CanSync:          func() bool { return true },
+		readText:         func() string { return "text" },
+		readImageSig:     func() string { return "" },
+		execWatcher: func(context.Context, bool) error {
+			return errors.New("fail once")
+		},
+	})
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	w2.Start(ctx2)
+	time.Sleep(40 * time.Millisecond)
+	cancel2()
+	w2.Stop()
 }

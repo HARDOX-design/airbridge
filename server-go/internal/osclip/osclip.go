@@ -22,11 +22,17 @@ import (
 )
 
 const (
-	MaxTextBytes       = 256 * 1024
-	MaxImageBytes      = 10 * 1024 * 1024
-	maxTargetsBytes    = 64 * 1024
-	DefaultPollEvery   = 600 * time.Millisecond
-	DefaultWriteTimout = 4 * time.Second
+	MaxTextBytes                  = 256 * 1024
+	MaxImageBytes                 = 10 * 1024 * 1024
+	maxTargetsBytes               = 64 * 1024
+	DefaultPollEvery              = 600 * time.Millisecond
+	DefaultMaxPollEvery           = 5 * time.Second
+	DefaultRecoveryCooldown       = 30 * time.Second
+	DefaultMaxRecoveryCooldown    = 5 * time.Minute
+	DefaultWriteTimout            = 4 * time.Second
+	defaultPersistentHealthyAfter = 30 * time.Second
+	defaultMaxPersistentRestarts  = 3
+	defaultIdleBackoffSteps       = 3
 )
 
 // ErrImageClipboardUnsupported is returned when the host OS clipboard cannot write images
@@ -256,12 +262,19 @@ type Config struct {
 	OnImage          func(data []byte, filename string)
 
 	// Optional overrides for unit tests.
-	readText      func() string
-	readImageSig  func() string
-	readImageData func(sig string) ([]byte, string, bool)
-	runCmd        func(ctx context.Context, name string, args []string, env []string) ([]byte, error)
-	getenv        func(string) string
-	lookPath      func(string) (string, error)
+	readText               func() string
+	readImageSig           func() string
+	readImageData          func(sig string) ([]byte, string, bool)
+	runCmd                 func(ctx context.Context, name string, args []string, env []string) ([]byte, error)
+	getenv                 func(string) string
+	lookPath               func(string) (string, error)
+	execWatcher            func(ctx context.Context, excludePasswords bool) error
+	maxPollEvery           time.Duration
+	recoveryCooldown       time.Duration
+	maxRecoveryCooldown    time.Duration
+	persistentHealthyAfter time.Duration
+	restartDelayBase       time.Duration
+	onPollInterval         func(d time.Duration)
 }
 
 // Watcher monitors the host OS clipboard for text and image changes (including screenshots)
@@ -277,6 +290,9 @@ type Watcher struct {
 	linuxReadPath   string
 	linuxWatchSeq   atomic.Uint64
 
+	activityCh chan struct{}
+	recoveryCh chan struct{}
+
 	mu                      sync.Mutex
 	lastText                string
 	lastImageHash           string
@@ -290,7 +306,9 @@ type Watcher struct {
 	stopped                 bool
 	seedDone                bool
 	checkMu                 sync.Mutex
-	fallbackPolling         bool
+	inFallback              bool
+	fallbackCycles          int
+	fallbackUntil           time.Time
 }
 
 func probeLinuxCopyTool(getenv func(string) string, lookPath func(string) (string, error)) (tool, binPath string) {
@@ -402,6 +420,27 @@ func New(cfg Config) *Watcher {
 	if cfg.PollEvery <= 0 {
 		cfg.PollEvery = DefaultPollEvery
 	}
+	if cfg.maxPollEvery <= 0 {
+		cfg.maxPollEvery = DefaultMaxPollEvery
+	}
+	if cfg.maxPollEvery < cfg.PollEvery {
+		cfg.maxPollEvery = cfg.PollEvery
+	}
+	if cfg.recoveryCooldown <= 0 {
+		cfg.recoveryCooldown = DefaultRecoveryCooldown
+	}
+	if cfg.maxRecoveryCooldown <= 0 {
+		cfg.maxRecoveryCooldown = DefaultMaxRecoveryCooldown
+	}
+	if cfg.maxRecoveryCooldown < cfg.recoveryCooldown {
+		cfg.maxRecoveryCooldown = cfg.recoveryCooldown
+	}
+	if cfg.persistentHealthyAfter <= 0 {
+		cfg.persistentHealthyAfter = defaultPersistentHealthyAfter
+	}
+	if cfg.restartDelayBase <= 0 {
+		cfg.restartDelayBase = time.Second
+	}
 	if cfg.getenv == nil {
 		cfg.getenv = os.Getenv
 	}
@@ -409,7 +448,9 @@ func New(cfg Config) *Watcher {
 		cfg.lookPath = exec.LookPath
 	}
 	w := &Watcher{
-		cfg: cfg,
+		cfg:        cfg,
+		activityCh: make(chan struct{}, 1),
+		recoveryCh: make(chan struct{}, 1),
 	}
 	if w.cfg.Platform == "linux" {
 		w.linuxHasWayland = strings.TrimSpace(w.cfg.getenv("WAYLAND_DISPLAY")) != ""
@@ -425,6 +466,9 @@ func New(cfg Config) *Watcher {
 	}
 	if w.cfg.readImageData == nil {
 		w.cfg.readImageData = w.defaultReadImageData
+	}
+	if w.cfg.execWatcher == nil {
+		w.cfg.execWatcher = w.execWatcherOnce
 	}
 	return w
 }
@@ -586,6 +630,60 @@ func (w *Watcher) excludePasswords() bool {
 	return w.cfg.ExcludePasswords()
 }
 
+func (w *Watcher) signalActivity() {
+	select {
+	case w.activityCh <- struct{}{}:
+	default:
+	}
+}
+
+func (w *Watcher) resetRecoveryStateLocked() {
+	w.fallbackCycles = 0
+	w.fallbackUntil = time.Time{}
+}
+
+func (w *Watcher) resetRecoveryState() {
+	w.mu.Lock()
+	w.resetRecoveryStateLocked()
+	w.mu.Unlock()
+}
+
+func (w *Watcher) recoveryCooldownForCycle(cycle int) time.Duration {
+	d := w.cfg.recoveryCooldown
+	max := w.cfg.maxRecoveryCooldown
+	if max < d {
+		max = d
+	}
+	for i := 0; i < cycle && d < max; i++ {
+		if d > max/2 {
+			d = max
+			break
+		}
+		d *= 2
+	}
+	return d
+}
+
+func (w *Watcher) enterFallbackCooldown() time.Duration {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	select {
+	case <-w.recoveryCh:
+	default:
+	}
+	cooldown := w.recoveryCooldownForCycle(w.fallbackCycles)
+	w.fallbackCycles++
+	w.fallbackUntil = time.Now().Add(cooldown)
+	w.inFallback = true
+	return cooldown
+}
+
+func (w *Watcher) setFallbackState(active bool) {
+	w.mu.Lock()
+	w.inFallback = active
+	w.mu.Unlock()
+}
+
 // Reseed captures the current host OS clipboard text and image signature/hash as
 // the new baseline so items copied while paused are not broadcast upon resume.
 func (w *Watcher) Reseed() {
@@ -602,12 +700,14 @@ func (w *Watcher) Reseed() {
 	w.mu.Lock()
 	w.lastImageSig = sig
 	w.lastSeq = ""
+	w.resetRecoveryStateLocked()
 	w.mu.Unlock()
 	if sig != "" {
 		if data, _, ok := w.cfg.readImageData(sig); ok && len(data) > 0 {
 			w.SetLastImageHash(sha256Hex(data))
 		}
 	}
+	w.signalActivity()
 }
 
 // Start seeds current clipboard state (if enabled) and begins watching lazily.
@@ -655,6 +755,7 @@ func (w *Watcher) Stop() {
 	wCancel := w.watcherCancel
 	w.watcherCancel = nil
 	w.watcherRunning = false
+	w.inFallback = false
 	w.mu.Unlock()
 	if wCancel != nil {
 		wCancel()
@@ -682,6 +783,8 @@ func (w *Watcher) NotifyStateChanged() {
 		wCancel := w.watcherCancel
 		w.watcherCancel = nil
 		w.watcherRunning = false
+		w.inFallback = false
+		w.resetRecoveryStateLocked()
 		w.mu.Unlock()
 		if wCancel != nil {
 			wCancel()
@@ -690,6 +793,13 @@ func (w *Watcher) NotifyStateChanged() {
 	}
 	if running {
 		if w.watcherExcludePasswords == wantExclude {
+			if w.inFallback && w.hasPersistentWatcher() {
+				w.resetRecoveryStateLocked()
+				select {
+				case w.recoveryCh <- struct{}{}:
+				default:
+				}
+			}
 			w.mu.Unlock()
 			return
 		}
@@ -697,13 +807,15 @@ func (w *Watcher) NotifyStateChanged() {
 		wCtx, wCancel := context.WithCancel(pCtx)
 		w.watcherCancel = wCancel
 		w.watcherExcludePasswords = wantExclude
-		useFallback := w.fallbackPolling || !w.hasPersistentWatcher()
+		w.inFallback = false
+		w.resetRecoveryStateLocked()
+		useFallback := !w.hasPersistentWatcher()
 		w.mu.Unlock()
 		if oldCancel != nil {
 			oldCancel()
 		}
 		if useFallback {
-			go w.runFallbackPoll(wCtx)
+			go w.runFallbackPoll(wCtx, 0)
 			return
 		}
 		go w.runPersistentWatcher(wCtx, wantExclude)
@@ -713,11 +825,12 @@ func (w *Watcher) NotifyStateChanged() {
 	w.watcherCancel = wCancel
 	w.watcherRunning = true
 	w.watcherExcludePasswords = wantExclude
-	useFallback := w.fallbackPolling || !w.hasPersistentWatcher()
+	w.inFallback = false
+	useFallback := !w.hasPersistentWatcher()
 	w.mu.Unlock()
 
 	if useFallback {
-		go w.runFallbackPoll(wCtx)
+		go w.runFallbackPoll(wCtx, 0)
 		return
 	}
 	go w.runPersistentWatcher(wCtx, wantExclude)
@@ -729,25 +842,67 @@ func (w *Watcher) runPersistentWatcher(ctx context.Context, excludePasswords boo
 		if ctx.Err() != nil {
 			return
 		}
+		if !w.canSync() {
+			w.NotifyStateChanged()
+			return
+		}
+
+		w.mu.Lock()
+		remaining := time.Until(w.fallbackUntil)
+		w.mu.Unlock()
+		if remaining > 0 {
+			w.mu.Lock()
+			select {
+			case <-w.recoveryCh:
+			default:
+			}
+			w.inFallback = true
+			w.mu.Unlock()
+			recovered := w.runFallbackPoll(ctx, remaining)
+			w.setFallbackState(false)
+			if !recovered || ctx.Err() != nil {
+				return
+			}
+			w.mu.Lock()
+			cycles := w.fallbackCycles
+			w.mu.Unlock()
+			if cycles == 0 {
+				restarts = 0
+			} else {
+				restarts = defaultMaxPersistentRestarts - 1
+			}
+		}
+
 		startedAt := time.Now()
-		err := w.execWatcherOnce(ctx, excludePasswords)
+		err := w.cfg.execWatcher(ctx, excludePasswords)
 		if ctx.Err() != nil {
 			return
 		}
-		if time.Since(startedAt) >= 30*time.Second {
+		if time.Since(startedAt) >= w.cfg.persistentHealthyAfter {
 			restarts = 0
+			w.resetRecoveryState()
 		}
 		restarts++
-		if restarts >= 3 {
+		if restarts >= defaultMaxPersistentRestarts {
+			cooldown := w.enterFallbackCooldown()
+			recovered := w.runFallbackPoll(ctx, cooldown)
+			w.setFallbackState(false)
+			if !recovered || ctx.Err() != nil {
+				return
+			}
 			w.mu.Lock()
-			w.fallbackPolling = true
+			cycles := w.fallbackCycles
 			w.mu.Unlock()
-			w.runFallbackPoll(ctx)
-			return
+			if cycles == 0 {
+				restarts = 0
+			} else {
+				restarts = defaultMaxPersistentRestarts - 1
+			}
+			continue
 		}
-		delay := time.Duration(restarts) * time.Second
+		delay := time.Duration(restarts) * w.cfg.restartDelayBase
 		if err != nil {
-			delay = time.Duration(restarts*2) * time.Second
+			delay = time.Duration(restarts*2) * w.cfg.restartDelayBase
 		}
 		t := time.NewTimer(delay)
 		select {
@@ -807,63 +962,152 @@ func (w *Watcher) execWatcherOnce(ctx context.Context, excludePasswords bool) er
 	return cmd.Wait()
 }
 
-func (w *Watcher) runFallbackPoll(ctx context.Context) {
-	ticker := time.NewTicker(w.cfg.PollEvery)
-	defer ticker.Stop()
+func (w *Watcher) runFallbackPoll(ctx context.Context, maxDuration time.Duration) bool {
+	baseInterval := w.cfg.PollEvery
+	maxInterval := w.cfg.maxPollEvery
+	if maxInterval < baseInterval {
+		maxInterval = baseInterval
+	}
+
+	interval := baseInterval
+	unchangedTicks := 0
+
+	pollTimer := time.NewTimer(interval)
+	defer pollTimer.Stop()
+
+	var recoveryTimer *time.Timer
+	var recoveryC <-chan time.Time
+	var nudgeC <-chan struct{}
+	if maxDuration > 0 {
+		recoveryTimer = time.NewTimer(maxDuration)
+		defer recoveryTimer.Stop()
+		recoveryC = recoveryTimer.C
+		nudgeC = w.recoveryCh
+	}
+
+	resetPollTimer := func(d time.Duration) {
+		if !pollTimer.Stop() {
+			select {
+			case <-pollTimer.C:
+			default:
+			}
+		}
+		pollTimer.Reset(d)
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
-			return
-		case <-ticker.C:
+			return false
+		case <-recoveryC:
+			return true
+		case <-nudgeC:
+			return true
+		case <-w.activityCh:
+			if interval > baseInterval || unchangedTicks > 0 {
+				interval = baseInterval
+				unchangedTicks = 0
+				if w.cfg.onPollInterval != nil {
+					w.cfg.onPollInterval(interval)
+				}
+				resetPollTimer(interval)
+			}
+		case <-pollTimer.C:
 			if !w.canSync() {
 				w.NotifyStateChanged()
-				return
+				return false
 			}
-			w.CheckOnce()
+			changed := w.checkOnce()
+			if changed {
+				interval = baseInterval
+				unchangedTicks = 0
+			} else {
+				unchangedTicks++
+				if unchangedTicks >= defaultIdleBackoffSteps && interval < maxInterval {
+					interval *= 2
+					if interval > maxInterval {
+						interval = maxInterval
+					}
+					unchangedTicks = 0
+				}
+			}
+			if w.cfg.onPollInterval != nil {
+				w.cfg.onPollInterval(interval)
+			}
+			resetPollTimer(interval)
 		}
 	}
 }
 
 // CheckOnce inspects the host clipboard, preferring changed images (screenshots) before text.
 func (w *Watcher) CheckOnce() {
+	w.checkOnce()
+}
+
+func (w *Watcher) checkOnce() bool {
 	w.checkMu.Lock()
 	defer w.checkMu.Unlock()
 
 	if !w.canSync() {
-		return
+		return false
+	}
+
+	w.mu.Lock()
+	prevText := w.lastText
+	prevImageSig := w.lastImageSig
+	w.mu.Unlock()
+
+	// Fast-path: when the last known clipboard item was text (not an image),
+	// check text first so unchanged text avoids spawning a second image-probe subprocess.
+	if prevImageSig == "" && prevText != "" {
+		txt := w.cfg.readText()
+		if txt != "" && txt == prevText {
+			return false
+		}
+		if sig := w.cfg.readImageSig(); sig != "" {
+			return w.handleImageSig(sig, prevImageSig)
+		}
+		return w.handleText(txt)
 	}
 
 	if sig := w.cfg.readImageSig(); sig != "" {
-		w.mu.Lock()
-		prevSig := w.lastImageSig
-		w.mu.Unlock()
-		if sig != prevSig {
-			data, filename, ok := w.cfg.readImageData(sig)
-			w.mu.Lock()
-			w.lastImageSig = sig
-			w.mu.Unlock()
-			if ok && len(data) > 0 && len(data) <= MaxImageBytes {
-				hash := sha256Hex(data)
-				w.mu.Lock()
-				dup := hash == w.lastImageHash
-				if !dup {
-					w.lastImageHash = hash
-				}
-				w.mu.Unlock()
-				if !dup && w.canSync() && w.cfg.OnImage != nil {
-					w.cfg.OnImage(data, filename)
-				}
-			}
-		}
-		return
+		return w.handleImageSig(sig, prevImageSig)
 	}
 	w.mu.Lock()
 	w.lastImageSig = ""
 	w.mu.Unlock()
 
 	txt := w.cfg.readText()
+	return w.handleText(txt)
+}
+
+func (w *Watcher) handleImageSig(sig, prevSig string) bool {
+	if sig == prevSig {
+		return false
+	}
+	data, filename, ok := w.cfg.readImageData(sig)
+	w.mu.Lock()
+	w.lastImageSig = sig
+	w.mu.Unlock()
+	if ok && len(data) > 0 && len(data) <= MaxImageBytes {
+		hash := sha256Hex(data)
+		w.mu.Lock()
+		dup := hash == w.lastImageHash
+		if !dup {
+			w.lastImageHash = hash
+		}
+		w.mu.Unlock()
+		if !dup && w.canSync() && w.cfg.OnImage != nil {
+			w.cfg.OnImage(data, filename)
+		}
+		return !dup
+	}
+	return false
+}
+
+func (w *Watcher) handleText(txt string) bool {
 	if txt == "" || strings.TrimSpace(txt) == "" || len(txt) > MaxTextBytes {
-		return
+		return false
 	}
 	w.mu.Lock()
 	dup := txt == w.lastText
@@ -874,6 +1118,7 @@ func (w *Watcher) CheckOnce() {
 	if !dup && w.canSync() && w.cfg.OnText != nil {
 		w.cfg.OnText(txt)
 	}
+	return !dup
 }
 
 // WriteText writes text to the host OS clipboard and suppresses watcher echo.
@@ -882,6 +1127,7 @@ func (w *Watcher) WriteText(text string) error {
 		return nil
 	}
 	w.SetLastText(text)
+	w.signalActivity()
 	if !w.Supported() {
 		return nil
 	}
@@ -911,7 +1157,13 @@ func (w *Watcher) WriteText(text string) error {
 			"[Console]::InputEncoding = [System.Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())")
 	}
 	cmd.Stdin = strings.NewReader(text)
-	return cmd.Run()
+	err := cmd.Run()
+	if err == nil {
+		w.mu.Lock()
+		w.lastImageSig = ""
+		w.mu.Unlock()
+	}
+	return err
 }
 
 // WriteImageFile writes an image file to the host OS clipboard and suppresses watcher echo.
@@ -922,6 +1174,7 @@ func (w *Watcher) WriteImageFile(filePath, mimeType, sha string) error {
 	if sha != "" {
 		w.SetLastImageHash(sha)
 	}
+	w.signalActivity()
 	if !w.Supported() {
 		if w.cfg.Platform == "linux" && (w.linuxHasWayland || w.linuxHasX11) {
 			return ErrImageClipboardUnsupported
