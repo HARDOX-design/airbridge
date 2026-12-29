@@ -6563,7 +6563,8 @@ function createFilesRouter(options) {
       resolvedEntry: options.resolvedEntry || null,
       excludeAllTargeted: true,
       allowOnDemandSha256: false,
-      cacheControl: 'no-store, no-cache, must-revalidate, private',
+      cacheControl:
+        'no-store, no-cache, must-revalidate, private, no-transform',
     });
 
   router.streamScopedFolderZip = (
@@ -6576,7 +6577,8 @@ function createFilesRouter(options) {
     streamZipFiltered(req, res, dirPath, downloadFilename, true, {
       ...options,
       excludeAllTargeted: true,
-      cacheControl: 'no-store, no-cache, must-revalidate, private',
+      cacheControl:
+        'no-store, no-cache, must-revalidate, private, no-transform',
     });
 
   router.getDirectoryStatsAsync = getDirectoryStatsAsync;
@@ -6594,7 +6596,8 @@ function createFilesRouter(options) {
       prefixArchiveEntries: false,
       storeOnly: true,
       skipTargetedCheck: true,
-      cacheControl: 'no-store, no-cache, must-revalidate, private',
+      cacheControl:
+        'no-store, no-cache, must-revalidate, private, no-transform',
     });
 
   router.getDiskSpaceInfo = getDiskSpaceInfo;

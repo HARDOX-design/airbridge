@@ -7423,4 +7423,150 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       assert.equal(limitedRes.status, 429);
     });
   });
+
+  it('GET /:token/download and /:token/preview skip Express br/gzip compression, preserve Content-Length, and emit no-transform', async () => {
+    const crypto = require('crypto');
+
+    const rawHttpGet = (targetUrl, headers = {}) =>
+      new Promise((resolve, reject) => {
+        const req = http.get(targetUrl, { headers }, (res) => {
+          const chunks = [];
+          res.on('data', (chunk) => chunks.push(chunk));
+          res.on('end', () => {
+            resolve({
+              status: res.statusCode,
+              headers: res.headers,
+              body: Buffer.concat(chunks),
+            });
+          });
+        });
+        req.on('error', reject);
+      });
+
+    await withServer(async (url) => {
+      const binaryPayload = crypto.randomBytes(128 * 1024);
+      fs.writeFileSync(
+        path.join(UPLOADS_DIR, 'incompressible-share.bin'),
+        binaryPayload,
+      );
+
+      const folderDir = path.join(UPLOADS_DIR, 'uncompressed-zip-folder');
+      fs.mkdirSync(folderDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(folderDir, 'chunk.bin'),
+        crypto.randomBytes(64 * 1024),
+      );
+
+      const createFileLinkRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          path: 'incompressible-share.bin',
+          expiresIn: '1h',
+          requirePin: false,
+          singleUse: false,
+          autoAccept: true,
+        }),
+      });
+      assert.equal(createFileLinkRes.status, 201);
+      const fileLink = await createFileLinkRes.json();
+
+      for (const acceptEncoding of ['br, gzip', 'br', 'gzip']) {
+        const dlRes = await rawHttpGet(
+          `${url}/api/share/${encodeURIComponent(fileLink.token)}/download`,
+          {
+            'Accept-Encoding': acceptEncoding,
+            'x-airbridge-simulated-peer': 'true',
+          },
+        );
+        assert.equal(
+          dlRes.status,
+          200,
+          `Download with Accept-Encoding: ${acceptEncoding} should return 200`,
+        );
+        assert.equal(
+          dlRes.headers['content-encoding'],
+          undefined,
+          `Download with Accept-Encoding: ${acceptEncoding} must not be compressed on the fly`,
+        );
+        assert.equal(
+          dlRes.headers['content-length'],
+          String(binaryPayload.length),
+          `Download with Accept-Encoding: ${acceptEncoding} must preserve Content-Length`,
+        );
+        assert.match(
+          dlRes.headers['cache-control'] || '',
+          /\bno-transform\b/i,
+          `Download with Accept-Encoding: ${acceptEncoding} must include no-transform in Cache-Control`,
+        );
+        assert.match(
+          dlRes.headers['cache-control'] || '',
+          /\bno-store\b/i,
+          `Download with Accept-Encoding: ${acceptEncoding} must retain no-store in Cache-Control`,
+        );
+        assert.equal(
+          dlRes.body.equals(binaryPayload),
+          true,
+          `Download with Accept-Encoding: ${acceptEncoding} must return exact unmodified binary bytes`,
+        );
+      }
+
+      const previewRes = await rawHttpGet(
+        `${url}/api/share/${encodeURIComponent(fileLink.token)}/preview`,
+        {
+          'Accept-Encoding': 'br, gzip',
+          'x-airbridge-simulated-peer': 'true',
+        },
+      );
+      assert.equal(previewRes.status, 200);
+      assert.equal(previewRes.headers['content-encoding'], undefined);
+      assert.equal(
+        previewRes.headers['content-length'],
+        String(binaryPayload.length),
+      );
+      assert.match(
+        previewRes.headers['cache-control'] || '',
+        /\bno-transform\b/i,
+      );
+      assert.equal(previewRes.body.equals(binaryPayload), true);
+
+      const createFolderLinkRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          path: 'uncompressed-zip-folder',
+          expiresIn: '1h',
+          requirePin: false,
+          singleUse: false,
+          autoAccept: true,
+        }),
+      });
+      assert.equal(createFolderLinkRes.status, 201);
+      const folderLink = await createFolderLinkRes.json();
+
+      const folderDlRes = await rawHttpGet(
+        `${url}/api/share/${encodeURIComponent(folderLink.token)}/download`,
+        {
+          'Accept-Encoding': 'br, gzip',
+          'x-airbridge-simulated-peer': 'true',
+        },
+      );
+      assert.equal(folderDlRes.status, 200);
+      assert.equal(folderDlRes.headers['content-encoding'], undefined);
+      assert.match(
+        folderDlRes.headers['cache-control'] || '',
+        /\bno-transform\b/i,
+      );
+      assert.equal(
+        folderDlRes.body.subarray(0, 4).toString('ascii'),
+        'PK\x03\x04',
+      );
+    });
+  });
 });

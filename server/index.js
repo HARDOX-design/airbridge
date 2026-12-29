@@ -312,7 +312,10 @@ app.use(createCorsMiddleware(getActiveOriginPorts));
 // Security: Harden browser response headers (clickjacking, MIME sniffing, referrer leakage)
 app.use(applySecurityHeaders);
 
-// Performance: Selective compression skipping binary transfer, files, and SSE endpoints
+// Performance: Selective compression skipping binary transfer, files, scoped share transfers, and SSE endpoints
+const SCOPED_SHARE_TRANSFER_PATH_RE =
+  /^\/api\/share\/[^/]+\/(?:download|preview|encrypted-header|upload)(?:\/|\?|$)/;
+
 if (compression) {
   app.use(
     compression({
@@ -323,6 +326,7 @@ if (compression) {
           url.includes('/api/download') ||
           url.includes('/api/upload') ||
           url.includes('/api/direct-pipe') ||
+          SCOPED_SHARE_TRANSFER_PATH_RE.test(url) ||
           url.includes('/events') ||
           url.includes('/pairing-events') ||
           (req.headers.accept &&
