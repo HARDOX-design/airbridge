@@ -635,7 +635,7 @@ async function run() {
       const svg = document.getElementById('bento-qr-svg');
       return { role: svg?.getAttribute('role'), label: svg?.getAttribute('aria-label') || '' };
     });
-    if (bentoQr.role !== 'img' || !bentoQr.label.includes('http://192.168.1.10:5050')) {
+    if (bentoQr.role !== 'img' || bentoQr.label !== 'QR code to join AirBridge room at http://192.168.1.10:5050') {
       failures.push(`[sc-1.1.1] #bento-qr-svg missing role="img" or descriptive aria-label: ${JSON.stringify(bentoQr)}`);
     }
 
@@ -646,7 +646,7 @@ async function run() {
       const svg = document.getElementById('modal-qr-svg');
       return { role: svg?.getAttribute('role'), label: svg?.getAttribute('aria-label') || '' };
     });
-    if (modalQr.role !== 'img' || !modalQr.label.includes('https://airbridge-host.local:5443')) {
+    if (modalQr.role !== 'img' || modalQr.label !== 'QR code to join AirBridge room at https://airbridge-host.local:5443') {
       failures.push(`[sc-1.1.1] #modal-qr-svg did not update aria-label on protocol/host toggle: ${JSON.stringify(modalQr)}`);
     }
     await a11yPage.click('#close-pair-modal');
