@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -190,7 +191,7 @@ func TestParallelChunkUploadPauseResumeMergeAndAbort(t *testing.T) {
 
 	// Upload chunk 1 out-of-order, pause, inspect status, then finish chunk 0.
 	st1 := sendChunk("xfer_01", "merged.txt", 1, 2, "WORLD!")
-	if st1.Status != "uploading" || len(st1.ReceivedChunks) != 1 || st1.ReceivedChunks[0] != 1 {
+	if st1.Status != "uploading" || st1.ReceivedCount != 1 || len(st1.ReceivedChunks) != 0 {
 		t.Fatalf("unexpected chunk 1 status: %#v", st1)
 	}
 	pauseReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/upload-parallel/xfer_01/pause", nil)
@@ -206,12 +207,12 @@ func TestParallelChunkUploadPauseResumeMergeAndAbort(t *testing.T) {
 	var stP uploads.Status
 	_ = json.NewDecoder(statRes.Body).Decode(&stP)
 	statRes.Body.Close()
-	if stP.Status != "paused" {
-		t.Fatalf("expected paused status, got %#v", stP)
+	if stP.Status != "paused" || stP.ReceivedCount != 1 || len(stP.ReceivedChunks) != 1 || stP.ReceivedChunks[0] != 1 {
+		t.Fatalf("expected paused status with receivedChunks=[1], got %#v", stP)
 	}
 
 	st2 := sendChunk("xfer_01", "merged.txt", 0, 2, "HELLO ")
-	if st2.Status != "completed" || st2.SavedName != "merged.txt" {
+	if st2.Status != "completed" || st2.SavedName != "merged.txt" || st2.ReceivedCount != 2 || len(st2.ReceivedChunks) != 0 {
 		t.Fatalf("expected completed merge, got %#v", st2)
 	}
 	got, err := os.ReadFile(filepath.Join(upDir, "merged.txt"))
@@ -227,6 +228,86 @@ func TestParallelChunkUploadPauseResumeMergeAndAbort(t *testing.T) {
 	abRes.Body.Close()
 	if abRes.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 abort, got %d", abRes.StatusCode)
+	}
+}
+
+func TestParallelChunkPostResponseSizeIsO1(t *testing.T) {
+	srv, _ := newPhase3TestServer(t)
+
+	const totalChunks = 60
+	var firstLen, lastLen int
+
+	for idx := 0; idx < totalChunks-1; idx++ {
+		var buf bytes.Buffer
+		w := multipart.NewWriter(&buf)
+		_ = w.WriteField("fileId", "xfer_o1_http")
+		_ = w.WriteField("filename", "o1.bin")
+		_ = w.WriteField("chunkIndex", fmt.Sprintf("%d", idx))
+		_ = w.WriteField("totalChunks", fmt.Sprintf("%d", totalChunks))
+		fw, _ := w.CreateFormFile("chunk", "o1.bin")
+		_, _ = io.WriteString(fw, "x")
+		_ = w.Close()
+
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/upload-parallel", &buf)
+		req.Header.Set("Content-Type", w.FormDataContentType())
+		req.Header.Set("X-Device-Id", "dev_1")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("chunk %d failed (%d): %s", idx, res.StatusCode, string(raw))
+		}
+
+		var payload map[string]any
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			t.Fatalf("chunk %d invalid JSON: %v", idx, err)
+		}
+		if _, hasReceivedChunks := payload["receivedChunks"]; hasReceivedChunks {
+			t.Fatalf("chunk %d POST response must not include receivedChunks: %s", idx, string(raw))
+		}
+		if gotIdx := int(payload["chunkIndex"].(float64)); gotIdx != idx {
+			t.Fatalf("chunk %d: expected chunkIndex=%d, got %d", idx, idx, gotIdx)
+		}
+		if gotCount := int(payload["receivedCount"].(float64)); gotCount != idx+1 {
+			t.Fatalf("chunk %d: expected receivedCount=%d, got %d", idx, idx+1, gotCount)
+		}
+		if gotTotal := int(payload["totalChunks"].(float64)); gotTotal != totalChunks {
+			t.Fatalf("chunk %d: expected totalChunks=%d, got %d", idx, totalChunks, gotTotal)
+		}
+		if idx == 0 {
+			firstLen = len(raw)
+		}
+		lastLen = len(raw)
+	}
+
+	// Response size must stay O(1) (differing only by digit width of chunkIndex/receivedCount).
+	if lastLen-firstLen > 16 || lastLen > 512 {
+		t.Fatalf("expected O(1) chunk POST response size, got first=%d last=%d", firstLen, lastLen)
+	}
+
+	// Status endpoint must still return the full sorted receivedChunks array for resume.
+	statReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/upload-parallel/xfer_o1_http/status", nil)
+	statReq.Header.Set("X-Device-Id", "dev_1")
+	statRes, err := http.DefaultClient.Do(statReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st uploads.Status
+	_ = json.NewDecoder(statRes.Body).Decode(&st)
+	statRes.Body.Close()
+	if st.ReceivedCount != totalChunks-1 || len(st.ReceivedChunks) != totalChunks-1 {
+		t.Fatalf("expected %d receivedChunks from status endpoint, got count=%d len=%d", totalChunks-1, st.ReceivedCount, len(st.ReceivedChunks))
+	}
+	for i := 0; i < totalChunks-1; i++ {
+		if st.ReceivedChunks[i] != i {
+			t.Fatalf("expected sorted receivedChunks[%d]=%d, got %d", i, i, st.ReceivedChunks[i])
+		}
 	}
 }
 
