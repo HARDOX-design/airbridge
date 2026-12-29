@@ -1053,4 +1053,471 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
       await new Promise((resolve) => testServer.close(resolve));
     }
   });
+
+  it('enforces approved manifest paths, sizes, and counts across /api/upload, /api/upload-snap, and /api/upload-parallel', async () => {
+    const testServer = http.createServer(app);
+    await new Promise((resolve) => testServer.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${testServer.address().port}`;
+    const overrideDir = path.join(TEST_ROOT_DIR, 'scope_override_dir');
+    fs.mkdirSync(overrideDir, { recursive: true });
+
+    const uploadSnap = async (
+      filename,
+      content,
+      { headers = {}, preflightToken = null } = {},
+    ) => {
+      const form = new FormData();
+      form.append(
+        'file',
+        new Blob([content], { type: 'image/jpeg' }),
+        filename,
+      );
+      const mergedHeaders = { ...headers };
+      if (preflightToken) {
+        mergedHeaders['x-airbridge-preflight-token'] = preflightToken;
+      }
+      return fetch(`${baseUrl}/api/upload-snap`, {
+        method: 'POST',
+        headers: mergedHeaders,
+        body: form,
+      });
+    };
+
+    try {
+      const toggleOn = await fetch(`${baseUrl}/api/office/room-settings`, {
+        method: 'POST',
+        headers: hostHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ requireReceiveReview: true }),
+      });
+      assert.equal(toggleOn.status, 200);
+
+      // 1. Approve a 1-file manifest (approved.txt, 12 bytes) with destinationOverride
+      const preRes = await fetch(`${baseUrl}/api/upload-preflight`, {
+        method: 'POST',
+        headers: peerHeaders('dev_scope_1', {
+          'Content-Type': 'application/json',
+        }),
+        body: JSON.stringify({
+          sender: 'Pixel 9',
+          files: [{ relativePath: 'approved.txt', size: 12 }],
+        }),
+      });
+      assert.equal(preRes.status, 200);
+      const preData = await preRes.json();
+      assert.equal(preData.status, 'pending');
+
+      const approveRes = await fetch(
+        `${baseUrl}/api/upload-preflight/${preData.sessionId}/decision`,
+        {
+          method: 'POST',
+          headers: hostHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            approved: true,
+            destinationOverride: overrideDir,
+          }),
+        },
+      );
+      assert.equal(approveRes.status, 200);
+      const { transferToken } = await approveRes.json();
+      assert.ok(transferToken);
+
+      // Unapproved filename via /api/upload -> 403 and not written to disk
+      const unapprovedStd = await uploadStandardFile(
+        baseUrl,
+        'unapproved-dir/unapproved-canary.txt',
+        'x'.repeat(55),
+        {
+          headers: peerHeaders('dev_scope_1'),
+          preflightToken: transferToken,
+        },
+      );
+      assert.equal(unapprovedStd.status, 403);
+      assert.equal(
+        fs.existsSync(path.join(overrideDir, 'unapproved-dir')),
+        false,
+      );
+
+      // Unapproved filename via /api/upload-snap -> 403 and not written to disk
+      const unapprovedSnap = await uploadSnap(
+        'unapproved-snap.jpg',
+        'snap-bytes',
+        {
+          headers: peerHeaders('dev_scope_1'),
+          preflightToken: transferToken,
+        },
+      );
+      assert.equal(unapprovedSnap.status, 403);
+      assert.equal(
+        fs.existsSync(path.join(overrideDir, 'unapproved-snap.jpg')),
+        false,
+      );
+
+      // Unapproved filename via /api/upload-parallel -> 403 and not written to disk
+      const unapprovedPar = await uploadParallelChunk(baseUrl, {
+        fileId: 'scope_unapproved_par_1',
+        relativePath: 'extra-parallel-canary.txt',
+        payload: 'y'.repeat(34),
+        headers: peerHeaders('dev_scope_1'),
+        preflightToken: transferToken,
+      });
+      assert.equal(unapprovedPar.status, 403);
+      assert.equal(
+        fs.existsSync(path.join(overrideDir, 'extra-parallel-canary.txt')),
+        false,
+      );
+
+      // Oversized payload for approved.txt via /api/upload -> 403, unlinked, and slot released
+      const oversizedStd = await uploadStandardFile(
+        baseUrl,
+        'approved.txt',
+        'this payload is way too big!',
+        {
+          headers: peerHeaders('dev_scope_1'),
+          preflightToken: transferToken,
+        },
+      );
+      assert.equal(oversizedStd.status, 403);
+      assert.equal(
+        fs.existsSync(path.join(overrideDir, 'approved.txt')),
+        false,
+      );
+
+      // Oversized payload for approved.txt via /api/upload-snap -> 403, unlinked, and slot released
+      const oversizedSnap = await uploadSnap(
+        'approved.txt',
+        'this snap payload is way too big!',
+        {
+          headers: peerHeaders('dev_scope_1'),
+          preflightToken: transferToken,
+        },
+      );
+      assert.equal(oversizedSnap.status, 403);
+      assert.equal(
+        fs.existsSync(path.join(overrideDir, 'approved.txt')),
+        false,
+      );
+
+      // Oversized payload for approved.txt via /api/upload-parallel -> 403, nothing written, slot released
+      const oversizedPar = await uploadParallelChunk(baseUrl, {
+        fileId: 'scope_oversized_par_1',
+        relativePath: 'approved.txt',
+        payload: 'z'.repeat(34),
+        headers: peerHeaders('dev_scope_1'),
+        preflightToken: transferToken,
+      });
+      assert.equal(oversizedPar.status, 403);
+      assert.equal(
+        fs.existsSync(path.join(overrideDir, 'approved.txt')),
+        false,
+      );
+
+      // Valid approved upload succeeds (12 bytes) -> 200
+      const validStd = await uploadStandardFile(
+        baseUrl,
+        'approved.txt',
+        'hello world!',
+        {
+          headers: peerHeaders('dev_scope_1'),
+          preflightToken: transferToken,
+        },
+      );
+      assert.equal(validStd.status, 200);
+      assert.equal(
+        fs.readFileSync(path.join(overrideDir, 'approved.txt'), 'utf8'),
+        'hello world!',
+      );
+
+      // Extra repeated uploads with the exhausted 1-file token -> 403 across all upload endpoints
+      const extraStd = await uploadStandardFile(
+        baseUrl,
+        'approved.txt',
+        'hello world!',
+        {
+          headers: peerHeaders('dev_scope_1'),
+          preflightToken: transferToken,
+        },
+      );
+      assert.equal(extraStd.status, 403);
+
+      const extraSnap = await uploadSnap('approved.txt', 'hello world!', {
+        headers: peerHeaders('dev_scope_1'),
+        preflightToken: transferToken,
+      });
+      assert.equal(extraSnap.status, 403);
+
+      const extraPar = await uploadParallelChunk(baseUrl, {
+        fileId: 'scope_extra_par_1',
+        relativePath: 'approved.txt',
+        payload: 'hello world!',
+        headers: peerHeaders('dev_scope_1'),
+        preflightToken: transferToken,
+      });
+      assert.equal(extraPar.status, 403);
+
+      // 2. Approved /api/upload-snap consumes its 1-file token and rejects repeats
+      const snapPreRes = await fetch(`${baseUrl}/api/upload-preflight`, {
+        method: 'POST',
+        headers: peerHeaders('dev_scope_snap', {
+          'Content-Type': 'application/json',
+        }),
+        body: JSON.stringify({
+          sender: 'iPhone',
+          files: [{ relativePath: 'camera_snap.jpg', size: 12 }],
+        }),
+      });
+      assert.equal(snapPreRes.status, 200);
+      const snapPreData = await snapPreRes.json();
+      const snapApproveRes = await fetch(
+        `${baseUrl}/api/upload-preflight/${snapPreData.sessionId}/decision`,
+        {
+          method: 'POST',
+          headers: hostHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            approved: true,
+            destinationOverride: overrideDir,
+          }),
+        },
+      );
+      assert.equal(snapApproveRes.status, 200);
+      const { transferToken: snapToken } = await snapApproveRes.json();
+
+      const validSnap = await uploadSnap('camera_snap.jpg', 'jpeg-payload', {
+        headers: peerHeaders('dev_scope_snap'),
+        preflightToken: snapToken,
+      });
+      assert.equal(validSnap.status, 200);
+      assert.equal(
+        fs.readFileSync(path.join(overrideDir, 'camera_snap.jpg'), 'utf8'),
+        'jpeg-payload',
+      );
+
+      const repeatSnap = await uploadSnap('camera_snap.jpg', 'jpeg-payload', {
+        headers: peerHeaders('dev_scope_snap'),
+        preflightToken: snapToken,
+      });
+      assert.equal(repeatSnap.status, 403);
+    } finally {
+      await fetch(`${baseUrl}/api/office/room-settings`, {
+        method: 'POST',
+        headers: hostHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ requireReceiveReview: false }),
+      });
+      await new Promise((resolve) => testServer.close(resolve));
+    }
+  });
+
+  it('reuses parallel upload slot on chunk retries, releases slot on abort, and enforces duplicate manifest counts', async () => {
+    const testServer = http.createServer(app);
+    await new Promise((resolve) => testServer.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${testServer.address().port}`;
+    const overrideDir = path.join(TEST_ROOT_DIR, 'scope_parallel_dup_dir');
+    fs.mkdirSync(overrideDir, { recursive: true });
+
+    try {
+      const toggleOn = await fetch(`${baseUrl}/api/office/room-settings`, {
+        method: 'POST',
+        headers: hostHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ requireReceiveReview: true }),
+      });
+      assert.equal(toggleOn.status, 200);
+
+      // 1. Parallel chunk retry + abort release + exhaustion
+      const parPreRes = await fetch(`${baseUrl}/api/upload-preflight`, {
+        method: 'POST',
+        headers: peerHeaders('dev_scope_par', {
+          'Content-Type': 'application/json',
+        }),
+        body: JSON.stringify({
+          sender: 'Pixel 9',
+          files: [{ relativePath: 'chunked.bin', size: 10 }],
+        }),
+      });
+      assert.equal(parPreRes.status, 200);
+      const parPreData = await parPreRes.json();
+
+      const parApproveRes = await fetch(
+        `${baseUrl}/api/upload-preflight/${parPreData.sessionId}/decision`,
+        {
+          method: 'POST',
+          headers: hostHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            approved: true,
+            destinationOverride: overrideDir,
+          }),
+        },
+      );
+      assert.equal(parApproveRes.status, 200);
+      const { transferToken: parToken } = await parApproveRes.json();
+
+      // Chunk 0 of 2
+      const chunk0 = await uploadParallelChunk(baseUrl, {
+        fileId: 'scope_par_retry_1',
+        chunkIndex: 0,
+        totalChunks: 2,
+        chunkSize: 5,
+        fileSize: 10,
+        relativePath: 'chunked.bin',
+        payload: 'abcde',
+        headers: peerHeaders('dev_scope_par'),
+        preflightToken: parToken,
+      });
+      assert.equal(chunk0.status, 200);
+
+      // Retry chunk 0 with same fileId reuses existing reservation
+      const chunk0Retry = await uploadParallelChunk(baseUrl, {
+        fileId: 'scope_par_retry_1',
+        chunkIndex: 0,
+        totalChunks: 2,
+        chunkSize: 5,
+        fileSize: 10,
+        relativePath: 'chunked.bin',
+        payload: 'abcde',
+        headers: peerHeaders('dev_scope_par'),
+        preflightToken: parToken,
+      });
+      assert.equal(chunk0Retry.status, 200);
+
+      // A different fileId cannot consume a second slot while the first is active
+      const concurrentSecond = await uploadParallelChunk(baseUrl, {
+        fileId: 'scope_par_extra_active',
+        chunkIndex: 0,
+        totalChunks: 2,
+        chunkSize: 5,
+        fileSize: 10,
+        relativePath: 'chunked.bin',
+        payload: 'abcde',
+        headers: peerHeaders('dev_scope_par'),
+        preflightToken: parToken,
+      });
+      assert.equal(concurrentSecond.status, 403);
+
+      // Abort the first transfer -> releases the manifest slot
+      const abortRes = await fetch(`${baseUrl}/api/upload-parallel/abort`, {
+        method: 'POST',
+        headers: peerHeaders('dev_scope_par', {
+          'Content-Type': 'application/json',
+        }),
+        body: JSON.stringify({ fileId: 'scope_par_retry_1' }),
+      });
+      assert.equal(abortRes.status, 200);
+
+      // Now a new transfer can claim the released slot and complete
+      const freshChunk0 = await uploadParallelChunk(baseUrl, {
+        fileId: 'scope_par_retry_2',
+        chunkIndex: 0,
+        totalChunks: 2,
+        chunkSize: 5,
+        fileSize: 10,
+        relativePath: 'chunked.bin',
+        payload: '12345',
+        headers: peerHeaders('dev_scope_par'),
+        preflightToken: parToken,
+      });
+      assert.equal(freshChunk0.status, 200);
+
+      const freshChunk1 = await uploadParallelChunk(baseUrl, {
+        fileId: 'scope_par_retry_2',
+        chunkIndex: 1,
+        totalChunks: 2,
+        chunkSize: 5,
+        fileSize: 10,
+        relativePath: 'chunked.bin',
+        payload: '67890',
+        headers: peerHeaders('dev_scope_par'),
+        preflightToken: parToken,
+      });
+      assert.equal(freshChunk1.status, 200);
+      assert.equal(
+        fs.readFileSync(path.join(overrideDir, 'chunked.bin'), 'utf8'),
+        '1234567890',
+      );
+
+      // Extra parallel upload after completion -> 403
+      const afterComplete = await uploadParallelChunk(baseUrl, {
+        fileId: 'scope_par_after_done',
+        chunkIndex: 0,
+        totalChunks: 1,
+        chunkSize: 10,
+        fileSize: 10,
+        relativePath: 'chunked.bin',
+        payload: '1234567890',
+        headers: peerHeaders('dev_scope_par'),
+        preflightToken: parToken,
+      });
+      assert.equal(afterComplete.status, 403);
+
+      // 2. Duplicate filenames in a multi-file manifest allow the exact approved count
+      const dupPreRes = await fetch(`${baseUrl}/api/upload-preflight`, {
+        method: 'POST',
+        headers: peerHeaders('dev_scope_dup', {
+          'Content-Type': 'application/json',
+        }),
+        body: JSON.stringify({
+          sender: 'Pixel 9',
+          files: [
+            { relativePath: 'dup_item.txt', size: 6 },
+            { relativePath: 'dup_item.txt', size: 12 },
+          ],
+        }),
+      });
+      assert.equal(dupPreRes.status, 200);
+      const dupPreData = await dupPreRes.json();
+
+      const dupApproveRes = await fetch(
+        `${baseUrl}/api/upload-preflight/${dupPreData.sessionId}/decision`,
+        {
+          method: 'POST',
+          headers: hostHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            approved: true,
+            destinationOverride: overrideDir,
+            conflictActions: { 'dup_item.txt': 'keep_both' },
+          }),
+        },
+      );
+      assert.equal(dupApproveRes.status, 200);
+      const { transferToken: dupToken } = await dupApproveRes.json();
+
+      const dupUpload1 = await uploadStandardFile(
+        baseUrl,
+        'dup_item.txt',
+        'first!',
+        {
+          headers: peerHeaders('dev_scope_dup'),
+          preflightToken: dupToken,
+        },
+      );
+      assert.equal(dupUpload1.status, 200);
+
+      const dupUpload2 = await uploadStandardFile(
+        baseUrl,
+        'dup_item.txt',
+        'second_entry',
+        {
+          headers: peerHeaders('dev_scope_dup'),
+          preflightToken: dupToken,
+        },
+      );
+      assert.equal(dupUpload2.status, 200);
+
+      // 3rd upload exceeds the 2 approved duplicate slots -> 403
+      const dupUpload3 = await uploadStandardFile(
+        baseUrl,
+        'dup_item.txt',
+        'third!',
+        {
+          headers: peerHeaders('dev_scope_dup'),
+          preflightToken: dupToken,
+        },
+      );
+      assert.equal(dupUpload3.status, 403);
+    } finally {
+      await fetch(`${baseUrl}/api/office/room-settings`, {
+        method: 'POST',
+        headers: hostHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ requireReceiveReview: false }),
+      });
+      await new Promise((resolve) => testServer.close(resolve));
+    }
+  });
 });

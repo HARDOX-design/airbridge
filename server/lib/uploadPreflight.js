@@ -62,6 +62,9 @@ const PREFLIGHT_ERROR_CODES = Object.freeze({
   APPROVAL_REQUIRED: 'PREFLIGHT_APPROVAL_REQUIRED',
   TOKEN_EXPIRED: 'PREFLIGHT_TOKEN_EXPIRED',
   TOKEN_FORBIDDEN: 'PREFLIGHT_TOKEN_FORBIDDEN',
+  MANIFEST_FILE_NOT_APPROVED: 'PREFLIGHT_MANIFEST_FILE_NOT_APPROVED',
+  MANIFEST_SLOT_EXHAUSTED: 'PREFLIGHT_MANIFEST_SLOT_EXHAUSTED',
+  MANIFEST_SIZE_EXCEEDED: 'PREFLIGHT_MANIFEST_SIZE_EXCEEDED',
 });
 
 function resolvePositiveTimeout(optionVal, envName, fallback) {
@@ -200,6 +203,36 @@ function conflictActionToCollisionPolicy(action) {
   if (action === 'replace') return 'overwrite';
   if (action === 'skip') return 'skip';
   return null;
+}
+
+function buildApprovedEntries(files) {
+  const approvedEntries = new Map();
+  let totalApprovedCount = 0;
+  for (const file of files || []) {
+    const cleanRel = normalizeManifestRelativePath(file?.relativePath);
+    if (!cleanRel) continue;
+    const rawSize = Number(file?.size);
+    const size =
+      Number.isFinite(rawSize) && rawSize >= 0 ? Math.floor(rawSize) : 0;
+    let entry = approvedEntries.get(cleanRel);
+    if (!entry) {
+      entry = {
+        relativePath: cleanRel,
+        allowedCount: 0,
+        activeCount: 0,
+        completedCount: 0,
+        slots: [],
+      };
+      approvedEntries.set(cleanRel, entry);
+    }
+    entry.allowedCount += 1;
+    entry.slots.push({ size, state: 'available' });
+    totalApprovedCount += 1;
+  }
+  for (const entry of approvedEntries.values()) {
+    entry.slots.sort((a, b) => a.size - b.size);
+  }
+  return { approvedEntries, totalApprovedCount };
 }
 
 function createUploadPreflightManager(options = {}) {
@@ -541,6 +574,8 @@ function createUploadPreflightManager(options = {}) {
 
     if (!needsReview) {
       const transferToken = crypto.randomBytes(24).toString('hex');
+      const { approvedEntries, totalApprovedCount } =
+        buildApprovedEntries(normalizedFiles);
       const session = {
         sessionId,
         status: 'approved',
@@ -558,6 +593,9 @@ function createUploadPreflightManager(options = {}) {
         destinationDisplay: defaultDestinationDisplay,
         requireReceiveReview: false,
         files: normalizedFiles,
+        approvedEntries,
+        totalApprovedCount,
+        completedApprovedCount: 0,
         totalBytes,
         collisionCount: 0,
         renames: new Map(),
@@ -760,10 +798,16 @@ function createUploadPreflightManager(options = {}) {
     }
 
     const transferToken = crypto.randomBytes(24).toString('hex');
+    const { approvedEntries, totalApprovedCount } = buildApprovedEntries(
+      session.files,
+    );
     session.status = 'approved';
     session.transferToken = transferToken;
     session.destinationDir = approvedDir;
     session.destinationDisplay = sanitizeDisplayPath(approvedDir);
+    session.approvedEntries = approvedEntries;
+    session.totalApprovedCount = totalApprovedCount;
+    session.completedApprovedCount = 0;
     session.renames = parsedRenames;
     session.conflictActions = parsedConflictActions;
     session.resolvedAt = now;
@@ -866,6 +910,14 @@ function createUploadPreflightManager(options = {}) {
       };
     }
 
+    if (session.status === 'completed') {
+      return {
+        ok: true,
+        status: 'completed',
+        sessionId: session.sessionId,
+      };
+    }
+
     return {
       ok: true,
       status: 'pending',
@@ -917,22 +969,175 @@ function createUploadPreflightManager(options = {}) {
     session,
     rawRelPath,
     fallbackPolicy = 'auto_suffix',
+    options = {},
   ) {
+    const { declaredSize = null, reserve = false } = options || {};
     const cleanOrig = normalizeManifestRelativePath(rawRelPath);
-    const renamedRel =
-      (cleanOrig && session.renames.get(cleanOrig)) || cleanOrig || rawRelPath;
-    const conflictAction = cleanOrig
-      ? session.conflictActions.get(cleanOrig)
-      : null;
+    if (
+      !cleanOrig ||
+      !session ||
+      !session.approvedEntries ||
+      !session.approvedEntries.has(cleanOrig)
+    ) {
+      return {
+        ok: false,
+        status: 403,
+        errorCode: PREFLIGHT_ERROR_CODES.MANIFEST_FILE_NOT_APPROVED,
+        error: 'Forbidden: file path is not in the approved preflight manifest',
+      };
+    }
+
+    const entry = session.approvedEntries.get(cleanOrig);
+    const availableSlots = entry.slots.filter((s) => s.state === 'available');
+    if (availableSlots.length === 0) {
+      return {
+        ok: false,
+        status: 403,
+        errorCode: PREFLIGHT_ERROR_CODES.MANIFEST_SLOT_EXHAUSTED,
+        error:
+          'Forbidden: approved upload count for this file has been exhausted',
+      };
+    }
+
+    const hasDeclaredSize = declaredSize !== null && declaredSize !== undefined;
+    let selectedSlot = null;
+    if (hasDeclaredSize) {
+      const numericSize = Number(declaredSize);
+      if (!Number.isFinite(numericSize) || numericSize < 0) {
+        return {
+          ok: false,
+          status: 403,
+          errorCode: PREFLIGHT_ERROR_CODES.MANIFEST_SIZE_EXCEEDED,
+          error:
+            'Forbidden: uploaded file size exceeds the approved manifest size',
+        };
+      }
+      selectedSlot = availableSlots.find((s) => s.size >= numericSize) || null;
+      if (!selectedSlot) {
+        return {
+          ok: false,
+          status: 403,
+          errorCode: PREFLIGHT_ERROR_CODES.MANIFEST_SIZE_EXCEEDED,
+          error:
+            'Forbidden: uploaded file size exceeds the approved manifest size',
+        };
+      }
+    } else {
+      // Streaming uploads do not know the final byte length upfront; pick the largest available slot.
+      selectedSlot = availableSlots[availableSlots.length - 1];
+    }
+
+    let reservation = null;
+    if (reserve) {
+      selectedSlot.state = 'active';
+      entry.activeCount += 1;
+      reservation = {
+        session,
+        relativePath: cleanOrig,
+        slot: selectedSlot,
+        approvedSize: selectedSlot.size,
+        released: false,
+        completed: false,
+      };
+    }
+
+    const renamedRel = session.renames.get(cleanOrig) || cleanOrig;
+    const conflictAction = session.conflictActions.get(cleanOrig);
     const mappedPolicy =
       conflictActionToCollisionPolicy(conflictAction) || fallbackPolicy;
     return {
+      ok: true,
       uploadsRoot: session.destinationDir,
-      originalRelPath: cleanOrig || rawRelPath,
+      originalRelPath: cleanOrig,
       relativePath: renamedRel,
       conflictAction: conflictAction || null,
       policy: mappedPolicy,
+      approvedSize: selectedSlot.size,
+      reservation,
     };
+  }
+
+  function releaseApprovedUploadSlot(reservation) {
+    if (!reservation || reservation.released || reservation.completed) {
+      return false;
+    }
+    reservation.released = true;
+    const { session, relativePath, slot } = reservation;
+    const entry = session?.approvedEntries?.get(relativePath);
+    if (!entry || !slot) return false;
+    if (slot.state === 'active') {
+      slot.state = 'available';
+      entry.activeCount = Math.max(0, entry.activeCount - 1);
+      return true;
+    }
+    return false;
+  }
+
+  function completeApprovedUploadSlot(reservation, actualSize = null) {
+    if (!reservation || reservation.released || reservation.completed) {
+      return { ok: true, exhausted: false };
+    }
+    const { session, relativePath, slot } = reservation;
+    const entry = session?.approvedEntries?.get(relativePath);
+    if (!entry || !slot || slot.state !== 'active') {
+      return {
+        ok: false,
+        status: 403,
+        errorCode: PREFLIGHT_ERROR_CODES.MANIFEST_SLOT_EXHAUSTED,
+        error: 'Forbidden: upload reservation is no longer active',
+      };
+    }
+
+    if (actualSize !== null && actualSize !== undefined) {
+      const numericSize = Number(actualSize);
+      if (
+        !Number.isFinite(numericSize) ||
+        numericSize < 0 ||
+        numericSize > slot.size
+      ) {
+        releaseApprovedUploadSlot(reservation);
+        return {
+          ok: false,
+          status: 403,
+          errorCode: PREFLIGHT_ERROR_CODES.MANIFEST_SIZE_EXCEEDED,
+          error:
+            'Forbidden: uploaded file size exceeds the approved manifest size',
+        };
+      }
+      // If a smaller available slot fits actualSize, swap so the larger slot remains available
+      const tighterSlot = entry.slots.find(
+        (s) =>
+          s.state === 'available' &&
+          s.size >= numericSize &&
+          s.size < slot.size,
+      );
+      if (tighterSlot) {
+        slot.state = 'available';
+        tighterSlot.state = 'active';
+        reservation.slot = tighterSlot;
+        reservation.approvedSize = tighterSlot.size;
+      }
+    }
+
+    reservation.slot.state = 'completed';
+    reservation.completed = true;
+    entry.activeCount = Math.max(0, entry.activeCount - 1);
+    entry.completedCount += 1;
+    session.completedApprovedCount = (session.completedApprovedCount || 0) + 1;
+
+    let exhausted = false;
+    if (
+      session.totalApprovedCount > 0 &&
+      session.completedApprovedCount >= session.totalApprovedCount
+    ) {
+      exhausted = true;
+      session.status = 'completed';
+      session.resolvedAt = Date.now();
+      if (session.transferToken) {
+        sessionsByToken.delete(session.transferToken);
+      }
+    }
+    return { ok: true, exhausted };
   }
 
   function dispose() {
@@ -952,6 +1157,8 @@ function createUploadPreflightManager(options = {}) {
     getSessionStatus,
     verifyTransferToken,
     resolveApprovedUploadFile,
+    releaseApprovedUploadSlot,
+    completeApprovedUploadSlot,
     dispose,
   };
 }
@@ -982,6 +1189,8 @@ function verifyUploadPreflightRequest({
   uploadPreflightManager,
   stateStore,
   rawRelPath,
+  declaredSize = null,
+  reserve = false,
 }) {
   const roomSettings =
     stateStore && typeof stateStore.getState === 'function'
@@ -1009,8 +1218,19 @@ function verifyUploadPreflightRequest({
         verified.session,
         rawRelPath,
         fallbackPolicy,
+        { declaredSize, reserve },
       )
     : null;
+  if (approvedFile && !approvedFile.ok) {
+    return {
+      ok: false,
+      status: approvedFile.status || 403,
+      errorCode: approvedFile.errorCode,
+      error:
+        approvedFile.error ||
+        'Forbidden: upload does not match approved preflight manifest',
+    };
+  }
   return {
     ok: true,
     session: verified.session || null,

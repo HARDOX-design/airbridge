@@ -485,6 +485,14 @@ const storage = multer.diskStorage({
     req._fileIndex = fileIndex + 1;
     let uploadsRoot = path.resolve(getUploadsDir());
     const metaMap = getUploadMetaMap(req);
+    let preflightReservation = null;
+    let approvedSize = null;
+    const failWithRelease = (err) => {
+      if (preflightReservation) {
+        uploadPreflightManager.releaseApprovedUploadSlot(preflightReservation);
+      }
+      return cb(err);
+    };
 
     try {
       let rawRel = file.originalname || '';
@@ -497,6 +505,7 @@ const storage = multer.diskStorage({
         uploadPreflightManager,
         stateStore,
         rawRelPath: rawRel,
+        reserve: true,
       });
       if (!preflight.ok) {
         const err = new Error(preflight.error);
@@ -506,6 +515,11 @@ const storage = multer.diskStorage({
       if (preflight.approvedFile) {
         uploadsRoot = path.resolve(preflight.approvedFile.uploadsRoot);
         rawRel = preflight.approvedFile.relativePath;
+        preflightReservation = preflight.approvedFile.reservation || null;
+        approvedSize =
+          typeof preflight.approvedFile.approvedSize === 'number'
+            ? preflight.approvedFile.approvedSize
+            : null;
       }
       const policy = preflight.policy;
       const vaultCtx = getUploadVaultContext(req, uploadsRoot);
@@ -527,14 +541,14 @@ const storage = multer.diskStorage({
           'Access denied: hidden dot-prefixed paths are not allowed',
         );
         err.status = 403;
-        return cb(err);
+        return failWithRelease(err);
       }
 
       const initialDestPath = path.resolve(target.targetDir, target.fileName);
       if (!initialDestPath.startsWith(uploadsRoot + path.sep)) {
         const err = new Error('Access denied: Path traversal detected');
         err.status = 403;
-        return cb(err);
+        return failWithRelease(err);
       }
       if (
         !(await isSafeVaultPathAsync(uploadsRoot, initialDestPath, {
@@ -543,7 +557,7 @@ const storage = multer.diskStorage({
       ) {
         const err = new Error('Access denied: symbolic links are not allowed');
         err.status = 403;
-        return cb(err);
+        return failWithRelease(err);
       }
 
       const destPathKey = getUploadDestPathKey(initialDestPath);
@@ -557,7 +571,7 @@ const storage = multer.diskStorage({
         } catch (err) {
           if (err && err.code !== 'ENOENT') {
             vaultCtx.seenDestPaths.delete(destPathKey);
-            return cb(err);
+            return failWithRelease(err);
           }
         }
       }
@@ -576,6 +590,8 @@ const storage = multer.diskStorage({
           tempName,
           existingRelPath: target.cleanRel,
           existingFileName: target.fileName,
+          preflightReservation,
+          approvedSize,
         };
         metaMap.set(fileIndex, entry);
         metaMap.set(file, entry);
@@ -591,6 +607,8 @@ const storage = multer.diskStorage({
         destExists,
         skipped: false,
         policy,
+        preflightReservation,
+        approvedSize,
       };
       metaMap.set(fileIndex, entry);
       metaMap.set(file, entry);
@@ -598,13 +616,21 @@ const storage = multer.diskStorage({
       await ensureUploadDirCreated(target.targetDir, vaultCtx, uploadsRoot);
       return cb(null, target.targetDir);
     } catch (err) {
-      return cb(err);
+      return failWithRelease(err);
     }
   },
   filename: async function (req, file, cb) {
+    const metaMap = getUploadMetaMap(req);
+    const entry = metaMap.get(file);
+    const failWithRelease = (err) => {
+      if (entry && entry.preflightReservation) {
+        uploadPreflightManager.releaseApprovedUploadSlot(
+          entry.preflightReservation,
+        );
+      }
+      return cb(err);
+    };
     try {
-      const metaMap = getUploadMetaMap(req);
-      const entry = metaMap.get(file);
       const uploadsRoot = entry?.uploadsRoot || path.resolve(getUploadsDir());
 
       if (entry && entry.skipped) {
@@ -640,7 +666,7 @@ const storage = multer.diskStorage({
       if (!destPath.startsWith(uploadsRoot + path.sep)) {
         const err = new Error('Access denied: Path traversal detected');
         err.status = 403;
-        return cb(err);
+        return failWithRelease(err);
       }
 
       let destExists;
@@ -657,7 +683,7 @@ const storage = multer.diskStorage({
           } catch (err) {
             if (err && err.code !== 'ENOENT') {
               vaultCtx.seenDestPaths.delete(destPathKey);
-              return cb(err);
+              return failWithRelease(err);
             }
           }
         }
@@ -678,7 +704,7 @@ const storage = multer.diskStorage({
             'Access denied: symbolic links are not allowed',
           );
           err.status = 403;
-          return cb(err);
+          return failWithRelease(err);
         }
         const relFromUploads =
           canonical.relFromUploads ||
@@ -694,7 +720,7 @@ const storage = multer.diskStorage({
               "Forbidden: cannot overwrite another recipient's targeted file",
           );
           err.status = 403;
-          return cb(err);
+          return failWithRelease(err);
         }
       }
 
@@ -728,10 +754,23 @@ const storage = multer.diskStorage({
       }
       return cb(null, finalName);
     } catch (err) {
-      return cb(err);
+      return failWithRelease(err);
     }
   },
 });
+
+async function unlinkRejectedUploadFile(filePath, entry) {
+  if (!filePath || typeof filePath !== 'string') return;
+  const resolvedPath = path.resolve(filePath);
+  const allowedRoot = path.resolve(
+    entry && entry.skipped
+      ? CHUNKS_TEMP_DIR
+      : entry?.uploadsRoot || getUploadsDir(),
+  );
+  if (resolvedPath.startsWith(allowedRoot + path.sep)) {
+    await fs.promises.unlink(resolvedPath).catch(() => {});
+  }
+}
 
 const originalHandleFile = storage._handleFile.bind(storage);
 storage._handleFile = function handleFileWithSha256(req, file, cb) {
@@ -745,14 +784,30 @@ storage._handleFile = function handleFileWithSha256(req, file, cb) {
   const throttleAbort = new AbortController();
   let isSkipped = false;
   let piped = false;
+  let bytesWritten = 0;
 
   const hashStream = new Transform({
     transform(chunk, _encoding, callback) {
+      if (chunk && chunk.length > 0) {
+        bytesWritten += chunk.length;
+      }
       if (!isSkipped) {
         const entry = metaMap.get(file);
         if (entry && entry.skipped) {
           isSkipped = true;
         } else {
+          if (
+            entry &&
+            typeof entry.approvedSize === 'number' &&
+            bytesWritten > entry.approvedSize
+          ) {
+            const sizeErr = new Error(
+              'Forbidden: uploaded file size exceeds the approved manifest size',
+            );
+            sizeErr.status = 403;
+            callback(sizeErr);
+            return;
+          }
           hash.update(chunk);
         }
       }
@@ -852,6 +907,7 @@ storage._handleFile = function handleFileWithSha256(req, file, cb) {
 
   return originalHandleFile(req, file, (err, info) => {
     cleanupListeners();
+    const entry = metaMap.get(file);
     if (err) {
       if (piped) {
         sourceStream.unpipe(hashStream);
@@ -859,17 +915,57 @@ storage._handleFile = function handleFileWithSha256(req, file, cb) {
       if (!hashStream.destroyed) {
         hashStream.destroy();
       }
+      if (entry && entry.preflightReservation) {
+        uploadPreflightManager.releaseApprovedUploadSlot(
+          entry.preflightReservation,
+        );
+      }
+      if (file && file.path) {
+        return unlinkRejectedUploadFile(file.path, entry).finally(() =>
+          cb(err),
+        );
+      }
       return cb(err);
     }
-    const entry = metaMap.get(file);
     if (isSkipped || (entry && entry.skipped)) {
       return cb(null, info);
+    }
+    if (entry && typeof entry.approvedSize === 'number') {
+      const actualSize =
+        typeof info?.size === 'number' ? info.size : bytesWritten;
+      if (actualSize > entry.approvedSize) {
+        if (entry.preflightReservation) {
+          uploadPreflightManager.releaseApprovedUploadSlot(
+            entry.preflightReservation,
+          );
+        }
+        const sizeErr = new Error(
+          'Forbidden: uploaded file size exceeds the approved manifest size',
+        );
+        sizeErr.status = 403;
+        return unlinkRejectedUploadFile(
+          info?.path || file?.path,
+          entry,
+        ).finally(() => cb(sizeErr));
+      }
     }
     return cb(null, {
       ...info,
       sha256: hash.digest('hex'),
     });
   });
+};
+
+const originalRemoveFile = storage._removeFile.bind(storage);
+storage._removeFile = function removeFileAndReleasePreflight(req, file, cb) {
+  const metaMap = uploadCollisionMeta.get(req);
+  const entry = metaMap ? metaMap.get(file) : null;
+  if (entry && entry.preflightReservation) {
+    uploadPreflightManager.releaseApprovedUploadSlot(
+      entry.preflightReservation,
+    );
+  }
+  return originalRemoveFile(req, file, cb);
 };
 
 const upload = multer({
@@ -3869,7 +3965,13 @@ if (fs.existsSync(publicDir)) {
 
 // Global Express error handler
 app.use((err, req, res, _next) => {
-  if (err && (err.status === 403 || err.status === 410 || err.status === 400)) {
+  if (
+    err &&
+    (err.status === 403 ||
+      err.status === 410 ||
+      err.status === 400 ||
+      err.status === 413)
+  ) {
     return res.status(err.status).json({ error: err.message });
   }
   if (
