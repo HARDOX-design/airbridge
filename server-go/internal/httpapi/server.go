@@ -661,6 +661,7 @@ func (s *Server) handleUpdateStatus(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":         "disabled",
 		"enabled":        false,
+		"isStandalone":   false,
 		"currentVersion": s.cfg.Version,
 	})
 }
