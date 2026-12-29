@@ -509,6 +509,96 @@ describe('CLI send flags, progress reporter, exclude matcher, and QR unit tests'
     assert.equal(formatSpeed(2048), '2.0 KB/s');
   });
 
+  it('supports ref-counted pause() and resume(), suppresses renders while paused, and does not render after finish() or when inactive', () => {
+    let clock = 1000;
+    const writes = [];
+    const ttyStderr = new Writable({
+      write(chunk, _encoding, callback) {
+        writes.push(Buffer.from(chunk).toString('utf8'));
+        callback();
+      },
+    });
+    ttyStderr.isTTY = true;
+    ttyStderr.columns = 120;
+
+    const reporter = createProgressReporter({
+      stderr: ttyStderr,
+      enabled: true,
+      throttleMs: 50,
+      now: () => clock,
+    });
+
+    reporter.start({
+      phase: 'Downloading',
+      totalBytes: 1000,
+      totalFiles: 2,
+      label: 'a.bin',
+    });
+    assert.equal(writes.length, 1);
+    assert.match(writes[0], /Downloading.*0%/);
+
+    // First pause clears the active progress line
+    reporter.pause();
+    assert.equal(writes.length, 2);
+    assert.equal(writes[1], '\r\x1b[K');
+
+    // Nested pause does not write a duplicate clear
+    reporter.pause();
+    assert.equal(writes.length, 2);
+
+    // Updates while paused accumulate silently without writing to stderr
+    clock = 2000;
+    reporter.addBytes(500, 'b.bin');
+    reporter.addPreexistingBytes(100);
+    reporter.addTotalBytes(200);
+    reporter.incrementFiles('b.bin');
+    reporter.update({ phase: 'Decrypting' }, true);
+    reporter.render(true);
+    assert.equal(writes.length, 2, 'No writes should occur while paused');
+
+    // First resume decrements pauseCount from 2 -> 1; still paused
+    reporter.resume();
+    assert.equal(writes.length, 2, 'Still paused while pauseCount > 0');
+
+    // Final resume drops pauseCount to 0 and immediately re-renders updated counters
+    reporter.resume();
+    assert.equal(writes.length, 3);
+    assert.match(writes[2], /Decrypting/);
+    assert.match(writes[2], /50%/);
+    assert.match(writes[2], /\(1\/2\)/);
+    assert.match(writes[2], /b\.bin/);
+
+    // Extra resume calls are safe no-ops
+    reporter.resume();
+    assert.equal(writes.length, 3);
+
+    // resume() must not render if finish() already ran
+    reporter.pause();
+    assert.equal(writes.length, 4);
+    assert.equal(writes[3], '\r\x1b[K');
+    reporter.finish();
+    assert.equal(writes.length, 4);
+    reporter.resume();
+    assert.equal(
+      writes.length,
+      4,
+      'resume() must not render after finish() has run',
+    );
+
+    // Inactive reporter stays silent across pause() and resume()
+    const inactiveStderr = createCaptureStream({ isTTY: false });
+    const inactive = createProgressReporter({
+      stderr: inactiveStderr,
+      enabled: true,
+    });
+    inactive.start({ phase: 'Downloading', totalBytes: 100 });
+    inactive.pause();
+    inactive.addBytes(50);
+    inactive.resume();
+    inactive.finish();
+    assert.equal(inactiveStderr.getText(), '');
+  });
+
   it('validates and matches exclude patterns in linear time without ReDoS', async () => {
     const matcher = compileExcludeMatcher([
       'node_modules',
