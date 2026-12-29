@@ -323,13 +323,219 @@
     }),
   );
 
-  // State for full interactive AirBridge sandbox
+  // Unified clipboard feedback controller with inline manual fallback
+  const copyButtonTimers = new WeakMap();
+  let copyFallbackSeq = 0;
+
+  function selectFieldContents(field) {
+    if (!field) return;
+    field.focus();
+    field.select();
+    try {
+      field.setSelectionRange(0, field.value.length);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function hideInlineCopyFallback(host) {
+    if (!host) return;
+    const existing = host.querySelector(':scope > [data-copy-fallback]');
+    if (existing) existing.hidden = true;
+  }
+
+  function clearAllCopyFallbacks() {
+    document.querySelectorAll('[data-copy-fallback]').forEach((el) => {
+      el.hidden = true;
+    });
+  }
+
+  function showInlineCopyFallback(host, text, { insertBefore = null } = {}) {
+    if (!host) return null;
+    let box = host.querySelector(':scope > [data-copy-fallback]');
+    const multiline = text.includes('\n');
+    const desiredTag = multiline ? 'TEXTAREA' : 'INPUT';
+    if (!box) {
+      copyFallbackSeq += 1;
+      const inputId = `copy-fallback-input-${copyFallbackSeq}`;
+      box = document.createElement('div');
+      box.className = 'copy-fallback';
+      box.setAttribute('data-copy-fallback', '');
+      box.setAttribute('role', 'region');
+      box.setAttribute('aria-label', 'Manual copy fallback');
+
+      const head = document.createElement('div');
+      head.className = 'copy-fallback-head';
+      const lbl = document.createElement('label');
+      lbl.className = 'copy-fallback-lbl';
+      lbl.setAttribute('for', inputId);
+      lbl.textContent = 'Clipboard blocked — select and copy manually:';
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'copy-fallback-close';
+      closeBtn.textContent = 'Dismiss';
+      closeBtn.addEventListener('click', () => {
+        box.hidden = true;
+      });
+      head.append(lbl, closeBtn);
+      box.appendChild(head);
+
+      const field = document.createElement(multiline ? 'textarea' : 'input');
+      field.id = inputId;
+      field.className = 'copy-fallback-input';
+      field.readOnly = true;
+      if (multiline) {
+        field.rows = Math.min(6, Math.max(2, text.split('\n').length));
+      } else {
+        field.type = 'text';
+      }
+      field.addEventListener('click', () => selectFieldContents(field));
+      box.appendChild(field);
+
+      if (insertBefore && insertBefore.parentNode === host) {
+        host.insertBefore(box, insertBefore);
+      } else {
+        host.appendChild(box);
+      }
+    } else {
+      const existingField = box.querySelector('.copy-fallback-input');
+      if (existingField && existingField.tagName !== desiredTag) {
+        const inputId = existingField.id;
+        const field = document.createElement(multiline ? 'textarea' : 'input');
+        field.id = inputId;
+        field.className = 'copy-fallback-input';
+        field.readOnly = true;
+        if (multiline) {
+          field.rows = Math.min(6, Math.max(2, text.split('\n').length));
+        } else {
+          field.type = 'text';
+        }
+        field.addEventListener('click', () => selectFieldContents(field));
+        existingField.replaceWith(field);
+      }
+    }
+    const field = box.querySelector('.copy-fallback-input');
+    if (field) {
+      field.value = text;
+      if (multiline && field.tagName === 'TEXTAREA') {
+        field.rows = Math.min(6, Math.max(2, text.split('\n').length));
+      }
+    }
+    box.hidden = false;
+    selectFieldContents(field);
+    return box;
+  }
+
+  async function copyWithFeedback({
+    text,
+    trigger,
+    labelEl = trigger,
+    idleLabel,
+    copiedLabel = 'Copied',
+    errorLabel = 'Manual copy',
+    successToast = 'Copied to clipboard',
+    errorToast = 'Clipboard blocked — select and copy below',
+    statusEl = null,
+    statusSuccessText = '',
+    statusErrorText = '',
+    fallbackHost = null,
+    fallbackInsertBefore = null,
+    copiedClass = '',
+    durationMs = 1400,
+  }) {
+    const resolvedIdle = idleLabel ?? labelEl?.textContent ?? 'Copy';
+    const prevTimer = trigger ? copyButtonTimers.get(trigger) : null;
+    if (prevTimer) window.clearTimeout(prevTimer);
+
+    let copied = false;
+    try {
+      if (
+        !navigator.clipboard ||
+        typeof navigator.clipboard.writeText !== 'function'
+      ) {
+        throw new Error('Clipboard API unavailable');
+      }
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch {
+      copied = false;
+    }
+
+    if (copied) {
+      trigger?.classList.remove('is-copy-error');
+      if (copiedClass) trigger?.classList.add(copiedClass);
+      if (trigger) trigger.dataset.copyState = 'copied';
+      if (labelEl && copiedLabel !== null) labelEl.textContent = copiedLabel;
+      if (statusEl) statusEl.textContent = statusSuccessText || successToast;
+      hideInlineCopyFallback(fallbackHost);
+      toast(successToast);
+    } else {
+      if (copiedClass) trigger?.classList.remove(copiedClass);
+      trigger?.classList.add('is-copy-error');
+      if (trigger) trigger.dataset.copyState = 'error';
+      if (labelEl && errorLabel !== null) labelEl.textContent = errorLabel;
+      if (statusEl) statusEl.textContent = statusErrorText || errorToast;
+      showInlineCopyFallback(fallbackHost, text, {
+        insertBefore: fallbackInsertBefore,
+      });
+      toast(errorToast);
+    }
+
+    if (trigger) {
+      const timer = window.setTimeout(() => {
+        if (copiedClass) trigger.classList.remove(copiedClass);
+        trigger.classList.remove('is-copy-error');
+        delete trigger.dataset.copyState;
+        if (labelEl && idleLabel !== null) labelEl.textContent = resolvedIdle;
+        if (statusEl) statusEl.textContent = '';
+        copyButtonTimers.delete(trigger);
+      }, durationMs);
+      copyButtonTimers.set(trigger, timer);
+    }
+    return copied;
+  }
+
+  // Reactive pub/sub store for the interactive AirBridge landing demo
   const VFILTERS = ['all', 'file', 'folder', 'locked'];
   const DEMO_TABS = ['transfer', 'clipboard', 'chat', 'tools'];
   const TERM_TABS = ['standalone', 'source', 'docker', 'cli'];
   const DL_FILTERS = ['all', 'macos', 'windows', 'linux'];
-  let state = null;
+  const PAIR_PROTOS = ['http', 'https'];
+  const PAIR_HOSTS = ['ip', 'local'];
+  const DEFAULT_LOCAL_HOST = 'airbridge-host.local';
+  const DEFAULT_HTTPS_PORT = '5443';
+  const DEFAULT_QS_IP =
+    document.getElementById('qs-ip')?.defaultValue?.trim() ||
+    window.location.hostname ||
+    'localhost';
+  const DEFAULT_QS_PORT =
+    document.getElementById('qs-port')?.defaultValue?.trim() || '5050';
+  const INITIAL_BENTO_CHAT = [
+    { cls: 'in', text: 'iPhone 16: Waiting on the export...' },
+  ];
+
+  function deriveJoinUrl(s) {
+    const proto = PAIR_PROTOS.includes(s.pairProto) ? s.pairProto : 'http';
+    const ip = (s.qsIp || '').trim() || DEFAULT_QS_IP;
+    const port =
+      proto === 'https'
+        ? DEFAULT_HTTPS_PORT
+        : (s.qsPort || '').trim() || DEFAULT_QS_PORT;
+    const host = s.pairHost === 'local' ? DEFAULT_LOCAL_HOST : ip;
+    return `${proto}://${host}:${port}`;
+  }
+
+  function derivePinState(s) {
+    const required = Boolean(s.toggles?.pin);
+    return {
+      required,
+      pin: s.pin,
+      status: required ? s.bentoPinStatus : 'disabled',
+    };
+  }
+
   function initialState() {
+    const defaultUrl = `http://${DEFAULT_QS_IP}:${DEFAULT_QS_PORT}`;
     return {
       encryptNext: false,
       vaultFilter: 'all',
@@ -341,12 +547,20 @@
       pendingDecision: 'pending',
       toggles: { pin: true, approval: true, e2ee: false },
       pin: '4829',
+      bentoPinStatus: 'locked',
       activeChannel: 'all',
       activeDemoTab: 'transfer',
       activeTermTab: 'standalone',
       dlFilter: 'all',
-      qsIp: '192.168.1.10',
-      qsPort: '5050',
+      qsIp: DEFAULT_QS_IP,
+      qsPort: DEFAULT_QS_PORT,
+      pairProto: 'http',
+      pairHost: 'ip',
+      qrSeed: 11,
+      ringing: false,
+      transferQueue: [],
+      activeTransfer: null,
+      bentoChatFeed: INITIAL_BENTO_CHAT.map((m) => ({ ...m })),
       peers: [
         {
           id: 'mac',
@@ -394,7 +608,7 @@
       clips: [
         {
           id: 'c1',
-          text: 'http://192.168.1.10:5050',
+          text: defaultUrl,
           meta: 'Link · MacBook Pro · Just now',
           imgUrl: null,
         },
@@ -425,7 +639,7 @@
           {
             cls: 'in',
             from: 'MacBook Pro',
-            text: 'Connected directly on 192.168.1.10.',
+            text: `Connected directly on ${DEFAULT_QS_IP}.`,
           },
         ],
         iphone: [
@@ -446,6 +660,7 @@
       objectUrls: [],
     };
   }
+
   function loadState() {
     const base = initialState();
     const s = readJson(STATE_KEY);
@@ -480,6 +695,8 @@
       base.qsIp = s.qsIp.trim().slice(0, 48);
     if (typeof s.qsPort === 'string' && s.qsPort.trim())
       base.qsPort = s.qsPort.trim().slice(0, 8);
+    if (PAIR_PROTOS.includes(s.pairProto)) base.pairProto = s.pairProto;
+    if (PAIR_HOSTS.includes(s.pairHost)) base.pairHost = s.pairHost;
     if (Array.isArray(s.peers)) {
       const validPeers = s.peers.filter(
         (p) => p && typeof p.id === 'string' && typeof p.name === 'string',
@@ -519,31 +736,361 @@
       base.activeChannel = s.activeChannel;
     return base;
   }
-  function saveState() {
-    if (!state) return;
+
+  function persistState(s) {
+    if (!s) return;
     writeJson(STATE_KEY, {
-      encryptNext: state.encryptNext,
-      vaultFilter: state.vaultFilter,
-      vaultGrid: state.vaultGrid,
-      roomName: state.roomName,
-      limit: state.limit,
-      pendingDecision: state.pendingDecision,
-      toggles: state.toggles,
-      pin: state.pin,
-      activeChannel: state.activeChannel,
-      activeDemoTab: state.activeDemoTab,
-      activeTermTab: state.activeTermTab,
-      dlFilter: state.dlFilter,
-      qsIp: state.qsIp,
-      qsPort: state.qsPort,
-      peers: state.peers,
-      vault: state.vault.filter((v) => !v.blobUrl && !v.imgUrl),
-      clips: state.clips.filter((c) => !c.imgUrl),
-      unread: state.unread,
-      messages: state.messages,
+      encryptNext: s.encryptNext,
+      vaultFilter: s.vaultFilter,
+      vaultGrid: s.vaultGrid,
+      roomName: s.roomName,
+      limit: s.limit,
+      pendingDecision: s.pendingDecision,
+      toggles: s.toggles,
+      pin: s.pin,
+      activeChannel: s.activeChannel,
+      activeDemoTab: s.activeDemoTab,
+      activeTermTab: s.activeTermTab,
+      dlFilter: s.dlFilter,
+      qsIp: s.qsIp,
+      qsPort: s.qsPort,
+      pairProto: s.pairProto,
+      pairHost: s.pairHost,
+      peers: s.peers,
+      vault: s.vault.filter((v) => !v.blobUrl && !v.imgUrl),
+      clips: s.clips.filter((c) => !c.imgUrl),
+      unread: s.unread,
+      messages: s.messages,
     });
   }
-  state = loadState();
+
+  function createDemoStore(initial) {
+    let current = initial;
+    const listeners = new Set();
+
+    function notify(action) {
+      listeners.forEach((listener) => listener(current, action));
+    }
+
+    function dispatch(action) {
+      if (!action || typeof action.type !== 'string') return current;
+      let shouldPersist = false;
+
+      switch (action.type) {
+        case 'SET_QS_IP': {
+          const nextIp = String(action.ip || '')
+            .trim()
+            .slice(0, 48);
+          current.qsIp = nextIp || DEFAULT_QS_IP;
+          shouldPersist = true;
+          break;
+        }
+        case 'SET_QS_PORT': {
+          const nextPort = String(action.port || '')
+            .trim()
+            .slice(0, 8);
+          current.qsPort = nextPort || DEFAULT_QS_PORT;
+          shouldPersist = true;
+          break;
+        }
+        case 'SET_PAIR_PROTO': {
+          if (PAIR_PROTOS.includes(action.proto)) {
+            current.pairProto = action.proto;
+            shouldPersist = true;
+          }
+          break;
+        }
+        case 'SET_PAIR_HOST': {
+          if (PAIR_HOSTS.includes(action.host)) {
+            current.pairHost = action.host;
+            shouldPersist = true;
+          }
+          break;
+        }
+        case 'ROTATE_QR': {
+          current.qrSeed += 5;
+          break;
+        }
+        case 'SET_PIN': {
+          const pin = String(action.pin || '');
+          if (/^\d{4}$/.test(pin)) {
+            current.pin = pin;
+            current.bentoPinStatus = 'locked';
+            shouldPersist = true;
+          }
+          break;
+        }
+        case 'VERIFY_PIN': {
+          if (!current.toggles.pin) {
+            current.bentoPinStatus = 'disabled';
+          } else {
+            const attempt = String(action.attempt || '').trim();
+            current.bentoPinStatus =
+              attempt === current.pin ? 'unlocked' : 'error';
+          }
+          break;
+        }
+        case 'TOGGLE_SETTING': {
+          const key = action.key;
+          if (
+            key &&
+            Object.prototype.hasOwnProperty.call(current.toggles, key)
+          ) {
+            const next = !current.toggles[key];
+            current.toggles[key] = next;
+            if (key === 'e2ee') current.encryptNext = next;
+            if (key === 'pin') {
+              current.bentoPinStatus = next ? 'locked' : 'disabled';
+            }
+            shouldPersist = true;
+          }
+          break;
+        }
+        case 'TOGGLE_E2EE': {
+          const next = !current.encryptNext;
+          current.encryptNext = next;
+          current.toggles.e2ee = next;
+          shouldPersist = true;
+          break;
+        }
+        case 'ENQUEUE_TRANSFERS': {
+          const items = Array.isArray(action.items) ? action.items : [];
+          if (!items.length) return current;
+          items.forEach((item) => {
+            current.transferQueue.push({
+              id: item.id,
+              name: item.name,
+              size: item.size,
+              ext: item.ext,
+              kind: item.kind,
+              locked: Boolean(current.encryptNext || current.toggles.e2ee),
+              extra: item.extra || {},
+              progress: 0,
+              completed: false,
+            });
+          });
+          break;
+        }
+        case 'START_NEXT_TRANSFER': {
+          if (current.activeTransfer || !current.transferQueue.length) {
+            return current;
+          }
+          const nextItem = current.transferQueue.shift();
+          nextItem.progress = 10;
+          nextItem.completed = false;
+          current.activeTransfer = nextItem;
+          break;
+        }
+        case 'UPDATE_TRANSFER_PROGRESS': {
+          if (!current.activeTransfer) return current;
+          current.activeTransfer.progress = Math.min(
+            100,
+            Math.max(0, Number(action.progress) || 0),
+          );
+          break;
+        }
+        case 'COMPLETE_ACTIVE_TRANSFER': {
+          if (!current.activeTransfer) return current;
+          const done = current.activeTransfer;
+          done.progress = 100;
+          done.completed = true;
+          const vaultItem = {
+            id: done.id,
+            name: done.name,
+            size: done.size,
+            ext: done.ext,
+            kind: done.kind,
+            locked: done.locked,
+            ...done.extra,
+          };
+          current.vault.unshift(vaultItem);
+          if (!done.extra?.blobUrl && !done.extra?.imgUrl) {
+            shouldPersist = true;
+          }
+          break;
+        }
+        case 'FINISH_TRANSFER_DISPLAY': {
+          current.activeTransfer = null;
+          break;
+        }
+        case 'UPDATE_VAULT_ITEM_PREVIEW': {
+          const target = current.vault.find((v) => v.id === action.id);
+          if (target) target.preview = action.preview;
+          const queued = current.transferQueue.find((q) => q.id === action.id);
+          if (queued) queued.extra.preview = action.preview;
+          if (current.activeTransfer?.id === action.id) {
+            current.activeTransfer.extra.preview = action.preview;
+          }
+          return current;
+        }
+        case 'REMOVE_VAULT_ITEM': {
+          const idx = current.vault.indexOf(action.item);
+          if (idx === -1) return current;
+          current.vault.splice(idx, 1);
+          shouldPersist = true;
+          break;
+        }
+        case 'RESTORE_VAULT_ITEM': {
+          current.vault.splice(action.index, 0, action.item);
+          shouldPersist = true;
+          break;
+        }
+        case 'SET_VAULT_FILTER': {
+          if (VFILTERS.includes(action.filter)) {
+            current.vaultFilter = action.filter;
+            shouldPersist = true;
+          }
+          break;
+        }
+        case 'SET_VAULT_QUERY': {
+          current.vaultQuery = String(action.query || '');
+          break;
+        }
+        case 'TOGGLE_VAULT_GRID': {
+          current.vaultGrid = !current.vaultGrid;
+          shouldPersist = true;
+          break;
+        }
+        case 'ADD_CLIP': {
+          current.clips.unshift(action.clip);
+          if (!action.clip?.imgUrl) shouldPersist = true;
+          break;
+        }
+        case 'DELETE_CLIP': {
+          current.clips = current.clips.filter((c) => c.id !== action.id);
+          shouldPersist = true;
+          break;
+        }
+        case 'SET_CLIP_QUERY': {
+          current.clipQuery = String(action.query || '');
+          break;
+        }
+        case 'SELECT_CHANNEL': {
+          current.activeChannel = action.channel;
+          current.unread[action.channel] = 0;
+          shouldPersist = true;
+          break;
+        }
+        case 'PUSH_CHAT_MESSAGE': {
+          const ch = action.channel;
+          if (!current.messages[ch]) current.messages[ch] = [];
+          current.messages[ch].push(action.message);
+          if (action.markUnreadIfInactive && current.activeChannel !== ch) {
+            current.unread[ch] = (current.unread[ch] || 0) + 1;
+          }
+          shouldPersist = true;
+          break;
+        }
+        case 'SEND_QUICK_REPLY': {
+          const text = String(action.text || '').trim();
+          if (!text) return current;
+          current.bentoChatFeed.push({ cls: 'out', text });
+          if (!current.messages.all) current.messages.all = [];
+          current.messages.all.push({ cls: 'out', from: '', text });
+          shouldPersist = true;
+          break;
+        }
+        case 'SET_RINGING': {
+          current.ringing = Boolean(action.ringing);
+          break;
+        }
+        case 'SET_ROOM_NAME': {
+          current.roomName =
+            String(action.name || '').trim() || 'AirBridge Room';
+          shouldPersist = true;
+          break;
+        }
+        case 'ADJUST_LIMIT': {
+          current.limit = Math.max(
+            2,
+            Math.min(50, current.limit + (Number(action.delta) || 0)),
+          );
+          shouldPersist = true;
+          break;
+        }
+        case 'APPROVE_PENDING_PEER': {
+          if (!current.peers.find((p) => p.id === 'ipad')) {
+            current.peers.push({
+              id: 'ipad',
+              name: 'iPad Air',
+              os: 'iPadOS',
+              bat: '91%',
+              kind: 'phone',
+            });
+            current.messages.ipad = [
+              {
+                cls: 'in',
+                from: 'iPad Air',
+                text: 'Thanks for approving! Joined the room.',
+              },
+            ];
+          }
+          current.pendingDecision = 'approved';
+          shouldPersist = true;
+          break;
+        }
+        case 'DENY_PENDING_PEER': {
+          current.pendingDecision = 'denied';
+          shouldPersist = true;
+          break;
+        }
+        case 'SET_DEMO_TAB': {
+          const next = DEMO_TABS.includes(action.tab) ? action.tab : 'transfer';
+          current.activeDemoTab = next;
+          if (next === 'chat') {
+            current.unread[current.activeChannel] = 0;
+          }
+          if (action.persist !== false) shouldPersist = true;
+          break;
+        }
+        case 'SET_TERM_TAB': {
+          const next = TERM_TABS.includes(action.tab)
+            ? action.tab
+            : 'standalone';
+          current.activeTermTab = next;
+          if (action.persist !== false) shouldPersist = true;
+          break;
+        }
+        case 'SET_DL_FILTER': {
+          const next = DL_FILTERS.includes(action.filter)
+            ? action.filter
+            : 'all';
+          current.dlFilter = next;
+          if (action.persist !== false) shouldPersist = true;
+          break;
+        }
+        case 'RESET_DEMO': {
+          current.objectUrls.forEach((u) => URL.revokeObjectURL(u));
+          try {
+            window.localStorage.removeItem(STATE_KEY);
+          } catch {
+            /* ignore */
+          }
+          current = initialState();
+          break;
+        }
+        default:
+          return current;
+      }
+
+      if (shouldPersist) persistState(current);
+      notify(action);
+      return current;
+    }
+
+    return {
+      getState: () => current,
+      getJoinUrl: () => deriveJoinUrl(current),
+      getPinState: () => derivePinState(current),
+      subscribe(listener) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      dispatch,
+    };
+  }
+
+  const store = createDemoStore(loadState());
 
   function fmtSize(b) {
     if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
@@ -551,15 +1098,15 @@
     return `${b} B`;
   }
 
-  // Renderers (safe DOM APIs only)
+  // Renderers (safe DOM APIs only, driven by store subscriptions)
   const demoPeersEl = document.getElementById('demo-peers');
-  function renderPeers() {
-    const cnt = state.peers.length;
+  function renderPeers(s = store.getState()) {
+    const cnt = s.peers.length;
     document.getElementById('demo-peer-count').textContent = String(cnt);
     document.getElementById('nearby-count').textContent = String(cnt);
     if (!demoPeersEl) return;
     demoPeersEl.textContent = '';
-    state.peers.forEach((peer) => {
+    s.peers.forEach((peer) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'demo-peer apple-press';
@@ -602,19 +1149,18 @@
       });
       demoPeersEl.appendChild(btn);
     });
-    renderChannels();
+    renderChannels(s);
   }
 
   const demoVaultEl = document.getElementById('demo-vault');
-  function renderVault() {
+  function renderVault(s = store.getState()) {
     if (!demoVaultEl) return;
-    demoVaultEl.classList.toggle('is-grid', state.vaultGrid);
-    const q = state.vaultQuery.toLowerCase();
-    const list = state.vault.filter((item) => {
-      if (state.vaultFilter === 'file' && item.kind !== 'file') return false;
-      if (state.vaultFilter === 'folder' && item.kind !== 'folder')
-        return false;
-      if (state.vaultFilter === 'locked' && !item.locked) return false;
+    demoVaultEl.classList.toggle('is-grid', s.vaultGrid);
+    const q = s.vaultQuery.toLowerCase();
+    const list = s.vault.filter((item) => {
+      if (s.vaultFilter === 'file' && item.kind !== 'file') return false;
+      if (s.vaultFilter === 'folder' && item.kind !== 'folder') return false;
+      if (s.vaultFilter === 'locked' && !item.locked) return false;
       if (q && !item.name.toLowerCase().includes(q)) return false;
       return true;
     });
@@ -667,15 +1213,11 @@
       rm.className = 'demo-vact apple-press';
       rm.textContent = 'Remove';
       rm.addEventListener('click', () => {
-        const idx = state.vault.indexOf(item);
+        const idx = store.getState().vault.indexOf(item);
         if (idx === -1) return;
-        state.vault.splice(idx, 1);
-        saveState();
-        renderVault();
+        store.dispatch({ type: 'REMOVE_VAULT_ITEM', item });
         toast(`Removed ${item.name}`, () => {
-          state.vault.splice(idx, 0, item);
-          saveState();
-          renderVault();
+          store.dispatch({ type: 'RESTORE_VAULT_ITEM', index: idx, item });
         });
       });
       acts.appendChild(rm);
@@ -737,77 +1279,145 @@
     }, 720);
   }
 
-  // Transfer runner
+  // Reactive FIFO transfer queue runner
   const xferSlot = document.getElementById('demo-xfer-slot');
+  const xferExtEl = document.getElementById('demo-xfer-ext');
+  const xferNameEl = document.getElementById('demo-xfer-name');
+  const xferSubEl = document.getElementById('demo-xfer-sub');
   const xferFill = document.getElementById('demo-xfer-fill');
   const xferPct = document.getElementById('demo-xfer-pct');
-  let xferBusy = false;
-  function queueTransfer(name, size, ext, kind, extra) {
-    if (xferBusy || !xferSlot || !xferFill) return;
-    xferBusy = true;
-    const locked = Boolean(state.encryptNext || state.toggles.e2ee);
+  let xferInterval = null;
+  let xferAdvanceTimer = null;
+  let xferIdSeq = 0;
+
+  function stopTransferTimers() {
+    if (xferInterval) {
+      window.clearInterval(xferInterval);
+      xferInterval = null;
+    }
+    if (xferAdvanceTimer) {
+      window.clearTimeout(xferAdvanceTimer);
+      xferAdvanceTimer = null;
+    }
+  }
+
+  function renderTransferSlot(s = store.getState()) {
+    if (!xferSlot || !xferFill) return;
+    const active = s.activeTransfer;
+    if (!active) {
+      xferSlot.hidden = true;
+      xferFill.style.width = '0%';
+      xferFill.setAttribute('aria-valuenow', '0');
+      if (xferPct) xferPct.textContent = '0%';
+      return;
+    }
     xferSlot.hidden = false;
-    document.getElementById('demo-xfer-ext').textContent = locked
-      ? 'LOCK'
-      : kind === 'folder'
-        ? 'DIR'
-        : ext.slice(0, 4);
-    document.getElementById('demo-xfer-name').textContent = name;
-    document.getElementById('demo-xfer-sub').textContent =
-      `${size} · 124 MB/s${locked ? ' · AES-256-GCM' : ' · Local Wi-Fi'}`;
-    let p = 10;
-    xferFill.style.width = `${p}%`;
-    xferFill.setAttribute('aria-valuenow', String(p));
-    xferPct.textContent = `${p}%`;
-    const t = window.setInterval(() => {
-      p = Math.min(100, p + 15);
-      xferFill.style.width = `${p}%`;
-      xferFill.setAttribute('aria-valuenow', String(p));
-      xferPct.textContent = p >= 100 ? 'Saved' : `${p}%`;
-      if (p >= 100) {
-        window.clearInterval(t);
-        state.vault.unshift({
-          id: `v-${Date.now()}`,
-          name,
-          size,
-          ext,
-          kind,
-          locked,
-          ...extra,
-        });
-        if (!extra?.blobUrl && !extra?.imgUrl) saveState();
-        renderVault();
+    if (xferExtEl) {
+      xferExtEl.textContent = active.locked
+        ? 'LOCK'
+        : active.kind === 'folder'
+          ? 'DIR'
+          : active.ext.slice(0, 4);
+    }
+    if (xferNameEl) xferNameEl.textContent = active.name;
+    const queuedCount = s.transferQueue.length;
+    if (xferSubEl) {
+      const queueSuffix = queuedCount > 0 ? ` · ${queuedCount} queued` : '';
+      xferSubEl.textContent = `${active.size} · 124 MB/s${active.locked ? ' · AES-256-GCM' : ' · Local Wi-Fi'}${queueSuffix}`;
+    }
+    xferFill.style.width = `${active.progress}%`;
+    xferFill.setAttribute('aria-valuenow', String(active.progress));
+    if (xferPct) {
+      xferPct.textContent = active.completed ? 'Saved' : `${active.progress}%`;
+    }
+  }
+
+  function pumpTransferQueue() {
+    if (xferInterval || xferAdvanceTimer) return;
+    const s = store.getState();
+    if (s.activeTransfer || !s.transferQueue.length || !xferSlot || !xferFill) {
+      return;
+    }
+    store.dispatch({ type: 'START_NEXT_TRANSFER' });
+    xferInterval = window.setInterval(() => {
+      const cur = store.getState().activeTransfer;
+      if (!cur) {
+        stopTransferTimers();
+        return;
+      }
+      const nextProgress = Math.min(100, cur.progress + 15);
+      if (nextProgress >= 100) {
+        window.clearInterval(xferInterval);
+        xferInterval = null;
+        store.dispatch({ type: 'COMPLETE_ACTIVE_TRANSFER' });
         fireDemoConfetti();
-        toast(`Saved ${name}${locked ? ' (encrypted)' : ''}`);
-        window.setTimeout(() => {
-          xferSlot.hidden = true;
-          xferBusy = false;
-        }, 760);
+        toast(`Saved ${cur.name}${cur.locked ? ' (encrypted)' : ''}`);
+        const hasMore = store.getState().transferQueue.length > 0;
+        xferAdvanceTimer = window.setTimeout(
+          () => {
+            xferAdvanceTimer = null;
+            store.dispatch({ type: 'FINISH_TRANSFER_DISPLAY' });
+            pumpTransferQueue();
+          },
+          hasMore ? 160 : 760,
+        );
+      } else {
+        store.dispatch({
+          type: 'UPDATE_TRANSFER_PROGRESS',
+          progress: nextProgress,
+        });
       }
     }, 85);
   }
 
-  function handleLocalFiles(files) {
-    if (!files || !files.length) return;
-    const f = files[0];
-    const ext = (f.name.split('.').pop() || 'FILE').toUpperCase();
-    const dlUrl = URL.createObjectURL(f);
-    state.objectUrls.push(dlUrl);
-    const extra = { blobUrl: dlUrl };
-    if (f.type.startsWith('image/')) {
-      extra.imgUrl = dlUrl;
-    } else if (
-      f.type.startsWith('text/') ||
-      /\.(md|txt|json|js|ts|css)$/i.test(f.name)
-    ) {
-      f.slice(0, 2000)
-        .text()
-        .then((txt) => {
-          extra.preview = txt;
-        });
-    }
-    queueTransfer(f.name, fmtSize(f.size), ext, 'file', extra);
+  function enqueueTransfers(items) {
+    if (!items.length) return;
+    store.dispatch({ type: 'ENQUEUE_TRANSFERS', items });
+    pumpTransferQueue();
   }
+
+  function handleLocalFiles(files) {
+    const list = Array.from(files || []);
+    if (!list.length) return;
+    const s = store.getState();
+    const items = list.map((f) => {
+      xferIdSeq += 1;
+      const id = `v-${Date.now()}-${xferIdSeq}`;
+      const ext = (f.name.split('.').pop() || 'FILE').toUpperCase();
+      const dlUrl = URL.createObjectURL(f);
+      s.objectUrls.push(dlUrl);
+      const extra = { blobUrl: dlUrl };
+      if (f.type.startsWith('image/')) {
+        extra.imgUrl = dlUrl;
+      } else if (
+        f.type.startsWith('text/') ||
+        /\.(md|txt|json|js|ts|css)$/i.test(f.name)
+      ) {
+        f.slice(0, 2000)
+          .text()
+          .then((txt) => {
+            store.dispatch({
+              type: 'UPDATE_VAULT_ITEM_PREVIEW',
+              id,
+              preview: txt,
+            });
+          })
+          .catch(() => {
+            /* ignore preview read failure */
+          });
+      }
+      return {
+        id,
+        name: f.name,
+        size: fmtSize(f.size),
+        ext,
+        kind: 'file',
+        extra,
+      };
+    });
+    enqueueTransfers(items);
+  }
+
   const fileInp = document.getElementById('real-file-input');
   document
     .getElementById('pick-files-btn')
@@ -818,12 +1428,17 @@
   });
   document.querySelectorAll('[data-sample]').forEach((b) =>
     b.addEventListener('click', () => {
-      queueTransfer(
-        b.dataset.sample,
-        b.dataset.size,
-        b.dataset.ext,
-        b.dataset.ext === 'FOLDER' ? 'folder' : 'file',
-      );
+      xferIdSeq += 1;
+      enqueueTransfers([
+        {
+          id: `v-${Date.now()}-${xferIdSeq}`,
+          name: b.dataset.sample,
+          size: b.dataset.size,
+          ext: b.dataset.ext,
+          kind: b.dataset.ext === 'FOLDER' ? 'folder' : 'file',
+          extra: {},
+        },
+      ]);
     }),
   );
   const dz = document.getElementById('demo-dropzone');
@@ -843,8 +1458,8 @@
     });
   }
   const encChip = document.getElementById('dz-encrypt-chip');
-  function syncEncryptUI() {
-    const on = Boolean(state.encryptNext || state.toggles.e2ee);
+  function syncEncryptUI(s = store.getState()) {
+    const on = Boolean(s.encryptNext || s.toggles.e2ee);
     encChip?.classList.toggle('is-on', on);
     encChip?.setAttribute('aria-pressed', String(on));
     const sw = document.getElementById('tools-e2ee-switch');
@@ -852,50 +1467,34 @@
     sw?.setAttribute('aria-pressed', String(on));
   }
   encChip?.addEventListener('click', () => {
-    state.encryptNext = !state.encryptNext;
-    state.toggles.e2ee = state.encryptNext;
-    syncEncryptUI();
-    saveState();
-    toast(`E2EE encryption ${state.encryptNext ? 'ON' : 'OFF'}`);
+    store.dispatch({ type: 'TOGGLE_E2EE' });
+    toast(`E2EE encryption ${store.getState().encryptNext ? 'ON' : 'OFF'}`);
   });
 
   document.querySelectorAll('[data-vfilter]').forEach((b) =>
     b.addEventListener('click', () => {
-      state.vaultFilter = b.dataset.vfilter;
-      document.querySelectorAll('[data-vfilter]').forEach((x) => {
-        const active = x === b;
-        x.classList.toggle('is-active', active);
-        x.setAttribute('aria-pressed', String(active));
-      });
+      store.dispatch({ type: 'SET_VAULT_FILTER', filter: b.dataset.vfilter });
       syncPillGroup(b.closest('.vault-filters'));
-      saveState();
-      renderVault();
       animateRows('#demo-vault .demo-vrow');
     }),
   );
   document.getElementById('vault-search')?.addEventListener('input', (e) => {
-    state.vaultQuery = e.target.value;
-    renderVault();
+    store.dispatch({ type: 'SET_VAULT_QUERY', query: e.target.value });
   });
   document
     .getElementById('vault-view-toggle')
-    ?.addEventListener('click', (e) => {
-      state.vaultGrid = !state.vaultGrid;
-      e.target.textContent = state.vaultGrid ? 'List' : 'Grid';
-      saveState();
-      renderVault();
+    ?.addEventListener('click', () => {
+      store.dispatch({ type: 'TOGGLE_VAULT_GRID' });
     });
 
   // Clipboard renderer & paste image support
   const clipListEl = document.getElementById('demo-clip-list');
-  function renderClips() {
+  function renderClips(s = store.getState()) {
     if (!clipListEl) return;
-    const q = state.clipQuery.toLowerCase();
-    const list = state.clips.filter(
-      (c) => !q || c.text.toLowerCase().includes(q),
-    );
+    const q = s.clipQuery.toLowerCase();
+    const list = s.clips.filter((c) => !q || c.text.toLowerCase().includes(q));
     document.getElementById('clip-count-lbl').textContent =
-      `${state.clips.length} items synced`;
+      `${s.clips.length} items synced`;
     clipListEl.textContent = '';
     list.forEach((c) => {
       const el = document.createElement('div');
@@ -920,26 +1519,25 @@
       cp.type = 'button';
       cp.className = 'demo-vact apple-press';
       cp.textContent = 'Copy';
-      cp.addEventListener('click', async () => {
-        try {
-          await navigator.clipboard.writeText(c.text);
-        } catch {
-          /* ignore */
-        }
-        cp.textContent = 'Copied';
-        toast('Copied snippet');
-        window.setTimeout(() => {
-          cp.textContent = 'Copy';
-        }, 1200);
+      cp.addEventListener('click', () => {
+        copyWithFeedback({
+          text: c.text,
+          trigger: cp,
+          idleLabel: 'Copy',
+          copiedLabel: 'Copied',
+          errorLabel: 'Copy failed',
+          successToast: 'Copied snippet',
+          errorToast: 'Clipboard blocked — select and copy snippet below',
+          fallbackHost: clipListEl,
+          durationMs: 1200,
+        });
       });
       const dl = document.createElement('button');
       dl.type = 'button';
       dl.className = 'demo-vact apple-press';
       dl.textContent = 'Delete';
       dl.addEventListener('click', () => {
-        state.clips = state.clips.filter((x) => x.id !== c.id);
-        saveState();
-        renderClips();
+        store.dispatch({ type: 'DELETE_CLIP', id: c.id });
         toast('Deleted clip');
       });
       acts.append(cp, dl);
@@ -953,14 +1551,15 @@
     const txt = inp?.value.trim();
     if (!txt) return;
     inp.value = '';
-    state.clips.unshift({
-      id: `c-${Date.now()}`,
-      text: txt,
-      meta: 'Synced · This device · Just now',
-      imgUrl: null,
+    store.dispatch({
+      type: 'ADD_CLIP',
+      clip: {
+        id: `c-${Date.now()}`,
+        text: txt,
+        meta: 'Synced · This device · Just now',
+        imgUrl: null,
+      },
     });
-    saveState();
-    renderClips();
     toast('Synced to clipboard');
   });
   document.getElementById('demo-clip-input')?.addEventListener('paste', (e) => {
@@ -970,27 +1569,28 @@
     const blob = imgItem.getAsFile();
     if (!blob) return;
     const url = URL.createObjectURL(blob);
-    state.objectUrls.push(url);
-    state.clips.unshift({
-      id: `c-${Date.now()}`,
-      text: 'Pasted screenshot.png',
-      meta: `Image · ${fmtSize(blob.size)} · Just now`,
-      imgUrl: url,
+    store.getState().objectUrls.push(url);
+    store.dispatch({
+      type: 'ADD_CLIP',
+      clip: {
+        id: `c-${Date.now()}`,
+        text: 'Pasted screenshot.png',
+        meta: `Image · ${fmtSize(blob.size)} · Just now`,
+        imgUrl: url,
+      },
     });
-    renderClips();
     toast('Image synced to clipboard');
   });
   document.getElementById('clip-search')?.addEventListener('input', (e) => {
-    state.clipQuery = e.target.value;
-    renderClips();
+    store.dispatch({ type: 'SET_CLIP_QUERY', query: e.target.value });
   });
 
   // Chat (Broadcast + 1:1 peers + unread badge)
   const channelsEl = document.getElementById('chat-channels');
   const chatBodyEl = document.getElementById('demo-chat-body');
-  function renderChannels() {
+  function renderChannels(s = store.getState()) {
     if (!channelsEl) return;
-    const totalUnread = Object.values(state.unread).reduce((a, b) => a + b, 0);
+    const totalUnread = Object.values(s.unread).reduce((a, b) => a + b, 0);
     const ub = document.getElementById('chat-unread-badge');
     if (ub) {
       ub.textContent = String(totalUnread);
@@ -999,10 +1599,10 @@
     channelsEl.textContent = '';
     const chans = [
       { id: 'all', name: 'Room Broadcast' },
-      ...state.peers.map((p) => ({ id: p.id, name: p.name })),
+      ...s.peers.map((p) => ({ id: p.id, name: p.name })),
     ];
     chans.forEach((ch) => {
-      const isActive = state.activeChannel === ch.id;
+      const isActive = s.activeChannel === ch.id;
       const b = document.createElement('button');
       b.type = 'button';
       b.className = `ch-btn${isActive ? ' is-active' : ''}`;
@@ -1010,7 +1610,7 @@
       const nm = document.createElement('span');
       nm.textContent = ch.name;
       b.appendChild(nm);
-      const u = state.unread[ch.id] || 0;
+      const u = s.unread[ch.id] || 0;
       if (u > 0) {
         const bd = document.createElement('span');
         bd.className = 'mini-badge';
@@ -1018,35 +1618,31 @@
         b.appendChild(bd);
       }
       b.addEventListener('click', () => {
-        state.activeChannel = ch.id;
-        state.unread[ch.id] = 0;
-        saveState();
-        renderChannels();
-        renderChat();
+        store.dispatch({ type: 'SELECT_CHANNEL', channel: ch.id });
       });
       channelsEl.appendChild(b);
     });
   }
-  function renderChat() {
+  function renderChat(s = store.getState()) {
     if (!chatBodyEl) return;
     const chName =
-      state.activeChannel === 'all'
+      s.activeChannel === 'all'
         ? 'Room Broadcast'
-        : state.peers.find((p) => p.id === state.activeChannel)?.name || 'Peer';
+        : s.peers.find((p) => p.id === s.activeChannel)?.name || 'Peer';
     document.getElementById('active-channel-title').textContent = chName;
     document.getElementById('active-channel-sub').textContent =
-      state.activeChannel === 'all'
-        ? `${state.peers.length} devices online`
+      s.activeChannel === 'all'
+        ? `${s.peers.length} devices online`
         : 'Direct 1:1 channel';
     chatBodyEl.textContent = '';
-    const msgs = state.messages[state.activeChannel] || [];
+    const msgs = s.messages[s.activeChannel] || [];
     msgs.forEach((m) => {
       const d = document.createElement('div');
       d.className = `d-msg ${m.cls}`;
       if (m.from) {
-        const s = document.createElement('strong');
-        s.textContent = m.from;
-        d.appendChild(s);
+        const sEl = document.createElement('strong');
+        sEl.textContent = m.from;
+        d.appendChild(sEl);
       }
       d.appendChild(document.createTextNode(m.text));
       chatBodyEl.appendChild(d);
@@ -1067,31 +1663,32 @@
     return d;
   }
   function sendDemoChat(txt) {
-    const ch = state.activeChannel;
-    if (!state.messages[ch]) state.messages[ch] = [];
-    state.messages[ch].push({ cls: 'out', from: '', text: txt });
-    saveState();
-    renderChat();
+    const s = store.getState();
+    const ch = s.activeChannel;
+    store.dispatch({
+      type: 'PUSH_CHAT_MESSAGE',
+      channel: ch,
+      message: { cls: 'out', from: '', text: txt },
+    });
     const typing = makeTypingBubble('d-msg in');
     chatBodyEl?.appendChild(typing);
     if (chatBodyEl) chatBodyEl.scrollTop = chatBodyEl.scrollHeight;
     const replyFrom =
       ch === 'all'
         ? 'iPhone 16'
-        : state.peers.find((p) => p.id === ch)?.name || 'Peer';
+        : s.peers.find((p) => p.id === ch)?.name || 'Peer';
     window.setTimeout(() => {
       typing.remove();
-      state.messages[ch].push({
-        cls: 'in',
-        from: replyFrom,
-        text: `Received "${txt.slice(0, 32)}" over local Wi-Fi.`,
+      store.dispatch({
+        type: 'PUSH_CHAT_MESSAGE',
+        channel: ch,
+        message: {
+          cls: 'in',
+          from: replyFrom,
+          text: `Received "${txt.slice(0, 32)}" over local Wi-Fi.`,
+        },
+        markUnreadIfInactive: true,
       });
-      if (state.activeChannel === ch) renderChat();
-      else {
-        state.unread[ch] = (state.unread[ch] || 0) + 1;
-        renderChannels();
-      }
-      saveState();
     }, 460);
   }
   document.getElementById('demo-chat-form')?.addEventListener('submit', (e) => {
@@ -1109,78 +1706,47 @@
     );
   const ringBanner = document.getElementById('ring-banner');
   document.getElementById('demo-ring-btn')?.addEventListener('click', () => {
-    ringBanner.hidden = false;
+    store.dispatch({ type: 'SET_RINGING', ringing: true });
     toast('Ringing nearby devices');
   });
   document.getElementById('ring-stop-btn')?.addEventListener('click', () => {
-    ringBanner.hidden = true;
+    store.dispatch({ type: 'SET_RINGING', ringing: false });
   });
 
   // Tools
   document.getElementById('room-name-input')?.addEventListener('input', (e) => {
-    state.roomName = e.target.value.trim() || 'AirBridge Room';
-    document.getElementById('demo-room-label').textContent = state.roomName;
-    saveState();
+    store.dispatch({ type: 'SET_ROOM_NAME', name: e.target.value });
   });
   document.getElementById('limit-dec')?.addEventListener('click', () => {
-    state.limit = Math.max(2, state.limit - 1);
-    document.getElementById('room-limit-val').textContent = String(state.limit);
-    saveState();
+    store.dispatch({ type: 'ADJUST_LIMIT', delta: -1 });
   });
   document.getElementById('limit-inc')?.addEventListener('click', () => {
-    state.limit = Math.min(50, state.limit + 1);
-    document.getElementById('room-limit-val').textContent = String(state.limit);
-    saveState();
+    store.dispatch({ type: 'ADJUST_LIMIT', delta: 1 });
   });
   const pendingReq = document.getElementById('pending-req');
   document.getElementById('approve-peer-btn')?.addEventListener('click', () => {
-    if (!state.peers.find((p) => p.id === 'ipad')) {
-      state.peers.push({
-        id: 'ipad',
-        name: 'iPad Air',
-        os: 'iPadOS',
-        bat: '91%',
-        kind: 'phone',
-      });
-      state.messages.ipad = [
-        {
-          cls: 'in',
-          from: 'iPad Air',
-          text: 'Thanks for approving! Joined the room.',
-        },
-      ];
-      renderPeers();
-    }
-    state.pendingDecision = 'approved';
-    pendingReq.hidden = true;
-    saveState();
+    store.dispatch({ type: 'APPROVE_PENDING_PEER' });
     toast('Approved iPad Air');
   });
   document.getElementById('deny-peer-btn')?.addEventListener('click', () => {
-    state.pendingDecision = 'denied';
-    pendingReq.hidden = true;
-    saveState();
+    store.dispatch({ type: 'DENY_PENDING_PEER' });
     toast('Denied iPad Air');
   });
   document.querySelectorAll('[data-demo-toggle]').forEach((sw) =>
     sw.addEventListener('click', () => {
       const k = sw.dataset.demoToggle;
-      const on = !state.toggles[k];
-      state.toggles[k] = on;
-      if (k === 'e2ee') state.encryptNext = on;
-      sw.classList.toggle('is-on', on);
-      sw.setAttribute('aria-pressed', String(on));
-      syncEncryptUI();
-      saveState();
-      toast(`${k.toUpperCase()}: ${on ? 'ON' : 'OFF'}`);
+      store.dispatch({ type: 'TOGGLE_SETTING', key: k });
+      toast(
+        `${k.toUpperCase()}: ${store.getState().toggles[k] ? 'ON' : 'OFF'}`,
+      );
     }),
   );
   const pinBoxes = Array.from(document.querySelectorAll('.demo-pin-box'));
   pinBoxes.forEach((box, idx) => {
     box.addEventListener('input', () => {
       box.value = box.value.replace(/\D/g, '').slice(0, 1);
-      state.pin = pinBoxes.map((b) => b.value || '0').join('');
-      saveState();
+      const nextPin = pinBoxes.map((b) => b.value || '0').join('');
+      store.dispatch({ type: 'SET_PIN', pin: nextPin });
       if (!reduced) {
         box.classList.remove('is-typed');
         void box.offsetWidth;
@@ -1221,9 +1787,13 @@
     demoBox.classList.add('has-slider');
   }
   demoBox?.addEventListener('scroll', updateDemoTabFades, { passive: true });
-  function setDemoTab(key, persist = true) {
-    const next = DEMO_TABS.includes(key) ? key : 'transfer';
-    state.activeDemoTab = next;
+  function renderDemoTab(
+    s = store.getState(),
+    { scrollIntoView = false } = {},
+  ) {
+    const next = DEMO_TABS.includes(s.activeDemoTab)
+      ? s.activeDemoTab
+      : 'transfer';
     let active = null;
     demoTabs.forEach((t) => {
       const m = t.dataset.demo === next;
@@ -1234,14 +1804,8 @@
     demoPanels.forEach((p) => {
       p.hidden = p.dataset.demoPanel !== next;
     });
-    if (next === 'chat') {
-      state.unread[state.activeChannel] = 0;
-      renderChannels();
-      renderChat();
-    }
-    if (persist) saveState();
     if (active) {
-      if (persist && typeof active.scrollIntoView === 'function') {
+      if (scrollIntoView && typeof active.scrollIntoView === 'function') {
         active.scrollIntoView({ inline: 'nearest', block: 'nearest' });
       }
       window.requestAnimationFrame(() => {
@@ -1251,37 +1815,59 @@
     }
   }
   demoTabs.forEach((t) =>
-    t.addEventListener('click', () => setDemoTab(t.dataset.demo)),
+    t.addEventListener('click', () =>
+      store.dispatch({
+        type: 'SET_DEMO_TAB',
+        tab: t.dataset.demo,
+        scrollIntoView: true,
+      }),
+    ),
   );
 
-  // Pair Modal
+  // Pair Modal & Live Join URL Renderer (single source of truth via store.getJoinUrl())
   const pairModal = document.getElementById('pair-modal');
-  let pairProto = 'http',
-    pairHost = 'ip';
-  function updatePairUrl() {
-    const ip = document.getElementById('qs-ip')?.value.trim() || '192.168.1.10';
-    const port =
-      pairProto === 'https'
-        ? '5443'
-        : document.getElementById('qs-port')?.value.trim() || '5050';
-    const host = pairHost === 'local' ? 'airbridge-host.local' : ip;
-    const url = `${pairProto}://${host}:${port}`;
-    document.getElementById('pair-url-display').textContent = url;
-    document.getElementById('demo-bar-url').textContent = url;
+  function renderJoinUrlViews(s = store.getState()) {
+    const url = store.getJoinUrl();
+    const pairDisplay = document.getElementById('pair-url-display');
+    const demoBarUrl = document.getElementById('demo-bar-url');
+    if (pairDisplay) pairDisplay.textContent = url;
+    if (demoBarUrl) demoBarUrl.textContent = url;
+
     const modalQrSvg = document.getElementById('modal-qr-svg');
     if (modalQrSvg) {
       modalQrSvg.setAttribute(
         'aria-label',
         `QR code to join AirBridge room at ${url}`,
       );
+      renderQr(modalQrSvg, url.length + (s.pairProto === 'https' ? 7 : 3));
     }
-    renderQr(modalQrSvg, url.length + (pairProto === 'https' ? 7 : 3));
+
+    const bentoQrSvg = document.getElementById('bento-qr-svg');
+    if (bentoQrSvg) {
+      bentoQrSvg.setAttribute(
+        'aria-label',
+        `QR code to join AirBridge room at ${url}`,
+      );
+      renderQr(
+        bentoQrSvg,
+        s.qrSeed + url.length + (s.pairProto === 'https' ? 7 : 0),
+      );
+    }
+
+    syncPressedGroup(
+      '[data-pair-proto]',
+      (x) => x.dataset.pairProto === s.pairProto,
+    );
+    syncPressedGroup(
+      '[data-pair-host]',
+      (x) => x.dataset.pairHost === s.pairHost,
+    );
   }
   const openPairBtn = document.getElementById('open-pair-modal');
   const mobilePairBtn = document.getElementById('mobile-pair-btn');
   function openPairModal(opener, fallbackSelector = '#open-pair-modal') {
     if (!pairModal) return;
-    updatePairUrl();
+    renderJoinUrlViews();
     openModalDialog(pairModal, { opener, fallbackSelector });
     window.requestAnimationFrame(() => syncAllPillGroups());
   }
@@ -1303,96 +1889,152 @@
   );
   document.querySelectorAll('[data-pair-proto]').forEach((b) =>
     b.addEventListener('click', () => {
-      pairProto = b.dataset.pairProto;
-      syncPressedGroup('[data-pair-proto]', (x) => x === b);
+      store.dispatch({ type: 'SET_PAIR_PROTO', proto: b.dataset.pairProto });
       syncPillGroup(b.closest('.seg-group'));
-      updatePairUrl();
     }),
   );
   document.querySelectorAll('[data-pair-host]').forEach((b) =>
     b.addEventListener('click', () => {
-      pairHost = b.dataset.pairHost;
-      syncPressedGroup('[data-pair-host]', (x) => x === b);
+      store.dispatch({ type: 'SET_PAIR_HOST', host: b.dataset.pairHost });
       syncPillGroup(b.closest('.seg-group'));
-      updatePairUrl();
     }),
   );
   const pairCopyBtn = document.getElementById('pair-copy-btn');
   const pairCopyStatus = document.getElementById('pair-copy-status');
-  let pairCopyTimer = null;
   pairCopyBtn?.addEventListener('click', () => {
-    const url = document.getElementById('pair-url-display').textContent;
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(url).catch(() => {
-        /* ignore */
-      });
-    }
-    const msg = `Copied ${url}`;
-    pairCopyBtn.textContent = 'Copied join link';
-    if (pairCopyStatus) pairCopyStatus.textContent = msg;
-    if (pairCopyTimer) window.clearTimeout(pairCopyTimer);
-    pairCopyTimer = window.setTimeout(() => {
-      pairCopyBtn.textContent = 'Copy join link';
-      if (pairCopyStatus) pairCopyStatus.textContent = '';
-    }, 1800);
-    toast(msg);
+    const url = store.getJoinUrl();
+    const modalBox = pairModal?.querySelector('.modal-box') || null;
+    copyWithFeedback({
+      text: url,
+      trigger: pairCopyBtn,
+      idleLabel: 'Copy join link',
+      copiedLabel: 'Copied join link',
+      errorLabel: 'Copy failed',
+      successToast: `Copied ${url}`,
+      errorToast: 'Clipboard blocked — select and copy join link below',
+      statusEl: pairCopyStatus,
+      statusSuccessText: `Copied ${url}`,
+      statusErrorText: `Clipboard blocked. Select and copy ${url} manually.`,
+      fallbackHost: modalBox,
+      durationMs: 1800,
+    });
   });
 
-  function syncControlsFromState() {
-    if (pendingReq) pendingReq.hidden = state.pendingDecision !== 'pending';
+  // Playground PIN & Quick-reply Chat renderers
+  const bentoPinForm = document.getElementById('bento-pin-form');
+  const bentoPinInput = document.getElementById('bento-pin-input');
+  const bentoPinBtn = document.getElementById('bento-pin-btn');
+  const bentoPinStatus = document.getElementById('bento-pin-status');
+
+  function setPinStatusContent(statusEl, text, colorVar) {
+    if (!statusEl) return;
+    statusEl.textContent = '';
+    const dot = document.createElement('i');
+    dot.className = 'live-dot';
+    dot.setAttribute('aria-hidden', 'true');
+    statusEl.append(dot, document.createTextNode(text));
+    statusEl.style.color = colorVar || '';
+  }
+
+  function renderBentoPin(s = store.getState()) {
+    const pinState = store.getPinState();
+    if (bentoPinInput) {
+      bentoPinInput.placeholder = pinState.required ? pinState.pin : 'OFF';
+      bentoPinInput.disabled = !pinState.required;
+    }
+    if (bentoPinBtn) {
+      bentoPinBtn.disabled = !pinState.required;
+    }
+    if (!bentoPinStatus) return;
+    if (!pinState.required || pinState.status === 'disabled') {
+      setPinStatusContent(
+        bentoPinStatus,
+        'Room PIN disabled · Open access',
+        'var(--ink-2)',
+      );
+      return;
+    }
+    if (pinState.status === 'unlocked') {
+      setPinStatusContent(
+        bentoPinStatus,
+        `Unlocked · Matches ${s.pin}`,
+        'var(--green)',
+      );
+      return;
+    }
+    if (pinState.status === 'error') {
+      setPinStatusContent(
+        bentoPinStatus,
+        `Wrong PIN (try ${s.pin})`,
+        'var(--rose)',
+      );
+      return;
+    }
+    setPinStatusContent(bentoPinStatus, 'Locked · Enter PIN', '');
+  }
+
+  const bentoFeed = document.getElementById('bento-chat-feed');
+  function renderBentoChatFeed(s = store.getState()) {
+    if (!bentoFeed) return;
+    bentoFeed.textContent = '';
+    s.bentoChatFeed.forEach((msg) => {
+      const d = document.createElement('div');
+      d.className = `mini-msg ${msg.cls}`;
+      d.textContent = msg.text;
+      bentoFeed.appendChild(d);
+    });
+    bentoFeed.scrollTop = bentoFeed.scrollHeight;
+  }
+
+  function syncControlsFromState(s = store.getState()) {
+    if (ringBanner) ringBanner.hidden = !s.ringing;
+    if (pendingReq) pendingReq.hidden = s.pendingDecision !== 'pending';
     const rnInp = document.getElementById('room-name-input');
-    if (rnInp) rnInp.value = state.roomName;
+    if (rnInp && rnInp.value !== s.roomName) rnInp.value = s.roomName;
     const rnLbl = document.getElementById('demo-room-label');
-    if (rnLbl) rnLbl.textContent = state.roomName;
+    if (rnLbl) rnLbl.textContent = s.roomName;
     const rlVal = document.getElementById('room-limit-val');
-    if (rlVal) rlVal.textContent = String(state.limit);
+    if (rlVal) rlVal.textContent = String(s.limit);
     pinBoxes.forEach((b, i) => {
-      b.value = state.pin[i] || '0';
+      const digit = s.pin[i] || '0';
+      if (b.value !== digit) b.value = digit;
     });
     document.querySelectorAll('[data-demo-toggle]').forEach((sw) => {
       const k = sw.dataset.demoToggle;
-      const on = Boolean(state.toggles[k]);
+      const on = Boolean(s.toggles[k]);
       sw.classList.toggle('is-on', on);
       sw.setAttribute('aria-pressed', String(on));
     });
     const vt = document.getElementById('vault-view-toggle');
-    if (vt) vt.textContent = state.vaultGrid ? 'List' : 'Grid';
+    if (vt) vt.textContent = s.vaultGrid ? 'List' : 'Grid';
     document.querySelectorAll('[data-vfilter]').forEach((x) => {
-      const active = x.dataset.vfilter === state.vaultFilter;
+      const active = x.dataset.vfilter === s.vaultFilter;
       x.classList.toggle('is-active', active);
       x.setAttribute('aria-pressed', String(active));
     });
     const ipInp = document.getElementById('qs-ip');
     const portInp = document.getElementById('qs-port');
-    if (ipInp) ipInp.value = state.qsIp;
-    if (portInp) portInp.value = state.qsPort;
-    applyDlFilter(state.dlFilter, false);
-    syncAllPillGroups();
-    syncEncryptUI();
+    if (ipInp && document.activeElement !== ipInp) ipInp.value = s.qsIp;
+    if (portInp && document.activeElement !== portInp) portInp.value = s.qsPort;
+    renderDlFilter(s);
+    syncEncryptUI(s);
+    renderJoinUrlViews(s);
+    renderBentoPin(s);
+    renderBentoChatFeed(s);
+    renderTransferSlot(s);
   }
 
   // Reset Demo (clears saved sandbox edits, keeps site theme/accent preferences)
   document.getElementById('reset-demo-btn')?.addEventListener('click', () => {
-    state.objectUrls.forEach((u) => URL.revokeObjectURL(u));
-    try {
-      window.localStorage.removeItem(STATE_KEY);
-    } catch {
-      /* ignore */
-    }
-    state = initialState();
-    if (ringBanner) ringBanner.hidden = true;
+    stopTransferTimers();
+    clearAllCopyFallbacks();
     const vs = document.getElementById('vault-search');
     const cs = document.getElementById('clip-search');
     if (vs) vs.value = '';
     if (cs) cs.value = '';
-    syncControlsFromState();
-    renderPeers();
-    renderVault();
-    renderClips();
-    renderChat();
-    setDemoTab('transfer', false);
-    setTerm('standalone', false);
-    updatePairUrl();
+    if (bentoPinInput) bentoPinInput.value = '';
+    store.dispatch({ type: 'RESET_DEMO' });
+    syncAllPillGroups();
     toast('Demo reset');
   });
 
@@ -1430,62 +2072,57 @@
     document.getElementById('bento-pause-btn').textContent = 'Pause';
   });
 
-  let qrSeed = 11;
-  renderQr(document.getElementById('bento-qr-svg'), qrSeed);
   document.getElementById('bento-qr-rotate')?.addEventListener('click', () => {
-    qrSeed += 5;
-    renderQr(document.getElementById('bento-qr-svg'), qrSeed);
+    store.dispatch({ type: 'ROTATE_QR' });
     toast('Rotated QR ticket');
   });
-  document
-    .getElementById('bento-qr-copy')
-    ?.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText('http://192.168.1.10:5050');
-      } catch {
-        /* ignore */
-      }
-      toast('Copied join URL');
+  const bentoQrCopyBtn = document.getElementById('bento-qr-copy');
+  bentoQrCopyBtn?.addEventListener('click', () => {
+    const url = store.getJoinUrl();
+    const host = bentoQrCopyBtn.closest('.mini-qr-box');
+    copyWithFeedback({
+      text: url,
+      trigger: bentoQrCopyBtn,
+      idleLabel: 'Copy URL',
+      copiedLabel: 'Copied',
+      errorLabel: 'Copy failed',
+      successToast: `Copied ${url}`,
+      errorToast: 'Clipboard blocked — select and copy join URL below',
+      fallbackHost: host,
+      durationMs: 1400,
     });
+  });
 
-  document.getElementById('bento-pin-btn')?.addEventListener('click', () => {
-    const inp = document.getElementById('bento-pin-input');
-    const val = inp?.value.trim();
-    const st = document.getElementById('bento-pin-status');
-    if (val === state.pin) {
-      st.textContent = `Unlocked · Matches ${state.pin}`;
-      st.style.color = 'var(--green)';
+  bentoPinForm?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const pinStateBefore = store.getPinState();
+    if (!pinStateBefore.required) {
+      toast('Room PIN is currently disabled');
+      return;
+    }
+    const val = bentoPinInput?.value.trim() || '';
+    store.dispatch({ type: 'VERIFY_PIN', attempt: val });
+    const pinState = store.getPinState();
+    if (pinState.status === 'unlocked') {
       toast('Room PIN verified');
     } else {
-      st.textContent = `Wrong PIN (try ${state.pin})`;
-      st.style.color = 'var(--rose)';
-      inp?.classList.remove('pin-shake');
-      void inp?.offsetWidth;
-      inp?.classList.add('pin-shake');
+      bentoPinInput?.classList.remove('pin-shake');
+      void bentoPinInput?.offsetWidth;
+      bentoPinInput?.classList.add('pin-shake');
       toast('PIN mismatch');
     }
   });
 
-  const bentoFeed = document.getElementById('bento-chat-feed');
   document.querySelectorAll('[data-quick-say]').forEach((b) =>
     b.addEventListener('click', () => {
-      const msg = b.dataset.quickSay;
-      const d = document.createElement('div');
-      d.className = 'mini-msg out';
-      d.textContent = msg;
-      bentoFeed.appendChild(d);
-      bentoFeed.scrollTop = bentoFeed.scrollHeight;
-      state.messages.all.push({ cls: 'out', from: '', text: msg });
-      saveState();
-      if (state.activeChannel === 'all') renderChat();
+      store.dispatch({ type: 'SEND_QUICK_REPLY', text: b.dataset.quickSay });
       toast('Sent to Room Broadcast');
     }),
   );
 
   // Download OS filter
-  function applyDlFilter(f, persist = true) {
-    const next = DL_FILTERS.includes(f) ? f : 'all';
-    state.dlFilter = next;
+  function renderDlFilter(s = store.getState()) {
+    const next = DL_FILTERS.includes(s.dlFilter) ? s.dlFilter : 'all';
     document.querySelectorAll('[data-dlfilter]').forEach((x) => {
       const active = x.dataset.dlfilter === next;
       x.classList.toggle('is-active', active);
@@ -1495,31 +2132,27 @@
     document.querySelectorAll('.dl-card .vault-row').forEach((r) => {
       r.hidden = next !== 'all' && r.dataset.osCat !== next;
     });
-    if (persist) {
-      animateRows('.dl-card .vault-row');
-      saveState();
-    }
   }
-  document
-    .querySelectorAll('[data-dlfilter]')
-    .forEach((b) =>
-      b.addEventListener('click', () => applyDlFilter(b.dataset.dlfilter)),
-    );
+  document.querySelectorAll('[data-dlfilter]').forEach((b) =>
+    b.addEventListener('click', () => {
+      store.dispatch({ type: 'SET_DL_FILTER', filter: b.dataset.dlfilter });
+      animateRows('.dl-card .vault-row');
+    }),
+  );
 
-  // Quickstart terminal with live IP/Port
+  // Quickstart terminal with live IP/Port from store
   const termBox = document.getElementById('term-tablist');
   const termSlider = document.getElementById('term-slider');
   const termTabs = Array.from(document.querySelectorAll('.term-tab'));
   const termCode = document.getElementById('term-code');
   const termNote = document.getElementById('term-note');
-  let curTerm = 'standalone';
-  function getCmds() {
-    const ip = document.getElementById('qs-ip')?.value.trim() || '192.168.1.10';
-    const port = document.getElementById('qs-port')?.value.trim() || '5050';
+  function getCmds(s = store.getState()) {
+    const joinUrl = store.getJoinUrl();
+    const port = (s.qsPort || '').trim() || DEFAULT_QS_PORT;
     return {
       standalone: {
         code: '# macOS (Apple Silicon)\ntar -xf AirBridge-v1.2.0-macos-arm64.tar.xz\n./AirBridge-macos-arm64\n\n# Linux (x64)\ntar -xf AirBridge-v1.2.0-linux-x64.tar.xz\n./AirBridge-linux-x64',
-        note: `Opens on http://${ip}:${port} and saves files to ~/Downloads/AirBridge.`,
+        note: `Opens on ${joinUrl} and saves files to ~/Downloads/AirBridge.`,
       },
       source: {
         code: 'git clone https://github.com/ursishant/airbridge.git\ncd airbridge\nnpm start',
@@ -1530,17 +2163,18 @@
         note: 'Host networking exposes LAN discovery and mDNS automatically.',
       },
       cli: {
-        code: `airbridge send ./video.mp4 --url http://${ip}:${port}\nairbridge clipboard "https://example.com"\nairbridge peers --url http://${ip}:${port} --pin ${state.pin}`,
+        code: `airbridge send ./video.mp4 --url ${joinUrl}\nairbridge clipboard "https://example.com"\nairbridge peers --url ${joinUrl} --pin ${s.pin}`,
         note: 'Uses your live Room PIN, IP, and port from the sandbox above.',
       },
     };
   }
-  function setTerm(k, persist = true) {
-    curTerm = TERM_TABS.includes(k) ? k : 'standalone';
-    state.activeTermTab = curTerm;
-    const e = getCmds()[curTerm];
-    termCode.textContent = e.code;
-    termNote.textContent = e.note;
+  function renderTerm(s = store.getState()) {
+    const curTerm = TERM_TABS.includes(s.activeTermTab)
+      ? s.activeTermTab
+      : 'standalone';
+    const e = getCmds(s)[curTerm];
+    if (termCode) termCode.textContent = e.code;
+    if (termNote) termNote.textContent = e.note;
     let active = null;
     termTabs.forEach((t) => {
       const m = t.dataset.term === curTerm;
@@ -1548,38 +2182,133 @@
       t.setAttribute('aria-selected', String(m));
       if (m) active = t;
     });
-    if (persist) saveState();
     if (active) slide(termBox, termSlider, active);
   }
   termTabs.forEach((t) =>
-    t.addEventListener('click', () => setTerm(t.dataset.term)),
+    t.addEventListener('click', () =>
+      store.dispatch({ type: 'SET_TERM_TAB', tab: t.dataset.term }),
+    ),
   );
   document.getElementById('qs-ip')?.addEventListener('input', (e) => {
-    state.qsIp = e.target.value.trim() || '192.168.1.10';
-    saveState();
-    setTerm(curTerm, false);
-    updatePairUrl();
+    store.dispatch({ type: 'SET_QS_IP', ip: e.target.value });
   });
   document.getElementById('qs-port')?.addEventListener('input', (e) => {
-    state.qsPort = e.target.value.trim() || '5050';
-    saveState();
-    setTerm(curTerm, false);
-    updatePairUrl();
+    store.dispatch({ type: 'SET_QS_PORT', port: e.target.value });
   });
-  document.getElementById('copy-term')?.addEventListener('click', async () => {
-    const b = document.getElementById('copy-term');
-    try {
-      await navigator.clipboard.writeText(getCmds()[curTerm].code);
-    } catch {
-      /* ignore */
+  const copyTermBtn = document.getElementById('copy-term');
+  copyTermBtn?.addEventListener('click', () => {
+    const s = store.getState();
+    const curTerm = TERM_TABS.includes(s.activeTermTab)
+      ? s.activeTermTab
+      : 'standalone';
+    const termCard = copyTermBtn.closest('.term-card');
+    copyWithFeedback({
+      text: getCmds(s)[curTerm].code,
+      trigger: copyTermBtn,
+      labelEl: document.getElementById('copy-label'),
+      idleLabel: 'Copy',
+      copiedLabel: 'Copied',
+      errorLabel: 'Copy failed',
+      successToast: 'Commands copied',
+      errorToast: 'Clipboard blocked — select and copy commands below',
+      fallbackHost: termCard,
+      fallbackInsertBefore: termNote,
+      copiedClass: 'is-copied',
+      durationMs: 1600,
+    });
+  });
+
+  // Subscribe UI renderers to the reactive store
+  store.subscribe((s, action) => {
+    switch (action.type) {
+      case 'SET_QS_IP':
+      case 'SET_QS_PORT':
+      case 'SET_PAIR_PROTO':
+      case 'SET_PAIR_HOST':
+      case 'ROTATE_QR':
+        renderJoinUrlViews(s);
+        renderTerm(s);
+        break;
+      case 'SET_PIN':
+      case 'VERIFY_PIN':
+        renderBentoPin(s);
+        renderTerm(s);
+        break;
+      case 'TOGGLE_SETTING':
+      case 'TOGGLE_E2EE':
+        syncControlsFromState(s);
+        break;
+      case 'ENQUEUE_TRANSFERS':
+      case 'START_NEXT_TRANSFER':
+      case 'UPDATE_TRANSFER_PROGRESS':
+      case 'FINISH_TRANSFER_DISPLAY':
+        renderTransferSlot(s);
+        break;
+      case 'COMPLETE_ACTIVE_TRANSFER':
+        renderTransferSlot(s);
+        renderVault(s);
+        break;
+      case 'REMOVE_VAULT_ITEM':
+      case 'RESTORE_VAULT_ITEM':
+      case 'SET_VAULT_QUERY':
+        renderVault(s);
+        break;
+      case 'SET_VAULT_FILTER':
+      case 'TOGGLE_VAULT_GRID':
+        syncControlsFromState(s);
+        renderVault(s);
+        break;
+      case 'ADD_CLIP':
+      case 'DELETE_CLIP':
+      case 'SET_CLIP_QUERY':
+        renderClips(s);
+        break;
+      case 'SELECT_CHANNEL':
+      case 'PUSH_CHAT_MESSAGE':
+        renderChannels(s);
+        renderChat(s);
+        break;
+      case 'SEND_QUICK_REPLY':
+        renderBentoChatFeed(s);
+        if (s.activeChannel === 'all') renderChat(s);
+        break;
+      case 'SET_RINGING':
+        if (ringBanner) ringBanner.hidden = !s.ringing;
+        break;
+      case 'SET_ROOM_NAME':
+      case 'ADJUST_LIMIT':
+      case 'DENY_PENDING_PEER':
+        syncControlsFromState(s);
+        break;
+      case 'APPROVE_PENDING_PEER':
+        syncControlsFromState(s);
+        renderPeers(s);
+        break;
+      case 'SET_DEMO_TAB':
+        renderDemoTab(s, { scrollIntoView: Boolean(action.scrollIntoView) });
+        if (s.activeDemoTab === 'chat') {
+          renderChannels(s);
+          renderChat(s);
+        }
+        break;
+      case 'SET_TERM_TAB':
+        renderTerm(s);
+        break;
+      case 'SET_DL_FILTER':
+        renderDlFilter(s);
+        break;
+      case 'RESET_DEMO':
+        syncControlsFromState(s);
+        renderPeers(s);
+        renderVault(s);
+        renderClips(s);
+        renderChat(s);
+        renderDemoTab(s, { scrollIntoView: false });
+        renderTerm(s);
+        break;
+      default:
+        break;
     }
-    b.classList.add('is-copied');
-    document.getElementById('copy-label').textContent = 'Copied';
-    toast('Commands copied');
-    window.setTimeout(() => {
-      b.classList.remove('is-copied');
-      document.getElementById('copy-label').textContent = 'Copy';
-    }, 1600);
   });
 
   // Inline SHA-256 checksums drawer
@@ -1598,54 +2327,217 @@
     betaCsToggle.setAttribute('aria-expanded', String(open));
   });
   document.querySelectorAll('[data-copy-hash]').forEach((b) =>
-    b.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText(b.dataset.copyHash);
-      } catch {
-        /* ignore */
-      }
-      b.textContent = 'Copied';
-      toast('SHA-256 hash copied');
-      window.setTimeout(() => {
-        b.textContent = 'Copy';
-      }, 1300);
+    b.addEventListener('click', () => {
+      copyWithFeedback({
+        text: b.dataset.copyHash,
+        trigger: b,
+        idleLabel: 'Copy',
+        copiedLabel: 'Copied',
+        errorLabel: 'Copy failed',
+        successToast: 'SHA-256 hash copied',
+        errorToast: 'Clipboard blocked — select and copy SHA-256 hash below',
+        fallbackHost: b.closest('.checksum-drawer'),
+        durationMs: 1300,
+      });
     }),
   );
 
   document.querySelectorAll('[data-copy-cmd]').forEach((b) =>
-    b.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText(b.dataset.copyCmd);
-      } catch {
-        /* ignore */
-      }
-      b.textContent = 'Copied';
-      toast('Command copied');
-      window.setTimeout(() => {
-        b.textContent = 'Copy';
-      }, 1300);
+    b.addEventListener('click', () => {
+      copyWithFeedback({
+        text: b.dataset.copyCmd,
+        trigger: b,
+        idleLabel: 'Copy',
+        copiedLabel: 'Copied',
+        errorLabel: 'Copy failed',
+        successToast: 'Command copied',
+        errorToast: 'Clipboard blocked — select and copy command below',
+        fallbackHost: b.closest('li') || b.closest('.gatekeeper-card'),
+        durationMs: 1300,
+      });
     }),
   );
 
-  // FAQ chat with typing dots
-  const FAQS = {
-    size: [
-      'What is the maximum file or folder size?',
-      'Resumable parallel chunking streams files and nested folders up to 10 GB+ without buffering them in browser memory.',
-    ],
-    security: [
-      'Is it safe on shared office Wi-Fi?',
-      'Yes. Turn on Office Room Protection for a 4-digit PIN, HMAC httpOnly sessions, Host Approval, and optional AES-256-GCM encryption.',
-    ],
-    clipboard: [
-      'Can I sync images via clipboard?',
-      'Yes. UTF-8 text snippets and screenshots (PNG, JPEG, WebP, GIF) sync over WebSockets. Try pasting a screenshot in the Clipboard tab above!',
-    ],
-    compare: [
-      'How is it different from LocalSend or PairDrop?',
-      'No phone app install like LocalSend, fully offline self-contained on your machine, plus folder beaming, image clipboard, peer chat, Room PIN, share links, and a CLI.',
-    ],
-  };
+  // Declarative FAQ topic table & scored router
+  const FAQ_TOPICS = [
+    {
+      id: 'size',
+      label: 'Max file size',
+      question: 'What is the maximum file or folder size?',
+      answer:
+        'Resumable parallel chunking streams files and nested folders up to 10 GB+ without buffering them in browser memory.',
+      rules: [
+        {
+          pattern: /\b(size|limit|limits|max|maximum|large|huge|big)\b/,
+          weight: 2,
+        },
+        { pattern: /\b(\d+\s*gb|gb|gigabyte|gigabytes|tb|mb)\b/, weight: 3 },
+        {
+          pattern:
+            /\b(folder|folders|directory|nested|chunk|chunked|resume|resumable|stream|streaming)\b/,
+          weight: 2,
+        },
+      ],
+    },
+    {
+      id: 'security',
+      label: 'Security & PIN',
+      question: 'Is it safe on shared office Wi-Fi?',
+      answer:
+        'Yes. Turn on Office Room Protection for a 4-digit PIN, HMAC httpOnly sessions, Host Approval, and optional AES-256-GCM encryption.',
+      rules: [
+        { pattern: /\b(pin|passcode|password|approval|approve)\b/, weight: 3 },
+        {
+          pattern:
+            /\b(safe|secure|security|privacy|private|encrypt|encrypted|encryption|e2ee|aes|hmac|https|tls)\b/,
+          weight: 3,
+        },
+        {
+          pattern:
+            /\b(office|shared\s+wi-?fi|public\s+wi-?fi|room\s+protection)\b/,
+          weight: 2,
+        },
+      ],
+    },
+    {
+      id: 'clipboard',
+      label: 'Clipboard sync',
+      question: 'Can I sync images via clipboard?',
+      answer:
+        'Yes. UTF-8 text snippets and screenshots (PNG, JPEG, WebP, GIF) sync over WebSockets. On Linux desktop, install wl-clipboard (Wayland) or xclip (X11).',
+      rules: [
+        { pattern: /\b(clipboard|copy|paste|snippet|snippets)\b/, weight: 3 },
+        {
+          pattern:
+            /\b(screenshot|screenshots|image|images|png|jpeg|webp|gif)\b/,
+          weight: 2,
+        },
+        { pattern: /\b(wl-clipboard|xclip|wayland|x11)\b/, weight: 3 },
+      ],
+    },
+    {
+      id: 'compare',
+      label: 'vs LocalSend',
+      question: 'How is it different from LocalSend or PairDrop?',
+      answer:
+        'No phone app install like LocalSend, fully offline self-contained on your machine, plus folder beaming, image clipboard, peer chat, Room PIN, share links, and a CLI.',
+      rules: [
+        {
+          pattern: /\b(localsend|pairdrop|snapdrop|airdrop|wormhole|croc)\b/,
+          weight: 4,
+        },
+        {
+          pattern:
+            /\b(compare|comparison|different|difference|versus|vs|alternative|better)\b/,
+          weight: 2,
+        },
+      ],
+    },
+    {
+      id: 'gatekeeper',
+      label: 'macOS Gatekeeper',
+      question:
+        'Why does macOS Gatekeeper warn "Apple could not verify AirBridge"?',
+      answer:
+        'Standalone macOS binaries are currently unsigned. Use the one-line installer to clear quarantine automatically, run xattr -d com.apple.quarantine ./AirBridge-macos-arm64, or click Open Anyway in System Settings -> Privacy & Security.',
+      rules: [
+        {
+          pattern:
+            /\b(gatekeeper|quarantine|xattr|unsigned|notarized|notarize|malware)\b/,
+          weight: 4,
+        },
+        {
+          pattern:
+            /\b(apple\s+could\s+not\s+verify|cannot\s+be\s+opened|open\s+anyway|blocked\s+on\s+mac)\b/,
+          weight: 4,
+        },
+        { pattern: /\b(verify|developer|signature|signed)\b/, weight: 2 },
+      ],
+    },
+    {
+      id: 'docker',
+      label: 'Docker setup',
+      question: 'How do I run AirBridge in Docker?',
+      answer:
+        'Run ghcr.io/ursishant/airbridge:latest with --network host (so LAN discovery and mDNS work automatically), -e PORT=5050, and a volume mount to /app/uploads.',
+      rules: [
+        {
+          pattern:
+            /\b(docker|dockerfile|compose|container|containers|ghcr|podman)\b/,
+          weight: 4,
+        },
+        {
+          pattern: /\b(network\s+host|volume|mount|self-?host|server)\b/,
+          weight: 2,
+        },
+      ],
+    },
+    {
+      id: 'cli',
+      label: 'CLI usage',
+      question: 'Does AirBridge have a CLI for scripting transfers?',
+      answer:
+        'Yes. Use commands like airbridge send ./file --url <url>, airbridge clipboard "text", and airbridge peers --url <url> --pin <pin> for terminal and automated workflows.',
+      rules: [
+        {
+          pattern:
+            /\b(cli|command\s+line|terminal|script|scripting|shell|bash|headless)\b/,
+          weight: 3,
+        },
+        {
+          pattern:
+            /\b(airbridge\s+send|airbridge\s+peers|airbridge\s+clipboard|--pin|--url)\b/,
+          weight: 4,
+        },
+      ],
+    },
+    {
+      id: 'os',
+      label: 'Supported OS',
+      question: 'Which operating systems and devices are supported?',
+      answer:
+        'Standalone host binaries run on macOS (Apple Silicon & Intel), Windows 10/11 (x64), and Linux (x64 & ARM64 / Raspberry Pi). iPhone, iPad, and Android connect directly in Safari or Chrome with zero app install.',
+      rules: [
+        {
+          pattern:
+            /\b(os|operating\s+system|platform|platforms|support|supported|compatible|compatibility)\b/,
+          weight: 2,
+        },
+        {
+          pattern:
+            /\b(macos|mac|windows|linux|ubuntu|debian|fedora|arch|raspberry\s+pi|arm64|iphone|ipad|ios|android|phone|mobile|safari|chrome)\b/,
+          weight: 3,
+        },
+      ],
+    },
+  ];
+  const FAQ_BY_ID = Object.fromEntries(FAQ_TOPICS.map((t) => [t.id, t]));
+  const FAQ_MIN_SCORE = 2;
+
+  function matchFaqTopic(query) {
+    const normalized = String(query || '')
+      .toLowerCase()
+      .replace(/[^\w\s-]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!normalized) return null;
+    let best = null;
+    let bestScore = 0;
+    for (const topic of FAQ_TOPICS) {
+      let score = 0;
+      for (const rule of topic.rules) {
+        if (rule.pattern.test(normalized)) {
+          score += rule.weight;
+        }
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        best = topic;
+      }
+    }
+    return bestScore >= FAQ_MIN_SCORE ? best : null;
+  }
+
   const chatMsgs = document.getElementById('chat-messages');
   const initFaqNodes = chatMsgs ? chatMsgs.cloneNode(true).childNodes : [];
   function pushFaq(cls, txt) {
@@ -1654,24 +2546,45 @@
     d.textContent = txt;
     chatMsgs.appendChild(d);
     chatMsgs.scrollTop = chatMsgs.scrollHeight;
+    return d;
   }
-  function replyFaqWithTyping(text) {
+  function replyFaqWithTyping(text, { suggestions = null } = {}) {
     const t = makeTypingBubble('bubble in');
     chatMsgs.appendChild(t);
     chatMsgs.scrollTop = chatMsgs.scrollHeight;
     window.setTimeout(() => {
       t.remove();
-      pushFaq('in', text);
+      const bubble = pushFaq('in', text);
+      if (Array.isArray(suggestions) && suggestions.length) {
+        const wrap = document.createElement('div');
+        wrap.className = 'faq-suggestions';
+        wrap.setAttribute('role', 'group');
+        wrap.setAttribute('aria-label', 'Suggested FAQ topics');
+        suggestions.forEach((topic) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'q-pill apple-press';
+          btn.dataset.faqSuggest = topic.id;
+          btn.textContent = topic.label;
+          btn.addEventListener('click', () => askFaqTopic(topic.id));
+          wrap.appendChild(btn);
+        });
+        bubble.appendChild(wrap);
+        chatMsgs.scrollTop = chatMsgs.scrollHeight;
+      }
     }, 360);
   }
-  document.querySelectorAll('.q-pill[data-q]').forEach((b) =>
-    b.addEventListener('click', () => {
-      const f = FAQS[b.dataset.q];
-      if (!f) return;
-      pushFaq('out', f[0]);
-      replyFaqWithTyping(f[1]);
-    }),
-  );
+  function askFaqTopic(id) {
+    const topic = FAQ_BY_ID[id];
+    if (!topic) return;
+    pushFaq('out', topic.question);
+    replyFaqWithTyping(topic.answer);
+  }
+  document
+    .querySelectorAll('.q-pill[data-q]')
+    .forEach((b) =>
+      b.addEventListener('click', () => askFaqTopic(b.dataset.q)),
+    );
   document.getElementById('chat-form')?.addEventListener('submit', (e) => {
     e.preventDefault();
     const inp = document.getElementById('chat-input');
@@ -1679,15 +2592,15 @@
     if (!q) return;
     inp.value = '';
     pushFaq('out', q);
-    const l = q.toLowerCase();
-    const k = /size|gb|big|folder/.test(l)
-      ? 'size'
-      : /pin|safe|secur|office|aes/.test(l)
-        ? 'security'
-        : /clip|img|image|screen/.test(l)
-          ? 'clipboard'
-          : 'compare';
-    replyFaqWithTyping(FAQS[k][1]);
+    const matched = matchFaqTopic(q);
+    if (matched) {
+      replyFaqWithTyping(matched.answer);
+    } else {
+      replyFaqWithTyping(
+        "I don't have a specific answer for that yet. Pick a topic below to explore:",
+        { suggestions: FAQ_TOPICS },
+      );
+    }
   });
   document.getElementById('chat-reset')?.addEventListener('click', () => {
     chatMsgs.textContent = '';
@@ -2069,14 +2982,15 @@
   applyAccent(prefs.accent, false);
   applySurface(prefs.surface, false);
   applyRadius(prefs.radius, false);
-  syncControlsFromState();
-  renderPeers();
-  renderVault();
-  renderClips();
-  renderChat();
-  setDemoTab(state.activeDemoTab, false);
-  setTerm(state.activeTermTab, false);
-  updatePairUrl();
+  const bootState = store.getState();
+  syncControlsFromState(bootState);
+  renderPeers(bootState);
+  renderVault(bootState);
+  renderClips(bootState);
+  renderChat(bootState);
+  renderDemoTab(bootState, { scrollIntoView: false });
+  renderTerm(bootState);
+  renderJoinUrlViews(bootState);
   function syncSliders() {
     const aD = demoTabs.find((t) => t.classList.contains('is-active'));
     const aT = termTabs.find((t) => t.classList.contains('is-active'));

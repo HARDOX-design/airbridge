@@ -283,6 +283,12 @@ async function verifyModalLifecycle(page, { dialogSelector, triggerSelector, clo
     // Optional: verify copy feedback stays visible/announced while modal is open
     if (testCopyFeedback) {
       await page.click('#pair-copy-btn');
+      await page
+        .waitForFunction(
+          () => Boolean((document.getElementById('pair-copy-status')?.textContent || '').trim()),
+          { timeout: 1000 },
+        )
+        .catch(() => {});
       const copyState = await page.evaluate(() => {
         const status = document.getElementById('pair-copy-status')?.textContent || '';
         const toast = document.getElementById('toast');
