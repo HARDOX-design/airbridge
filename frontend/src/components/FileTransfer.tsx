@@ -25,7 +25,7 @@ import {
   Check,
   X,
 } from 'lucide-react';
-import type { CollisionPolicy, RoomSettings, ServerInfo } from '../hooks/useWebSocket';
+import type { CollisionPolicy, PickVaultFolderResult, RoomSettings, ServerInfo } from '../hooks/useWebSocket';
 import { useTabList } from '../hooks/useTabList';
 import { useFocusTransition } from '../hooks/useFocusTransition';
 import type { VaultAsyncStatus, VaultFileItem } from '../hooks/useVaultFiles';
@@ -131,6 +131,7 @@ interface FileTransferProps {
   roomSettings?: RoomSettings;
   onUpdateRoomSettings?: (patch: Partial<RoomSettings>) => Promise<boolean>;
   onUpdateVaultDestination?: (destination: string) => Promise<{ ok: boolean; downloadsDir?: string; error?: string }>;
+  onPickVaultFolder?: (initialPath?: string) => Promise<PickVaultFolderResult>;
   defaultFileView?: 'table' | 'grid';
 }
 
@@ -843,6 +844,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   roomSettings,
   onUpdateRoomSettings,
   onUpdateVaultDestination,
+  onPickVaultFolder,
   defaultFileView = 'table',
 }) => {
   const { t, locale } = useTranslation();
@@ -2393,6 +2395,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         >
           <VaultFolderModal
             initialFolder={serverInfo?.downloadsDir || ''}
+            canPickFolder={Boolean(onPickVaultFolder) && isCapabilitySupported(serverInfo?.capabilities, 'folderPicker')}
+            onPickVaultFolder={onPickVaultFolder}
             onUpdateVaultDestination={onUpdateVaultDestination}
             onSaved={(downloadsDir) => {
               setShowFolderModal(false);
