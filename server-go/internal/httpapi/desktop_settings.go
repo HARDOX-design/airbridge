@@ -1044,6 +1044,9 @@ func (s *Server) handlePostAutostart(w http.ResponseWriter, r *http.Request) {
 		clientIP(r),
 		fmt.Sprintf("%s launch at startup (%s/%s)", actionWord, res.Platform, methodStr),
 	)
+	if s.onAutostartChange != nil {
+		s.onAutostartChange(res.Enabled)
+	}
 
 	out := map[string]any{
 		"success":   true,
