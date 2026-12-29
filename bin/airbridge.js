@@ -55,7 +55,7 @@ function hasSendOnlyFlags(parsed) {
   );
 }
 
-function buildProfileOptions(io, env) {
+function buildProfileOptions(io, env, cwd) {
   return {
     configPath: io.hostsConfigPath || undefined,
     env,
@@ -63,6 +63,7 @@ function buildProfileOptions(io, env) {
     appDataDir: io.appDataDir || undefined,
     xdgConfigHome: io.xdgConfigHome || undefined,
     platform: io.platform || undefined,
+    cwd: cwd || undefined,
   };
 }
 
@@ -136,6 +137,14 @@ function maybeRememberTarget(parsed, target, serverState, profileOptions) {
         target.pin !== null && target.pin !== undefined
           ? target.pin
           : undefined,
+      fingerprint:
+        target.fingerprint !== null && target.fingerprint !== undefined
+          ? target.fingerprint
+          : undefined,
+      caCert:
+        target.caCert !== null && target.caCert !== undefined
+          ? target.caCert
+          : undefined,
     },
     profileOptions,
   );
@@ -185,9 +194,14 @@ async function ensureTargetServerRunning(
 async function connectCommandTarget(
   parsed,
   profileOptions,
-  { projectRoot, env, io, stdin, stderr, httpsAgent },
+  { projectRoot, env, io, stdin, stderr, configureTlsClient },
 ) {
   const target = resolveCommandTarget(parsed, profileOptions);
+  const tlsContext = configureTlsClient({
+    caCert: target.caCert,
+    fingerprint: target.fingerprint,
+    insecure: parsed.insecure,
+  });
   const serverState = await ensureTargetServerRunning(target, parsed, {
     projectRoot,
     env,
@@ -195,9 +209,9 @@ async function connectCommandTarget(
     io,
     stdin,
     stderr,
-    httpsAgent,
+    httpsAgent: tlsContext.httpsAgent,
   });
-  return { target, serverState };
+  return { target, serverState, ...tlsContext };
 }
 
 async function runWithTransferAbortSignal(externalSignal, fn) {
@@ -244,7 +258,7 @@ async function runCli(argv, io = {}) {
   const env = io.env || process.env;
   const cwd = io.cwd || process.cwd();
   const projectRoot = io.projectRoot || path.resolve(__dirname, '..');
-  const profileOptions = buildProfileOptions(io, env);
+  const profileOptions = buildProfileOptions(io, env, cwd);
 
   let parsed;
   try {
@@ -447,22 +461,33 @@ async function runCli(argv, io = {}) {
       }
       return 0;
     }
-    if (parsed.caCert || parsed.fingerprint || parsed.insecure) {
-      const { createTlsClient } = require('./lib/tlsClient');
-      tlsClient = createTlsClient({
-        caCert: parsed.caCert,
-        fingerprint: parsed.fingerprint,
-        insecure: parsed.insecure,
-        cwd,
-      });
-      if (tlsClient.insecureWarning) {
-        stderr.write(tlsClient.insecureWarning);
+    const configureTlsClient = (tlsConfig = {}) => {
+      if (tlsClient && typeof tlsClient.destroy === 'function') {
+        tlsClient.destroy();
+        tlsClient = null;
       }
-    }
-    const effectiveFetchImpl =
-      io.fetchImpl || (tlsClient && tlsClient.fetchImpl) || undefined;
-    const httpsAgent = (tlsClient && tlsClient.httpsAgent) || undefined;
-    const wsTlsOptions = (tlsClient && tlsClient.wsTlsOptions) || undefined;
+      const caCert = tlsConfig.caCert || null;
+      const fingerprint = tlsConfig.fingerprint || null;
+      const insecure = Boolean(tlsConfig.insecure);
+      if (caCert || fingerprint || insecure) {
+        const { createTlsClient } = require('./lib/tlsClient');
+        tlsClient = createTlsClient({
+          caCert,
+          fingerprint,
+          insecure,
+          cwd,
+        });
+        if (tlsClient.insecureWarning) {
+          stderr.write(tlsClient.insecureWarning);
+        }
+      }
+      return {
+        effectiveFetchImpl:
+          io.fetchImpl || (tlsClient && tlsClient.fetchImpl) || undefined,
+        httpsAgent: (tlsClient && tlsClient.httpsAgent) || undefined,
+        wsTlsOptions: (tlsClient && tlsClient.wsTlsOptions) || undefined,
+      };
+    };
 
     if (parsed.command === 'autostart') {
       const {
@@ -794,6 +819,31 @@ async function runCli(argv, io = {}) {
           );
         }
 
+        const effectivePin =
+          parsed.cliFlags.pin !== null
+            ? parsed.cliFlags.pin
+            : parsed.envConfig.pin !== null
+              ? parsed.envConfig.pin
+              : undefined;
+        const effectiveFingerprint =
+          parsed.cliFlags.fingerprint !== null
+            ? parsed.cliFlags.fingerprint
+            : parsed.envConfig.fingerprint !== null
+              ? parsed.envConfig.fingerprint
+              : undefined;
+        const effectiveCaCert =
+          parsed.cliFlags.caCert !== null
+            ? parsed.cliFlags.caCert
+            : parsed.envConfig.caCert !== null
+              ? parsed.envConfig.caCert
+              : undefined;
+
+        const { httpsAgent } = configureTlsClient({
+          caCert: effectiveCaCert,
+          fingerprint: effectiveFingerprint,
+          insecure: parsed.insecure,
+        });
+
         const probeFn =
           io.probeImpl || require('./lib/serverControl').probeAirBridge;
         let probe = null;
@@ -814,12 +864,6 @@ async function runCli(argv, io = {}) {
           probe.info.hostname.trim()
             ? probe.info.hostname.trim()
             : null;
-        const effectivePin =
-          parsed.cliFlags.pin !== null
-            ? parsed.cliFlags.pin
-            : parsed.envConfig.pin !== null
-              ? parsed.envConfig.pin
-              : undefined;
 
         const saved = upsertHostProfile(
           {
@@ -827,6 +871,8 @@ async function runCli(argv, io = {}) {
             baseUrl: rawUrl,
             hostname: parsed.hostname || probedHostname || undefined,
             pin: effectivePin,
+            fingerprint: effectiveFingerprint,
+            caCert: effectiveCaCert,
             setDefault: parsed.setDefault,
           },
           profileOptions,
@@ -854,6 +900,12 @@ async function runCli(argv, io = {}) {
           }
           if (saved.redacted.hostname) {
             stdout.write(`  Hostname:   ${saved.redacted.hostname}\n`);
+          }
+          if (saved.redacted.fingerprint) {
+            stdout.write(`  Fingerprint: ${saved.redacted.fingerprint}\n`);
+          }
+          if (saved.redacted.caCert) {
+            stdout.write(`  CA Cert:     ${saved.redacted.caCert}\n`);
           }
           stdout.write(
             `  Status:     ${reachable ? 'reachable' : 'not reachable right now (saved anyway)'}\n`,
@@ -952,6 +1004,11 @@ async function runCli(argv, io = {}) {
         ...profileOptions,
         allowDefaultHost: false,
       });
+      const { httpsAgent } = configureTlsClient({
+        caCert: target.caCert,
+        fingerprint: target.fingerprint,
+        insecure: parsed.insecure,
+      });
       const status = await getServerStatus({
         baseUrl: target.baseUrl,
         host: target.host,
@@ -1006,6 +1063,12 @@ async function runCli(argv, io = {}) {
         stdout.write(
           `AirBridge server: TLS verification failed (${targetLabel}${codeSuffix})\n`,
         );
+        if (
+          status.errorCode === 'ERR_TLS_FINGERPRINT_MISMATCH' &&
+          status.errorMessage
+        ) {
+          stdout.write(`  ${status.errorMessage}\n`);
+        }
         if (status.hint) {
           stdout.write(`  ${status.hint}\n`);
         }
@@ -1040,6 +1103,11 @@ async function runCli(argv, io = {}) {
       const target = resolveCliConnectionTarget(parsed, {
         ...profileOptions,
         allowDefaultHost: false,
+      });
+      const { httpsAgent } = configureTlsClient({
+        caCert: target.caCert,
+        fingerprint: target.fingerprint,
+        insecure: parsed.insecure,
       });
       const result = await startServer({
         baseUrl: target.baseUrl,
@@ -1083,6 +1151,11 @@ async function runCli(argv, io = {}) {
         ...profileOptions,
         allowDefaultHost: false,
       });
+      const { effectiveFetchImpl, httpsAgent } = configureTlsClient({
+        caCert: target.caCert,
+        fingerprint: target.fingerprint,
+        insecure: parsed.insecure,
+      });
       const result = await stopServer({
         baseUrl: target.baseUrl,
         host: target.host,
@@ -1120,6 +1193,11 @@ async function runCli(argv, io = {}) {
       const target = resolveCliConnectionTarget(parsed, {
         ...profileOptions,
         allowDefaultHost: false,
+      });
+      const { effectiveFetchImpl, httpsAgent } = configureTlsClient({
+        caCert: target.caCert,
+        fingerprint: target.fingerprint,
+        insecure: parsed.insecure,
       });
       const result = await restartServer({
         baseUrl: target.baseUrl,
@@ -1217,11 +1295,15 @@ async function runCli(argv, io = {}) {
     if (parsed.command === 'ls') {
       const { listRemoteFiles } = require('./lib/receive');
       const { formatBytes } = require('./lib/progress');
-      const { target, serverState } = await connectCommandTarget(
-        parsed,
-        profileOptions,
-        { projectRoot, env, io, stdin, stderr, httpsAgent },
-      );
+      const { target, serverState, effectiveFetchImpl } =
+        await connectCommandTarget(parsed, profileOptions, {
+          projectRoot,
+          env,
+          io,
+          stdin,
+          stderr,
+          configureTlsClient,
+        });
 
       const { files } = await listRemoteFiles({
         baseUrl: target.baseUrl,
@@ -1295,6 +1377,7 @@ async function runCli(argv, io = {}) {
 
       let target;
       let serverState;
+      let effectiveFetchImpl;
       if (hasShareLinks) {
         target = {
           baseUrl: parsedShareLinks[0].baseUrl,
@@ -1303,16 +1386,27 @@ async function runCli(argv, io = {}) {
           hostAlias: null,
           hostname: null,
           pin: parsed.pin,
+          fingerprint: parsed.fingerprint,
+          caCert: parsed.caCert,
           targetSource: 'share-link',
           disableAutoStart: true,
         };
+        ({ effectiveFetchImpl } = configureTlsClient({
+          caCert: target.caCert,
+          fingerprint: target.fingerprint,
+          insecure: parsed.insecure,
+        }));
         serverState = { started: false, info: null };
       } else {
-        ({ target, serverState } = await connectCommandTarget(
-          parsed,
-          profileOptions,
-          { projectRoot, env, io, stdin, stderr, httpsAgent },
-        ));
+        ({ target, serverState, effectiveFetchImpl } =
+          await connectCommandTarget(parsed, profileOptions, {
+            projectRoot,
+            env,
+            io,
+            stdin,
+            stderr,
+            configureTlsClient,
+          }));
       }
 
       const outDir = parsed.out ? path.resolve(cwd, parsed.out) : cwd;
@@ -1467,11 +1561,15 @@ async function runCli(argv, io = {}) {
     if (parsed.command === 'watch') {
       const { watchFiles } = require('./lib/watch');
       const { formatBytes } = require('./lib/progress');
-      const { target, serverState } = await connectCommandTarget(
-        parsed,
-        profileOptions,
-        { projectRoot, env, io, stdin, stderr, httpsAgent },
-      );
+      const { target, serverState, effectiveFetchImpl, wsTlsOptions } =
+        await connectCommandTarget(parsed, profileOptions, {
+          projectRoot,
+          env,
+          io,
+          stdin,
+          stderr,
+          configureTlsClient,
+        });
 
       const outDir = parsed.out ? path.resolve(cwd, parsed.out) : cwd;
 
@@ -1634,10 +1732,10 @@ async function runCli(argv, io = {}) {
 
     if (parsed.command === 'peers') {
       const { fetchPeers } = require('./lib/wsPeers');
-      const { target, serverState } = await connectCommandTarget(
+      const { target, serverState, wsTlsOptions } = await connectCommandTarget(
         parsed,
         profileOptions,
-        { projectRoot, env, io, stdin, stderr, httpsAgent },
+        { projectRoot, env, io, stdin, stderr, configureTlsClient },
       );
 
       const result = await fetchPeers({
@@ -1705,6 +1803,11 @@ async function runCli(argv, io = {}) {
         fetchClipboardHistory,
       } = require('./lib/clipboard');
       const target = resolveCommandTarget(parsed, profileOptions);
+      const { effectiveFetchImpl, httpsAgent } = configureTlsClient({
+        caCert: target.caCert,
+        fingerprint: target.fingerprint,
+        insecure: parsed.insecure,
+      });
 
       if (parsed.get) {
         const serverState = await ensureTargetServerRunning(target, parsed, {
@@ -1841,6 +1944,11 @@ async function runCli(argv, io = {}) {
       const { uploadPathsStreaming, uploadStdin } = require('./lib/upload');
       const { readHostRuntimeToken, stageLocalPaths } = require('./lib/stage');
       const target = resolveCommandTarget(parsed, profileOptions);
+      const { effectiveFetchImpl, httpsAgent } = configureTlsClient({
+        caCert: target.caCert,
+        fingerprint: target.fingerprint,
+        insecure: parsed.insecure,
+      });
       const hasDashTarget =
         Array.isArray(parsed.paths) && parsed.paths.includes('-');
       const isImplicitStdin =
