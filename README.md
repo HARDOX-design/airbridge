@@ -140,9 +140,9 @@ Run AirBridge on your host computer without installing Node.js or cloning the re
 
 Standalone binaries are currently unsigned, so macOS Gatekeeper may block the first launch:
 
-1. **Automatic (recommended):** Run the one-line installer, which removes the quarantine flag automatically:
+1. **Automatic stable installer (recommended):** Verifies `SHA256SUMS.txt`, installs `v1.2.0` to `~/.local/bin/airbridge`, clears `com.apple.quarantine`, applies an ad-hoc signature, and leaves login autostart disabled:
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/server-go/install.sh | bash
+   curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash
    ```
 2. **Without Terminal:** Open AirBridge once and click **Done**, then go to **System Settings -> Privacy & Security**, scroll to **Security**, and click **Open Anyway**.
 3. **Terminal (direct download):**
@@ -166,6 +166,10 @@ Try the preview rewrite of the AirBridge backend written in pure Go (`server-go/
 | Windows (64-bit) | [AirBridge-v2.0.0-beta.1-windows-x64.zip](https://github.com/ursishant/airbridge/releases/download/go-beta-1/AirBridge-v2.0.0-beta.1-windows-x64.zip) | **4.4 MB** | -83.3% |
 | SHA-256 Checksums | [SHA256SUMS.txt](https://github.com/ursishant/airbridge/releases/download/go-beta-1/SHA256SUMS.txt) | < 1 KB | |
 
+- **Opt-in Go beta installer (macOS / Linux):** Pass `--channel go-beta --tag go-beta-1` explicitly (installs to `~/.local/bin/airbridge`; add `--autostart` only if you want a login background service):
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash -s -- --channel go-beta --tag go-beta-1
+  ```
 - **Run side-by-side without replacing `v1.2.0`**:
   ```bash
   tar -xJf AirBridge-v2.0.0-beta.1-macos-arm64.tar.xz

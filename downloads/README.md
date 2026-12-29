@@ -30,9 +30,9 @@ Latest release page: https://github.com/ursishant/airbridge/releases/latest
 ## First-Run Notes
 
 - Binaries are currently unsigned:
-  - **macOS (automatic, recommended):** Use the one-line installer, which clears macOS quarantine automatically:
+  - **macOS (automatic stable installer, recommended):** Verifies `SHA256SUMS.txt`, installs `v1.2.0` to `~/.local/bin/airbridge`, clears `com.apple.quarantine`, applies an ad-hoc signature, and leaves login autostart disabled:
     ```bash
-    curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/server-go/install.sh | bash
+    curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash
     ```
   - **macOS (if Apple shows "could not verify" / unverified developer):**
     1. Try opening AirBridge once, then click **Done**.
@@ -45,7 +45,11 @@ Latest release page: https://github.com/ursishant/airbridge/releases/latest
       # Or for the app bundle
       xattr -dr com.apple.quarantine /Applications/AirBridge.app
       ```
-  - **Windows:** click **More info** -> **Run anyway** if SmartScreen prompts.
-  - **Linux (x64):** run `tar -xJf AirBridge-v1.2.0-linux-x64.tar.xz && chmod +x AirBridge-linux-x64 && ./AirBridge-linux-x64`.
+  - **Windows:** extract `AirBridge-v1.2.0-windows-x64.zip` and click **More info** -> **Run anyway** if SmartScreen prompts.
+  - **Linux (x64):** run `tar -xJf AirBridge-v1.2.0-linux-x64.tar.xz && chmod +x AirBridge-linux-x64 && ./AirBridge-linux-x64` (or use `curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash` to install to `~/.local/bin/airbridge`).
   - **Linux (ARM64):** run `tar -xJf AirBridge-v1.2.0-linux-arm64.tar.xz && chmod +x AirBridge-linux-arm64 && ./AirBridge-linux-arm64`.
+- **Optional Pure-Go Beta Installer (`go-beta-1`):** To test the experimental Pure-Go engine instead of stable `v1.2.0`, opt in explicitly (add `--autostart` only if you want background login startup):
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash -s -- --channel go-beta --tag go-beta-1
+  ```
 - The default opened URL is your machine's LAN IP (`http://192.168.x.x:5050`) so other devices on the same Wi-Fi can connect immediately.

@@ -576,6 +576,11 @@
           </div>
           <span class="v-size-pill"><i class="live-dot" aria-hidden="true"></i>6.0x to 7.6x smaller</span>
         </div>
+        <div class="gk-cmd dl-beta-cmd">
+          <code tabindex="0">curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash -s -- --channel go-beta --tag go-beta-1</code>
+          <button type="button" class="demo-vact apple-press" data-copy-cmd="curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash -s -- --channel go-beta --tag go-beta-1">Copy</button>
+        </div>
+        <span class="gk-hint dl-beta-hint">Optional beta installer (macOS / Linux): installs to <code>~/.local/bin/airbridge</code> with login autostart off by default; add <code>--autostart</code> to opt in.</span>
 
         <div class="vault-card dl-card reveal" id="dl-beta-list">
           <div class="vault-row" data-os-row="go-macos-arm64" data-os-cat="macos">
@@ -624,21 +629,22 @@
           <div class="cs-row"><span>linux-arm64</span><code>4de88d9e51ac0cb13466a424b4f3729c1a918475574a7b4caff43bca5b2bf0e3</code><button type="button" class="demo-vact apple-press" data-copy-hash="4de88d9e51ac0cb13466a424b4f3729c1a918475574a7b4caff43bca5b2bf0e3">Copy</button></div>
         </div>
 
-        <div class="gatekeeper-card reveal" id="macos-first-run">
+        <div class="gatekeeper-card reveal" id="macos-first-run" data-os-cat="macos">
           <div class="gk-head">
             <div>
               <span class="sec-kicker">MACOS FIRST-RUN · GATEKEEPER</span>
               <h3>Seeing "Apple could not verify AirBridge"?</h3>
-              <p>Standalone binaries are currently unsigned. Use the one-line installer (clears macOS quarantine automatically) or allow the app once using either step below.</p>
+              <p>Standalone binaries are currently unsigned. Use the stable one-line installer (verifies <code>SHA256SUMS.txt</code>, installs to <code>~/.local/bin/airbridge</code>, clears macOS quarantine, and leaves login autostart off) or allow the binary once below.</p>
             </div>
           </div>
           <ol class="gk-steps">
             <li>
-              <strong>Automatic installer (recommended):</strong>
+              <strong>Automatic stable installer (recommended):</strong>
               <div class="gk-cmd">
-                <code tabindex="0">curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/server-go/install.sh | bash</code>
-                <button type="button" class="demo-vact apple-press" data-copy-cmd="curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/server-go/install.sh | bash">Copy</button>
+                <code tabindex="0">curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash</code>
+                <button type="button" class="demo-vact apple-press" data-copy-cmd="curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash">Copy</button>
               </div>
+              <span class="gk-hint">Installs latest stable (<code>v1.2.0</code>) to <code>~/.local/bin/airbridge</code> without registering a background login service.</span>
             </li>
             <li>
               <strong>Without Terminal (System Settings):</strong> Try opening AirBridge once and click <strong>Done</strong>. Open <strong>System Settings -&gt; Privacy &amp; Security</strong>, scroll to <strong>Security</strong>, and click <strong>Open Anyway</strong>.
@@ -650,6 +656,55 @@
                 <button type="button" class="demo-vact apple-press" data-copy-cmd="xattr -d com.apple.quarantine ./AirBridge-macos-arm64">Copy</button>
               </div>
               <span class="gk-hint">Use <code>AirBridge-macos-x64</code> on Intel Macs, or <code>xattr -dr com.apple.quarantine /Applications/AirBridge.app</code> for the app bundle.</span>
+            </li>
+          </ol>
+        </div>
+
+        <div class="gatekeeper-card reveal" id="windows-first-run" data-os-cat="windows">
+          <div class="gk-head">
+            <div>
+              <span class="sec-kicker">WINDOWS FIRST-RUN · SMARTSCREEN</span>
+              <h3>Seeing "Windows protected your PC"?</h3>
+              <p>Standalone Windows binaries are currently unsigned. Extract the ZIP archive and allow the executable once in Microsoft Defender SmartScreen.</p>
+            </div>
+          </div>
+          <ol class="gk-steps">
+            <li>
+              <strong>Extract the archive:</strong> Right-click <code>AirBridge-v1.2.0-windows-x64.zip</code> and select <strong>Extract All...</strong>, then double-click <code>AirBridge-windows-x64.exe</code>.
+            </li>
+            <li>
+              <strong>Allow in SmartScreen:</strong> If SmartScreen prompts, click <strong>More info</strong> -&gt; <strong>Run anyway</strong>.
+            </li>
+            <li>
+              <strong>Connect on your local Wi-Fi:</strong> Allow local network access if Windows Firewall prompts, then open the displayed LAN IP URL or scan the QR code from your phone.
+            </li>
+          </ol>
+        </div>
+
+        <div class="gatekeeper-card reveal" id="linux-first-run" data-os-cat="linux">
+          <div class="gk-head">
+            <div>
+              <span class="sec-kicker">LINUX FIRST-RUN · TERMINAL SETUP</span>
+              <h3>Extract and run on Linux</h3>
+              <p>Use the stable one-line installer (installs to <code>~/.local/bin/airbridge</code> with SHA-256 verification and no background service) or extract the downloaded archive directly.</p>
+            </div>
+          </div>
+          <ol class="gk-steps">
+            <li>
+              <strong>Direct archive (x64):</strong>
+              <div class="gk-cmd">
+                <code tabindex="0">tar -xJf AirBridge-v1.2.0-linux-x64.tar.xz &amp;&amp; chmod +x AirBridge-linux-x64 &amp;&amp; ./AirBridge-linux-x64</code>
+                <button type="button" class="demo-vact apple-press" data-copy-cmd="tar -xJf AirBridge-v1.2.0-linux-x64.tar.xz &amp;&amp; chmod +x AirBridge-linux-x64 &amp;&amp; ./AirBridge-linux-x64">Copy</button>
+              </div>
+              <span class="gk-hint">On ARM64 / Raspberry Pi, substitute <code>AirBridge-v1.2.0-linux-arm64.tar.xz</code> and <code>AirBridge-linux-arm64</code>.</span>
+            </li>
+            <li>
+              <strong>Automatic stable installer:</strong>
+              <div class="gk-cmd">
+                <code tabindex="0">curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash</code>
+                <button type="button" class="demo-vact apple-press" data-copy-cmd="curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash">Copy</button>
+              </div>
+              <span class="gk-hint">Installs to <code>~/.local/bin/airbridge</code> without registering a systemd service. For host clipboard sync, install <code>wl-clipboard</code> (Wayland) or <code>xclip</code> (X11).</span>
             </li>
           </ol>
         </div>
