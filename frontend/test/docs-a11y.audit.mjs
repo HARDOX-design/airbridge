@@ -19,9 +19,15 @@ const VIEWPORTS = [
 const THEMES = [
   { name: 'dark-default', theme: 'dark', surface: 'default' },
   { name: 'dark-soft', theme: 'dark', surface: 'soft' },
+  { name: 'dark-crisp', theme: 'dark', surface: 'crisp' },
   { name: 'light-default', theme: 'light', surface: 'default' },
   { name: 'light-soft', theme: 'light', surface: 'soft' },
+  { name: 'light-crisp', theme: 'light', surface: 'crisp' },
 ];
+
+const ACCENTS = ['blue', 'indigo', 'teal', 'emerald', 'violet', 'amber', 'rose', 'slate'];
+const MIN_NON_TEXT_CONTRAST = 3.0;
+const MIN_TEXT_CONTRAST = 4.5;
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -97,6 +103,245 @@ async function runAxe(page, label, failures) {
   for (const v of results.violations) {
     const nodes = v.nodes.map((n) => `${n.target.join(' ')}: ${n.failureSummary}`).join('\n    ');
     failures.push(`[axe][${label}] ${v.id} (${v.impact}): ${v.help}\n    ${nodes}`);
+  }
+}
+
+async function runAxeColorContrast(page, label, failures) {
+  const results = await new AxeBuilder({ page }).withRules(['color-contrast']).analyze();
+  for (const v of results.violations) {
+    const nodes = v.nodes.map((n) => `${n.target.join(' ')}: ${n.failureSummary}`).join('\n    ');
+    failures.push(`[axe-contrast][${label}] ${v.id} (${v.impact}): ${v.help}\n    ${nodes}`);
+  }
+}
+
+async function measureControlBorders(page, selectors) {
+  return page.evaluate((sels) => {
+    function parseRgba(cssColor) {
+      if (!cssColor || cssColor === 'transparent') return { r: 0, g: 0, b: 0, a: 0 };
+      const m = cssColor.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+      if (!m) return null;
+      return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a: m[4] !== undefined ? Number(m[4]) : 1 };
+    }
+    function compositeOver(fg, bg) {
+      const a = fg.a;
+      return { r: fg.r * a + bg.r * (1 - a), g: fg.g * a + bg.g * (1 - a), b: fg.b * a + bg.b * (1 - a), a: 1 };
+    }
+    function resolveBg(el) {
+      const layers = [];
+      let cur = el;
+      while (cur && cur.nodeType === 1) {
+        const p = parseRgba(getComputedStyle(cur).backgroundColor);
+        if (p && p.a > 0) {
+          layers.push(p);
+          if (p.a >= 0.999) break;
+        }
+        cur = cur.parentElement;
+      }
+      let res = { r: 255, g: 255, b: 255, a: 1 };
+      for (let i = layers.length - 1; i >= 0; i -= 1) {
+        res = compositeOver(layers[i], res);
+      }
+      return res;
+    }
+    function toLinear(c) {
+      const s = c / 255;
+      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    }
+    function luminance(c) {
+      return 0.2126 * toLinear(c.r) + 0.7152 * toLinear(c.g) + 0.0722 * toLinear(c.b);
+    }
+    function ratio(c1, c2) {
+      const l1 = luminance(c1);
+      const l2 = luminance(c2);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    }
+    function toHex(c) {
+      return `#${[c.r, c.g, c.b].map((v) => Math.round(v).toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+    }
+
+    const results = [];
+    for (const sel of sels) {
+      const els = Array.from(document.querySelectorAll(sel));
+      if (els.length === 0) {
+        results.push({ selector: sel, missing: true });
+        continue;
+      }
+      els.forEach((el, idx) => {
+        const st = getComputedStyle(el);
+        const rawBorder = parseRgba(st.borderTopColor);
+        const innerBg = resolveBg(el);
+        const outerBg = el.parentElement ? resolveBg(el.parentElement) : innerBg;
+        const borderOverInner = rawBorder ? compositeOver(rawBorder, innerBg) : null;
+        const borderOverOuter = rawBorder ? compositeOver(rawBorder, outerBg) : null;
+        results.push({
+          selector: els.length > 1 ? `${sel}[${idx}]` : sel,
+          id: el.id || null,
+          borderHex: borderOverInner ? toHex(borderOverInner) : 'none',
+          innerBgHex: toHex(innerBg),
+          outerBgHex: toHex(outerBg),
+          ratioVsInner: borderOverInner ? Number(ratio(borderOverInner, innerBg).toFixed(2)) : 0,
+          ratioVsOuter: borderOverOuter ? Number(ratio(borderOverOuter, outerBg).toFixed(2)) : 0,
+        });
+      });
+    }
+    return results;
+  }, selectors);
+}
+
+async function measureSwitches(page) {
+  return page.evaluate(() => {
+    function parseRgba(cssColor) {
+      if (!cssColor || cssColor === 'transparent') return { r: 0, g: 0, b: 0, a: 0 };
+      const m = cssColor.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+      if (!m) return null;
+      return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a: m[4] !== undefined ? Number(m[4]) : 1 };
+    }
+    function compositeOver(fg, bg) {
+      const a = fg.a;
+      return { r: fg.r * a + bg.r * (1 - a), g: fg.g * a + bg.g * (1 - a), b: fg.b * a + bg.b * (1 - a), a: 1 };
+    }
+    function resolveBg(el) {
+      const layers = [];
+      let cur = el;
+      while (cur && cur.nodeType === 1) {
+        const p = parseRgba(getComputedStyle(cur).backgroundColor);
+        if (p && p.a > 0) {
+          layers.push(p);
+          if (p.a >= 0.999) break;
+        }
+        cur = cur.parentElement;
+      }
+      let res = { r: 255, g: 255, b: 255, a: 1 };
+      for (let i = layers.length - 1; i >= 0; i -= 1) {
+        res = compositeOver(layers[i], res);
+      }
+      return res;
+    }
+    function toLinear(c) {
+      const s = c / 255;
+      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    }
+    function luminance(c) {
+      return 0.2126 * toLinear(c.r) + 0.7152 * toLinear(c.g) + 0.0722 * toLinear(c.b);
+    }
+    function ratio(c1, c2) {
+      const l1 = luminance(c1);
+      const l2 = luminance(c2);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    }
+    function toHex(c) {
+      return `#${[c.r, c.g, c.b].map((v) => Math.round(v).toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+    }
+
+    return Array.from(document.querySelectorAll('.d-switch')).map((sw, idx) => {
+      const thumb = sw.querySelector('span');
+      const trackBg = resolveBg(sw);
+      const cardBg = sw.parentElement ? resolveBg(sw.parentElement) : trackBg;
+      const thumbBg = thumb ? resolveBg(thumb) : null;
+      return {
+        index: idx,
+        label: sw.getAttribute('aria-label') || `switch-${idx}`,
+        isOn: sw.classList.contains('is-on'),
+        trackHex: toHex(trackBg),
+        cardHex: toHex(cardBg),
+        thumbHex: thumbBg ? toHex(thumbBg) : 'none',
+        trackVsCard: Number(ratio(trackBg, cardBg).toFixed(2)),
+        trackVsThumb: thumbBg ? Number(ratio(trackBg, thumbBg).toFixed(2)) : 0,
+      };
+    });
+  });
+}
+
+async function measureBadges(page, selectors) {
+  return page.evaluate((sels) => {
+    function parseRgba(cssColor) {
+      if (!cssColor || cssColor === 'transparent') return { r: 0, g: 0, b: 0, a: 0 };
+      const m = cssColor.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+      if (!m) return null;
+      return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a: m[4] !== undefined ? Number(m[4]) : 1 };
+    }
+    function compositeOver(fg, bg) {
+      const a = fg.a;
+      return { r: fg.r * a + bg.r * (1 - a), g: fg.g * a + bg.g * (1 - a), b: fg.b * a + bg.b * (1 - a), a: 1 };
+    }
+    function resolveBg(el) {
+      const layers = [];
+      let cur = el;
+      while (cur && cur.nodeType === 1) {
+        const p = parseRgba(getComputedStyle(cur).backgroundColor);
+        if (p && p.a > 0) {
+          layers.push(p);
+          if (p.a >= 0.999) break;
+        }
+        cur = cur.parentElement;
+      }
+      let res = { r: 255, g: 255, b: 255, a: 1 };
+      for (let i = layers.length - 1; i >= 0; i -= 1) {
+        res = compositeOver(layers[i], res);
+      }
+      return res;
+    }
+    function toLinear(c) {
+      const s = c / 255;
+      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    }
+    function luminance(c) {
+      return 0.2126 * toLinear(c.r) + 0.7152 * toLinear(c.g) + 0.0722 * toLinear(c.b);
+    }
+    function ratio(c1, c2) {
+      const l1 = luminance(c1);
+      const l2 = luminance(c2);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    }
+    function toHex(c) {
+      return `#${[c.r, c.g, c.b].map((v) => Math.round(v).toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+    }
+
+    const results = [];
+    for (const sel of sels) {
+      const els = Array.from(document.querySelectorAll(sel)).filter((el) => {
+        if (el.closest('[hidden]')) return false;
+        const st = getComputedStyle(el);
+        return st.display !== 'none' && st.visibility !== 'hidden';
+      });
+      if (els.length === 0) {
+        results.push({ selector: sel, missing: true });
+        continue;
+      }
+      els.forEach((el, idx) => {
+        const st = getComputedStyle(el);
+        const bg = resolveBg(el);
+        const rawFg = parseRgba(st.color);
+        const fg = rawFg ? compositeOver(rawFg, bg) : null;
+        results.push({
+          selector: els.length > 1 ? `${sel}[${idx}]` : sel,
+          text: (el.textContent || '').trim(),
+          fgHex: fg ? toHex(fg) : 'none',
+          bgHex: toHex(bg),
+          ratio: fg ? Number(ratio(fg, bg).toFixed(2)) : 0,
+        });
+      });
+    }
+    return results;
+  }, selectors);
+}
+
+function assertBorderChecks(checks, label, failures) {
+  for (const c of checks) {
+    if (c.missing) {
+      failures.push(`[sc-1.4.11][${label}] Missing expected input selector "${c.selector}"`);
+      continue;
+    }
+    if (c.ratioVsInner < MIN_NON_TEXT_CONTRAST) {
+      failures.push(
+        `[sc-1.4.11][${label}] ${c.selector} border ${c.borderHex} vs fill ${c.innerBgHex} is ${c.ratioVsInner}:1 (< ${MIN_NON_TEXT_CONTRAST.toFixed(1)}:1)`,
+      );
+    }
+    if (c.ratioVsOuter < MIN_NON_TEXT_CONTRAST) {
+      failures.push(
+        `[sc-1.4.11][${label}] ${c.selector} border ${c.borderHex} vs parent ${c.outerBgHex} is ${c.ratioVsOuter}:1 (< ${MIN_NON_TEXT_CONTRAST.toFixed(1)}:1)`,
+      );
+    }
   }
 }
 
@@ -474,7 +719,118 @@ async function run() {
       failures.push(`[label-in-name] Expected getByRole('textbox', { name: "${handoffInfo.labelText}" }) to match #mobile-handoff-url, got count=${byVisibleLabelCount}`);
     }
     await runAxe(handoffPage, 'mobile-handoff-fallback', failures);
+
+    // Verify SC 1.4.11 border contrast on #mobile-handoff-url across all 2 themes x 3 surfaces
+    await handoffPage.addStyleTag({ content: '*, *::before, *::after { transition: none !important; }' });
+    for (const th of THEMES) {
+      await handoffPage.evaluate(({ theme, surface }) => {
+        document.documentElement.classList.toggle('dark', theme === 'dark');
+        document.documentElement.setAttribute('data-surface-style', surface);
+      }, th);
+      const handoffBorders = await measureControlBorders(handoffPage, ['#mobile-handoff-url']);
+      assertBorderChecks(handoffBorders, `mobile-handoff/${th.name}`, failures);
+    }
     await handoffContext.close();
+
+    // 10. Full theme (light/dark) x surface (default/soft/crisp) x accent (8 palettes) contrast matrix
+    const matrixContext = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' });
+    const matrixPage = await matrixContext.newPage();
+    await matrixPage.route('https://api.github.com/**', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ stargazers_count: 128 }) }),
+    );
+    await matrixPage.goto(url, { waitUntil: 'domcontentloaded' });
+    await matrixPage.waitForSelector('#island-shell');
+    await matrixPage.addStyleTag({ content: '*, *::before, *::after { transition: none !important; }' });
+    await matrixPage.evaluate(() => {
+      document.querySelectorAll('.reveal').forEach((el) => el.classList.add('is-visible'));
+    });
+
+    for (const th of THEMES) {
+      await matrixPage.evaluate(({ theme, surface }) => {
+        document.documentElement.classList.toggle('dark', theme === 'dark');
+        document.documentElement.setAttribute('data-surface-style', surface);
+        document.documentElement.setAttribute('data-accent', 'blue');
+      }, th);
+
+      // Transfer tab input: #vault-search
+      await matrixPage.click('.demo-tab[data-demo="transfer"]');
+      assertBorderChecks(await measureControlBorders(matrixPage, ['#vault-search']), `${th.name}/transfer`, failures);
+
+      // Clipboard tab inputs: #demo-clip-input, #clip-search
+      await matrixPage.click('.demo-tab[data-demo="clipboard"]');
+      assertBorderChecks(
+        await measureControlBorders(matrixPage, ['#demo-clip-input', '#clip-search']),
+        `${th.name}/clipboard`,
+        failures,
+      );
+
+      // Chat tab input: #demo-chat-input
+      await matrixPage.click('.demo-tab[data-demo="chat"]');
+      assertBorderChecks(await measureControlBorders(matrixPage, ['#demo-chat-input']), `${th.name}/chat`, failures);
+
+      // Tools tab inputs (#room-name-input, 4x .demo-pin-box) and .d-switch tracks (OFF and ON)
+      await matrixPage.click('.demo-tab[data-demo="tools"]');
+      assertBorderChecks(
+        await measureControlBorders(matrixPage, ['#room-name-input', '.demo-pin-box']),
+        `${th.name}/tools`,
+        failures,
+      );
+
+      const switches = await measureSwitches(matrixPage);
+      const hasOn = switches.some((s) => s.isOn);
+      const hasOff = switches.some((s) => !s.isOn);
+      if (!hasOn || !hasOff) {
+        failures.push(`[sc-1.4.11][${th.name}/tools] Expected both ON and OFF .d-switch controls, got ${JSON.stringify(switches)}`);
+      }
+      for (const sw of switches) {
+        const state = sw.isOn ? 'ON' : 'OFF';
+        if (sw.trackVsCard < MIN_NON_TEXT_CONTRAST) {
+          failures.push(
+            `[sc-1.4.11][${th.name}/tools] .d-switch "${sw.label}" (${state}) track ${sw.trackHex} vs card ${sw.cardHex} is ${sw.trackVsCard}:1 (< ${MIN_NON_TEXT_CONTRAST.toFixed(1)}:1)`,
+          );
+        }
+        if (sw.trackVsThumb < MIN_NON_TEXT_CONTRAST) {
+          failures.push(
+            `[sc-1.4.11][${th.name}/tools] .d-switch "${sw.label}" (${state}) track ${sw.trackHex} vs thumb ${sw.thumbHex} is ${sw.trackVsThumb}:1 (< ${MIN_NON_TEXT_CONTRAST.toFixed(1)}:1)`,
+          );
+        }
+      }
+
+      // Playground & FAQ inputs: #bento-pin-input, #chat-input
+      assertBorderChecks(
+        await measureControlBorders(matrixPage, ['#bento-pin-input', '#chat-input']),
+        `${th.name}/page`,
+        failures,
+      );
+
+      // Return to Transfer tab so .demo-ext, .mini-file-badge, and .v-rec are all visible for the 8-accent badge sweep
+      await matrixPage.click('.demo-tab[data-demo="transfer"]');
+      for (const accent of ACCENTS) {
+        const comboLabel = `${th.name}/${accent}`;
+        await matrixPage.evaluate((acc) => {
+          document.documentElement.setAttribute('data-accent', acc);
+        }, accent);
+
+        const badges = await measureBadges(matrixPage, [
+          '.demo-ext:not(.is-folder):not(.is-locked)',
+          '.mini-file-badge',
+          '.v-rec',
+        ]);
+        for (const b of badges) {
+          if (b.missing) {
+            failures.push(`[sc-1.4.3][${comboLabel}] Missing visible badge matching "${b.selector}"`);
+            continue;
+          }
+          if (b.ratio < MIN_TEXT_CONTRAST) {
+            failures.push(
+              `[sc-1.4.3][${comboLabel}] ${b.selector} ("${b.text}") text ${b.fgHex} on ${b.bgHex} is ${b.ratio}:1 (< ${MIN_TEXT_CONTRAST.toFixed(1)}:1)`,
+            );
+          }
+        }
+        await runAxeColorContrast(matrixPage, comboLabel, failures);
+      }
+    }
+    await matrixContext.close();
   } finally {
     await browser.close();
     await new Promise((resolve) => server.close(resolve));
