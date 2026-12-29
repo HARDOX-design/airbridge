@@ -632,7 +632,7 @@ export async function runNetworkDiagnostics(options: RunDiagnosticsOptions): Pro
       summary: isServerStopped ? 'Unavailable: server stopped by host' : 'Unavailable: host unreachable over HTTP',
       hint: isServerStopped
         ? undefined
-        : 'Use the offline firewall commands below or switch to Hotspot Mode / USB Cable.',
+        : 'Run the offline firewall commands below, or connect both devices over a mobile hotspot or USB tethering and reload the host URL.',
     });
     if (isServerStopped) {
       setProbe('websocket', {

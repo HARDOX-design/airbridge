@@ -255,8 +255,14 @@ jobs:
       - name: Check CLI and script syntax
         run: node scripts/check-syntax.mjs bin scripts tools/tray-helper
 
+      - name: Check docs and Go parity
+        run: node scripts/check-docs-parity.mjs
+
       - name: Run syntax checker tests
         run: node --test scripts/check-syntax.test.mjs
+
+      - name: Run docs parity checker tests
+        run: node --test scripts/check-docs-parity.test.mjs
 
       - name: Run release script tests
         run: node --test scripts/release-scripts.test.mjs
