@@ -196,14 +196,28 @@ export function useModalFocusTrap({
     // the topmost modal is unmounted or disabled. Deferred to the next animation frame
     // so local useFocusTransition handlers (e.g. list-removal focus) take precedence.
     let recoveryRafId: number | null = null;
+    const isActiveInsideAndInteractable = (
+      container: HTMLElement,
+      active: Element | null
+    ): boolean => {
+      if (!(active instanceof Node) || !container.contains(active)) {
+        return false;
+      }
+      if (active instanceof HTMLElement) {
+        return isElementInteractable(active);
+      }
+      return true;
+    };
+
     const scheduleFocusLossRecovery = () => {
       if (!isTopmost()) return;
       const container = containerRef.current;
       if (!container) return;
       const active = document.activeElement;
       if (isClipboardHelperElement(active)) return;
-      if (active instanceof Node && container.contains(active)) return;
-      if (!isFocusLostToDocument(active)) return;
+      if (isActiveInsideAndInteractable(container, active)) return;
+      const activeInsideContainer = active instanceof Node && container.contains(active);
+      if (!isFocusLostToDocument(active) && !activeInsideContainer) return;
 
       if (recoveryRafId !== null) {
         window.cancelAnimationFrame(recoveryRafId);
@@ -215,8 +229,10 @@ export function useModalFocusTrap({
         if (!currentContainer) return;
         const currentActive = document.activeElement;
         if (isClipboardHelperElement(currentActive)) return;
-        if (currentActive instanceof Node && currentContainer.contains(currentActive)) return;
-        if (!isFocusLostToDocument(currentActive)) return;
+        if (isActiveInsideAndInteractable(currentContainer, currentActive)) return;
+        const currentInsideContainer =
+          currentActive instanceof Node && currentContainer.contains(currentActive);
+        if (!isFocusLostToDocument(currentActive) && !currentInsideContainer) return;
         focusFirstOrContainer(currentContainer, undefined, false);
       });
     };

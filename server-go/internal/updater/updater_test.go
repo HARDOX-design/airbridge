@@ -193,3 +193,68 @@ func TestCheckAndUpdateValidTamperedAndDisallowedRedirect(t *testing.T) {
 		t.Fatalf("expected disallowed redirect error, got %+v", st3)
 	}
 }
+
+func TestStatusIsStandaloneSerialization(t *testing.T) {
+	t.Run("standalone active", func(t *testing.T) {
+		t.Setenv("AIRBRIDGE_DISABLE_AUTO_UPDATE", "")
+		u := New("1.2.0", true)
+		st := u.Status()
+		if !st.IsStandalone {
+			t.Fatalf("expected IsStandalone=true, got %+v", st)
+		}
+		raw, err := json.Marshal(st)
+		if err != nil {
+			t.Fatalf("marshal status: %v", err)
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatalf("unmarshal status: %v", err)
+		}
+		val, ok := decoded["isStandalone"].(bool)
+		if !ok || !val {
+			t.Fatalf("expected isStandalone=true in JSON, got %s", string(raw))
+		}
+	})
+
+	t.Run("standalone with auto update disabled via env", func(t *testing.T) {
+		t.Setenv("AIRBRIDGE_DISABLE_AUTO_UPDATE", "1")
+		u := New("1.2.0", true)
+		st := u.Status()
+		if !st.IsStandalone || st.Enabled || st.Status != "disabled" {
+			t.Fatalf("expected IsStandalone=true, Enabled=false, Status=disabled; got %+v", st)
+		}
+		raw, err := json.Marshal(st)
+		if err != nil {
+			t.Fatalf("marshal status: %v", err)
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatalf("unmarshal status: %v", err)
+		}
+		val, ok := decoded["isStandalone"].(bool)
+		if !ok || !val {
+			t.Fatalf("expected isStandalone=true in JSON when disabled via env, got %s", string(raw))
+		}
+	})
+
+	t.Run("non-standalone disabled", func(t *testing.T) {
+		t.Setenv("AIRBRIDGE_DISABLE_AUTO_UPDATE", "")
+		u := New("1.2.0", false)
+		st := u.Status()
+		if st.IsStandalone || st.Enabled || st.Status != "disabled" {
+			t.Fatalf("expected IsStandalone=false, Enabled=false, Status=disabled; got %+v", st)
+		}
+		raw, err := json.Marshal(st)
+		if err != nil {
+			t.Fatalf("marshal status: %v", err)
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatalf("unmarshal status: %v", err)
+		}
+		val, ok := decoded["isStandalone"].(bool)
+		if !ok || val {
+			t.Fatalf("expected isStandalone=false in JSON, got %s", string(raw))
+		}
+	})
+}

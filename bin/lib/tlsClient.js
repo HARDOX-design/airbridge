@@ -22,7 +22,7 @@ const DEFAULT_TLS_GUIDANCE =
   'Pass --ca-cert <pem-path> (or AIRBRIDGE_CA_CERT), --fingerprint <sha256> (or AIRBRIDGE_TLS_FINGERPRINT), or --insecure to connect to a self-signed HTTPS host.';
 
 const FINGERPRINT_MISMATCH_GUIDANCE =
-  'Verify the expected SHA-256 fingerprint from "airbridge status" or GET /api/tls-cert on the host before retrying.';
+  'Verify the expected SHA-256 fingerprint from "airbridge status" or GET /api/tls-cert on the host before retrying. Re-pin a saved host with "airbridge hosts add <alias> --url <url> --fingerprint <sha256>" or override for this command with "--fingerprint <sha256>".';
 
 const INSECURE_WARNING_MESSAGE =
   'Warning: TLS certificate verification is disabled (--insecure). Traffic is encrypted, but the server identity is not verified.\n';
@@ -162,9 +162,13 @@ function getTlsErrorCode(err) {
   return typeof err.code === 'string' ? err.code : null;
 }
 
-function formatTlsErrorHint(err) {
+function formatTlsErrorHint(err, context = {}) {
   const code = getTlsErrorCode(err);
   if (code === 'ERR_TLS_FINGERPRINT_MISMATCH') {
+    if (context && context.hostAlias) {
+      const targetUrl = context.baseUrl || '<url>';
+      return `Verify the expected SHA-256 fingerprint from "airbridge status" or GET /api/tls-cert on the host before retrying. To re-pin "${context.hostAlias}", run "airbridge hosts add ${context.hostAlias} --url ${targetUrl} --fingerprint <sha256>" or override for this command with "--fingerprint <sha256>".`;
+    }
     return FINGERPRINT_MISMATCH_GUIDANCE;
   }
   return DEFAULT_TLS_GUIDANCE;

@@ -137,8 +137,9 @@ export function filterIndexedVaultFiles<
         : activeCategory === 'docs'
           ? 'docs'
           : null;
-  const hasSearch = searchQuery.trim().length > 0;
-  const normalizedQuery = hasSearch ? searchQuery.toLowerCase() : '';
+  const trimmedQuery = searchQuery.trim();
+  const hasSearch = trimmedQuery.length > 0;
+  const normalizedQuery = hasSearch ? trimmedQuery.toLowerCase() : '';
 
   if (expectedType === null && !hasSearch) {
     return entries;

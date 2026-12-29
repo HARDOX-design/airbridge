@@ -1,9 +1,14 @@
 package tray
 
 import (
+	"bufio"
+	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestShouldEnable(t *testing.T) {
@@ -130,5 +135,205 @@ func TestBuildMenuIncludesClipboardCheckboxesAndRoomPIN(t *testing.T) {
 		if it.ID == "toggle_room_clipboard" && it.Checked {
 			t.Fatal("expected toggle_room_clipboard unchecked")
 		}
+	}
+}
+
+func TestFindHelperEnvPrecedence(t *testing.T) {
+	dir := t.TempDir()
+	primary := filepath.Join(dir, "helper-primary")
+	legacy := filepath.Join(dir, "helper-legacy")
+	sibling := filepath.Join(dir, "airbridge-tray")
+	for _, p := range []string{primary, legacy, sibling} {
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// AIRBRIDGE_TRAY_HELPER_PATH takes precedence over AIRBRIDGE_TRAY_PATH.
+	got := FindHelper("darwin", func(k string) string {
+		switch k {
+		case "AIRBRIDGE_TRAY_HELPER_PATH":
+			return primary
+		case "AIRBRIDGE_TRAY_PATH":
+			return legacy
+		default:
+			return ""
+		}
+	}, filepath.Join(dir, "airbridge"))
+	if got != primary {
+		t.Fatalf("expected AIRBRIDGE_TRAY_HELPER_PATH %q to win, got %q", primary, got)
+	}
+
+	// Missing AIRBRIDGE_TRAY_HELPER_PATH falls back to AIRBRIDGE_TRAY_PATH.
+	gotFallback := FindHelper("darwin", func(k string) string {
+		switch k {
+		case "AIRBRIDGE_TRAY_HELPER_PATH":
+			return filepath.Join(dir, "does-not-exist")
+		case "AIRBRIDGE_TRAY_PATH":
+			return legacy
+		default:
+			return ""
+		}
+	}, filepath.Join(dir, "airbridge"))
+	if gotFallback != legacy {
+		t.Fatalf("expected fallback to AIRBRIDGE_TRAY_PATH %q, got %q", legacy, gotFallback)
+	}
+}
+
+func TestBuildMenuHTTPSRestartingAndPINRedaction(t *testing.T) {
+	cmd := BuildMenu(Snapshot{
+		LANURL:           "http://192.168.1.10:5050",
+		HTTPSURL:         "https://192.168.1.10:5443",
+		ConnectedPeers:   3,
+		OfficePINEnabled: true,
+		OfficePIN:        "4821",
+		Feedback:         "Failed to copy PIN 4821 to clipboard (4821)",
+		Restarting:       false,
+	})
+
+	byID := make(map[string]MenuItem, len(cmd.Items))
+	for _, it := range cmd.Items {
+		if it.ID != "" {
+			byID[it.ID] = it
+		}
+	}
+
+	httpsItem, ok := byID["https_url_info"]
+	if !ok {
+		t.Fatal("expected https_url_info when HTTPSURL is non-empty")
+	}
+	if httpsItem.Label != "HTTPS: https://192.168.1.10:5443" || httpsItem.Enabled {
+		t.Fatalf("unexpected https_url_info item: %+v", httpsItem)
+	}
+
+	restartItem, ok := byID["restart_server"]
+	if !ok {
+		t.Fatal("expected restart_server menu item")
+	}
+	if restartItem.Label != "Restart Server" || !restartItem.Enabled {
+		t.Fatalf("unexpected restart_server item when not restarting: %+v", restartItem)
+	}
+
+	fbItem, ok := byID["feedback_info"]
+	if !ok {
+		t.Fatal("expected feedback_info item when Feedback is set")
+	}
+	if strings.Contains(fbItem.Label, "4821") {
+		t.Fatalf("expected room PIN to be redacted from feedback_info, got %q", fbItem.Label)
+	}
+	if fbItem.Label != "Failed to copy PIN [redacted] to clipboard ([redacted])" {
+		t.Fatalf("unexpected redacted feedback label: %q", fbItem.Label)
+	}
+	if strings.Contains(cmd.Tooltip, "4821") || strings.Contains(byID["status_header"].Label, "4821") {
+		t.Fatalf("room PIN must never appear in tooltip or status_header")
+	}
+
+	// Restarting state disables restart_server and updates header/tooltip, omits https_url_info when empty.
+	restartingCmd := BuildMenu(Snapshot{
+		LANURL:     "http://192.168.1.10:5050",
+		HTTPSURL:   "",
+		Restarting: true,
+	})
+	if restartingCmd.Tooltip != "AirBridge - Restarting..." {
+		t.Fatalf("unexpected restarting tooltip: %q", restartingCmd.Tooltip)
+	}
+	restartingByID := make(map[string]MenuItem, len(restartingCmd.Items))
+	for _, it := range restartingCmd.Items {
+		if it.ID != "" {
+			restartingByID[it.ID] = it
+		}
+	}
+	if _, hasHTTPS := restartingByID["https_url_info"]; hasHTTPS {
+		t.Fatal("did not expect https_url_info when HTTPSURL is empty")
+	}
+	if restartingByID["status_header"].Label != "AirBridge Restarting..." {
+		t.Fatalf("expected restarting status_header, got %q", restartingByID["status_header"].Label)
+	}
+	if restartingByID["restart_server"].Enabled {
+		t.Fatal("expected restart_server to be disabled while Restarting is true")
+	}
+}
+
+func TestManagerFeedbackSetClearAndAutoExpiry(t *testing.T) {
+	pr, pw := io.Pipe()
+	updates := make(chan UpdateCommand, 16)
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		scanner := bufio.NewScanner(pr)
+		for scanner.Scan() {
+			var cmd UpdateCommand
+			if err := json.Unmarshal(scanner.Bytes(), &cmd); err == nil && cmd.Type == "update" {
+				updates <- cmd
+			}
+		}
+	}()
+
+	m := New(Config{
+		FeedbackDuration: 80 * time.Millisecond,
+		Snapshot: func() Snapshot {
+			return Snapshot{
+				LANURL:           "http://192.168.1.10:5050",
+				OfficePINEnabled: true,
+				OfficePIN:        "9021",
+			}
+		},
+	})
+	m.mu.Lock()
+	m.stdin = pw
+	m.mu.Unlock()
+	defer func() {
+		m.Stop()
+		_ = pr.Close()
+		<-readDone
+	}()
+
+	findFeedback := func(cmd UpdateCommand) (string, bool) {
+		for _, it := range cmd.Items {
+			if it.ID == "feedback_info" {
+				return it.Label, true
+			}
+		}
+		return "", false
+	}
+
+	nextUpdate := func(timeout time.Duration) UpdateCommand {
+		t.Helper()
+		select {
+		case cmd := <-updates:
+			return cmd
+		case <-time.After(timeout):
+			t.Fatal("timed out waiting for tray update")
+			return UpdateCommand{}
+		}
+	}
+
+	// 1. SetFeedback pushes immediately with PIN redaction.
+	m.SetFeedback("Failed to copy PIN 9021")
+	cmd := nextUpdate(time.Second)
+	fb, ok := findFeedback(cmd)
+	if !ok || fb != "Failed to copy PIN [redacted]" {
+		t.Fatalf("expected redacted feedback_info, got ok=%v label=%q", ok, fb)
+	}
+
+	// 2. Auto-expiry clears feedback and pushes update without feedback_info.
+	cmd = nextUpdate(time.Second)
+	if fb, ok := findFeedback(cmd); ok {
+		t.Fatalf("expected feedback_info cleared after timeout, still got %q", fb)
+	}
+	if m.Feedback() != "" {
+		t.Fatalf("expected Manager.Feedback() empty after timeout, got %q", m.Feedback())
+	}
+
+	// 3. ClearFeedback clears immediately before timeout.
+	m.SetFeedback("Failed to copy LAN URL")
+	cmd = nextUpdate(time.Second)
+	if fb, ok := findFeedback(cmd); !ok || fb != "Failed to copy LAN URL" {
+		t.Fatalf("expected feedback_info set, got ok=%v label=%q", ok, fb)
+	}
+	m.ClearFeedback()
+	cmd = nextUpdate(time.Second)
+	if fb, ok := findFeedback(cmd); ok {
+		t.Fatalf("expected feedback_info cleared immediately, still got %q", fb)
 	}
 }

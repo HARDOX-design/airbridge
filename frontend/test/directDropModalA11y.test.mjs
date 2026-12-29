@@ -45,6 +45,7 @@ function DirectDropA11yHarness() {
   const [composerRequest, setComposerRequest] = React.useState(null);
   const [guardModalOpen, setGuardModalOpen] = React.useState(false);
   const [showRemovableBtn, setShowRemovableBtn] = React.useState(true);
+  const [disableableDisabled, setDisableableDisabled] = React.useState(false);
   const [guardTick, setGuardTick] = React.useState(0);
   const [childModalOpen, setChildModalOpen] = React.useState(false);
   const nonceRef = React.useRef(1);
@@ -67,6 +68,7 @@ function DirectDropA11yHarness() {
     };
     window.__openGuardModal = () => {
       setShowRemovableBtn(true);
+      setDisableableDisabled(false);
       setChildModalOpen(false);
       setGuardModalOpen(true);
     };
@@ -137,7 +139,17 @@ function DirectDropA11yHarness() {
                   },
                   'Remove Self'
                 )
-              : null
+              : null,
+            React.createElement(
+              'button',
+              {
+                type: 'button',
+                'data-testid': 'guard-disableable-btn',
+                disabled: disableableDisabled,
+                onClick: () => setDisableableDisabled(true),
+              },
+              'Disable Self'
+            )
           ),
           React.createElement(
             AccessibleModal,
@@ -1144,6 +1156,20 @@ async function runModalFocusLossGuardSuite(browser, baseUrl) {
       recoveredTestId,
       'guard-first-btn',
       'Focus-loss guard must restore focus to first focusable control when focused node unmounts'
+    );
+
+    // 1b. Disabling a focused button inside the modal recovers focus to first focusable control
+    const disableableBtn = page.locator('[data-testid="guard-disableable-btn"]');
+    await disableableBtn.focus();
+    await page.keyboard.press('Enter');
+    await waitForAnimationFrames(page, 2);
+    const disabledRecoveredTestId = await page.evaluate(() =>
+      document.activeElement?.getAttribute('data-testid')
+    );
+    assert.equal(
+      disabledRecoveredTestId,
+      'guard-first-btn',
+      'Focus-loss guard must restore focus to first focusable control when focused button becomes disabled'
     );
 
     // 2. Clipboard helper input outside the modal is ignored during modal DOM mutations

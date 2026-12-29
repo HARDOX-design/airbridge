@@ -28,16 +28,22 @@ import { LazyMotion, domAnimation } from 'framer-motion';
 import '/src/index.css';
 import { OfficeSecuritySettingsModal } from '/src/components/OfficeSecuritySettingsModal.tsx';
 import { IncomingTransferModal } from '/src/components/IncomingTransferModal.tsx';
+import { VaultFolderModal } from '/src/components/VaultFolderModal.tsx';
 
-function SecurityFolderHarness({ folderPickerEnabled, pickMode }) {
+function SecurityFolderHarness({ folderPickerEnabled, pickMode, expandSavedPath }) {
   const [savedFolders, setSavedFolders] = useState([]);
   const [pickCalls, setPickCalls] = useState([]);
-  const [downloadsDir, setDownloadsDir] = useState('~/Downloads/AirBridge');
+  const [downloadsDir, setDownloadsDir] = useState(
+    expandSavedPath ? '/Users/alex/Downloads/AirBridge' : '~/Downloads/AirBridge'
+  );
 
   const handleUpdateVaultDestination = async (destination) => {
     setSavedFolders((prev) => [...prev, destination]);
-    setDownloadsDir(destination);
-    return { ok: true, downloadsDir: destination };
+    const resolved = expandSavedPath && destination.startsWith('~/')
+      ? '/Users/alex/' + destination.slice(2)
+      : destination;
+    setDownloadsDir(resolved);
+    return { ok: true, downloadsDir: resolved };
   };
 
   const handlePickVaultFolder = async (initialPath) => {
@@ -148,14 +154,66 @@ function IncomingFolderHarness({ folderPickerEnabled, pickMode }) {
   );
 }
 
+function VaultFolderHarness({ folderPickerEnabled, pickMode, initialFolder }) {
+  const [savedFolders, setSavedFolders] = useState([]);
+  const [pickCalls, setPickCalls] = useState([]);
+  const [closedCount, setClosedCount] = useState(0);
+
+  const handleUpdateVaultDestination = async (destination) => {
+    setSavedFolders((prev) => [...prev, destination]);
+    const resolved = destination.startsWith('~/')
+      ? '/Users/alex/' + destination.slice(2)
+      : destination;
+    return { ok: true, downloadsDir: resolved };
+  };
+
+  const handlePickVaultFolder = async (initialPath) => {
+    setPickCalls((prev) => [...prev, initialPath ?? '']);
+    if (pickMode === 'cancel') {
+      return { ok: true, cancelled: true };
+    }
+    if (pickMode === 'error') {
+      return { ok: false, error: 'Native folder picker timed out' };
+    }
+    return { ok: true, cancelled: false, path: '/Users/alex/Documents/ClientDrop' };
+  };
+
+  return React.createElement(
+    'main',
+    { className: 'min-h-screen p-6' },
+    React.createElement('div', { 'data-testid': 'saved-folders-json', className: 'sr-only' }, JSON.stringify(savedFolders)),
+    React.createElement('div', { 'data-testid': 'pick-calls-json', className: 'sr-only' }, JSON.stringify(pickCalls)),
+    React.createElement('div', { 'data-testid': 'closed-count', className: 'sr-only' }, String(closedCount)),
+    React.createElement(VaultFolderModal, {
+      initialFolder: initialFolder || '/Users/alex/Downloads/AirBridge',
+      canPickFolder: folderPickerEnabled,
+      onPickVaultFolder: handlePickVaultFolder,
+      onUpdateVaultDestination: handleUpdateVaultDestination,
+      onSaved: () => {},
+      onClose: () => setClosedCount((c) => c + 1),
+    })
+  );
+}
+
 function App() {
   const params = new URLSearchParams(window.location.search);
   const view = params.get('view') || 'security';
   const folderPickerEnabled = params.get('folderPicker') !== 'false';
   const pickMode = params.get('pickMode') || 'select';
-  return view === 'incoming'
-    ? React.createElement(IncomingFolderHarness, { folderPickerEnabled, pickMode })
-    : React.createElement(SecurityFolderHarness, { folderPickerEnabled, pickMode });
+  const expandSavedPath = params.get('expandSavedPath') === 'true';
+  const initialFolder = params.get('initialFolder') || undefined;
+  const theme = params.get('theme');
+  if (theme === 'light') {
+    document.documentElement.classList.remove('dark');
+    document.body.className = 'bg-[#F8FAFC] text-[#0F1115]';
+  }
+  if (view === 'incoming') {
+    return React.createElement(IncomingFolderHarness, { folderPickerEnabled, pickMode });
+  }
+  if (view === 'vault') {
+    return React.createElement(VaultFolderHarness, { folderPickerEnabled, pickMode, initialFolder });
+  }
+  return React.createElement(SecurityFolderHarness, { folderPickerEnabled, pickMode, expandSavedPath });
 }
 
 createRoot(document.getElementById('root')).render(
@@ -368,6 +426,152 @@ async function run() {
 
       await page.close();
       console.log('PASS: IncomingTransferModal hides Browse when folderPicker is false');
+    }
+
+    // 7. SecurityTabPanel: expanded absolute server downloadsDir preserves active preset highlight
+    {
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await page.route('**/api/**', (route) =>
+        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ events: [] }) })
+      );
+      await page.goto(
+        `${baseUrl}/__save_folder_picker_harness?view=security&folderPicker=true&expandSavedPath=true`,
+        { waitUntil: 'domcontentloaded' }
+      );
+
+      const folderInput = page.getByLabel('Save Folder', { exact: true });
+      await folderInput.waitFor({ state: 'visible' });
+      assert.equal(await folderInput.inputValue(), '/Users/alex/Downloads/AirBridge');
+
+      const presetsGroup = page.getByRole('group', { name: 'Quick save folder presets' });
+      assert.equal(
+        await presetsGroup.getByRole('button', { name: '~/Downloads/AirBridge', exact: true }).getAttribute('aria-pressed'),
+        'true'
+      );
+
+      await presetsGroup.getByRole('button', { name: '~/Desktop', exact: true }).click();
+      await page.waitForFunction(
+        () => document.querySelector('[aria-label="Save Folder"]')?.value === '/Users/alex/Desktop'
+      );
+      assert.equal(
+        await presetsGroup.getByRole('button', { name: '~/Desktop', exact: true }).getAttribute('aria-pressed'),
+        'true'
+      );
+      assert.equal(
+        await presetsGroup.getByRole('button', { name: '~/Downloads/AirBridge', exact: true }).getAttribute('aria-pressed'),
+        'false'
+      );
+
+      await page.close();
+      console.log('PASS: SecurityTabPanel keeps active preset highlight for expanded server paths');
+    }
+
+    // 8. VaultFolderModal: expanded path active chip, Browse selection without auto-save, preset click, explicit Save
+    {
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await page.goto(
+        `${baseUrl}/__save_folder_picker_harness?view=vault&folderPicker=true&pickMode=select&theme=light`,
+        { waitUntil: 'domcontentloaded' }
+      );
+
+      const folderInput = page.getByTestId('vault-folder-input');
+      await folderInput.waitFor({ state: 'visible' });
+      assert.equal(await folderInput.inputValue(), '/Users/alex/Downloads/AirBridge');
+
+      const presetsGroup = page.getByTestId('vault-folder-presets');
+      assert.equal(
+        await presetsGroup.getByRole('button', { name: '~/Downloads/AirBridge', exact: true }).getAttribute('aria-pressed'),
+        'true'
+      );
+
+      if (captureScreenshots) {
+        await page.waitForTimeout(250);
+        await page.screenshot({ path: '/tmp/vault-folder-modal-light.png' });
+      }
+
+      // Click Browse -> populates input without auto-saving
+      await page.getByTestId('vault-folder-browse').click();
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="vault-folder-input"]')?.value === '/Users/alex/Documents/ClientDrop'
+      );
+      assert.deepEqual(JSON.parse(await page.getByTestId('saved-folders-json').textContent()), []);
+      assert.equal(
+        await presetsGroup.getByRole('button', { name: '~/Downloads/AirBridge', exact: true }).getAttribute('aria-pressed'),
+        'false'
+      );
+
+      // Click preset ~/Documents -> updates input and active state without auto-saving
+      await presetsGroup.getByRole('button', { name: '~/Documents', exact: true }).click();
+      assert.equal(await folderInput.inputValue(), '~/Documents');
+      assert.equal(
+        await presetsGroup.getByRole('button', { name: '~/Documents', exact: true }).getAttribute('aria-pressed'),
+        'true'
+      );
+      assert.deepEqual(JSON.parse(await page.getByTestId('saved-folders-json').textContent()), []);
+
+      // Click Save Folder -> explicitly submits
+      await page.getByTestId('vault-folder-save').click();
+      await page.waitForFunction(
+        () => JSON.parse(document.querySelector('[data-testid="saved-folders-json"]')?.textContent || '[]').length === 1
+      );
+      assert.deepEqual(JSON.parse(await page.getByTestId('saved-folders-json').textContent()), ['~/Documents']);
+
+      await page.close();
+      console.log('PASS: VaultFolderModal Browse, presets, normalized matching, and explicit Save');
+    }
+
+    // 9. VaultFolderModal: Browse cancellation preserves input; Browse error displays in LiveStatusRegion
+    {
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await page.goto(
+        `${baseUrl}/__save_folder_picker_harness?view=vault&folderPicker=true&pickMode=cancel`,
+        { waitUntil: 'domcontentloaded' }
+      );
+
+      const folderInput = page.getByTestId('vault-folder-input');
+      await folderInput.waitFor({ state: 'visible' });
+      await page.getByTestId('vault-folder-browse').click();
+      await page.waitForFunction(
+        () => JSON.parse(document.querySelector('[data-testid="pick-calls-json"]')?.textContent || '[]').length === 1
+      );
+      assert.equal(await folderInput.inputValue(), '/Users/alex/Downloads/AirBridge');
+      assert.equal((await page.getByTestId('vault-folder-error').textContent()).trim(), '');
+      await page.close();
+
+      const errorPage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await errorPage.goto(
+        `${baseUrl}/__save_folder_picker_harness?view=vault&folderPicker=true&pickMode=error`,
+        { waitUntil: 'domcontentloaded' }
+      );
+      await errorPage.getByTestId('vault-folder-browse').click();
+      await errorPage.waitForFunction(
+        () => (document.querySelector('[data-testid="vault-folder-error"]')?.textContent || '').includes('Native folder picker timed out')
+      );
+      assert.equal(await errorPage.getByTestId('vault-folder-input').inputValue(), '/Users/alex/Downloads/AirBridge');
+      await errorPage.close();
+      console.log('PASS: VaultFolderModal Browse cancellation and error reporting');
+    }
+
+    // 10. VaultFolderModal: canPickFolder=false hides Browse while keeping input, presets, and Save
+    {
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await page.goto(
+        `${baseUrl}/__save_folder_picker_harness?view=vault&folderPicker=false`,
+        { waitUntil: 'domcontentloaded' }
+      );
+
+      await page.getByTestId('vault-folder-input').waitFor({ state: 'visible' });
+      assert.equal(await page.getByTestId('vault-folder-browse').count(), 0);
+      assert.equal(await page.getByTestId('vault-folder-presets').count(), 1);
+      assert.equal(await page.getByTestId('vault-folder-save').count(), 1);
+
+      if (captureScreenshots) {
+        await page.waitForTimeout(250);
+        await page.screenshot({ path: '/tmp/vault-folder-modal-dark-no-picker.png' });
+      }
+
+      await page.close();
+      console.log('PASS: VaultFolderModal hides Browse when folderPicker is false');
     }
   } finally {
     await browser.close();

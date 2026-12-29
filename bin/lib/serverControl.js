@@ -178,16 +178,20 @@ function parseUrlParts(rawUrl, sourceLabel) {
   };
 }
 
-function selectConnectionPin(cliPin, ...fallbackPins) {
-  if (cliPin !== null && cliPin !== undefined) {
-    return cliPin;
+function selectConnectionOption(cliValue, ...fallbackValues) {
+  if (cliValue !== null && cliValue !== undefined) {
+    return cliValue;
   }
-  for (const fallbackPin of fallbackPins) {
-    if (fallbackPin) {
-      return fallbackPin;
+  for (const fallbackValue of fallbackValues) {
+    if (fallbackValue) {
+      return fallbackValue;
     }
   }
   return null;
+}
+
+function selectConnectionPin(cliPin, ...fallbackPins) {
+  return selectConnectionOption(cliPin, ...fallbackPins);
 }
 
 function buildConnectionTarget({
@@ -197,6 +201,8 @@ function buildConnectionTarget({
   url = null,
   portExplicit = true,
   pin = null,
+  fingerprint = null,
+  caCert = null,
   hostAlias = null,
   hostname = null,
   targetSource,
@@ -209,6 +215,8 @@ function buildConnectionTarget({
     url,
     portExplicit,
     pin,
+    fingerprint,
+    caCert,
     hostAlias,
     hostname,
     targetSource,
@@ -221,6 +229,8 @@ function buildProfileConnectionTarget({
   sourceLabel,
   targetSource,
   pin,
+  fingerprint = null,
+  caCert = null,
   portOverride = null,
 }) {
   const parts = parseUrlParts(profile.baseUrl, sourceLabel);
@@ -235,6 +245,8 @@ function buildProfileConnectionTarget({
     baseUrl,
     url: baseUrl,
     pin,
+    fingerprint,
+    caCert,
     hostAlias: profile.alias,
     hostname: profile.hostname || null,
     targetSource,
@@ -244,9 +256,9 @@ function buildProfileConnectionTarget({
 
 /**
  * Resolves the effective CLI connection target using deterministic precedence:
- * 1. Explicit CLI flags (--url, --host, -p/--port, --pin)
+ * 1. Explicit CLI flags (--url, --host, -p/--port, --pin, --fingerprint, --ca-cert)
  * 2. --host-alias <name>
- * 3. Environment variables (AIRBRIDGE_URL, AIRBRIDGE_HOST, AIRBRIDGE_PORT, AIRBRIDGE_PIN, AIRBRIDGE_HOST_ALIAS, PORT)
+ * 3. Environment variables (AIRBRIDGE_URL, AIRBRIDGE_HOST, AIRBRIDGE_PORT, AIRBRIDGE_PIN, AIRBRIDGE_TLS_FINGERPRINT, AIRBRIDGE_CA_CERT, AIRBRIDGE_HOST_ALIAS, PORT)
  * 4. Configured default saved host in hosts.json
  * 5. Local loopback fallback (127.0.0.1:5050)
  */
@@ -272,6 +284,11 @@ function resolveCliConnectionTarget(parsed, options = {}) {
       baseUrl: parts.baseUrl,
       url: parts.baseUrl,
       pin: selectConnectionPin(cliFlags.pin, envConfig.pin),
+      fingerprint: selectConnectionOption(
+        cliFlags.fingerprint,
+        envConfig.fingerprint,
+      ),
+      caCert: selectConnectionOption(cliFlags.caCert, envConfig.caCert),
       targetSource: 'cli',
     });
   }
@@ -284,11 +301,16 @@ function resolveCliConnectionTarget(parsed, options = {}) {
       port,
       baseUrl: formatBaseUrl(cliFlags.host, port),
       pin: selectConnectionPin(cliFlags.pin, envConfig.pin),
+      fingerprint: selectConnectionOption(
+        cliFlags.fingerprint,
+        envConfig.fingerprint,
+      ),
+      caCert: selectConnectionOption(cliFlags.caCert, envConfig.caCert),
       targetSource: 'cli',
     });
   }
 
-  // 2. Explicit --host-alias (optional CLI --port/--pin override)
+  // 2. Explicit --host-alias (optional CLI --port/--pin/--fingerprint/--ca-cert override)
   if (cliFlags.hostAlias) {
     const profile = getHostProfile(cliFlags.hostAlias, profileOptions);
     if (!profile) {
@@ -301,6 +323,16 @@ function resolveCliConnectionTarget(parsed, options = {}) {
       sourceLabel: `host alias "${profile.alias}"`,
       targetSource: 'host-alias',
       pin: selectConnectionPin(cliFlags.pin, profile.pin, envConfig.pin),
+      fingerprint: selectConnectionOption(
+        cliFlags.fingerprint,
+        profile.fingerprint,
+        envConfig.fingerprint,
+      ),
+      caCert: selectConnectionOption(
+        cliFlags.caCert,
+        profile.caCert,
+        envConfig.caCert,
+      ),
       portOverride: cliFlags.port,
     });
   }
@@ -313,6 +345,11 @@ function resolveCliConnectionTarget(parsed, options = {}) {
       port: cliFlags.port,
       baseUrl: formatBaseUrl(host, cliFlags.port),
       pin: selectConnectionPin(cliFlags.pin, envConfig.pin),
+      fingerprint: selectConnectionOption(
+        cliFlags.fingerprint,
+        envConfig.fingerprint,
+      ),
+      caCert: selectConnectionOption(cliFlags.caCert, envConfig.caCert),
       targetSource: 'cli',
     });
   }
@@ -326,6 +363,11 @@ function resolveCliConnectionTarget(parsed, options = {}) {
       baseUrl: parts.baseUrl,
       url: parts.baseUrl,
       pin: selectConnectionPin(cliFlags.pin, envConfig.pin),
+      fingerprint: selectConnectionOption(
+        cliFlags.fingerprint,
+        envConfig.fingerprint,
+      ),
+      caCert: selectConnectionOption(cliFlags.caCert, envConfig.caCert),
       targetSource: 'env',
       disableAutoStart: true,
     });
@@ -342,6 +384,11 @@ function resolveCliConnectionTarget(parsed, options = {}) {
       port,
       baseUrl: formatBaseUrl(host, port),
       pin: selectConnectionPin(cliFlags.pin, envConfig.pin),
+      fingerprint: selectConnectionOption(
+        cliFlags.fingerprint,
+        envConfig.fingerprint,
+      ),
+      caCert: selectConnectionOption(cliFlags.caCert, envConfig.caCert),
       targetSource: 'env',
     });
   }
@@ -358,6 +405,16 @@ function resolveCliConnectionTarget(parsed, options = {}) {
       sourceLabel: `host alias "${profile.alias}"`,
       targetSource: 'env-host-alias',
       pin: selectConnectionPin(cliFlags.pin, envConfig.pin, profile.pin),
+      fingerprint: selectConnectionOption(
+        cliFlags.fingerprint,
+        envConfig.fingerprint,
+        profile.fingerprint,
+      ),
+      caCert: selectConnectionOption(
+        cliFlags.caCert,
+        envConfig.caCert,
+        profile.caCert,
+      ),
     });
   }
 
@@ -371,6 +428,16 @@ function resolveCliConnectionTarget(parsed, options = {}) {
         sourceLabel: `default host "${profile.alias}"`,
         targetSource: 'default-host',
         pin: selectConnectionPin(cliFlags.pin, envConfig.pin, profile.pin),
+        fingerprint: selectConnectionOption(
+          cliFlags.fingerprint,
+          envConfig.fingerprint,
+          profile.fingerprint,
+        ),
+        caCert: selectConnectionOption(
+          cliFlags.caCert,
+          envConfig.caCert,
+          profile.caCert,
+        ),
       });
     }
   }
@@ -385,6 +452,16 @@ function resolveCliConnectionTarget(parsed, options = {}) {
     url: (parsed && parsed.url) || null,
     portExplicit: Boolean(parsed && parsed.portExplicit),
     pin: selectConnectionPin(cliFlags.pin, envConfig.pin, parsed && parsed.pin),
+    fingerprint: selectConnectionOption(
+      cliFlags.fingerprint,
+      envConfig.fingerprint,
+      parsed && parsed.fingerprint,
+    ),
+    caCert: selectConnectionOption(
+      cliFlags.caCert,
+      envConfig.caCert,
+      parsed && parsed.caCert,
+    ),
     targetSource: 'default-local',
   });
 }
@@ -705,7 +782,10 @@ function formatProbeFailureMessage(probe, context) {
 
   const hint =
     probe.status === 'tls_error'
-      ? probe.hint || formatTlsErrorHint(probe.error)
+      ? (probe.error &&
+          formatTlsErrorHint(probe.error, { hostAlias, baseUrl })) ||
+        probe.hint ||
+        formatTlsErrorHint(probe.error)
       : probe.status === 'error'
         ? null
         : buildRecoveryHint({ host, hostAlias, targetSource, autoStart });
@@ -1120,7 +1200,17 @@ async function getServerStatus(options = {}) {
     ...(probe.status === 'tls_error'
       ? {
           errorCode: probe.code || getTlsErrorCode(probe.error),
-          hint: probe.hint || formatTlsErrorHint(probe.error),
+          ...(probe.error && probe.error.message
+            ? { errorMessage: probe.error.message }
+            : {}),
+          hint:
+            (probe.error &&
+              formatTlsErrorHint(probe.error, {
+                hostAlias: options.hostAlias || null,
+                baseUrl: resolved.baseUrl,
+              })) ||
+            probe.hint ||
+            formatTlsErrorHint(probe.error),
         }
       : {}),
     isRemote: !isLoopback,

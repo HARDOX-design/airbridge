@@ -22,7 +22,7 @@ import {
   Star,
   RefreshCw,
 } from 'lucide-react';
-import type { ConnectedDevice, ConnectionState, ServerInfo, ClipboardItem, RoomSettings, ShowToastOptions, ToastInfo } from '../hooks/useWebSocket';
+import type { ConnectedDevice, ConnectionState, ServerInfo, ClipboardItem, RoomSettings, ShowToastOptions, ToastInfo, RingTarget } from '../hooks/useWebSocket';
 import {
   resolvePeerLabel,
   sortPeersWithFavorites,
@@ -134,7 +134,7 @@ interface HeaderProps {
   onOpenSecuritySettings?: () => void;
   onOpenCommandPalette?: () => void;
   onUpdateName: (name: string) => void;
-  onRingPhone: () => void;
+  onRingDevice: (target: RingTarget, targetDeviceId?: string, targetLabel?: string) => void;
   onPingMac: () => void;
   onShowToast?: (msg: string, type?: ToastInfo['type'], options?: ShowToastOptions) => void;
 }
@@ -188,7 +188,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenSecuritySettings,
   onOpenCommandPalette,
   onUpdateName,
-  onRingPhone,
+  onRingDevice,
   onPingMac,
   onShowToast,
 }) => {
@@ -288,6 +288,7 @@ export const Header: React.FC<HeaderProps> = ({
     devices.filter((d) => d.id !== myDeviceId),
     peerPreferences
   );
+  const hasMobilePeers = otherDevices.some((d) => d.os === 'Android' || d.os === 'iOS');
   const totalOnline = Math.max(devices.length, isConnected ? 1 : 0);
   const maxLimit = Number(roomSettings?.maxParticipants) || 0;
 
@@ -1008,18 +1009,22 @@ export const Header: React.FC<HeaderProps> = ({
                           </span>
 
                           <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onRingPhone();
-                                onShowToast?.(t('tools.findPhone'), 'info');
-                              }}
-                              className={`apple-press h-7 px-2.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 ${islandSoftBg} ${islandHoverBg}`}
-                              style={{ color: 'var(--status-success-text)' }}
-                            >
-                              <Volume2 className="w-3 h-3 shrink-0" />
-                              <span>{t('tools.ringDevice')}</span>
-                            </button>
+                            {(() => {
+                              const ringAllLabel = t('commandPalette.ringAllMobile');
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => onRingDevice('mobile')}
+                                  disabled={!isConnected || !hasMobilePeers}
+                                  title={ringAllLabel}
+                                  className={`apple-press h-7 px-2.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 disabled:opacity-40 disabled:pointer-events-none ${islandSoftBg} ${islandHoverBg}`}
+                                  style={{ color: 'var(--status-success-text)' }}
+                                >
+                                  <Volume2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                  <span>{ringAllLabel}</span>
+                                </button>
+                              );
+                            })()}
 
                             <button
                               type="button"
@@ -1045,6 +1050,18 @@ export const Header: React.FC<HeaderProps> = ({
                               const resolvedName = resolved.displayName;
                               const hasAlias = resolved.isOverridden;
                               const isRenaming = renamingPeerId === dev.id;
+                              const peerBtnCls = `min-w-7 min-h-7 w-7 h-7 inline-flex items-center justify-center shrink-0 rounded-md transition-colors ${islandHoverBg} ${INTERACTIVE_FOCUS_RING_CLASS}`;
+                              const favLabel = isFavorite
+                                ? t('peerPrefs.unfavoritePeerAria', { name: resolvedName })
+                                : t('peerPrefs.favoritePeerAria', { name: resolvedName });
+                              const ringLabel = t('tools.ringSpecificDevice', { name: resolvedName });
+                              const renameLabel = t('peerPrefs.renamePeerAria', { name: resolvedName });
+                              const peerIdentity = () => ({
+                                deviceId: dev.id,
+                                name: dev.name,
+                                os: dev.os,
+                                lastSeenAt: Date.now(),
+                              });
                               return (
                                 <div key={dev.id} className="flex flex-col">
                                   <div
@@ -1059,26 +1076,11 @@ export const Header: React.FC<HeaderProps> = ({
                                       {onToggleFavoritePeer && (
                                         <button
                                           type="button"
-                                          onClick={() =>
-                                            void onToggleFavoritePeer({
-                                              deviceId: dev.id,
-                                              name: dev.name,
-                                              os: dev.os,
-                                              lastSeenAt: Date.now(),
-                                            })
-                                          }
+                                          onClick={() => void onToggleFavoritePeer(peerIdentity())}
                                           aria-pressed={isFavorite}
-                                          title={
-                                            isFavorite
-                                              ? t('peerPrefs.unfavoritePeerAria', { name: resolvedName })
-                                              : t('peerPrefs.favoritePeerAria', { name: resolvedName })
-                                          }
-                                          aria-label={
-                                            isFavorite
-                                              ? t('peerPrefs.unfavoritePeerAria', { name: resolvedName })
-                                              : t('peerPrefs.favoritePeerAria', { name: resolvedName })
-                                          }
-                                          className={`min-w-7 min-h-7 w-7 h-7 inline-flex items-center justify-center shrink-0 rounded-md transition-colors ${islandHoverBg} ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                                          title={favLabel}
+                                          aria-label={favLabel}
+                                          className={peerBtnCls}
                                           style={{
                                             color: isFavorite ? 'var(--status-warning-text)' : undefined,
                                           }}
@@ -1112,6 +1114,25 @@ export const Header: React.FC<HeaderProps> = ({
                                     </div>
                                     <div className="flex items-center gap-1 shrink-0">
                                       {dev.battery && <M3BatteryPill level={dev.battery.level} charging={dev.battery.charging} />}
+                                      {(dev.os === 'Android' || dev.os === 'iOS') && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            onRingDevice(
+                                              dev.os === 'iOS' ? 'ios' : 'android',
+                                              dev.id,
+                                              resolvedName
+                                            )
+                                          }
+                                          disabled={!isConnected}
+                                          title={ringLabel}
+                                          aria-label={ringLabel}
+                                          className={`${peerBtnCls} disabled:opacity-40 disabled:pointer-events-none`}
+                                          style={{ color: 'var(--status-success-text)' }}
+                                        >
+                                          <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                        </button>
+                                      )}
                                       {onSetPeerNickname && (
                                         <button
                                           type="button"
@@ -1119,9 +1140,9 @@ export const Header: React.FC<HeaderProps> = ({
                                             setRenamingPeerId((curr) => (curr === dev.id ? null : dev.id))
                                           }
                                           aria-haspopup="dialog"
-                                          title={t('peerPrefs.renamePeerAria', { name: resolvedName })}
-                                          aria-label={t('peerPrefs.renamePeerAria', { name: resolvedName })}
-                                          className={`min-w-7 min-h-7 w-7 h-7 inline-flex items-center justify-center shrink-0 rounded-md transition-colors ${islandMuted} ${islandHoverBg} ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                                          title={renameLabel}
+                                          aria-label={renameLabel}
+                                          className={`${peerBtnCls} ${islandMuted}`}
                                         >
                                           <Pencil className="w-3 h-3" aria-hidden="true" />
                                         </button>
@@ -1152,15 +1173,7 @@ export const Header: React.FC<HeaderProps> = ({
                                         rawName={resolved.rawName}
                                         currentNickname={pref?.nickname ?? null}
                                         onSave={async (nextNickname) => {
-                                          await onSetPeerNickname(
-                                            {
-                                              deviceId: dev.id,
-                                              name: dev.name,
-                                              os: dev.os,
-                                              lastSeenAt: Date.now(),
-                                            },
-                                            nextNickname
-                                          );
+                                          await onSetPeerNickname(peerIdentity(), nextNickname);
                                           setRenamingPeerId(null);
                                         }}
                                         onCancel={() => setRenamingPeerId(null)}
