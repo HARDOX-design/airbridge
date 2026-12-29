@@ -1265,9 +1265,6 @@ func (s *Server) isAuthorizedHostRequest(r *http.Request) bool {
 		return false
 	}
 	token := strings.TrimSpace(r.Header.Get("X-Airbridge-Host-Token"))
-	if token == "" {
-		token = strings.TrimSpace(r.URL.Query().Get("hostToken"))
-	}
 	return s.sec.VerifyHostToken(token)
 }
 

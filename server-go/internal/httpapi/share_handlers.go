@@ -1215,6 +1215,13 @@ func (s *Server) handleShareUpload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		if claim != nil && claim.Manifest != nil && fileIdx >= claim.Manifest.FileCount {
+			cleanupWritten()
+			claim.Consume()
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": share.ErrManifestMismatch.Error()})
+			return
+		}
+
 		relCandidate := fileName
 		if fileIdx < len(pathsList) && strings.TrimSpace(pathsList[fileIdx]) != "" {
 			relCandidate = pathsList[fileIdx]
@@ -1223,7 +1230,6 @@ func (s *Server) handleShareUpload(w http.ResponseWriter, r *http.Request) {
 
 		if claim != nil {
 			if mErr := claim.MatchFilePath(relCandidate); mErr != nil {
-				_ = part.Close()
 				cleanupWritten()
 				claim.Consume()
 				writeJSON(w, http.StatusForbidden, map[string]string{"error": mErr.Error()})
@@ -1231,7 +1237,27 @@ func (s *Server) handleShareUpload(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		savedRel, written, saveErr := store.SaveStreamInSubdir(link.DropFolder, relCandidate, s.rateLimiter.WrapReader(r.Context(), part))
+		var partReader io.Reader = s.rateLimiter.WrapReader(r.Context(), part)
+		if claim != nil && claim.Manifest != nil {
+			remaining := claim.Manifest.TotalSize - totalBytes
+			if remaining < 0 {
+				cleanupWritten()
+				claim.Consume()
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": share.ErrManifestMismatch.Error()})
+				return
+			}
+			partReader = &manifestLimitReader{r: partReader, remaining: remaining}
+		}
+
+		savedRel, written, saveErr := store.SaveStreamInSubdir(link.DropFolder, relCandidate, partReader)
+		if errors.Is(saveErr, errManifestSizeExceeded) {
+			cleanupWritten()
+			if claim != nil {
+				claim.Consume()
+			}
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": share.ErrManifestMismatch.Error()})
+			return
+		}
 		_ = part.Close()
 		if saveErr != nil {
 			cleanupWritten()
@@ -1308,6 +1334,37 @@ func (s *Server) handleShareUpload(w http.ResponseWriter, r *http.Request) {
 		"uploadedCount": len(savedFiles),
 		"files":         savedFiles,
 	})
+}
+
+var errManifestSizeExceeded = errors.New("upload exceeded approved manifest total size")
+
+type manifestLimitReader struct {
+	r         io.Reader
+	remaining int64
+}
+
+func (m *manifestLimitReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if m.remaining <= 0 {
+		var probe [1]byte
+		n, err := m.r.Read(probe[:])
+		if n > 0 {
+			return 0, errManifestSizeExceeded
+		}
+		if err != nil {
+			return 0, err
+		}
+		return 0, nil
+	}
+	readBuf := p
+	if int64(len(readBuf)) > m.remaining {
+		readBuf = p[:m.remaining]
+	}
+	n, err := m.r.Read(readBuf)
+	m.remaining -= int64(n)
+	return n, err
 }
 
 func formatBytesCompact(n int64) string {
