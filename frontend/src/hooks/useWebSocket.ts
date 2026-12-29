@@ -63,13 +63,15 @@ import {
   type ToastQueueState,
 } from '../utils/toastQueue';
 import {
-  getBrowserLanguages,
   getFallbackLang,
-  getSavedLanguagePreference,
-  resolveLocale,
   translate,
   translatePreflightError,
 } from '../i18n/locale';
+import {
+  buildFormattedApiErrorToast,
+  buildServerErrorToast,
+  getActiveLocale,
+} from './wsErrorHelpers';
 import {
   ROOM_DIRECTORY_UNDO_WINDOW_MS,
   createDeferredRemovalQueue,
@@ -111,12 +113,8 @@ export interface PickVaultFolderResult {
 const RECENT_UPLOADED_FILES_LIMIT = 100;
 const RECONNECT_BACKOFF_MS = [1500, 3000, 6000, 12000, 15000] as const;
 
-function getActiveLocale() {
-  return resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
-}
-
 function formatLocalizedRingToastMessage(
-  locale: ReturnType<typeof resolveLocale>,
+  locale: ReturnType<typeof getActiveLocale>,
   target: RingTarget,
   targetLabel?: string
 ): string {
@@ -1202,6 +1200,27 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     return req;
   }, [applyServerInfo]);
 
+  const resetForServerStopping = useCallback((reason?: string) => {
+    if (reconnectTimeoutRef.current) {
+      clearTimeout(reconnectTimeoutRef.current);
+      reconnectTimeoutRef.current = null;
+    }
+    const activeLocale = getActiveLocale();
+    const resolvedReason =
+      reason || translate(activeLocale, 'networkSettings.wsServerStopping');
+    lockoutStateRef.current = 'server_stopped';
+    pendingRestartRef.current = null;
+    restartMigrationInFlightRef.current = false;
+    setServerRestartInfo(null);
+    setConnectionState('server_stopped');
+    setLastCloseEvent({
+      code: WS_CLOSE_SERVER_STOPPING,
+      reason: resolvedReason,
+      timestamp: Date.now(),
+    });
+    return activeLocale;
+  }, []);
+
   const connect = useCallback(() => {
     if (reconnectTimeoutRef.current) {
       clearTimeout(reconnectTimeoutRef.current);
@@ -1422,7 +1441,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 clearTimeout(reconnectTimeoutRef.current);
                 reconnectTimeoutRef.current = null;
               }
-              const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
+              const activeLocale = getActiveLocale();
               const resolved = resolveRestartTarget(window.location, {
                 httpPort: data.httpPort,
                 httpsPort: data.httpsPort,
@@ -1474,25 +1493,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             }
 
             case 'server_stopping': {
-              if (reconnectTimeoutRef.current) {
-                clearTimeout(reconnectTimeoutRef.current);
-                reconnectTimeoutRef.current = null;
-              }
-              const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
               const reason =
                 typeof data.reason === 'string' && data.reason && data.reason !== 'host_request'
                   ? data.reason
-                  : translate(activeLocale, 'networkSettings.wsServerStopping');
-              lockoutStateRef.current = 'server_stopped';
-              pendingRestartRef.current = null;
-              restartMigrationInFlightRef.current = false;
-              setServerRestartInfo(null);
-              setConnectionState('server_stopped');
-              setLastCloseEvent({
-                code: WS_CLOSE_SERVER_STOPPING,
-                reason,
-                timestamp: Date.now(),
-              });
+                  : undefined;
+              const activeLocale = resetForServerStopping(reason);
               showToast(translate(activeLocale, 'networkSettings.wsServerStopping'), 'warning');
               break;
             }
@@ -2285,23 +2290,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           return;
         }
         if (ev?.code === WS_CLOSE_SERVER_STOPPING || lockoutStateRef.current === 'server_stopped') {
-          if (reconnectTimeoutRef.current) {
-            clearTimeout(reconnectTimeoutRef.current);
-            reconnectTimeoutRef.current = null;
-          }
-          const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
-          const reason =
-            ev?.reason || translate(activeLocale, 'networkSettings.wsServerStopping');
-          lockoutStateRef.current = 'server_stopped';
-          pendingRestartRef.current = null;
-          restartMigrationInFlightRef.current = false;
-          setServerRestartInfo(null);
-          setConnectionState('server_stopped');
-          setLastCloseEvent({
-            code: WS_CLOSE_SERVER_STOPPING,
-            reason,
-            timestamp: Date.now(),
-          });
+          resetForServerStopping(ev?.reason);
           return;
         }
         if (ev?.code === WS_CLOSE_SERVER_RESTARTING || pendingRestartRef.current) {
@@ -2418,7 +2407,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         }, delayMs);
       }
     }
-  }, [isAndroid, isIOS, isMac, myOs, showToast, refreshInfo, applyServerInfo, applyRoomDirectory, applyDevicesSnapshot, markDirectoryOffline, flushOutboxForDevices]);
+  }, [isAndroid, isIOS, isMac, myOs, showToast, refreshInfo, applyServerInfo, applyRoomDirectory, applyDevicesSnapshot, markDirectoryOffline, flushOutboxForDevices, resetForServerStopping]);
 
   useEffect(() => {
     connectRef.current = connect;
@@ -2462,22 +2451,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               showToast(translate(getActiveLocale(), 'ws.ticketVerifiedWaiting'), 'info');
             }
           } else {
-            const activeLocale = getActiveLocale();
-            const fallbackMsg = translate(activeLocale, 'ws.qrTicketExpired');
-            const unavailableMsg = translate(activeLocale, 'errors.featureUnavailable');
-            const errMsg = formatApiError({
+            const toast = buildFormattedApiErrorToast({
               status: res.status,
               data,
-              fallback: fallbackMsg,
-              unavailableMessage: unavailableMsg,
+              fallbackKey: 'ws.qrTicketExpired',
             });
-            showToast(
-              errMsg,
-              'error',
-              errMsg === fallbackMsg || errMsg === unavailableMsg
-                ? undefined
-                : { lang: getFallbackLang(activeLocale, true) }
-            );
+            showToast(toast.message, toast.type, toast.options);
           }
         })
         .catch(() => {
@@ -2663,13 +2642,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         return { success: true, pendingApproval: false };
       }
 
-      const activeLocale = getActiveLocale();
-      const serverError = typeof data.error === 'string' && data.error.trim() ? data.error.trim() : '';
-      showToast(
-        serverError || translate(activeLocale, 'ws.incorrectPinShort'),
-        'warning',
-        serverError ? { lang: getFallbackLang(activeLocale, true) } : undefined
-      );
+      const toast = buildServerErrorToast({
+        data,
+        fallbackKey: 'ws.incorrectPinShort',
+        severity: 'warning',
+      });
+      showToast(toast.message, toast.type, toast.options);
       return { success: false, message: data.error };
     } catch {
       showToast(translate(getActiveLocale(), 'ws.pinVerificationFailed'), 'error');
@@ -2726,18 +2704,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         );
         return true;
       }
-      const activeLocale = getActiveLocale();
       const errData = await res.json().catch(() => ({}));
-      const serverError =
-        typeof errData?.error === 'string' && errData.error.trim() ? errData.error.trim() : '';
-      const errMessage =
-        serverError ||
-        translate(activeLocale, 'ws.officeSecurityUpdateFailedStatus', { status: res.status });
-      showToast(
-        errMessage,
-        'error',
-        serverError ? { lang: getFallbackLang(activeLocale, true) } : undefined
-      );
+      const toast = buildServerErrorToast({
+        data: errData,
+        fallbackKey: 'ws.officeSecurityUpdateFailedStatus',
+        fallbackParams: { status: res.status },
+      });
+      showToast(toast.message, toast.type, toast.options);
       return false;
     } catch {
       showToast(translate(getActiveLocale(), 'ws.officeSecurityUpdateFailed'), 'error');
@@ -2780,13 +2753,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         );
         return true;
       }
-      const activeLocale = getActiveLocale();
-      const serverError = typeof data.error === 'string' && data.error.trim() ? data.error.trim() : '';
-      showToast(
-        serverError || translate(activeLocale, 'ws.approveDeviceFailed'),
-        'error',
-        serverError ? { lang: getFallbackLang(activeLocale, true) } : undefined
-      );
+      const toast = buildServerErrorToast({
+        data,
+        fallbackKey: 'ws.approveDeviceFailed',
+      });
+      showToast(toast.message, toast.type, toast.options);
       return false;
     } catch {
       showToast(translate(getActiveLocale(), 'ws.serverConnectionError'), 'error');
@@ -2852,13 +2823,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.item) {
-        const activeLocale = getActiveLocale();
-        const serverError = typeof data.error === 'string' && data.error.trim() ? data.error.trim() : '';
-        showToast(
-          serverError || translate(activeLocale, 'ws.clipboardImageSyncFailed'),
-          'error',
-          serverError ? { lang: getFallbackLang(activeLocale, true) } : undefined
-        );
+        const toast = buildServerErrorToast({
+          data,
+          fallbackKey: 'ws.clipboardImageSyncFailed',
+        });
+        showToast(toast.message, toast.type, toast.options);
         return null;
       }
       const synced: ClipboardItem = data.item;
@@ -2902,13 +2871,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         void putClipboardItem(updated);
         return true;
       }
-      const activeLocale = getActiveLocale();
-      const serverError = typeof data.error === 'string' && data.error.trim() ? data.error.trim() : '';
-      showToast(
-        serverError || translate(activeLocale, 'ws.clipboardPinUpdateFailed'),
-        'error',
-        serverError ? { lang: getFallbackLang(activeLocale, true) } : undefined
-      );
+      const toast = buildServerErrorToast({
+        data,
+        fallbackKey: 'ws.clipboardPinUpdateFailed',
+      });
+      showToast(toast.message, toast.type, toast.options);
       return false;
     } catch {
       showToast(translate(getActiveLocale(), 'ws.clipboardPinUpdateFailed'), 'error');
@@ -2933,13 +2900,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         void deleteCachedClipboardItem(id);
         return true;
       }
-      const activeLocale = getActiveLocale();
-      const serverError = typeof data.error === 'string' && data.error.trim() ? data.error.trim() : '';
-      showToast(
-        serverError || translate(activeLocale, 'ws.clipboardDeleteFailed'),
-        'error',
-        serverError ? { lang: getFallbackLang(activeLocale, true) } : undefined
-      );
+      const toast = buildServerErrorToast({
+        data,
+        fallbackKey: 'ws.clipboardDeleteFailed',
+      });
+      showToast(toast.message, toast.type, toast.options);
       return false;
     } catch {
       showToast(translate(getActiveLocale(), 'ws.clipboardDeleteFailed'), 'error');
@@ -3053,13 +3018,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         }
         return true;
       }
-      const activeLocale = getActiveLocale();
-      const serverError = typeof data.error === 'string' && data.error.trim() ? data.error.trim() : '';
-      showToast(
-        serverError || translate(activeLocale, 'ws.clipboardClearFailed'),
-        'error',
-        serverError ? { lang: getFallbackLang(activeLocale, true) } : undefined
-      );
+      const toast = buildServerErrorToast({
+        data,
+        fallbackKey: 'ws.clipboardClearFailed',
+      });
+      showToast(toast.message, toast.type, toast.options);
       return false;
     } catch {
       showToast(translate(getActiveLocale(), 'ws.clipboardClearFailed'), 'error');
@@ -3318,13 +3281,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         void clearBroadcastChatHistory();
         return true;
       }
-      const activeLocale = getActiveLocale();
-      const serverError = typeof data.error === 'string' && data.error.trim() ? data.error.trim() : '';
-      showToast(
-        serverError || translate(activeLocale, 'ws.chatClearFailed'),
-        'error',
-        serverError ? { lang: getFallbackLang(activeLocale, true) } : undefined
-      );
+      const toast = buildServerErrorToast({
+        data,
+        fallbackKey: 'ws.chatClearFailed',
+      });
+      showToast(toast.message, toast.type, toast.options);
       return false;
     } catch {
       showToast(translate(getActiveLocale(), 'ws.chatClearFailed'), 'error');
@@ -3364,24 +3325,14 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         return true;
       }
       if (requestSeq === roomSettingsRequestSeqRef.current) {
-        const activeLocale = getActiveLocale();
-        const fallbackMsg = translate(activeLocale, 'ws.roomSettingsUpdateFailed');
-        const unavailableMsg = translate(activeLocale, 'errors.featureUnavailable');
-        const errMsg = formatApiError({
+        const toast = buildFormattedApiErrorToast({
           status: res.status,
           data,
-          fallback: fallbackMsg,
-          unavailableMessage: unavailableMsg,
+          fallbackKey: 'ws.roomSettingsUpdateFailed',
         });
         setRoomSettings(confirmedRoomSettingsRef.current);
         setServerInfo((prev) => (prev ? { ...prev, roomSettings: confirmedRoomSettingsRef.current } : prev));
-        showToast(
-          errMsg,
-          'error',
-          errMsg === fallbackMsg || errMsg === unavailableMsg
-            ? undefined
-            : { lang: getFallbackLang(activeLocale, true) }
-        );
+        showToast(toast.message, toast.type, toast.options);
       }
       return false;
     } catch {
@@ -3424,23 +3375,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         );
         return { ok: true, downloadsDir: data.downloadsDir };
       }
-      const activeLocale = getActiveLocale();
-      const fallbackMsg = translate(activeLocale, 'ws.saveFolderUpdateFailed');
-      const unavailableMsg = translate(activeLocale, 'errors.featureUnavailable');
-      const errMsg = formatApiError({
+      const toast = buildFormattedApiErrorToast({
         status: res.status,
         data,
-        fallback: fallbackMsg,
-        unavailableMessage: unavailableMsg,
+        fallbackKey: 'ws.saveFolderUpdateFailed',
       });
-      showToast(
-        errMsg,
-        'error',
-        errMsg === fallbackMsg || errMsg === unavailableMsg
-          ? undefined
-          : { lang: getFallbackLang(activeLocale, true) }
-      );
-      return { ok: false, error: errMsg };
+      showToast(toast.message, toast.type, toast.options);
+      return { ok: false, error: toast.message };
     } catch {
       const errMsg = translate(getActiveLocale(), 'ws.saveFolderUpdateFailed');
       showToast(errMsg, 'error');
@@ -3542,7 +3483,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     sessionId: string,
     decision: TransferReviewDecisionPayload
   ): Promise<{ ok: boolean; status?: string; error?: string; errorCode?: string }> => {
-    const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
+    const activeLocale = getActiveLocale();
     try {
       const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch(serverUrl(`/api/upload-preflight/${encodeURIComponent(sessionId)}/decision`), {
@@ -3593,14 +3534,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         showToast(translate(getActiveLocale(), 'ws.participantRemoved'), 'info');
         return true;
       }
-      const activeLocale = getActiveLocale();
       const data = await res.json().catch(() => ({}));
-      const serverError = typeof data.error === 'string' && data.error.trim() ? data.error.trim() : '';
-      showToast(
-        serverError || translate(activeLocale, 'ws.participantRemoveFailed'),
-        'error',
-        serverError ? { lang: getFallbackLang(activeLocale, true) } : undefined
-      );
+      const toast = buildServerErrorToast({
+        data,
+        fallbackKey: 'ws.participantRemoveFailed',
+      });
+      showToast(toast.message, toast.type, toast.options);
       return false;
     } catch {
       showToast(translate(getActiveLocale(), 'ws.participantRemoveFailed'), 'error');
@@ -3614,7 +3553,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       deviceId: string,
       updates: { roomAlias?: string | null; isPinned?: boolean }
     ): Promise<boolean> => {
-      const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
+      const activeLocale = getActiveLocale();
       try {
         const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
         const res = await fetch(
@@ -3649,12 +3588,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           }
           return true;
         }
-        const serverError = typeof data.error === 'string' && data.error.trim() ? data.error.trim() : '';
-        showToast(
-          serverError || translate(activeLocale, 'roomDirectory.toastUpdateFailed'),
-          'error',
-          serverError ? { lang: getFallbackLang(activeLocale, true) } : undefined
-        );
+        const toast = buildServerErrorToast({
+          data,
+          fallbackKey: 'roomDirectory.toastUpdateFailed',
+          locale: activeLocale,
+        });
+        showToast(toast.message, toast.type, toast.options);
         return false;
       } catch {
         showToast(translate(activeLocale, 'roomDirectory.toastUpdateFailed'), 'error');
@@ -3666,7 +3605,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
   const commitRoomDirectoryRemoval = useCallback(
     async (deviceId: string, removedEntry?: RoomDirectoryEntry): Promise<boolean> => {
-      const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
+      const activeLocale = getActiveLocale();
       try {
         const headers = getAuthHeaders();
         const res = await fetch(
@@ -3691,12 +3630,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             return next;
           });
         }
-        const serverError = typeof data.error === 'string' && data.error.trim() ? data.error.trim() : '';
-        showToast(
-          serverError || translate(activeLocale, 'roomDirectory.toastRemoveFailed'),
-          'error',
-          serverError ? { lang: getFallbackLang(activeLocale, true) } : undefined
-        );
+        const toast = buildServerErrorToast({
+          data,
+          fallbackKey: 'roomDirectory.toastRemoveFailed',
+          locale: activeLocale,
+        });
+        showToast(toast.message, toast.type, toast.options);
         return false;
       } catch {
         if (removedEntry) {
@@ -3774,7 +3713,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   // Remove device from room directory with 5-second undo window (Host-only)
   const removeRoomDirectoryEntry = useCallback(
     async (deviceId: string): Promise<boolean> => {
-      const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
+      const activeLocale = getActiveLocale();
       const existingEntry = roomDirectoryRef.current.find((item) => item.deviceId === deviceId);
       if (!existingEntry) {
         return commitRoomDirectoryRemoval(deviceId);
@@ -3826,7 +3765,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       clearTimeout(reconnectTimeoutRef.current);
       reconnectTimeoutRef.current = null;
     }
-    const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
+    const activeLocale = getActiveLocale();
     lockoutStateRef.current = 'server_stopped';
     pendingRestartRef.current = null;
     restartMigrationInFlightRef.current = false;
