@@ -300,10 +300,6 @@ func (s *Store) approveAllPendingLocked(l *Link, now int64) {
 	}
 }
 
-func (s *Store) CreateAccessRequest(token, clientIP, deviceLabel, action string, itemIndex *int, summary string, manifest *UploadManifest) (GuestAccessRequest, Link, error) {
-	return s.CreateAccessRequestWithPolicy(token, clientIP, deviceLabel, action, itemIndex, summary, manifest, false)
-}
-
 func (s *Store) CreateAccessRequestWithPolicy(token, clientIP, deviceLabel, action string, itemIndex *int, summary string, manifest *UploadManifest, forceApproval bool) (GuestAccessRequest, Link, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

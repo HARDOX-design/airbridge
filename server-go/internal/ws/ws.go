@@ -5,7 +5,6 @@ import (
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -297,15 +296,6 @@ func (c *Conn) WritePing(payload []byte) error {
 // WriteText writes a complete unmasked UTF-8 text frame.
 func (c *Conn) WriteText(data []byte) error {
 	return c.writeFrame(opcodeText, data)
-}
-
-// WriteJSON marshals v and sends it as a text frame.
-func (c *Conn) WriteJSON(v any) error {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	return c.WriteText(b)
 }
 
 // WriteClose sends a close control frame with status code and optional reason.
