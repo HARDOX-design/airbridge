@@ -2128,6 +2128,7 @@ async function verifyShareLinkPin({
   promptPin = null,
   stdin = process.stdin,
   stderr = process.stderr,
+  allowInteractive = true,
   fetchImpl = fetch,
   signal = null,
 }) {
@@ -2135,6 +2136,8 @@ async function verifyShareLinkPin({
     typeof pin === 'string' && pin.trim().length > 0 ? pin.trim() : null;
 
   if (!resolvedPin) {
+    const nonInteractiveError =
+      'This share link requires a PIN. Pass --pin <pin> or set AIRBRIDGE_PIN.';
     let entered;
     if (typeof promptPin === 'function') {
       entered = await promptPin({
@@ -2142,13 +2145,15 @@ async function verifyShareLinkPin({
         signal,
       });
     } else {
+      if (!allowInteractive) {
+        throw new Error(nonInteractiveError);
+      }
       entered = await promptHiddenInput({
         prompt: 'Enter share link PIN: ',
         stdin,
         stderr,
         signal,
-        nonInteractiveError:
-          'This share link requires a PIN. Pass --pin <pin> or set AIRBRIDGE_PIN.',
+        nonInteractiveError,
       });
     }
     resolvedPin = typeof entered === 'string' ? entered.trim() : '';
@@ -2361,34 +2366,54 @@ async function downloadShareLink(options) {
   const { baseUrl, token } = shareLink;
   const meta = await fetchShareLinkMeta({ baseUrl, token, fetchImpl, signal });
 
-  let shareAccessToken = null;
-  if (meta.requirePin && !meta.verified) {
-    shareAccessToken = await verifyShareLinkPin({
-      baseUrl,
-      token,
-      pin,
-      promptPin,
-      stdin,
-      stderr,
-      fetchImpl,
-      signal,
-    });
-  }
+  const needsPin = Boolean(meta.requirePin && !meta.verified);
+  const needsApproval = !meta.autoAccept;
+  const hasProgressPause = Boolean(
+    progress &&
+    typeof progress.pause === 'function' &&
+    typeof progress.resume === 'function',
+  );
 
+  let shareAccessToken = null;
   let shareApprovalToken = null;
-  if (!meta.autoAccept) {
-    shareApprovalToken = await requestShareLinkApproval({
-      baseUrl,
-      token,
-      shareAccessToken,
-      deviceLabel: sender,
-      pollIntervalMs: approvalPollIntervalMs,
-      timeoutMs: approvalTimeoutMs,
-      stderr,
-      json,
-      fetchImpl,
-      signal,
-    });
+  if (needsPin || needsApproval) {
+    if (hasProgressPause) {
+      progress.pause();
+    }
+    try {
+      if (needsPin) {
+        shareAccessToken = await verifyShareLinkPin({
+          baseUrl,
+          token,
+          pin,
+          promptPin,
+          stdin,
+          stderr,
+          allowInteractive: !json,
+          fetchImpl,
+          signal,
+        });
+      }
+
+      if (needsApproval) {
+        shareApprovalToken = await requestShareLinkApproval({
+          baseUrl,
+          token,
+          shareAccessToken,
+          deviceLabel: sender,
+          pollIntervalMs: approvalPollIntervalMs,
+          timeoutMs: approvalTimeoutMs,
+          stderr,
+          json,
+          fetchImpl,
+          signal,
+        });
+      }
+    } finally {
+      if (hasProgressPause) {
+        progress.resume();
+      }
+    }
   }
 
   const shareHeaders = {};
@@ -2677,19 +2702,57 @@ async function downloadTargets(options) {
     );
   }
 
+  const activeProgress = toStdout ? null : progress;
+  const hasActiveProgressPause = Boolean(
+    activeProgress &&
+    typeof activeProgress.pause === 'function' &&
+    typeof activeProgress.resume === 'function',
+  );
+
+  const wrappedPromptPassphrase =
+    typeof promptPassphrase === 'function'
+      ? async (promptOpts) => {
+          if (hasActiveProgressPause) {
+            activeProgress.pause();
+          }
+          try {
+            return await promptPassphrase(promptOpts);
+          } finally {
+            if (hasActiveProgressPause) {
+              activeProgress.resume();
+            }
+          }
+        }
+      : hasActiveProgressPause && !json
+        ? async ({ prompt, signal: promptSignal, nonInteractiveError }) => {
+            activeProgress.pause();
+            try {
+              return await promptHiddenInput({
+                prompt,
+                stdin,
+                stderr,
+                signal: promptSignal,
+                nonInteractiveError,
+              });
+            } finally {
+              activeProgress.resume();
+            }
+          }
+        : undefined;
+
   const getPassphrase = createCachedPassphraseResolver({
     passphrase,
     passphraseEnv,
     passphraseFile,
     env,
     cwd,
-    promptPassphrase,
+    promptPassphrase: wrappedPromptPassphrase,
     stdin,
     stderr,
     signal,
+    allowInteractive: !json,
   });
 
-  const activeProgress = toStdout ? null : progress;
   if (activeProgress) {
     activeProgress.start({
       phase: 'Downloading',
