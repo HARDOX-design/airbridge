@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"io/fs"
 	"net/http"
 	"path"
 	"strconv"
@@ -443,50 +442,4 @@ func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.upd.CheckAndUpdate())
-}
-
-func (s *Server) serveEmbeddedStatic(w http.ResponseWriter, r *http.Request, fsys fs.FS) bool {
-	rel := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
-	if rel != "" && rel != "." {
-		for _, seg := range strings.Split(rel, "/") {
-			if strings.HasPrefix(seg, ".") {
-				http.NotFound(w, r)
-				return true
-			}
-		}
-		if f, err := fsys.Open(rel); err == nil {
-			defer f.Close()
-			if st, statErr := f.Stat(); statErr == nil && !st.IsDir() {
-				if strings.HasPrefix(rel, "assets/") {
-					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-				} else if isNoCacheFile(rel) {
-					w.Header().Set("Cache-Control", "no-cache")
-				}
-				if rs, ok := f.(io.ReadSeeker); ok {
-					http.ServeContent(w, r, path.Base(rel), st.ModTime(), rs)
-				} else {
-					_, _ = io.Copy(w, f)
-				}
-				return true
-			}
-		}
-	}
-
-	idx, err := fsys.Open("index.html")
-	if err != nil {
-		return false
-	}
-	defer idx.Close()
-	st, err := idx.Stat()
-	if err != nil {
-		return false
-	}
-	w.Header().Set("Cache-Control", "no-cache")
-	if rs, ok := idx.(io.ReadSeeker); ok {
-		http.ServeContent(w, r, "index.html", st.ModTime(), rs)
-		return true
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = io.Copy(w, idx)
-	return true
 }

@@ -255,9 +255,9 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		mux:             http.NewServeMux(),
 		pubAbs:          pubAbs,
 	}
-	if s.configWriter == nil && s.cfg.DataDir != "" {
+	if s.configWriter == nil && s.onConfigChange == nil && s.onStateChange == nil && s.cfg.DataDir != "" {
 		s.configWriter = persist.NewWriter(0, func() error {
-			return persist.SaveConfig(s.cfg.DataDir, s.buildConfigSnapshot())
+			return persist.SaveConfig(s.cfg.DataDir, persist.BuildConfigSnapshot(s.state, s.sec, s.shares))
 		})
 	}
 	s.routes()
@@ -658,28 +658,11 @@ func (s *Server) handleUpdateStatus(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
-func (s *Server) buildConfigSnapshot() persist.ConfigSnapshot {
-	rs := s.state.RoomSettings()
-	ns := s.state.NetworkSettings()
-	return persist.ConfigSnapshot{
-		OfficeSecurity:   s.sec.OfficeStatus(),
-		ApprovedDevices:  s.sec.ApprovedList(),
-		TargetedFiles:    s.sec.TargetedSnapshot(),
-		ShareLinks:       s.shares.Snapshot(),
-		RoomSettings:     &rs,
-		NetworkSettings:  &ns,
-		VaultDestination: s.state.VaultDestination(),
-	}
-}
-
 func (s *Server) saveConfigState() {
 	if s.configWriter != nil {
 		_ = s.configWriter.SaveNow()
-		return
-	}
-	if s.onConfigChange != nil {
+	} else if s.onConfigChange != nil {
 		s.onConfigChange()
-		return
 	}
 	if s.onStateChange != nil {
 		s.onStateChange()
@@ -1631,7 +1614,7 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.pubAbs == "" {
-		if s.embedFS != nil && s.serveEmbeddedStatic(w, r, s.embedFS) {
+		if s.embedFS != nil && serveStaticFS(w, r, s.embedFS) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -1640,39 +1623,64 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	pubRoot, err := os.OpenRoot(s.pubAbs)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer pubRoot.Close()
+	if !serveStaticFS(w, r, pubRoot.FS()) {
+		http.NotFound(w, r)
+	}
+}
+
+func serveStaticFS(w http.ResponseWriter, r *http.Request, fsys fs.FS) bool {
 	// Block dot-prefixed segments inside publicDir while allowing parent dirs like ~/.cache/...
 	rel := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
 	if rel != "" && rel != "." {
 		for _, seg := range strings.Split(rel, "/") {
 			if strings.HasPrefix(seg, ".") {
 				http.NotFound(w, r)
-				return
+				return true
 			}
 		}
 		if !strings.Contains(rel, "\\") && fs.ValidPath(rel) {
-			pubRoot, err := os.OpenRoot(s.pubAbs)
-			if err == nil {
-				defer pubRoot.Close()
-				if st, err := pubRoot.Stat(filepath.FromSlash(rel)); err == nil && !st.IsDir() {
+			if f, err := fsys.Open(rel); err == nil {
+				defer f.Close()
+				if st, statErr := f.Stat(); statErr == nil && !st.IsDir() {
 					if strings.HasPrefix(rel, "assets/") {
 						w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 					} else if isNoCacheFile(rel) {
 						w.Header().Set("Cache-Control", "no-cache")
 					}
-					http.ServeFileFS(w, r, pubRoot.FS(), rel)
-					return
+					if rs, ok := f.(io.ReadSeeker); ok {
+						http.ServeContent(w, r, path.Base(rel), st.ModTime(), rs)
+					} else {
+						_, _ = io.Copy(w, f)
+					}
+					return true
 				}
 			}
 		}
 	}
 
-	indexPath := filepath.Join(s.pubAbs, "index.html")
-	if _, err := os.Stat(indexPath); err != nil {
-		http.NotFound(w, r)
-		return
+	idx, err := fsys.Open("index.html")
+	if err != nil {
+		return false
+	}
+	defer idx.Close()
+	st, err := idx.Stat()
+	if err != nil || st.IsDir() {
+		return false
 	}
 	w.Header().Set("Cache-Control", "no-cache")
-	http.ServeFile(w, r, indexPath)
+	if rs, ok := idx.(io.ReadSeeker); ok {
+		http.ServeContent(w, r, "index.html", st.ModTime(), rs)
+		return true
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = io.Copy(w, idx)
+	return true
 }
 
 func isNoCacheFile(rel string) bool {

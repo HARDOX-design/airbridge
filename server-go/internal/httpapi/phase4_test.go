@@ -485,3 +485,69 @@ func TestOfficeSecurityUpdateReauthenticatesAndClosesPeerWS(t *testing.T) {
 		t.Fatalf("expected pending approval queue to record real peer name 'Alice MacBook', got %#v", pending)
 	}
 }
+
+func TestSaveConfigStateOnStateChangeAndFallback(t *testing.T) {
+	store, err := vault.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	// Case 1: When OnStateChange is provided (without ConfigWriter/OnConfigChange),
+	// saveConfigState invokes OnStateChange instead of writing config.json directly.
+	dataDir1 := t.TempDir()
+	st1 := state.New()
+	sec1 := security.New()
+	sh1 := share.New()
+	called := 0
+	s1 := New(
+		config.Config{Host: "127.0.0.1", Port: 5050, DataDir: dataDir1, Version: "1.2.0"},
+		store,
+		netinfo.Info{PrimaryIP: "127.0.0.1"},
+		Options{
+			State:         st1,
+			Security:      sec1,
+			Shares:        sh1,
+			OnStateChange: func() { called++ },
+		},
+	)
+	sec1.ConfigureOffice(true, false, "1357")
+	s1.saveConfigState()
+	if called != 1 {
+		t.Fatalf("expected OnStateChange to be invoked once, got %d", called)
+	}
+	if _, statErr := os.Stat(persist.ConfigPath(dataDir1)); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected OnStateChange caller to own disk writes, but config.json exists (err=%v)", statErr)
+	}
+
+	// Case 2: When OnStateChange, ConfigWriter, and OnConfigChange are all nil,
+	// saveConfigState falls back to synchronous config.json persistence via persist.BuildConfigSnapshot.
+	dataDir2 := t.TempDir()
+	st2 := state.New()
+	sec2 := security.New()
+	sh2 := share.New()
+	s2 := New(
+		config.Config{Host: "127.0.0.1", Port: 5050, DataDir: dataDir2, Version: "1.2.0"},
+		store,
+		netinfo.Info{PrimaryIP: "127.0.0.1"},
+		Options{
+			State:    st2,
+			Security: sec2,
+			Shares:   sh2,
+		},
+	)
+	sec2.ConfigureOffice(true, true, "9753")
+	st2.SetVaultDestination("/tmp/fallback-vault")
+	s2.saveConfigState()
+
+	loaded, ok, loadErr := persist.Load(dataDir2)
+	if loadErr != nil || !ok {
+		t.Fatalf("expected fallback config.json to persist and load cleanly: ok=%v err=%v", ok, loadErr)
+	}
+	if !loaded.OfficeSecurity.Enabled || !loaded.OfficeSecurity.RequireApproval {
+		t.Fatalf("expected persisted officeSecurity, got %+v", loaded.OfficeSecurity)
+	}
+	if loaded.VaultDestination != "/tmp/fallback-vault" {
+		t.Fatalf("expected persisted vaultDestination '/tmp/fallback-vault', got %q", loaded.VaultDestination)
+	}
+}

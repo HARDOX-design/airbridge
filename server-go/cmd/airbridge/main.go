@@ -138,31 +138,11 @@ func main() {
 	upd := updater.New(cfg.Version, embedded != nil)
 	rl := ratelimit.New(st.NetworkSettings().TransferRateLimitBytesPerSec)
 
-	buildConfig := func() persist.ConfigSnapshot {
-		rs := st.RoomSettings()
-		ns := st.NetworkSettings()
-		return persist.ConfigSnapshot{
-			OfficeSecurity:   sec.OfficeStatus(),
-			ApprovedDevices:  sec.ApprovedList(),
-			TargetedFiles:    sec.TargetedSnapshot(),
-			ShareLinks:       sh.Snapshot(),
-			RoomSettings:     &rs,
-			NetworkSettings:  &ns,
-			VaultDestination: st.VaultDestination(),
-		}
-	}
-	buildHistory := func() persist.HistorySnapshot {
-		return persist.HistorySnapshot{
-			Clipboard: st.ClipboardHistory(),
-			Chat:      st.AllChatHistory(),
-		}
-	}
-
 	configWriter := persist.NewWriter(0, func() error {
-		return persist.SaveConfig(cfg.DataDir, buildConfig())
+		return persist.SaveConfig(cfg.DataDir, persist.BuildConfigSnapshot(st, sec, sh))
 	})
 	historyWriter := persist.NewWriter(50*time.Millisecond, func() error {
-		return persist.SaveHistory(cfg.DataDir, buildHistory())
+		return persist.SaveHistory(cfg.DataDir, persist.BuildHistorySnapshot(st))
 	})
 
 	clipWatcher := osclip.New(osclip.Config{

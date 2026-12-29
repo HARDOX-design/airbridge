@@ -392,3 +392,117 @@ func TestUploadPreflightNestedPathsSnapAndUnmatchedAPI404(t *testing.T) {
 		t.Fatalf("upload-snap failed %d: %s", snapRec.Code, snapRec.Body.String())
 	}
 }
+
+func TestStaticServingDiskAndEmbeddedParity(t *testing.T) {
+	store, err := vault.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("vault.Open: %v", err)
+	}
+	defer store.Close()
+
+	files := map[string]string{
+		"index.html":          "<html><body>SPA</body></html>",
+		"assets/app-abc.js":   "console.log('ok')",
+		"sw.js":               "// sw",
+		".env":                "SECRET=1",
+		"nested/.secret/file": "nope",
+	}
+
+	// Build disk publicDir matching the embedded fixture.
+	pubDir := t.TempDir()
+	for rel, content := range files {
+		full := filepath.Join(pubDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Add a symlink pointing outside pubDir to verify os.OpenRoot confinement.
+	outsideDir := t.TempDir()
+	outsideSecret := filepath.Join(outsideDir, "outside.txt")
+	if err := os.WriteFile(outsideSecret, []byte("TOP-SECRET-OUTSIDE"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideSecret, filepath.Join(pubDir, "escape.txt")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+
+	memFS := fstest.MapFS{}
+	for rel, content := range files {
+		memFS[rel] = &fstest.MapFile{Data: []byte(content)}
+	}
+
+	diskAPI := New(config.Config{Version: "1.2.0", Port: 5050, PublicDir: pubDir}, store, netinfo.Info{PrimaryIP: "127.0.0.1"})
+	embedAPI := New(config.Config{Version: "1.2.0", Port: 5050}, store, netinfo.Info{PrimaryIP: "127.0.0.1"}, Options{
+		EmbedFS: memFS,
+	})
+
+	cases := []struct {
+		path   string
+		status int
+		cache  string
+		body   string
+	}{
+		{"/", http.StatusOK, "no-cache", "SPA"},
+		{"/index.html", http.StatusOK, "no-cache", "SPA"},
+		{"/join", http.StatusOK, "no-cache", "SPA"},
+		{"/assets/app-abc.js", http.StatusOK, "public, max-age=31536000, immutable", "console.log"},
+		{"/sw.js", http.StatusOK, "no-cache", "// sw"},
+		{"/.env", http.StatusNotFound, "", ""},
+		{"/nested/.secret/file", http.StatusNotFound, "", ""},
+	}
+
+	modes := []struct {
+		name string
+		h    http.Handler
+	}{
+		{"disk", diskAPI.Handler()},
+		{"embedded", embedAPI.Handler()},
+	}
+
+	for _, mode := range modes {
+		for _, tc := range cases {
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			rec := httptest.NewRecorder()
+			mode.h.ServeHTTP(rec, req)
+			if rec.Code != tc.status {
+				t.Fatalf("%s %s: expected status %d, got %d", mode.name, tc.path, tc.status, rec.Code)
+			}
+			if tc.cache != "" && rec.Header().Get("Cache-Control") != tc.cache {
+				t.Fatalf("%s %s: expected Cache-Control %q, got %q", mode.name, tc.path, tc.cache, rec.Header().Get("Cache-Control"))
+			}
+			if tc.body != "" && !strings.Contains(rec.Body.String(), tc.body) {
+				t.Fatalf("%s %s: expected body containing %q, got %q", mode.name, tc.path, tc.body, rec.Body.String())
+			}
+		}
+	}
+
+	// Disk symlink escape must never leak outside file content.
+	escReq := httptest.NewRequest(http.MethodGet, "/escape.txt", nil)
+	escRec := httptest.NewRecorder()
+	diskAPI.Handler().ServeHTTP(escRec, escReq)
+	if strings.Contains(escRec.Body.String(), "TOP-SECRET-OUTSIDE") {
+		t.Fatalf("symlink escape leaked outside file content")
+	}
+
+	// Missing index.html: disk mode returns 404, embedded mode serves placeholder HTML.
+	emptyPubDir := t.TempDir()
+	missingDiskAPI := New(config.Config{Version: "1.2.0", Port: 5050, PublicDir: emptyPubDir}, store, netinfo.Info{PrimaryIP: "127.0.0.1"})
+	missingDiskRec := httptest.NewRecorder()
+	missingDiskAPI.Handler().ServeHTTP(missingDiskRec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if missingDiskRec.Code != http.StatusNotFound {
+		t.Fatalf("missing index.html in disk mode: expected 404, got %d", missingDiskRec.Code)
+	}
+
+	missingEmbedAPI := New(config.Config{Version: "1.2.0", Port: 5050}, store, netinfo.Info{PrimaryIP: "127.0.0.1"}, Options{
+		EmbedFS: fstest.MapFS{},
+	})
+	missingEmbedRec := httptest.NewRecorder()
+	missingEmbedAPI.Handler().ServeHTTP(missingEmbedRec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if missingEmbedRec.Code != http.StatusOK || !strings.Contains(missingEmbedRec.Body.String(), "AirBridge Go Server") {
+		t.Fatalf("missing index.html in embedded mode: expected 200 placeholder, got %d %q", missingEmbedRec.Code, missingEmbedRec.Body.String())
+	}
+}
