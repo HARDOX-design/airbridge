@@ -57,4 +57,8 @@ if command -v sha256sum >/dev/null 2>&1; then
 else
   (cd "$OUT_DIR" && shasum -a 256 AirBridge-v* | LC_ALL=C sort -k2 > SHA256SUMS.txt)
 fi
+
+escaped_version="${VERSION//\\/\\\\}"
+escaped_version="${escaped_version//\"/\\\"}"
+printf '{\n  "engine": "go",\n  "version": "%s"\n}\n' "$escaped_version" > "$OUT_DIR/airbridge-go-release.json"
 echo "Done. Artifacts written to $OUT_DIR"
