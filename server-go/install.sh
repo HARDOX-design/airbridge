@@ -119,6 +119,7 @@ case "$ARCH_RAW" in
     ;;
 esac
 ASSET_SUFFIX="${OS_LABEL}-${ARCH_LABEL}.tar.xz"
+GO_RELEASE_MARKER="airbridge-go-release.json"
 
 uninstall_airbridge() {
   if [[ -x "$BIN_PATH" ]]; then
@@ -186,16 +187,19 @@ lookup_sha256_entry() {
 
 parse_release_assets() {
   local suffix="$1"
+  local marker="${2:-}"
   if command -v jq >/dev/null 2>&1; then
     local out
-    out="$(jq -r --arg suffix "$suffix" '
+    out="$(jq -r --arg suffix "$suffix" --arg marker "$marker" '
       (if type == "array" then . else [.] end)
       | map(select((.draft // false) | not))
       | map(
           . as $rel
-          | (($rel.assets // []) | map(select((.name // "") | endswith($suffix))) | .[0]) as $match
-          | (($rel.assets // []) | map(select((.name // "") == "SHA256SUMS.txt")) | .[0]) as $sums
-          | select($match != null)
+          | ($rel.assets // []) as $assets
+          | ($marker == "" or (($assets | map(select((.name // "") == $marker)) | length) > 0)) as $has_marker
+          | ($assets | map(select((.name // "") | endswith($suffix))) | .[0]) as $match
+          | ($assets | map(select((.name // "") == "SHA256SUMS.txt")) | .[0]) as $sums
+          | select($has_marker and $match != null)
           | "\($match.browser_download_url) \($sums.browser_download_url // "-") \($match.name)"
         )
       | .[0] // empty
@@ -209,21 +213,24 @@ parse_release_assets() {
     python3 -c '
 import json, sys
 suffix = sys.argv[1]
+marker = sys.argv[2]
 data = json.load(sys.stdin)
 releases = [data] if isinstance(data, dict) else data
 for rel in releases:
     if rel.get("draft"):
         continue
     assets = rel.get("assets") or []
+    if marker and not any(a.get("name") == marker for a in assets):
+        continue
     match = next((a for a in assets if str(a.get("name", "")).endswith(suffix)), None)
     sums = next((a for a in assets if a.get("name") == "SHA256SUMS.txt"), None)
     if match:
         print(match["browser_download_url"], sums["browser_download_url"] if sums else "-", match["name"])
         sys.exit(0)
 sys.exit(1)
-' "$suffix"
+' "$suffix" "$marker"
   elif command -v awk >/dev/null 2>&1; then
-    awk -v suffix="$suffix" '
+    awk -v suffix="$suffix" -v marker="$marker" '
       function ends_with(str, sfx) {
         return length(str) >= length(sfx) && substr(str, length(str) - length(sfx) + 1) == sfx
       }
@@ -232,12 +239,13 @@ sys.exit(1)
         return parts[n]
       }
       function flush_release() {
-        if (!is_draft && match_url != "") {
+        if (!is_draft && (marker == "" || has_marker) && match_url != "") {
           print match_url, (sums_url != "" ? sums_url : "-"), match_name
           found = 1
           exit 0
         }
         is_draft = 0
+        has_marker = 0
         match_url = ""
         match_name = ""
         sums_url = ""
@@ -262,7 +270,9 @@ sys.exit(1)
             sub(/^"browser_download_url"[[:space:]]*:[[:space:]]*"/, "", tok)
             sub(/"$/, "", tok)
             fname = basename(tok)
-            if (ends_with(fname, suffix) && match_url == "") {
+            if (marker != "" && fname == marker) {
+              has_marker = 1
+            } else if (ends_with(fname, suffix) && match_url == "") {
               match_url = tok
               match_name = fname
             } else if (fname == "SHA256SUMS.txt" && sums_url == "") {
@@ -321,17 +331,23 @@ else
   fi
 
   API_URL="https://api.github.com/repos/$REPO/releases"
+  REQUIRED_MARKER="$GO_RELEASE_MARKER"
   if [[ -n "$RELEASE_TAG" ]]; then
     API_URL="https://api.github.com/repos/$REPO/releases/tags/$RELEASE_TAG"
+    REQUIRED_MARKER=""
   fi
 
   echo "Fetching release metadata from GitHub ($REPO)..."
   REL_JSON="$(curl -fsSL "$API_URL")"
-  PARSED_ASSETS="$(parse_release_assets "$ASSET_SUFFIX" <<< "$REL_JSON" || true)"
+  PARSED_ASSETS="$(parse_release_assets "$ASSET_SUFFIX" "$REQUIRED_MARKER" <<< "$REL_JSON" || true)"
   read -r ASSET_URL SUMS_URL ASSET_NAME <<< "$PARSED_ASSETS"
 
   if [[ -z "${ASSET_URL:-}" ]]; then
-    echo "error: could not find release asset ending in $ASSET_SUFFIX" >&2
+    if [[ -n "$REQUIRED_MARKER" ]]; then
+      echo "error: could not find a Go release containing $REQUIRED_MARKER and an asset ending in $ASSET_SUFFIX (pass --tag <tag> to install a specific release)" >&2
+    else
+      echo "error: could not find release asset ending in $ASSET_SUFFIX" >&2
+    fi
     exit 1
   fi
   if [[ -z "${SUMS_URL:-}" || "${SUMS_URL:-}" == "-" ]]; then

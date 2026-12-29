@@ -16,6 +16,8 @@ const UNIX_ASSET_NAME = 'AirBridge-2.0.0-linux-x64.tar.xz';
 const UNIX_BIN_NAME = 'AirBridge-2.0.0-linux-x64';
 const WIN_ASSET_NAME = 'AirBridge-2.0.0-windows-x64.zip';
 const WIN_BIN_NAME = 'AirBridge-2.0.0-windows-x64.exe';
+const GO_RELEASE_MARKER = 'airbridge-go-release.json';
+const UNIX_PARSERS = ['jq', 'python3', 'awk'];
 
 const HAS_PWSH =
   spawnSync('pwsh', ['--version'], { encoding: 'utf8' }).status === 0;
@@ -27,6 +29,19 @@ function sha256File(filePath) {
 }
 
 function findExecutable(name) {
+  if (name === 'python3') {
+    const resolved = spawnSync(
+      'python3',
+      ['-c', 'import sys; print(sys.executable)'],
+      { encoding: 'utf8' },
+    );
+    if (resolved.status === 0) {
+      const exe = resolved.stdout.trim();
+      if (exe && fs.existsSync(exe)) {
+        return exe;
+      }
+    }
+  }
   const pathDirs = (process.env.PATH || '').split(path.delimiter);
   for (const dir of pathDirs) {
     if (!dir) continue;
@@ -50,11 +65,15 @@ function writeExecutable(filePath, content) {
 function createUnixFixture(options = {}) {
   const {
     includeSumsAsset = true,
+    includeGoMarker = true,
     sumsContent = null,
     sumsBuilder = null,
     hashTool = 'sha256sum',
+    parserTool = 'awk',
     failHash = false,
     includeDownloadTools = true,
+    releasesBuilder = null,
+    expectedApiUrl = null,
   } = options;
 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-install-sh-'));
@@ -104,15 +123,19 @@ function createUnixFixture(options = {}) {
 
   const assetUrl = `https://example.invalid/downloads/${UNIX_ASSET_NAME}`;
   const sumsUrl = 'https://example.invalid/downloads/SHA256SUMS.txt';
+  const markerUrl = `https://example.invalid/downloads/${GO_RELEASE_MARKER}`;
   const assets = [{ name: UNIX_ASSET_NAME, browser_download_url: assetUrl }];
   if (includeSumsAsset) {
     assets.push({ name: 'SHA256SUMS.txt', browser_download_url: sumsUrl });
   }
+  if (includeGoMarker) {
+    assets.push({ name: GO_RELEASE_MARKER, browser_download_url: markerUrl });
+  }
+  const releasesPayload = releasesBuilder
+    ? releasesBuilder({ assetUrl, sumsUrl, markerUrl, assets })
+    : [{ draft: false, assets }];
   const releaseJsonPath = path.join(fixtureDir, 'releases.json');
-  fs.writeFileSync(
-    releaseJsonPath,
-    JSON.stringify([{ draft: false, assets }], null, 2),
-  );
+  fs.writeFileSync(releaseJsonPath, JSON.stringify(releasesPayload, null, 2));
 
   // Symlink only the specific commands needed for an isolated PATH.
   const baseTools = [
@@ -129,12 +152,17 @@ function createUnixFixture(options = {}) {
     'cat',
     'dirname',
   ];
-  const downloadTools = includeDownloadTools ? ['tar', 'xz', 'awk'] : [];
+  const downloadTools = includeDownloadTools ? ['tar', 'xz'] : [];
   for (const tool of [...baseTools, ...downloadTools]) {
     const resolved = findExecutable(tool);
     if (resolved) {
       fs.symlinkSync(resolved, path.join(stubBinDir, tool));
     }
+  }
+  if (includeDownloadTools && parserTool) {
+    const resolvedParser = findExecutable(parserTool);
+    assert.ok(resolvedParser, `Expected ${parserTool} to exist on test host`);
+    fs.symlinkSync(resolvedParser, path.join(stubBinDir, parserTool));
   }
 
   if (failHash) {
@@ -163,6 +191,9 @@ fi
   );
 
   if (includeDownloadTools) {
+    const apiUrlPattern = expectedApiUrl
+      ? `"${expectedApiUrl}"`
+      : 'https://api.github.com/repos/*/releases*';
     writeExecutable(
       path.join(stubBinDir, 'curl'),
       `#!/bin/sh
@@ -185,7 +216,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 case "$url" in
-  https://api.github.com/repos/*/releases*)
+  ${apiUrlPattern})
     src="${releaseJsonPath}"
     ;;
   "${assetUrl}")
@@ -510,11 +541,151 @@ test('install.sh replaces an existing binary atomically without ETXTBSY', () => 
   }
 });
 
+for (const parserTool of UNIX_PARSERS) {
+  test(
+    `install.sh (${parserTool}) skips unmarked Node SEA and draft releases in favor of marked Go release`,
+    {
+      skip: !findExecutable(parserTool) && `${parserTool} is not available`,
+    },
+    () => {
+      const fixture = createUnixFixture({
+        parserTool,
+        releasesBuilder: ({ assets }) => [
+          {
+            tag_name: 'v1.3.0',
+            draft: false,
+            assets: [
+              {
+                name: 'AirBridge-v1.3.0-linux-x64.tar.xz',
+                browser_download_url:
+                  'https://example.invalid/node-sea/AirBridge-v1.3.0-linux-x64.tar.xz',
+              },
+              {
+                name: 'SHA256SUMS.txt',
+                browser_download_url:
+                  'https://example.invalid/node-sea/SHA256SUMS.txt',
+              },
+            ],
+          },
+          {
+            tag_name: 'v2.0.0-draft',
+            draft: true,
+            assets: [
+              {
+                name: GO_RELEASE_MARKER,
+                browser_download_url: `https://example.invalid/draft/${GO_RELEASE_MARKER}`,
+              },
+              {
+                name: 'AirBridge-v2.0.0-draft-linux-x64.tar.xz',
+                browser_download_url:
+                  'https://example.invalid/draft/AirBridge-v2.0.0-draft-linux-x64.tar.xz',
+              },
+              {
+                name: 'SHA256SUMS.txt',
+                browser_download_url:
+                  'https://example.invalid/draft/SHA256SUMS.txt',
+              },
+            ],
+          },
+          {
+            tag_name: 'v2.0.0-rc.1',
+            draft: false,
+            assets,
+          },
+        ],
+      });
+      try {
+        const result = runUnixInstall(fixture);
+        assert.equal(result.status, 0, result.stderr || result.stdout);
+        assert.match(result.stdout, /SHA-256 verified\./);
+        assert.equal(fs.existsSync(fixture.installedBinPath), true);
+      } finally {
+        fs.rmSync(fixture.root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test(
+    `install.sh (${parserTool}) bypasses Go marker requirement when --tag is explicitly provided`,
+    {
+      skip: !findExecutable(parserTool) && `${parserTool} is not available`,
+    },
+    () => {
+      const fixture = createUnixFixture({
+        parserTool,
+        includeGoMarker: false,
+        expectedApiUrl:
+          'https://api.github.com/repos/ursishant/airbridge/releases/tags/go-beta-1',
+        releasesBuilder: ({ assets }) => ({
+          tag_name: 'go-beta-1',
+          draft: false,
+          assets,
+        }),
+      });
+      try {
+        const result = runUnixInstall(fixture, ['--tag', 'go-beta-1']);
+        assert.equal(result.status, 0, result.stderr || result.stdout);
+        assert.match(result.stdout, /SHA-256 verified\./);
+        assert.equal(fs.existsSync(fixture.installedBinPath), true);
+      } finally {
+        fs.rmSync(fixture.root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test(
+    `install.sh (${parserTool}) fails with actionable error when no release carries ${GO_RELEASE_MARKER}`,
+    {
+      skip: !findExecutable(parserTool) && `${parserTool} is not available`,
+    },
+    () => {
+      const fixture = createUnixFixture({
+        parserTool,
+        includeGoMarker: false,
+        releasesBuilder: () => [
+          {
+            tag_name: 'v1.3.0',
+            draft: false,
+            assets: [
+              {
+                name: 'AirBridge-v1.3.0-linux-x64.tar.xz',
+                browser_download_url:
+                  'https://example.invalid/node-sea/AirBridge-v1.3.0-linux-x64.tar.xz',
+              },
+              {
+                name: 'SHA256SUMS.txt',
+                browser_download_url:
+                  'https://example.invalid/node-sea/SHA256SUMS.txt',
+              },
+            ],
+          },
+        ],
+      });
+      try {
+        const result = runUnixInstall(fixture);
+        assert.notEqual(
+          result.status,
+          0,
+          'Expected non-zero exit when no Go marker asset exists',
+        );
+        assert.match(result.stderr, /airbridge-go-release\.json/);
+        assert.match(result.stderr, /--tag/);
+        assert.equal(fs.existsSync(fixture.installedBinPath), false);
+      } finally {
+        fs.rmSync(fixture.root, { recursive: true, force: true });
+      }
+    },
+  );
+}
+
 function createPsFixture(options = {}) {
   const {
     includeSumsAsset = true,
+    includeGoMarker = true,
     sumsBuilder = null,
     failHash = false,
+    releasesBuilder = null,
+    expectedApiUrl = null,
   } = options;
 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-install-ps1-'));
@@ -564,15 +735,19 @@ function createPsFixture(options = {}) {
 
   const assetUrl = `https://example.invalid/downloads/${WIN_ASSET_NAME}`;
   const sumsUrl = 'https://example.invalid/downloads/SHA256SUMS.txt';
+  const markerUrl = `https://example.invalid/downloads/${GO_RELEASE_MARKER}`;
   const assets = [{ name: WIN_ASSET_NAME, browser_download_url: assetUrl }];
   if (includeSumsAsset) {
     assets.push({ name: 'SHA256SUMS.txt', browser_download_url: sumsUrl });
   }
+  if (includeGoMarker) {
+    assets.push({ name: GO_RELEASE_MARKER, browser_download_url: markerUrl });
+  }
+  const releasesPayload = releasesBuilder
+    ? releasesBuilder({ assetUrl, sumsUrl, markerUrl, assets })
+    : [{ draft: false, assets }];
   const releaseJsonPath = path.join(fixtureDir, 'releases.json');
-  fs.writeFileSync(
-    releaseJsonPath,
-    JSON.stringify([{ draft: false, assets }], null, 2),
-  );
+  fs.writeFileSync(releaseJsonPath, JSON.stringify(releasesPayload, null, 2));
 
   const hashOverride = failHash
     ? `
@@ -584,10 +759,17 @@ function Get-FileHash {
     : '';
 
   const psEscape = (value) => value.replaceAll("'", "''");
+  const apiUrlGuard = expectedApiUrl
+    ? `
+  if ($Uri -ne '${psEscape(expectedApiUrl)}') {
+    throw "Unexpected API URL: $Uri"
+  }
+`
+    : '';
   const harnessPath = path.join(root, 'run-install.ps1');
   fs.writeFileSync(
     harnessPath,
-    `param([string]$FromPath = '')
+    `param([string]$FromPath = '', [string]$Tag = '')
 $ErrorActionPreference = 'Stop'
 
 function Get-Process {
@@ -597,7 +779,7 @@ function Get-Process {
 
 function Invoke-RestMethod {
   param([string]$Uri, [hashtable]$Headers)
-  return (Get-Content -Raw -Path '${psEscape(releaseJsonPath)}' | ConvertFrom-Json)
+${apiUrlGuard}  return (Get-Content -Raw -Path '${psEscape(releaseJsonPath)}' | ConvertFrom-Json)
 }
 
 function Invoke-WebRequest {
@@ -650,6 +832,8 @@ function Invoke-AirBridgeCli {
 ${hashOverride}
 if ($FromPath -ne '') {
   & '${psEscape(INSTALL_PS1)}' -From $FromPath -NoAutoStart -NoOpen
+} elseif ($Tag -ne '') {
+  & '${psEscape(INSTALL_PS1)}' -Tag $Tag -NoAutoStart -NoOpen
 } else {
   & '${psEscape(INSTALL_PS1)}' -NoAutoStart -NoOpen
 }
@@ -668,10 +852,13 @@ if ($FromPath -ne '') {
   };
 }
 
-function runPsInstall(fixture, { fromPath = '' } = {}) {
+function runPsInstall(fixture, { fromPath = '', tag = '' } = {}) {
   const args = ['-NoProfile', '-File', fixture.harnessPath];
   if (fromPath) {
     args.push('-FromPath', fromPath);
+  }
+  if (tag) {
+    args.push('-Tag', tag);
   }
   return spawnSync('pwsh', args, {
     encoding: 'utf8',
@@ -848,6 +1035,132 @@ test(
       const result = runPsInstall(fixture, { fromPath: fixture.dummyExePath });
       assert.equal(result.status, 0, result.stderr || result.stdout);
       assert.equal(fs.existsSync(fixture.installedBinPath), true);
+    } finally {
+      fs.rmSync(fixture.root, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'install.ps1 skips unmarked Node SEA and draft releases in favor of marked Go release',
+  psTestOptions,
+  () => {
+    const fixture = createPsFixture({
+      releasesBuilder: ({ assets }) => [
+        {
+          tag_name: 'v1.3.0',
+          draft: false,
+          assets: [
+            {
+              name: 'AirBridge-v1.3.0-windows-x64.zip',
+              browser_download_url:
+                'https://example.invalid/node-sea/AirBridge-v1.3.0-windows-x64.zip',
+            },
+            {
+              name: 'SHA256SUMS.txt',
+              browser_download_url:
+                'https://example.invalid/node-sea/SHA256SUMS.txt',
+            },
+          ],
+        },
+        {
+          tag_name: 'v2.0.0-draft',
+          draft: true,
+          assets: [
+            {
+              name: GO_RELEASE_MARKER,
+              browser_download_url: `https://example.invalid/draft/${GO_RELEASE_MARKER}`,
+            },
+            {
+              name: 'AirBridge-v2.0.0-draft-windows-x64.zip',
+              browser_download_url:
+                'https://example.invalid/draft/AirBridge-v2.0.0-draft-windows-x64.zip',
+            },
+            {
+              name: 'SHA256SUMS.txt',
+              browser_download_url:
+                'https://example.invalid/draft/SHA256SUMS.txt',
+            },
+          ],
+        },
+        {
+          tag_name: 'v2.0.0-rc.1',
+          draft: false,
+          assets,
+        },
+      ],
+    });
+    try {
+      const result = runPsInstall(fixture);
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      assert.match(result.stdout, /SHA-256 verified\./);
+      assert.equal(fs.existsSync(fixture.installedBinPath), true);
+    } finally {
+      fs.rmSync(fixture.root, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'install.ps1 bypasses Go marker requirement when -Tag is explicitly provided',
+  psTestOptions,
+  () => {
+    const fixture = createPsFixture({
+      includeGoMarker: false,
+      expectedApiUrl:
+        'https://api.github.com/repos/ursishant/airbridge/releases/tags/go-beta-1',
+      releasesBuilder: ({ assets }) => ({
+        tag_name: 'go-beta-1',
+        draft: false,
+        assets,
+      }),
+    });
+    try {
+      const result = runPsInstall(fixture, { tag: 'go-beta-1' });
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      assert.match(result.stdout, /SHA-256 verified\./);
+      assert.equal(fs.existsSync(fixture.installedBinPath), true);
+    } finally {
+      fs.rmSync(fixture.root, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  `install.ps1 fails with actionable error when no release carries ${GO_RELEASE_MARKER}`,
+  psTestOptions,
+  () => {
+    const fixture = createPsFixture({
+      includeGoMarker: false,
+      releasesBuilder: () => [
+        {
+          tag_name: 'v1.3.0',
+          draft: false,
+          assets: [
+            {
+              name: 'AirBridge-v1.3.0-windows-x64.zip',
+              browser_download_url:
+                'https://example.invalid/node-sea/AirBridge-v1.3.0-windows-x64.zip',
+            },
+            {
+              name: 'SHA256SUMS.txt',
+              browser_download_url:
+                'https://example.invalid/node-sea/SHA256SUMS.txt',
+            },
+          ],
+        },
+      ],
+    });
+    try {
+      const result = runPsInstall(fixture);
+      assert.notEqual(
+        result.status,
+        0,
+        'Expected non-zero exit when no Go marker asset exists',
+      );
+      assert.match(result.stderr, /airbridge-go-release\.json/);
+      assert.match(result.stderr, /-Tag/);
+      assert.equal(fs.existsSync(fixture.installedBinPath), false);
     } finally {
       fs.rmSync(fixture.root, { recursive: true, force: true });
     }
