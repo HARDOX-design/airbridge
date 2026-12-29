@@ -3,13 +3,16 @@ package httpapi
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/textproto"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -116,7 +119,7 @@ func TestReceiveReviewEndToEndFlow(t *testing.T) {
 	}
 
 	// 2. Non-host peer upload-preflight pauses in pending and broadcasts incoming_transfer_review to host WS.
-	peerPFReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/upload-preflight", strings.NewReader(`{"sender":"PeerA","files":[{"relativePath":"notes.txt","name":"notes.txt","size":12}]}`))
+	peerPFReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/upload-preflight", strings.NewReader(`{"sender":"PeerA","files":[{"relativePath":"notes.txt","name":"notes.txt","size":13},{"relativePath":"chunked.txt","name":"chunked.txt","size":11},{"relativePath":"snap.jpg","name":"snap.jpg","size":7}]}`))
 	peerPFReq.Header.Set("Content-Type", "application/json")
 	peerPFReq.Header.Set("X-Airbridge-Simulated-Peer", "1")
 	peerPFReq.Header.Set("x-airbridge-device-token", peerATok)
@@ -483,5 +486,319 @@ func TestReceiveShareLinkEnforcesRequireReceiveReview(t *testing.T) {
 	upRes.Body.Close()
 	if upRes.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 blocking unapproved receive-link upload, got %d", upRes.StatusCode)
+	}
+}
+
+func approvePeerManifest(t *testing.T, tsURL, hostTok, peerTok, destOverride string, files []preflight.ManifestFile) string {
+	t.Helper()
+	payload, err := json.Marshal(map[string]any{
+		"sender": "PeerManifest",
+		"files":  files,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequest(http.MethodPost, tsURL+"/api/upload-preflight", bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Airbridge-Simulated-Peer", "1")
+	req.Header.Set("x-airbridge-device-token", peerTok)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pfOut struct {
+		Status        string `json:"status"`
+		SessionID     string `json:"sessionId"`
+		TransferToken string `json:"transferToken"`
+	}
+	_ = json.NewDecoder(res.Body).Decode(&pfOut)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || pfOut.SessionID == "" {
+		t.Fatalf("upload-preflight failed: status=%d out=%+v", res.StatusCode, pfOut)
+	}
+	if pfOut.Status == "approved" && destOverride == "" {
+		return pfOut.TransferToken
+	}
+
+	decPayload, _ := json.Marshal(map[string]any{
+		"approved":            true,
+		"destinationOverride": destOverride,
+	})
+	decRes := doHostJSON(t, http.MethodPost, tsURL+"/api/upload-preflight/"+pfOut.SessionID+"/decision", hostTok, string(decPayload))
+	var decOut struct {
+		Status        string `json:"status"`
+		TransferToken string `json:"transferToken"`
+	}
+	_ = json.NewDecoder(decRes.Body).Decode(&decOut)
+	decRes.Body.Close()
+	if decRes.StatusCode != http.StatusOK || decOut.Status != "approved" || decOut.TransferToken == "" {
+		t.Fatalf("preflight decision failed: status=%d out=%+v", decRes.StatusCode, decOut)
+	}
+	return decOut.TransferToken
+}
+
+func postPeerUpload(t *testing.T, tsURL, urlPath, peerTok, pfTok string, fields map[string]string, fileField, fileName, content string, partContentLength string, chunkedStream bool) *http.Response {
+	t.Helper()
+	buildBody := func(w io.Writer) string {
+		mw := multipart.NewWriter(w)
+		for k, v := range fields {
+			_ = mw.WriteField(k, v)
+		}
+		h := make(textproto.MIMEHeader)
+		h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, fileField, fileName))
+		h.Set("Content-Type", "application/octet-stream")
+		if partContentLength != "" {
+			h.Set("Content-Length", partContentLength)
+		}
+		pw, _ := mw.CreatePart(h)
+		_, _ = io.WriteString(pw, content)
+		_ = mw.Close()
+		return mw.FormDataContentType()
+	}
+
+	var req *http.Request
+	if chunkedStream {
+		pr, pw := io.Pipe()
+		ctCh := make(chan string, 1)
+		go func() {
+			mw := multipart.NewWriter(pw)
+			ctCh <- mw.FormDataContentType()
+			for k, v := range fields {
+				_ = mw.WriteField(k, v)
+			}
+			h := make(textproto.MIMEHeader)
+			h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, fileField, fileName))
+			h.Set("Content-Type", "application/octet-stream")
+			if partContentLength != "" {
+				h.Set("Content-Length", partContentLength)
+			}
+			partW, _ := mw.CreatePart(h)
+			_, _ = io.WriteString(partW, content)
+			_ = mw.Close()
+			_ = pw.Close()
+		}()
+		ct := <-ctCh
+		req, _ = http.NewRequest(http.MethodPost, tsURL+urlPath, pr)
+		req.ContentLength = -1
+		req.Header.Set("Content-Type", ct)
+	} else {
+		var buf bytes.Buffer
+		ct := buildBody(&buf)
+		req, _ = http.NewRequest(http.MethodPost, tsURL+urlPath, &buf)
+		req.Header.Set("Content-Type", ct)
+	}
+	req.Header.Set("X-Airbridge-Simulated-Peer", "1")
+	req.Header.Set("x-airbridge-device-token", peerTok)
+	if pfTok != "" {
+		req.Header.Set("X-Airbridge-Preflight-Token", pfTok)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+func TestPreflightManifestStrictEnforcementHTTP(t *testing.T) {
+	ts, srv, sec, _ := newReceiveReviewTestEnv(t, preflight.Options{
+		PendingTimeout: 10 * time.Second,
+		ApprovedTTL:    5 * time.Minute,
+	})
+	cur := srv.state.RoomSettings()
+	cur.RequireReceiveReview = true
+	srv.state.SetRoomSettings(cur)
+
+	hostTok := sec.HostSecret()
+	peerTok := sec.SignDeviceToken("peer-strict")
+	destDir := t.TempDir()
+
+	// 1. Approve manifest with duplicates, single upload, snap upload, and multi-chunk parallel upload.
+	tok := approvePeerManifest(t, ts.URL, hostTok, peerTok, destDir, []preflight.ManifestFile{
+		{RelativePath: "dup.txt", Name: "dup.txt", Size: 4},
+		{RelativePath: "dup.txt", Name: "dup.txt", Size: 8},
+		{RelativePath: "snap.jpg", Name: "snap.jpg", Size: 6},
+		{RelativePath: "multi.bin", Name: "multi.bin", Size: 10},
+	})
+
+	// Unapproved filename rejected with 403 across all three endpoints without writing files.
+	for _, tc := range []struct {
+		urlPath   string
+		fields    map[string]string
+		fileField string
+		fileName  string
+	}{
+		{"/api/upload", nil, "files", "evil.txt"},
+		{"/api/upload-snap", nil, "file", "evil-snap.jpg"},
+		{"/api/upload-parallel", map[string]string{"fileId": "file_evil_1", "filename": "evil-par.bin", "chunkIndex": "0", "totalChunks": "1"}, "chunk", "evil-par.bin"},
+	} {
+		res := postPeerUpload(t, ts.URL, tc.urlPath, peerTok, tok, tc.fields, tc.fileField, tc.fileName, "bad", "", false)
+		res.Body.Close()
+		if res.StatusCode != http.StatusForbidden {
+			t.Fatalf("expected 403 for unapproved %s on %s, got %d", tc.fileName, tc.urlPath, res.StatusCode)
+		}
+		if _, err := os.Stat(filepath.Join(destDir, tc.fileName)); !os.IsNotExist(err) {
+			t.Fatalf("unapproved file %s should not exist on disk", tc.fileName)
+		}
+	}
+
+	// Oversized file via part Content-Length header rejected with 413 without writing to disk.
+	resCL := postPeerUpload(t, ts.URL, "/api/upload", peerTok, tok, nil, "files", "dup.txt", "123456789", "9", false)
+	resCL.Body.Close()
+	if resCL.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for oversized Content-Length on /api/upload, got %d", resCL.StatusCode)
+	}
+	if _, err := os.Stat(filepath.Join(destDir, "dup.txt")); !os.IsNotExist(err) {
+		t.Fatalf("oversized Content-Length upload left file on disk")
+	}
+
+	// Oversized streaming body (chunked transfer encoding, ContentLength=-1) rejected with 413 without leaving partial file.
+	resStream := postPeerUpload(t, ts.URL, "/api/upload", peerTok, tok, nil, "files", "dup.txt", "1234567890123", "", true)
+	resStream.Body.Close()
+	if resStream.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for oversized streaming body on /api/upload, got %d", resStream.StatusCode)
+	}
+	if _, err := os.Stat(filepath.Join(destDir, "dup.txt")); !os.IsNotExist(err) {
+		t.Fatalf("oversized streaming upload left partial file on disk")
+	}
+
+	// Oversized snap streaming body rejected with 413 without leaving partial file.
+	resSnapOver := postPeerUpload(t, ts.URL, "/api/upload-snap", peerTok, tok, nil, "file", "snap.jpg", "1234567", "", true)
+	resSnapOver.Body.Close()
+	if resSnapOver.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for oversized /api/upload-snap, got %d", resSnapOver.StatusCode)
+	}
+	if _, err := os.Stat(filepath.Join(destDir, "snap.jpg")); !os.IsNotExist(err) {
+		t.Fatalf("oversized snap upload left partial file on disk")
+	}
+
+	// Multi-chunk parallel upload exceeding cumulative size aborts and leaves no file on disk, rolling back slot.
+	resPar0 := postPeerUpload(t, ts.URL, "/api/upload-parallel", peerTok, tok, map[string]string{
+		"fileId": "file_over_1", "filename": "multi.bin", "chunkIndex": "0", "totalChunks": "2",
+	}, "chunk", "multi.bin", "123456", "", true)
+	resPar0.Body.Close()
+	if resPar0.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on parallel chunk 0, got %d", resPar0.StatusCode)
+	}
+	resPar1Over := postPeerUpload(t, ts.URL, "/api/upload-parallel", peerTok, tok, map[string]string{
+		"fileId": "file_over_1", "filename": "multi.bin", "chunkIndex": "1", "totalChunks": "2",
+	}, "chunk", "multi.bin", "78901", "", true)
+	resPar1Over.Body.Close()
+	if resPar1Over.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 on oversized parallel chunk 1, got %d", resPar1Over.StatusCode)
+	}
+	if _, err := os.Stat(filepath.Join(destDir, "multi.bin")); !os.IsNotExist(err) {
+		t.Fatalf("oversized parallel upload left file on disk")
+	}
+
+	// Now upload all 4 approved files cleanly (duplicates in 4-byte then 8-byte order, snap, and 2-chunk parallel).
+	rDup1 := postPeerUpload(t, ts.URL, "/api/upload", peerTok, tok, nil, "files", "dup.txt", "abcd", "", false)
+	rDup1.Body.Close()
+	if rDup1.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on dup.txt #1, got %d", rDup1.StatusCode)
+	}
+	rDup2 := postPeerUpload(t, ts.URL, "/api/upload", peerTok, tok, nil, "files", "dup.txt", "12345678", "", false)
+	rDup2.Body.Close()
+	if rDup2.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on dup.txt #2, got %d", rDup2.StatusCode)
+	}
+	// Third dup.txt exceeds approved count for dup.txt -> 403.
+	rDup3 := postPeerUpload(t, ts.URL, "/api/upload", peerTok, tok, nil, "files", "dup.txt", "xx", "", false)
+	rDup3.Body.Close()
+	if rDup3.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on third dup.txt beyond approved count, got %d", rDup3.StatusCode)
+	}
+
+	rSnap := postPeerUpload(t, ts.URL, "/api/upload-snap", peerTok, tok, nil, "file", "snap.jpg", "snap!!", "", false)
+	rSnap.Body.Close()
+	if rSnap.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on approved snap.jpg, got %d", rSnap.StatusCode)
+	}
+
+	// Multi-chunk parallel upload using new fileId after previous oversized attempt rolled back the slot.
+	rP0 := postPeerUpload(t, ts.URL, "/api/upload-parallel", peerTok, tok, map[string]string{
+		"fileId": "file_ok_1", "filename": "multi.bin", "chunkIndex": "0", "totalChunks": "2",
+	}, "chunk", "multi.bin", "hello", "", false)
+	rP0.Body.Close()
+	if rP0.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on valid parallel chunk 0, got %d", rP0.StatusCode)
+	}
+	rP1 := postPeerUpload(t, ts.URL, "/api/upload-parallel", peerTok, tok, map[string]string{
+		"fileId": "file_ok_1", "filename": "multi.bin", "chunkIndex": "1", "totalChunks": "2",
+	}, "chunk", "multi.bin", "world", "", false)
+	rP1.Body.Close()
+	if rP1.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on valid parallel chunk 1, got %d", rP1.StatusCode)
+	}
+	gotMulti, err := os.ReadFile(filepath.Join(destDir, "multi.bin"))
+	if err != nil || string(gotMulti) != "helloworld" {
+		t.Fatalf("expected merged multi.bin=helloworld, got %q (err=%v)", gotMulti, err)
+	}
+
+	// Token is now exhausted: any additional upload attempt returns 403.
+	rExtra := postPeerUpload(t, ts.URL, "/api/upload", peerTok, tok, nil, "files", "dup.txt", "a", "", false)
+	rExtra.Body.Close()
+	if rExtra.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 after token exhaustion, got %d", rExtra.StatusCode)
+	}
+}
+
+func TestPreflightConcurrentUploadSingleSlotHTTP(t *testing.T) {
+	ts, srv, sec, _ := newReceiveReviewTestEnv(t, preflight.Options{
+		PendingTimeout: 10 * time.Second,
+		ApprovedTTL:    5 * time.Minute,
+	})
+	cur := srv.state.RoomSettings()
+	cur.RequireReceiveReview = true
+	srv.state.SetRoomSettings(cur)
+
+	hostTok := sec.HostSecret()
+	peerTok := sec.SignDeviceToken("peer-concurrent")
+	destDir := t.TempDir()
+
+	tok := approvePeerManifest(t, ts.URL, hostTok, peerTok, destDir, []preflight.ManifestFile{
+		{RelativePath: "single.txt", Name: "single.txt", Size: 16},
+	})
+
+	const concurrency = 6
+	var wg sync.WaitGroup
+	codes := make(chan int, concurrency)
+	start := make(chan struct{})
+
+	for i := 0; i < concurrency; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			res := postPeerUpload(t, ts.URL, "/api/upload", peerTok, tok, nil, "files", "single.txt", fmt.Sprintf("body-%d", idx), "", false)
+			res.Body.Close()
+			codes <- res.StatusCode
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	close(codes)
+
+	okCount := 0
+	forbiddenCount := 0
+	for code := range codes {
+		switch code {
+		case http.StatusOK:
+			okCount++
+		case http.StatusForbidden:
+			forbiddenCount++
+		default:
+			t.Fatalf("unexpected status code in concurrent upload race: %d", code)
+		}
+	}
+	if okCount != 1 || forbiddenCount != concurrency-1 {
+		t.Fatalf("expected strictly 1 OK and %d Forbidden, got ok=%d forbidden=%d", concurrency-1, okCount, forbiddenCount)
+	}
+
+	entries, err := os.ReadDir(destDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("expected exactly 1 saved file in destDir, got %d", len(entries))
 	}
 }

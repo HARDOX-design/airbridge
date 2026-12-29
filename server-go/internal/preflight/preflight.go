@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path"
@@ -63,6 +64,9 @@ const (
 	ErrCodeTokenExpired             = "PREFLIGHT_TOKEN_EXPIRED"
 	ErrCodeTokenForbidden           = "PREFLIGHT_TOKEN_FORBIDDEN"
 	ErrCodeHostOnlyDecision         = "PREFLIGHT_HOST_ONLY_DECISION"
+	ErrCodeFileNotApproved          = "PREFLIGHT_FILE_NOT_APPROVED"
+	ErrCodeSizeExceeded             = "PREFLIGHT_SIZE_EXCEEDED"
+	ErrCodeTokenExhausted           = "PREFLIGHT_TOKEN_EXHAUSTED"
 )
 
 // Error represents a structured preflight API error with HTTP status and code.
@@ -182,6 +186,9 @@ type ApprovedSession struct {
 	DestinationDisplay string
 	Renames            map[string]string
 	ConflictActions    map[string]string
+	Files              []EvaluatedFile
+	TotalBytes         int64
+	FileCount          int
 }
 
 // ApprovedFileTarget holds resolved upload routing for a single file under an approved session.
@@ -191,6 +198,34 @@ type ApprovedFileTarget struct {
 	RelativePath    string
 	ConflictAction  string
 	Policy          string
+}
+
+type slotStatus int
+
+const (
+	slotAvailable slotStatus = iota
+	slotReserved
+	slotCompleted
+)
+
+type manifestSlot struct {
+	id           int
+	origRelPath  string
+	declaredSize int64
+	status       slotStatus
+	boundFileID  string
+	writtenBytes int64
+	chunkBytes   map[int]int64
+}
+
+// UploadReservation represents an atomically reserved manifest slot for an in-flight upload.
+type UploadReservation struct {
+	mgr          *Manager
+	SessionID    string
+	SlotID       int
+	Target       ApprovedFileTarget
+	MaxFileBytes int64
+	BoundFileID  string
 }
 
 type sessionRecord struct {
@@ -211,6 +246,10 @@ type sessionRecord struct {
 	collisionCount            int
 	renames                   map[string]string
 	conflictActions           map[string]string
+	slots                     []*manifestSlot
+	completedSlots            int
+	exhausted                 bool
+	parallelSlots             map[string]*manifestSlot
 	createdAt                 int64
 	resolvedAt                int64
 	expiresAt                 int64
@@ -225,9 +264,10 @@ type Manager struct {
 	maxSessions    int
 	nowFn          func() time.Time
 
-	sessionsByID    map[string]*sessionRecord
-	sessionOrder    []string
-	sessionsByToken map[string]*sessionRecord
+	sessionsByID            map[string]*sessionRecord
+	sessionOrder            []string
+	sessionsByToken         map[string]*sessionRecord
+	parallelSessionByFileID map[string]string
 }
 
 // New constructs a new in-memory preflight Manager.
@@ -243,12 +283,13 @@ func New(opts Options) *Manager {
 		nowFn = time.Now
 	}
 	return &Manager{
-		pendingTimeout:  pendingTimeout,
-		approvedTTL:     approvedTTL,
-		maxSessions:     maxSessions,
-		nowFn:           nowFn,
-		sessionsByID:    make(map[string]*sessionRecord),
-		sessionsByToken: make(map[string]*sessionRecord),
+		pendingTimeout:          pendingTimeout,
+		approvedTTL:             approvedTTL,
+		maxSessions:             maxSessions,
+		nowFn:                   nowFn,
+		sessionsByID:            make(map[string]*sessionRecord),
+		sessionsByToken:         make(map[string]*sessionRecord),
+		parallelSessionByFileID: make(map[string]string),
 	}
 }
 
@@ -309,6 +350,18 @@ func closeNotifyLocked(s *sessionRecord) {
 	}
 }
 
+func (m *Manager) cleanupParallelBindingsLocked(s *sessionRecord) {
+	if s == nil || len(s.parallelSlots) == 0 {
+		return
+	}
+	for fileID := range s.parallelSlots {
+		if m.parallelSessionByFileID[fileID] == s.sessionID {
+			delete(m.parallelSessionByFileID, fileID)
+		}
+	}
+	s.parallelSlots = nil
+}
+
 func (m *Manager) refreshExpiryLocked(s *sessionRecord, nowMs int64) {
 	if s == nil {
 		return
@@ -317,11 +370,12 @@ func (m *Manager) refreshExpiryLocked(s *sessionRecord, nowMs int64) {
 		s.status = "expired"
 		s.resolvedAt = nowMs
 		closeNotifyLocked(s)
-	} else if s.status == "approved" && nowMs >= s.expiresAt {
+	} else if s.status == "approved" && !s.exhausted && nowMs >= s.expiresAt {
 		s.status = "expired"
 		if s.transferToken != "" {
 			delete(m.sessionsByToken, s.transferToken)
 		}
+		m.cleanupParallelBindingsLocked(s)
 	}
 }
 
@@ -338,10 +392,12 @@ func (m *Manager) pruneLocked(nowMs int64) {
 		if finishedAt == 0 {
 			finishedAt = s.expiresAt
 		}
-		if s.status != "pending" && s.status != "approved" && nowMs-finishedAt > graceMs {
+		isFinished := (s.status != "pending" && s.status != "approved") || s.exhausted
+		if isFinished && nowMs-finishedAt > graceMs {
 			if s.transferToken != "" {
 				delete(m.sessionsByToken, s.transferToken)
 			}
+			m.cleanupParallelBindingsLocked(s)
 			delete(m.sessionsByID, id)
 			closeNotifyLocked(s)
 			continue
@@ -357,6 +413,7 @@ func (m *Manager) pruneLocked(nowMs int64) {
 			if oldest.transferToken != "" {
 				delete(m.sessionsByToken, oldest.transferToken)
 			}
+			m.cleanupParallelBindingsLocked(oldest)
 			delete(m.sessionsByID, oldestID)
 			closeNotifyLocked(oldest)
 		}
@@ -692,6 +749,8 @@ func (m *Manager) CreateSession(params CreateParams) (CreateResult, *Error) {
 			collisionCount:            collisionCount,
 			renames:                   make(map[string]string),
 			conflictActions:           make(map[string]string),
+			slots:                     buildManifestSlots(evaluatedFiles),
+			parallelSlots:             make(map[string]*manifestSlot),
 			createdAt:                 nowMs,
 			resolvedAt:                nowMs,
 			expiresAt:                 nowMs + m.approvedTTL.Milliseconds(),
@@ -954,6 +1013,8 @@ func (m *Manager) ResolveSession(
 	rec.destinationDisplay = displayDir
 	rec.renames = parsedRenames
 	rec.conflictActions = parsedActions
+	rec.slots = buildManifestSlots(rec.files)
+	rec.parallelSlots = make(map[string]*manifestSlot)
 	rec.resolvedAt = nowMs
 	rec.expiresAt = nowMs + m.approvedTTL.Milliseconds()
 	m.sessionsByToken[tok] = rec
@@ -1029,10 +1090,14 @@ func (m *Manager) GetSessionStatus(ctx context.Context, sessionID string, reques
 func statusFromRecordLocked(rec *sessionRecord) StatusResult {
 	switch rec.status {
 	case "approved":
+		tok := rec.transferToken
+		if rec.exhausted {
+			tok = ""
+		}
 		return StatusResult{
 			Status:             "approved",
 			SessionID:          rec.sessionID,
-			TransferToken:      rec.transferToken,
+			TransferToken:      tok,
 			DestinationDisplay: rec.destinationDisplay,
 			Renames:            copyStringMap(rec.renames),
 			ConflictActions:    copyStringMap(rec.conflictActions),
@@ -1082,6 +1147,9 @@ func (m *Manager) VerifyTransferToken(token string, requester Requester, require
 	}
 
 	m.refreshExpiryLocked(rec, m.nowMs())
+	if rec.exhausted {
+		return nil, &Error{Status: http.StatusForbidden, Code: ErrCodeTokenExhausted, Message: "Preflight transfer token has been exhausted"}
+	}
 	if rec.status != "approved" {
 		return nil, &Error{Status: http.StatusGone, Code: ErrCodeTokenExpired, Message: "Preflight transfer token has expired"}
 	}
@@ -1089,13 +1157,644 @@ func (m *Manager) VerifyTransferToken(token string, requester Requester, require
 		return nil, &Error{Status: http.StatusForbidden, Code: ErrCodeTokenForbidden, Message: "Forbidden: preflight token belongs to another client"}
 	}
 
+	filesCopy := make([]EvaluatedFile, len(rec.files))
+	copy(filesCopy, rec.files)
 	return &ApprovedSession{
 		SessionID:          rec.sessionID,
 		DestinationDir:     rec.destinationDir,
 		DestinationDisplay: rec.destinationDisplay,
 		Renames:            copyStringMap(rec.renames),
 		ConflictActions:    copyStringMap(rec.conflictActions),
+		Files:              filesCopy,
+		TotalBytes:         rec.totalBytes,
+		FileCount:          len(rec.files),
 	}, nil
+}
+
+func buildManifestSlots(files []EvaluatedFile) []*manifestSlot {
+	slots := make([]*manifestSlot, 0, len(files))
+	for i, f := range files {
+		sz := f.Size
+		if sz < 0 {
+			sz = 0
+		}
+		slots = append(slots, &manifestSlot{
+			id:           i,
+			origRelPath:  f.RelativePath,
+			declaredSize: sz,
+			status:       slotAvailable,
+		})
+	}
+	return slots
+}
+
+func resolveTargetLocked(rec *sessionRecord, cleanOrig, fallbackPolicy string) ApprovedFileTarget {
+	rel := cleanOrig
+	if renamed, exists := rec.renames[cleanOrig]; exists && renamed != "" {
+		rel = renamed
+	}
+	action := rec.conflictActions[cleanOrig]
+	policy := conflictActionToCollisionPolicy(action)
+	if policy == "" {
+		policy = fallbackPolicy
+	}
+	return ApprovedFileTarget{
+		DestinationDir:  rec.destinationDir,
+		OriginalRelPath: cleanOrig,
+		RelativePath:    rel,
+		ConflictAction:  action,
+		Policy:          policy,
+	}
+}
+
+func (m *Manager) getActiveApprovedSessionLocked(sessionID string) (*sessionRecord, *Error) {
+	rec, ok := m.sessionsByID[sessionID]
+	if !ok {
+		return nil, &Error{Status: http.StatusForbidden, Code: ErrCodeTokenInvalidOrExpired, Message: "Preflight transfer token is invalid or expired"}
+	}
+	m.refreshExpiryLocked(rec, m.nowMs())
+	if rec.exhausted {
+		return nil, &Error{Status: http.StatusForbidden, Code: ErrCodeTokenExhausted, Message: "Preflight transfer token has been exhausted"}
+	}
+	if rec.status != "approved" {
+		return nil, &Error{Status: http.StatusGone, Code: ErrCodeTokenExpired, Message: "Preflight transfer token has expired"}
+	}
+	return rec, nil
+}
+
+func (s *sessionRecord) accountedTotalBytesLocked() int64 {
+	var total int64
+	for _, sl := range s.slots {
+		total += sl.writtenBytes
+	}
+	return total
+}
+
+func (s *sessionRecord) remainingTotalBytesLocked() int64 {
+	rem := s.totalBytes - s.accountedTotalBytesLocked()
+	if rem < 0 {
+		return 0
+	}
+	return rem
+}
+
+func (s *sessionRecord) remainingSlotsLocked() int {
+	rem := 0
+	for _, sl := range s.slots {
+		if sl.status != slotCompleted {
+			rem++
+		}
+	}
+	return rem
+}
+
+// CheckRequestContentLength performs an early Content-Length sanity check before streaming
+// a multipart body. Because multipart requests include headers and boundaries, it allows
+// generous per-slot framing overhead while rejecting egregiously oversized requests immediately.
+func (m *Manager) CheckRequestContentLength(sessionID string, contentLength int64) *Error {
+	if contentLength <= 0 {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, err := m.getActiveApprovedSessionLocked(sessionID)
+	if err != nil {
+		return err
+	}
+	remBytes := rec.remainingTotalBytesLocked()
+	remSlots := int64(rec.remainingSlotsLocked())
+	if remSlots < 1 {
+		remSlots = 1
+	}
+	const baseOverhead int64 = 256 * 1024
+	const perSlotOverhead int64 = 64 * 1024
+	maxAllowed := remBytes + baseOverhead + remSlots*perSlotOverhead
+	if maxAllowed < remBytes { // overflow guard
+		return nil
+	}
+	if contentLength > maxAllowed {
+		return &Error{
+			Status:  http.StatusRequestEntityTooLarge,
+			Code:    ErrCodeSizeExceeded,
+			Message: "Upload exceeds approved preflight byte budget",
+		}
+	}
+	return nil
+}
+
+func selectAvailableSlotLocked(rec *sessionRecord, cleanOrig string, hintSize int64) *manifestSlot {
+	var exact *manifestSlot
+	var largest *manifestSlot
+	for _, sl := range rec.slots {
+		if sl.status != slotAvailable || sl.origRelPath != cleanOrig {
+			continue
+		}
+		if hintSize >= 0 && sl.declaredSize == hintSize && exact == nil {
+			exact = sl
+		}
+		if largest == nil || sl.declaredSize > largest.declaredSize {
+			largest = sl
+		}
+	}
+	if exact != nil {
+		return exact
+	}
+	return largest
+}
+
+// ReserveUploadSlot atomically validates and reserves an approved manifest slot before writing a file.
+// If declaredPartBytes >= 0 (e.g. from a part Content-Length header), it is checked immediately.
+func (m *Manager) ReserveUploadSlot(sessionID, rawRelPath, fallbackPolicy string, declaredPartBytes int64) (*UploadReservation, *Error) {
+	cleanOrig, ok := NormalizeManifestRelativePath(rawRelPath)
+	if !ok {
+		return nil, &Error{
+			Status:  http.StatusForbidden,
+			Code:    ErrCodeFileNotApproved,
+			Message: "File path is not approved by the preflight manifest",
+		}
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	rec, err := m.getActiveApprovedSessionLocked(sessionID)
+	if err != nil {
+		return nil, err
+	}
+
+	slot := selectAvailableSlotLocked(rec, cleanOrig, declaredPartBytes)
+	if slot == nil {
+		return nil, &Error{
+			Status:  http.StatusForbidden,
+			Code:    ErrCodeFileNotApproved,
+			Message: fmt.Sprintf("File %q is not in the remaining approved preflight manifest", cleanOrig),
+		}
+	}
+
+	if declaredPartBytes >= 0 {
+		if declaredPartBytes > slot.declaredSize || declaredPartBytes > rec.remainingTotalBytesLocked() {
+			return nil, &Error{
+				Status:  http.StatusRequestEntityTooLarge,
+				Code:    ErrCodeSizeExceeded,
+				Message: fmt.Sprintf("File %q exceeds approved preflight size limit (%d bytes)", cleanOrig, slot.declaredSize),
+			}
+		}
+	}
+
+	slot.status = slotReserved
+	slot.writtenBytes = 0
+	slot.boundFileID = ""
+	slot.chunkBytes = nil
+
+	return &UploadReservation{
+		mgr:          m,
+		SessionID:    rec.sessionID,
+		SlotID:       slot.id,
+		Target:       resolveTargetLocked(rec, cleanOrig, fallbackPolicy),
+		MaxFileBytes: slot.declaredSize,
+	}, nil
+}
+
+// ReserveParallelUploadSlot binds fileID to a single reserved manifest slot on the first chunk
+// and reuses that binding on subsequent chunks for the same fileID.
+func (m *Manager) ReserveParallelUploadSlot(sessionID, fileID, rawRelPath, fallbackPolicy string, declaredPartBytes int64) (*UploadReservation, *Error) {
+	cleanFileID := strings.TrimSpace(fileID)
+	if cleanFileID == "" {
+		return nil, &Error{
+			Status:  http.StatusBadRequest,
+			Code:    ErrCodeInvalidManifestEntry,
+			Message: "Missing fileId for parallel upload",
+		}
+	}
+	cleanOrig, ok := NormalizeManifestRelativePath(rawRelPath)
+	if !ok {
+		return nil, &Error{
+			Status:  http.StatusForbidden,
+			Code:    ErrCodeFileNotApproved,
+			Message: "File path is not approved by the preflight manifest",
+		}
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	rec, err := m.getActiveApprovedSessionLocked(sessionID)
+	if err != nil {
+		return nil, err
+	}
+
+	if boundSessID, exists := m.parallelSessionByFileID[cleanFileID]; exists && boundSessID != rec.sessionID {
+		return nil, &Error{
+			Status:  http.StatusForbidden,
+			Code:    ErrCodeFileNotApproved,
+			Message: "Parallel upload fileId is bound to a different preflight session",
+		}
+	}
+
+	if rec.parallelSlots == nil {
+		rec.parallelSlots = make(map[string]*manifestSlot)
+	}
+
+	if existing, bound := rec.parallelSlots[cleanFileID]; bound {
+		if existing.status != slotReserved || existing.origRelPath != cleanOrig {
+			return nil, &Error{
+				Status:  http.StatusForbidden,
+				Code:    ErrCodeFileNotApproved,
+				Message: fmt.Sprintf("Parallel upload fileId does not match approved file %q", cleanOrig),
+			}
+		}
+		if declaredPartBytes > 0 {
+			if existing.writtenBytes+declaredPartBytes > existing.declaredSize || declaredPartBytes > rec.remainingTotalBytesLocked() {
+				return nil, &Error{
+					Status:  http.StatusRequestEntityTooLarge,
+					Code:    ErrCodeSizeExceeded,
+					Message: fmt.Sprintf("File %q exceeds approved preflight size limit (%d bytes)", cleanOrig, existing.declaredSize),
+				}
+			}
+		}
+		return &UploadReservation{
+			mgr:          m,
+			SessionID:    rec.sessionID,
+			SlotID:       existing.id,
+			Target:       resolveTargetLocked(rec, cleanOrig, fallbackPolicy),
+			MaxFileBytes: existing.declaredSize,
+			BoundFileID:  cleanFileID,
+		}, nil
+	}
+
+	slot := selectAvailableSlotLocked(rec, cleanOrig, -1)
+	if slot == nil {
+		return nil, &Error{
+			Status:  http.StatusForbidden,
+			Code:    ErrCodeFileNotApproved,
+			Message: fmt.Sprintf("File %q is not in the remaining approved preflight manifest", cleanOrig),
+		}
+	}
+
+	if declaredPartBytes > 0 {
+		if declaredPartBytes > slot.declaredSize || declaredPartBytes > rec.remainingTotalBytesLocked() {
+			return nil, &Error{
+				Status:  http.StatusRequestEntityTooLarge,
+				Code:    ErrCodeSizeExceeded,
+				Message: fmt.Sprintf("File %q exceeds approved preflight size limit (%d bytes)", cleanOrig, slot.declaredSize),
+			}
+		}
+	}
+
+	slot.status = slotReserved
+	slot.writtenBytes = 0
+	slot.boundFileID = cleanFileID
+	slot.chunkBytes = make(map[int]int64)
+	rec.parallelSlots[cleanFileID] = slot
+	m.parallelSessionByFileID[cleanFileID] = rec.sessionID
+
+	return &UploadReservation{
+		mgr:          m,
+		SessionID:    rec.sessionID,
+		SlotID:       slot.id,
+		Target:       resolveTargetLocked(rec, cleanOrig, fallbackPolicy),
+		MaxFileBytes: slot.declaredSize,
+		BoundFileID:  cleanFileID,
+	}, nil
+}
+
+type budgetReader struct {
+	mgr        *Manager
+	res        *UploadReservation
+	r          io.Reader
+	isChunk    bool
+	chunkIndex int
+	inited     bool
+	prevChunk  int64
+	hadPrev    bool
+	chunkRead  int64
+	exceeded   bool
+}
+
+// WrapBudgetReader wraps r so that streaming bytes are strictly bounded by both
+// the reserved slot's declaredSize and the session's remaining total byte budget.
+func (m *Manager) WrapBudgetReader(res *UploadReservation, r io.Reader) io.Reader {
+	if res == nil {
+		return r
+	}
+	return &budgetReader{
+		mgr: m,
+		res: res,
+		r:   r,
+	}
+}
+
+// WrapChunkBudgetReader wraps a parallel chunk stream so cumulative bytes across all
+// chunks for the bound slot cannot exceed the slot's declaredSize or the session total budget.
+// It returns the wrapped reader and a rollback function to call if the chunk fails to write.
+func (m *Manager) WrapChunkBudgetReader(res *UploadReservation, chunkIndex int, r io.Reader) (io.Reader, func()) {
+	if res == nil {
+		return r, func() {}
+	}
+	br := &budgetReader{
+		mgr:        m,
+		res:        res,
+		r:          r,
+		isChunk:    true,
+		chunkIndex: chunkIndex,
+	}
+	br.initChunk()
+	return br, br.rollbackChunk
+}
+
+func (b *budgetReader) initChunk() {
+	b.mgr.mu.Lock()
+	defer b.mgr.mu.Unlock()
+	rec, ok := b.mgr.sessionsByID[b.res.SessionID]
+	if !ok || b.res.SlotID < 0 || b.res.SlotID >= len(rec.slots) {
+		return
+	}
+	slot := rec.slots[b.res.SlotID]
+	if slot.status != slotReserved {
+		return
+	}
+	if slot.chunkBytes == nil {
+		slot.chunkBytes = make(map[int]int64)
+	}
+	if prev, exists := slot.chunkBytes[b.chunkIndex]; exists {
+		b.hadPrev = true
+		b.prevChunk = prev
+		slot.writtenBytes -= prev
+		if slot.writtenBytes < 0 {
+			slot.writtenBytes = 0
+		}
+	}
+	slot.chunkBytes[b.chunkIndex] = 0
+	b.inited = true
+}
+
+func (b *budgetReader) rollbackChunk() {
+	if !b.isChunk || !b.inited {
+		return
+	}
+	b.mgr.mu.Lock()
+	defer b.mgr.mu.Unlock()
+	rec, ok := b.mgr.sessionsByID[b.res.SessionID]
+	if !ok || b.res.SlotID < 0 || b.res.SlotID >= len(rec.slots) {
+		return
+	}
+	slot := rec.slots[b.res.SlotID]
+	if slot.status != slotReserved || slot.chunkBytes == nil {
+		return
+	}
+	cur := slot.chunkBytes[b.chunkIndex]
+	slot.writtenBytes -= cur
+	if b.hadPrev {
+		slot.chunkBytes[b.chunkIndex] = b.prevChunk
+		slot.writtenBytes += b.prevChunk
+	} else {
+		delete(slot.chunkBytes, b.chunkIndex)
+	}
+	if slot.writtenBytes < 0 {
+		slot.writtenBytes = 0
+	}
+	b.inited = false
+}
+
+func (b *budgetReader) remainingLocked(rec *sessionRecord, slot *manifestSlot) int64 {
+	slotRem := slot.declaredSize - slot.writtenBytes
+	sessRem := rec.remainingTotalBytesLocked()
+	if slotRem < sessRem {
+		return slotRem
+	}
+	return sessRem
+}
+
+func (b *budgetReader) exceededErr() *Error {
+	return &Error{
+		Status:  http.StatusRequestEntityTooLarge,
+		Code:    ErrCodeSizeExceeded,
+		Message: fmt.Sprintf("Upload for %q exceeds approved preflight size limit (%d bytes)", b.res.Target.OriginalRelPath, b.res.MaxFileBytes),
+	}
+}
+
+func (b *budgetReader) Read(p []byte) (int, error) {
+	if b.exceeded {
+		return 0, b.exceededErr()
+	}
+
+	b.mgr.mu.Lock()
+	rec, ok := b.mgr.sessionsByID[b.res.SessionID]
+	if !ok || b.res.SlotID < 0 || b.res.SlotID >= len(rec.slots) {
+		b.mgr.mu.Unlock()
+		return 0, &Error{Status: http.StatusForbidden, Code: ErrCodeTokenInvalidOrExpired, Message: "Preflight session is no longer active"}
+	}
+	slot := rec.slots[b.res.SlotID]
+	if slot.status != slotReserved {
+		b.mgr.mu.Unlock()
+		return 0, &Error{Status: http.StatusForbidden, Code: ErrCodeTokenInvalidOrExpired, Message: "Preflight upload reservation is no longer active"}
+	}
+	rem := b.remainingLocked(rec, slot)
+	b.mgr.mu.Unlock()
+
+	if rem < 0 {
+		b.exceeded = true
+		return 0, b.exceededErr()
+	}
+
+	readBuf := p
+	if len(readBuf) > 0 && int64(len(readBuf)) > rem+1 {
+		readBuf = p[:rem+1]
+	}
+
+	n, err := b.r.Read(readBuf)
+	if n > 0 {
+		b.mgr.mu.Lock()
+		rec, ok = b.mgr.sessionsByID[b.res.SessionID]
+		if !ok || b.res.SlotID < 0 || b.res.SlotID >= len(rec.slots) {
+			b.mgr.mu.Unlock()
+			return 0, &Error{Status: http.StatusForbidden, Code: ErrCodeTokenInvalidOrExpired, Message: "Preflight session is no longer active"}
+		}
+		slot = rec.slots[b.res.SlotID]
+		if slot.status != slotReserved {
+			b.mgr.mu.Unlock()
+			return 0, &Error{Status: http.StatusForbidden, Code: ErrCodeTokenInvalidOrExpired, Message: "Preflight upload reservation is no longer active"}
+		}
+		delta := int64(n)
+		if slot.writtenBytes+delta > slot.declaredSize || delta > rec.remainingTotalBytesLocked() {
+			b.exceeded = true
+			b.mgr.mu.Unlock()
+			return 0, b.exceededErr()
+		}
+		slot.writtenBytes += delta
+		if b.isChunk {
+			if slot.chunkBytes == nil {
+				slot.chunkBytes = make(map[int]int64)
+			}
+			slot.chunkBytes[b.chunkIndex] += delta
+			b.chunkRead += delta
+		}
+		b.mgr.mu.Unlock()
+	}
+	return n, err
+}
+
+// CompleteUploadSlot finalizes a reserved slot upon successful upload completion.
+// When all approved slots in the session are completed, the transferToken is exhausted and invalidated.
+func (m *Manager) CompleteUploadSlot(res *UploadReservation, finalBytes int64) *Error {
+	if res == nil {
+		return nil
+	}
+	if finalBytes < 0 {
+		finalBytes = 0
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	rec, ok := m.sessionsByID[res.SessionID]
+	if !ok || res.SlotID < 0 || res.SlotID >= len(rec.slots) {
+		return nil
+	}
+	slot := rec.slots[res.SlotID]
+	if slot.status == slotCompleted {
+		return nil
+	}
+	if finalBytes > slot.declaredSize {
+		return &Error{
+			Status:  http.StatusRequestEntityTooLarge,
+			Code:    ErrCodeSizeExceeded,
+			Message: fmt.Sprintf("Upload for %q exceeds approved preflight size limit (%d bytes)", slot.origRelPath, slot.declaredSize),
+		}
+	}
+
+	// If duplicate manifest entries exist for the same path with different sizes,
+	// swap declaredSize with the smallest still-available slot that fits finalBytes
+	// so remaining duplicate uploads retain maximum valid capacity.
+	var bestFit *manifestSlot
+	for _, other := range rec.slots {
+		if other == slot || other.status != slotAvailable || other.origRelPath != slot.origRelPath {
+			continue
+		}
+		if other.declaredSize >= finalBytes && other.declaredSize < slot.declaredSize {
+			if bestFit == nil || other.declaredSize < bestFit.declaredSize {
+				bestFit = other
+			}
+		}
+	}
+	if bestFit != nil {
+		slot.declaredSize, bestFit.declaredSize = bestFit.declaredSize, slot.declaredSize
+	}
+
+	if slot.boundFileID != "" {
+		delete(rec.parallelSlots, slot.boundFileID)
+		if m.parallelSessionByFileID[slot.boundFileID] == rec.sessionID {
+			delete(m.parallelSessionByFileID, slot.boundFileID)
+		}
+		slot.boundFileID = ""
+	}
+	slot.chunkBytes = nil
+	slot.writtenBytes = finalBytes
+	slot.status = slotCompleted
+	rec.completedSlots++
+
+	if rec.completedSlots >= len(rec.slots) {
+		rec.exhausted = true
+		rec.resolvedAt = m.nowMs()
+		if rec.transferToken != "" {
+			delete(m.sessionsByToken, rec.transferToken)
+		}
+		m.cleanupParallelBindingsLocked(rec)
+	}
+	return nil
+}
+
+// ReleaseUploadSlot rolls back a non-completed single-file reservation so the slot can be retried.
+func (m *Manager) ReleaseUploadSlot(res *UploadReservation) {
+	if res == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	rec, ok := m.sessionsByID[res.SessionID]
+	if !ok || res.SlotID < 0 || res.SlotID >= len(rec.slots) {
+		return
+	}
+	slot := rec.slots[res.SlotID]
+	if slot.status != slotReserved {
+		return
+	}
+	slot.status = slotAvailable
+	slot.writtenBytes = 0
+	slot.chunkBytes = nil
+	if slot.boundFileID != "" {
+		delete(rec.parallelSlots, slot.boundFileID)
+		if m.parallelSessionByFileID[slot.boundFileID] == rec.sessionID {
+			delete(m.parallelSessionByFileID, slot.boundFileID)
+		}
+		slot.boundFileID = ""
+	}
+}
+
+// ReleaseParallelUploadSlot rolls back a parallel upload slot bound to fileID within sessionID.
+func (m *Manager) ReleaseParallelUploadSlot(sessionID, fileID string) {
+	cleanFileID := strings.TrimSpace(fileID)
+	if cleanFileID == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.releaseParallelLocked(sessionID, cleanFileID)
+}
+
+// ReleaseParallelByFileID rolls back any parallel upload slot bound to fileID across sessions.
+func (m *Manager) ReleaseParallelByFileID(fileID string) {
+	cleanFileID := strings.TrimSpace(fileID)
+	if cleanFileID == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if sessionID, ok := m.parallelSessionByFileID[cleanFileID]; ok {
+		m.releaseParallelLocked(sessionID, cleanFileID)
+	}
+}
+
+// ReleaseParallelIfEmpty rolls back a parallel upload slot bound to fileID if no chunks have been recorded yet.
+func (m *Manager) ReleaseParallelIfEmpty(sessionID, fileID string) {
+	cleanFileID := strings.TrimSpace(fileID)
+	if cleanFileID == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.sessionsByID[sessionID]
+	if !ok {
+		return
+	}
+	slot, bound := rec.parallelSlots[cleanFileID]
+	if !bound || slot.status != slotReserved {
+		return
+	}
+	if len(slot.chunkBytes) == 0 && slot.writtenBytes == 0 {
+		m.releaseParallelLocked(sessionID, cleanFileID)
+	}
+}
+
+func (m *Manager) releaseParallelLocked(sessionID, cleanFileID string) {
+	rec, ok := m.sessionsByID[sessionID]
+	if !ok {
+		delete(m.parallelSessionByFileID, cleanFileID)
+		return
+	}
+	slot, bound := rec.parallelSlots[cleanFileID]
+	delete(rec.parallelSlots, cleanFileID)
+	if m.parallelSessionByFileID[cleanFileID] == sessionID {
+		delete(m.parallelSessionByFileID, cleanFileID)
+	}
+	if !bound || slot.status != slotReserved {
+		return
+	}
+	slot.status = slotAvailable
+	slot.writtenBytes = 0
+	slot.boundFileID = ""
+	slot.chunkBytes = nil
 }
 
 // ResolveApprovedUploadFile maps an uploaded file's relative path through any approved rename and conflict action.

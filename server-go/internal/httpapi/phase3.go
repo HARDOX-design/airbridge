@@ -468,6 +468,13 @@ func (s *Server) handleUploadParallel(w http.ResponseWriter, r *http.Request) {
 			_ = part.Close()
 			return
 		}
+		if approved != nil {
+			if pfErr := s.preflight.CheckRequestContentLength(approved.SessionID, r.ContentLength); pfErr != nil {
+				_ = part.Close()
+				writePreflightErr(w, pfErr)
+				return
+			}
+		}
 		store, release, storeErr := s.acquireUploadStore(approved)
 		if storeErr != nil {
 			_ = part.Close()
@@ -480,29 +487,70 @@ func (s *Server) handleUploadParallel(w http.ResponseWriter, r *http.Request) {
 		}
 		effectivePolicy := s.resolveUploadCollisionPolicy(r, requestedPolicy)
 		requestedOverwrite := strings.EqualFold(strings.TrimSpace(requestedPolicy), "overwrite")
+		var reservation *preflight.UploadReservation
 		if approved != nil {
-			resolved := preflight.ResolveApprovedUploadFile(approved, filename, effectivePolicy)
-			filename = resolved.RelativePath
-			effectivePolicy = resolved.Policy
+			var pfErr *preflight.Error
+			reservation, pfErr = s.preflight.ReserveParallelUploadSlot(approved.SessionID, fileID, filename, effectivePolicy, parsePartContentLength(part))
+			if pfErr != nil {
+				release()
+				_ = part.Close()
+				writePreflightErr(w, pfErr)
+				return
+			}
+			filename = reservation.Target.RelativePath
+			effectivePolicy = reservation.Target.Policy
 		}
 		if effectivePolicy == "overwrite" || requestedOverwrite {
 			if status, msg := s.checkUploadOverwriteAllowed(r, store, filename); status != 0 {
+				if reservation != nil {
+					s.preflight.ReleaseParallelIfEmpty(approved.SessionID, fileID)
+				}
 				release()
 				_ = part.Close()
 				writeJSON(w, status, map[string]string{"error": msg})
 				return
 			}
 		}
-		reader := s.rateLimiter.WrapReader(r.Context(), part)
+		var reader io.Reader = s.rateLimiter.WrapReader(r.Context(), part)
+		rollbackChunk := func() {}
+		if reservation != nil {
+			reader, rollbackChunk = s.preflight.WrapChunkBudgetReader(reservation, chunkIdx, reader)
+		}
 		st, completed, saveErr := s.uploads.WriteChunkWithPolicy(fileID, ownerID, filename, effectivePolicy, chunkIdx, totalChunks, reader, store, func(normRel string) bool {
 			return s.isFilePermitted(r, normRel)
 		})
-		release()
 		_ = part.Close()
 		if saveErr != nil {
+			rollbackChunk()
+			if reservation != nil {
+				var pfErr *preflight.Error
+				if errors.As(saveErr, &pfErr) {
+					_ = s.uploads.Abort(strings.TrimSpace(fileID), ownerID)
+					s.preflight.ReleaseParallelUploadSlot(approved.SessionID, fileID)
+					release()
+					writePreflightErr(w, pfErr)
+					return
+				}
+				if errors.Is(saveErr, uploads.ErrOverwriteForbidden) || errors.Is(saveErr, uploads.ErrAborted) {
+					s.preflight.ReleaseParallelUploadSlot(approved.SessionID, fileID)
+				} else {
+					s.preflight.ReleaseParallelIfEmpty(approved.SessionID, fileID)
+				}
+			}
+			release()
 			writeUploadErr(w, saveErr)
 			return
 		}
+		if completed && reservation != nil {
+			if pfErr := s.preflight.CompleteUploadSlot(reservation, st.SavedSize); pfErr != nil {
+				_ = store.Delete(st.SavedName)
+				s.preflight.ReleaseParallelUploadSlot(approved.SessionID, fileID)
+				release()
+				writePreflightErr(w, pfErr)
+				return
+			}
+		}
+		release()
 		if completed {
 			s.hub.Broadcast(map[string]any{
 				"type":  "files_uploaded",
@@ -630,6 +678,7 @@ func (s *Server) abortUploadID(w http.ResponseWriter, r *http.Request, fileID st
 		writeUploadErr(w, err)
 		return
 	}
+	s.preflight.ReleaseParallelByFileID(strings.TrimSpace(fileID))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "fileId": fileID, "status": "aborted"})
 }
 
