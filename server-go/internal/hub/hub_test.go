@@ -4,10 +4,13 @@ import (
 	"bufio"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"reflect"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -332,4 +335,592 @@ func readServerTextFrame(t *testing.T, conn net.Conn, br *bufio.Reader) []byte {
 		t.Fatalf("read frame payload: %v", err)
 	}
 	return payload
+}
+
+func readServerFrame(conn net.Conn, br *bufio.Reader, timeout time.Duration) (byte, []byte, error) {
+	_ = conn.SetReadDeadline(time.Now().Add(timeout))
+	var hdr [2]byte
+	if _, err := io.ReadFull(br, hdr[:]); err != nil {
+		return 0, nil, err
+	}
+	opcode := hdr[0] & 0x0f
+	length := uint64(hdr[1] & 0x7f)
+	switch length {
+	case 126:
+		var ext [2]byte
+		if _, err := io.ReadFull(br, ext[:]); err != nil {
+			return 0, nil, err
+		}
+		length = uint64(binary.BigEndian.Uint16(ext[:]))
+	case 127:
+		var ext [8]byte
+		if _, err := io.ReadFull(br, ext[:]); err != nil {
+			return 0, nil, err
+		}
+		length = binary.BigEndian.Uint64(ext[:])
+	}
+	payload := make([]byte, length)
+	if len(payload) > 0 {
+		if _, err := io.ReadFull(br, payload); err != nil {
+			return 0, nil, err
+		}
+	}
+	return opcode, payload, nil
+}
+
+func writeMaskedClientFrame(conn net.Conn, opcode byte, payload []byte) error {
+	mask := [4]byte{0x12, 0x34, 0x56, 0x78}
+	var hdr []byte
+	hdr = append(hdr, 0x80|opcode)
+	l := len(payload)
+	switch {
+	case l < 126:
+		hdr = append(hdr, 0x80|byte(l))
+	case l <= 65535:
+		hdr = append(hdr, 0x80|126, byte(l>>8), byte(l))
+	default:
+		var ext [8]byte
+		binary.BigEndian.PutUint64(ext[:], uint64(l))
+		hdr = append(hdr, 0x80|127)
+		hdr = append(hdr, ext[:]...)
+	}
+	hdr = append(hdr, mask[:]...)
+	out := make([]byte, len(hdr)+len(payload))
+	copy(out, hdr)
+	for i, b := range payload {
+		out[len(hdr)+i] = b ^ mask[i%4]
+	}
+	_, err := conn.Write(out)
+	return err
+}
+
+func waitForCondition(t *testing.T, timeout time.Duration, cond func() bool, desc string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", desc)
+}
+
+func TestBroadcastStalledClientIsolation(t *testing.T) {
+	h := New(state.New(), nil)
+	h.sendQueueSize = 4
+	h.writeTimeout = 5 * time.Second
+	h.pingInterval = 0
+	h.pongWait = 0
+
+	healthySrv, healthyRaw, healthyCleanup := newTestWSConn(t)
+	defer healthyCleanup()
+	stalledSrv, stalledRaw, stalledCleanup := newTestWSConn(t)
+	defer stalledCleanup()
+
+	// Shrink stalled peer's TCP receive buffer so its writer blocks quickly when it stops reading.
+	if tc, ok := stalledRaw.(*net.TCPConn); ok {
+		_ = tc.SetReadBuffer(4096)
+	}
+
+	healthyDone := make(chan struct{})
+	go func() {
+		defer close(healthyDone)
+		h.ServeConn(healthySrv, state.DeviceInfo{ID: "healthy", Name: "Healthy", OS: "macOS"}, false, map[string]any{})
+	}()
+
+	stalledDone := make(chan struct{})
+	go func() {
+		defer close(stalledDone)
+		h.ServeConn(stalledSrv, state.DeviceInfo{ID: "stalled", Name: "Stalled", OS: "iOS"}, false, map[string]any{})
+	}()
+
+	waitForCondition(t, 2*time.Second, func() bool {
+		return h.ActiveClientCount() == 2
+	}, "both clients registered")
+
+	// Continuously drain healthy peer in background and track received broadcast sequence numbers.
+	healthyBR := bufio.NewReader(healthyRaw)
+	gotBroadcasts := make(chan int, 256)
+	go func() {
+		for {
+			op, payload, err := readServerFrame(healthyRaw, healthyBR, 3*time.Second)
+			if err != nil {
+				return
+			}
+			if op != 0x1 {
+				continue
+			}
+			var msg struct {
+				Type string `json:"type"`
+				Seq  int    `json:"seq"`
+			}
+			if json.Unmarshal(payload, &msg) == nil && msg.Type == "perf_test" {
+				gotBroadcasts <- msg.Seq
+			}
+		}
+	}()
+
+	// Flood broadcasts with 64KB payloads. The stalled peer never reads, so its TCP send buffer
+	// and bounded outbound queue fill up. Every Broadcast call must stay non-blocking (milliseconds),
+	// well under the 5s writeTimeout, and the stalled peer must be evicted cleanly.
+	blob := strings.Repeat("x", 64*1024)
+	evicted := false
+	sentCount := 0
+	for i := 1; i <= 120; i++ {
+		start := time.Now()
+		h.Broadcast(map[string]any{
+			"type": "perf_test",
+			"seq":  i,
+			"blob": blob,
+		})
+		elapsed := time.Since(start)
+		if elapsed > 100*time.Millisecond {
+			t.Fatalf("Broadcast #%d blocked for %v (want < 100ms)", i, elapsed)
+		}
+		sentCount = i
+		if !h.HasActiveID("stalled") {
+			evicted = true
+			break
+		}
+		// Give writePump a tiny slice to advance into the blocked TCP write.
+		time.Sleep(time.Millisecond)
+	}
+
+	if !evicted {
+		waitForCondition(t, 2*time.Second, func() bool {
+			return !h.HasActiveID("stalled")
+		}, "stalled peer evicted")
+	}
+
+	select {
+	case <-stalledDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stalled peer ServeConn did not exit cleanly after eviction")
+	}
+
+	if !h.HasActiveID("healthy") {
+		t.Fatal("healthy peer should remain connected after stalled peer eviction")
+	}
+
+	// Send one final broadcast and verify healthy peer receives all broadcasts promptly.
+	finalSeq := sentCount + 1
+	h.Broadcast(map[string]any{"type": "perf_test", "seq": finalSeq})
+
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case seq := <-gotBroadcasts:
+			if seq == finalSeq {
+				_ = healthyRaw.Close()
+				<-healthyDone
+				return
+			}
+		case <-deadline:
+			t.Fatalf("healthy peer did not receive final broadcast seq=%d", finalSeq)
+		}
+	}
+}
+
+func TestWriteTimeoutEvictsStalledClient(t *testing.T) {
+	h := New(state.New(), nil)
+	h.sendQueueSize = 128
+	h.writeTimeout = 60 * time.Millisecond
+	h.pingInterval = 0
+	h.pongWait = 0
+
+	srvConn, rawConn, cleanup := newTestWSConn(t)
+	defer cleanup()
+	if tc, ok := rawConn.(*net.TCPConn); ok {
+		_ = tc.SetReadBuffer(4096)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.ServeConn(srvConn, state.DeviceInfo{ID: "slow_write", Name: "Slow", OS: "Android"}, false, map[string]any{})
+	}()
+
+	waitForCondition(t, 2*time.Second, func() bool {
+		return h.ActiveClientCount() == 1
+	}, "slow_write client registered")
+
+	// Push large payloads without reading on rawConn so writePump blocks on socket write and hits writeTimeout.
+	blob := strings.Repeat("y", 64*1024)
+	for i := 0; i < 64 && h.HasActiveID("slow_write"); i++ {
+		h.Broadcast(map[string]any{"type": "fill", "i": i, "blob": blob})
+	}
+
+	waitForCondition(t, 2*time.Second, func() bool {
+		return h.ActiveClientCount() == 0
+	}, "slow_write evicted on write timeout")
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ServeConn did not exit cleanly after write timeout")
+	}
+}
+
+func TestKeepalivePingPongAndZombieReaping(t *testing.T) {
+	h := New(state.New(), nil)
+	h.pingInterval = 25 * time.Millisecond
+	h.pongWait = 80 * time.Millisecond
+	h.writeTimeout = 500 * time.Millisecond
+
+	aliveSrv, aliveRaw, aliveCleanup := newTestWSConn(t)
+	defer aliveCleanup()
+	zombieSrv, zombieRaw, zombieCleanup := newTestWSConn(t)
+	defer zombieCleanup()
+
+	aliveDone := make(chan struct{})
+	go func() {
+		defer close(aliveDone)
+		h.ServeConn(aliveSrv, state.DeviceInfo{ID: "alive", Name: "Alive", OS: "macOS"}, false, map[string]any{})
+	}()
+
+	zombieDone := make(chan struct{})
+	go func() {
+		defer close(zombieDone)
+		h.ServeConn(zombieSrv, state.DeviceInfo{ID: "zombie", Name: "Zombie", OS: "iOS"}, false, map[string]any{})
+	}()
+
+	waitForCondition(t, 2*time.Second, func() bool {
+		return h.ActiveClientCount() == 2
+	}, "alive and zombie clients registered")
+
+	// Alive client responds to server Ping frames with Pong frames and records text messages.
+	aliveBR := bufio.NewReader(aliveRaw)
+	aliveTextCh := make(chan string, 32)
+	pongsSent := make(chan struct{}, 32)
+	go func() {
+		for {
+			op, payload, err := readServerFrame(aliveRaw, aliveBR, 2*time.Second)
+			if err != nil {
+				return
+			}
+			switch op {
+			case 0x9: // Ping
+				_ = writeMaskedClientFrame(aliveRaw, 0xA, payload)
+				select {
+				case pongsSent <- struct{}{}:
+				default:
+				}
+			case 0x1: // Text
+				aliveTextCh <- string(payload)
+			}
+		}
+	}()
+
+	// Zombie client stops reading/responding completely (simulating half-open TCP).
+	_ = zombieRaw
+
+	// Wait for zombie to be reaped automatically after pongWait.
+	select {
+	case <-zombieDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("zombie connection was not reaped by keepalive read deadline")
+	}
+
+	if h.HasActiveID("zombie") {
+		t.Fatal("zombie client still registered after reaping")
+	}
+
+	// Ensure alive client survived multiple pongWait intervals via Ping/Pong.
+	time.Sleep(120 * time.Millisecond)
+	if len(pongsSent) == 0 {
+		t.Fatal("expected alive client to receive at least one server Ping and reply with Pong")
+	}
+	if !h.HasActiveID("alive") {
+		t.Fatal("alive client was unexpectedly disconnected")
+	}
+
+	// Verify alive client still receives broadcasts.
+	h.Broadcast(map[string]any{"type": "still_alive"})
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case msg := <-aliveTextCh:
+			if strings.Contains(msg, `"still_alive"`) {
+				_ = aliveRaw.Close()
+				<-aliveDone
+				return
+			}
+		case <-deadline:
+			t.Fatal("alive client did not receive broadcast after keepalive period")
+		}
+	}
+}
+
+func TestBroadcastDevicesDeduplicatesVolatileLastSeen(t *testing.T) {
+	h := New(state.New(), nil)
+	h.pingInterval = 0
+	h.pongWait = 0
+
+	srvConn, rawConn, cleanup := newTestWSConn(t)
+	defer cleanup()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.ServeConn(srvConn, state.DeviceInfo{
+			ID:         "dev_1",
+			Name:       "Laptop",
+			OS:         "macOS",
+			DeviceType: "desktop",
+			IP:         "10.0.0.1",
+			Battery:    &state.Battery{Level: 80, Charging: false},
+		}, false, map[string]any{})
+	}()
+
+	br := bufio.NewReader(rawConn)
+	// Drain initial "init" and "devices_update" frames.
+	_ = readServerTextFrame(t, rawConn, br)
+	_ = readServerTextFrame(t, rawConn, br)
+
+	// Wait a tick so time.Now().UnixMilli() advances.
+	time.Sleep(5 * time.Millisecond)
+
+	// Send identify with identical fields (only LastSeen changes).
+	identifySame := `{"type":"identify","payload":{"id":"dev_1","name":"Laptop","os":"macOS","deviceType":"desktop","battery":{"level":80,"charging":false}}}`
+	if err := writeMaskedClientFrame(rawConn, 0x1, []byte(identifySame)); err != nil {
+		t.Fatalf("write identify: %v", err)
+	}
+
+	// Send battery_update with identical level/charging (only LastSeen changes).
+	time.Sleep(5 * time.Millisecond)
+	batterySame := `{"type":"battery_update","payload":{"battery":{"level":80,"charging":false}}}`
+	if err := writeMaskedClientFrame(rawConn, 0x1, []byte(batterySame)); err != nil {
+		t.Fatalf("write battery_update: %v", err)
+	}
+
+	// Neither message should trigger a devices_update broadcast.
+	if op, payload, err := readServerFrame(rawConn, br, 80*time.Millisecond); err == nil {
+		t.Fatalf("expected duplicate presence updates with only LastSeen change to be suppressed, got opcode=0x%x payload=%s", op, string(payload))
+	}
+
+	// Now change battery level (meaningful field) -> MUST trigger devices_update.
+	batteryChanged := `{"type":"battery_update","payload":{"battery":{"level":79,"charging":true}}}`
+	if err := writeMaskedClientFrame(rawConn, 0x1, []byte(batteryChanged)); err != nil {
+		t.Fatalf("write changed battery_update: %v", err)
+	}
+	rawFrame := readServerTextFrame(t, rawConn, br)
+	var update struct {
+		Type    string             `json:"type"`
+		Devices []state.DeviceInfo `json:"devices"`
+	}
+	if err := json.Unmarshal(rawFrame, &update); err != nil {
+		t.Fatalf("unmarshal devices_update: %v", err)
+	}
+	if update.Type != "devices_update" || len(update.Devices) != 1 || update.Devices[0].Battery == nil || update.Devices[0].Battery.Level != 79 || !update.Devices[0].Battery.Charging {
+		t.Fatalf("unexpected devices_update after battery change: %+v", update)
+	}
+
+	// Change name via identify -> MUST trigger devices_update.
+	identifyRenamed := `{"type":"identify","payload":{"id":"dev_1","name":"Work MacBook","os":"macOS","deviceType":"desktop"}}`
+	if err := writeMaskedClientFrame(rawConn, 0x1, []byte(identifyRenamed)); err != nil {
+		t.Fatalf("write renamed identify: %v", err)
+	}
+	rawFrame = readServerTextFrame(t, rawConn, br)
+	if err := json.Unmarshal(rawFrame, &update); err != nil {
+		t.Fatalf("unmarshal renamed devices_update: %v", err)
+	}
+	if update.Type != "devices_update" || len(update.Devices) != 1 || update.Devices[0].Name != "Work MacBook" {
+		t.Fatalf("unexpected devices_update after rename: %+v", update)
+	}
+
+	_ = rawConn.Close()
+	<-done
+}
+
+func TestBroadcastDevicesConcurrentWithReadsAndUpdates(t *testing.T) {
+	h := New(state.New(), nil)
+	h.pingInterval = 0
+	h.pongWait = 0
+
+	const numClients = 8
+	var wg sync.WaitGroup
+	cleanups := make([]func(), 0, numClients)
+	rawConns := make([]net.Conn, 0, numClients)
+
+	for i := 0; i < numClients; i++ {
+		srvConn, rawConn, cleanup := newTestWSConn(t)
+		cleanups = append(cleanups, cleanup)
+		rawConns = append(rawConns, rawConn)
+
+		id := fmt.Sprintf("dev_%02d", i)
+		wg.Add(1)
+		go func(sc *ws.Conn, devID string) {
+			defer wg.Done()
+			h.ServeConn(sc, state.DeviceInfo{
+				ID:      devID,
+				Name:    "Peer " + devID,
+				OS:      "Linux",
+				Battery: &state.Battery{Level: 50, Charging: false},
+			}, i == 0, map[string]any{})
+		}(srvConn, id)
+
+		// Drain frames on client side.
+		go func(rc net.Conn) {
+			br := bufio.NewReader(rc)
+			for {
+				if _, _, err := readServerFrame(rc, br, 2*time.Second); err != nil {
+					return
+				}
+			}
+		}(rawConn)
+	}
+	defer func() {
+		for _, rc := range rawConns {
+			_ = rc.Close()
+		}
+		wg.Wait()
+		for _, fn := range cleanups {
+			fn()
+		}
+	}()
+
+	waitForCondition(t, 2*time.Second, func() bool {
+		return h.ActiveClientCount() == numClients
+	}, "all concurrent clients registered")
+
+	var workers sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		workers.Add(1)
+		go func(id int) {
+			defer workers.Done()
+			for j := 0; j < 40; j++ {
+				h.BroadcastDevices()
+				_ = h.Devices()
+				_ = h.RoomDirectory()
+				_ = h.ConnectedCount()
+				if j%5 == 0 {
+					msg := fmt.Sprintf(`{"type":"battery_update","payload":{"battery":{"level":%d,"charging":false}}}`, 50+(j%3))
+					_ = writeMaskedClientFrame(rawConns[id%numClients], 0x1, []byte(msg))
+				}
+			}
+		}(g)
+	}
+	workers.Wait()
+}
+
+func BenchmarkBroadcastWithStalledPeer(b *testing.B) {
+	h := New(state.New(), nil)
+	h.sendQueueSize = 16
+	h.pingInterval = 0
+	h.pongWait = 0
+
+	// Register 20 healthy clients with buffered channels drained in background.
+	clients := make([]*client, 0, 21)
+	for i := 0; i < 20; i++ {
+		c := &client{
+			info: state.DeviceInfo{ID: fmt.Sprintf("healthy_%02d", i), Name: "Healthy"},
+			send: make(chan outboundMsg, 64),
+			done: make(chan struct{}),
+		}
+		h.clients[c] = struct{}{}
+		clients = append(clients, c)
+		go func(cl *client) {
+			for {
+				select {
+				case <-cl.done:
+					return
+				case <-cl.send:
+				}
+			}
+		}(c)
+	}
+	// Add a stalled client with a full queue (never drained).
+	stalled := &client{
+		info: state.DeviceInfo{ID: "stalled_peer", Name: "Stalled"},
+		send: make(chan outboundMsg, 1),
+		done: make(chan struct{}),
+	}
+	stalled.send <- outboundMsg{kind: outboundText, data: []byte(`{"type":"fill"}`)}
+	h.clients[stalled] = struct{}{}
+	clients = append(clients, stalled)
+
+	defer func() {
+		for _, c := range clients {
+			c.close()
+		}
+	}()
+
+	payload := map[string]any{"type": "chat_message", "text": "benchmark broadcast"}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		h.Broadcast(payload)
+	}
+}
+
+func BenchmarkBroadcastDevicesDedup(b *testing.B) {
+	h := New(state.New(), nil)
+	for i := 0; i < 50; i++ {
+		info := state.DeviceInfo{
+			ID:         fmt.Sprintf("dev_%02d", i),
+			Name:       fmt.Sprintf("Device %02d", i),
+			OS:         "macOS",
+			DeviceType: "desktop",
+			IP:         fmt.Sprintf("10.0.0.%d", i+1),
+			LastSeen:   1000,
+			Battery:    &state.Battery{Level: 80, Charging: false},
+		}
+		c := &client{
+			info: info,
+			send: make(chan outboundMsg, 16),
+			done: make(chan struct{}),
+		}
+		h.clients[c] = struct{}{}
+		h.recordRoomDirLocked(info)
+	}
+	// Prime initial broadcast so subsequent LastSeen-only updates hit deduplication.
+	h.BroadcastDevices()
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		h.mu.Lock()
+		for c := range h.clients {
+			c.info.LastSeen++
+			break
+		}
+		h.presenceGen++
+		h.mu.Unlock()
+		h.BroadcastDevices()
+	}
+}
+
+func BenchmarkBroadcastDevicesConcurrentReads(b *testing.B) {
+	h := New(state.New(), nil)
+	for i := 0; i < 50; i++ {
+		info := state.DeviceInfo{
+			ID:         fmt.Sprintf("dev_%02d", i),
+			Name:       fmt.Sprintf("Device %02d", i),
+			OS:         "macOS",
+			DeviceType: "desktop",
+			IP:         fmt.Sprintf("10.0.0.%d", i+1),
+			LastSeen:   1000,
+			Battery:    &state.Battery{Level: 80, Charging: false},
+		}
+		c := &client{
+			info: info,
+			send: make(chan outboundMsg, 16),
+			done: make(chan struct{}),
+		}
+		h.clients[c] = struct{}{}
+		h.recordRoomDirLocked(info)
+	}
+	h.BroadcastDevices()
+
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		i := 0
+		for pb.Next() {
+			if i%2 == 0 {
+				h.BroadcastDevices()
+			} else {
+				_ = h.Devices()
+			}
+			i++
+		}
+	})
 }
