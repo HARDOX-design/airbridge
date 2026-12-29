@@ -309,7 +309,7 @@ function TargetSizeHarness() {
         onToggleTheme: () => {},
         onOpenQR: () => {},
         onUpdateName: () => {},
-        onRingPhone: () => {},
+        onRingDevice: () => {},
         onPingMac: () => {},
       })
     );

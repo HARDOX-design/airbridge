@@ -260,7 +260,7 @@ function HarnessInner() {
       onToggleTheme: () => {},
       onOpenQR: () => {},
       onUpdateName: () => {},
-      onRingPhone: () => {},
+      onRingDevice: () => {},
       onPingMac: () => {},
       onShowToast: showToast,
     }),
