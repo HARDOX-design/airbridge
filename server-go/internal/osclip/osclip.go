@@ -116,12 +116,6 @@ func ParseMacClipboardImageInfo(info string) (MacImageDesc, bool) {
 	return MacImageDesc{}, false
 }
 
-// FormatMacWatcherScript returns a JXA script emitting NSPasteboard changeCount updates
-// with password-manager concealed/transient/auto-generated pasteboard filtering enabled.
-func FormatMacWatcherScript(interval time.Duration) string {
-	return FormatMacWatcherScriptWithOptions(interval, true)
-}
-
 // FormatMacWatcherScriptWithOptions returns a JXA script emitting NSPasteboard changeCount updates.
 func FormatMacWatcherScriptWithOptions(interval time.Duration, excludePasswords bool) string {
 	ms := interval.Milliseconds()
@@ -163,12 +157,6 @@ func FormatMacWatcherScriptWithOptions(interval time.Duration, excludePasswords 
 		"  }",
 		"}",
 	}, "\n")
-}
-
-// FormatWinWatcherScript returns a PowerShell script emitting clipboard sequence bumps
-// with Windows monitor-exclusion format filtering enabled.
-func FormatWinWatcherScript(interval time.Duration) string {
-	return FormatWinWatcherScriptWithOptions(interval, true)
 }
 
 // FormatWinWatcherScriptWithOptions returns a PowerShell script emitting clipboard sequence bumps.

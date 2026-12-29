@@ -77,6 +77,8 @@ if ($From -ne "") {
   Stop-AirBridgeProcess
   Copy-Item -Force $From $BinPath
 } else {
+  $GoReleaseMarker = "airbridge-go-release.json"
+  $RequireMarker = ($Tag -eq "")
   $ApiUrl = if ($Tag -ne "") {
     "https://api.github.com/repos/$Repo/releases/tags/$Tag"
   } else {
@@ -89,6 +91,10 @@ if ($From -ne "") {
   $Sums = $null
   foreach ($Rel in $Releases) {
     if ($Rel.draft) { continue }
+    if ($RequireMarker) {
+      $Marker = $Rel.assets | Where-Object { $_.name -eq $GoReleaseMarker } | Select-Object -First 1
+      if (-not $Marker) { continue }
+    }
     $Found = $Rel.assets | Where-Object { $_.name -like "*windows-x64.zip" } | Select-Object -First 1
     if ($Found) {
       $Asset = $Found
@@ -97,6 +103,9 @@ if ($From -ne "") {
     }
   }
   if (-not $Asset) {
+    if ($RequireMarker) {
+      throw "Could not find a Go release containing $GoReleaseMarker and a windows-x64.zip asset in GitHub Releases (pass -Tag <tag> to install a specific release)."
+    }
     throw "Could not find a windows-x64.zip asset in GitHub Releases."
   }
   if (-not $Sums) {

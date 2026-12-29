@@ -17,7 +17,7 @@ const {
   encodeRemotePath,
   downloadAndMaybeDecryptFile,
 } = require('./receive');
-const { resolvePassphrase } = require('./e2ee');
+const { createCachedPassphraseResolver } = require('./e2ee');
 
 const DEFAULT_INITIAL_RECONNECT_DELAY_MS = 500;
 const DEFAULT_MAX_RECONNECT_DELAY_MS = 30000;
@@ -156,26 +156,17 @@ function watchFiles(options) {
   const inFlightDirs = new Map();
   const inFlightBatches = new Set();
 
-  let cachedPassphrasePromise = null;
-  const getPassphrase = () => {
-    if (!cachedPassphrasePromise) {
-      cachedPassphrasePromise = resolvePassphrase({
-        passphrase,
-        passphraseEnv,
-        passphraseFile,
-        env,
-        cwd,
-        promptPassphrase,
-        stdin,
-        stderr,
-        signal,
-      }).catch((err) => {
-        cachedPassphrasePromise = null;
-        throw err;
-      });
-    }
-    return cachedPassphrasePromise;
-  };
+  const getPassphrase = createCachedPassphraseResolver({
+    passphrase,
+    passphraseEnv,
+    passphraseFile,
+    env,
+    cwd,
+    promptPassphrase,
+    stdin,
+    stderr,
+    signal,
+  });
 
   return new Promise((resolve, reject) => {
     let settled = false;

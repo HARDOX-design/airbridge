@@ -911,13 +911,13 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
       )}
 
       {kind === 'image' && (
-        <div className={`w-full h-full flex ${zoomed ? 'overflow-auto p-3' : 'items-center justify-center'}`}>
+        <div className={`w-full h-full flex p-3 ${zoomed ? 'overflow-auto' : 'items-center justify-center'}`}>
           <button
             type="button"
             onClick={onToggleZoom}
             aria-pressed={zoomed}
             aria-label={zoomed ? `${t('filePreview.zoomOut')} ${fileName}` : `${t('filePreview.zoomIn')} ${fileName}`}
-            className={`flex items-center justify-center bg-transparent border-0 p-0 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#60A5FA] focus-visible:ring-inset ${
+            className={`flex items-center justify-center bg-transparent border-0 p-0 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--preview-stage)] ${
               zoomed ? 'm-auto shrink-0 cursor-zoom-out' : 'w-full h-full cursor-zoom-in'
             }`}
           >
@@ -937,7 +937,7 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
               className={
                 zoomed
                   ? 'w-[150%] max-w-none h-auto block rounded-xl'
-                  : 'max-w-full max-h-[76vh] object-contain block'
+                  : 'max-w-full max-h-full object-contain block rounded-xl'
               }
             />
           </button>

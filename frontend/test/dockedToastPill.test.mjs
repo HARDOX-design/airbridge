@@ -137,6 +137,8 @@ function HarnessInner() {
         type,
         ...(options?.lang ? { lang: options.lang } : {}),
         ...(options?.actionLabel ? { actionLabel: options.actionLabel } : {}),
+        ...(options?.restoreFocusTarget ? { restoreFocusTarget: options.restoreFocusTarget } : {}),
+        ...(options?.dismissFocusTarget ? { dismissFocusTarget: options.dismissFocusTarget } : {}),
         onDismiss: () => {
           const remaining = dismissToastEntry(queueRef.current, toastId, Date.now());
           syncQueue(remaining);
@@ -177,6 +179,12 @@ function HarnessInner() {
 
   useEffect(() => {
     window.__showToast = showToast;
+    window.__clearStandardToast = () => {
+      syncQueue({
+        standard: null,
+        undo: queueRef.current.undo,
+      });
+    };
     window.__setTransferring = setIsTransferring;
     window.__showUndoToast = (message) => {
       showToast(message, 'warning', {
@@ -267,7 +275,29 @@ function HarnessInner() {
         'div',
         { className: 'rounded-2xl border p-6', style: { borderColor: 'var(--border)' } },
         React.createElement('h1', { className: 'text-lg font-semibold mb-2' }, 'Transfer Stage'),
-        React.createElement('p', { className: 'text-sm opacity-70' }, 'Drag and drop files or folders here.')
+        React.createElement('p', { className: 'text-sm opacity-70' }, 'Drag and drop files or folders here.'),
+        React.createElement(
+          'div',
+          { className: 'mt-4 flex items-center gap-3' },
+          React.createElement(
+            'button',
+            {
+              type: 'button',
+              'data-testid': 'stage-primary-action',
+              className: 'px-3 py-1.5 rounded-lg border text-xs font-medium',
+            },
+            'Select Files'
+          ),
+          React.createElement(
+            'button',
+            {
+              type: 'button',
+              'data-testid': 'stage-secondary-action',
+              className: 'px-3 py-1.5 rounded-lg border text-xs font-medium',
+            },
+            'Browse Folder'
+          )
+        )
       )
     )
   );
@@ -456,24 +486,103 @@ async function run() {
     );
     assert.match((await toastPill.textContent()) || '', /Failed to copy image/);
 
-    // Focus dismiss button and move mouse away -> still paused due to focus
+    // Focus a dashboard control first, then move focus to dismiss button and move mouse away -> still paused due to focus
+    const stagePrimaryBtn = page.getByTestId('stage-primary-action');
+    await stagePrimaryBtn.focus();
     await dismissBtn.focus();
     await page.mouse.move(10, 750);
     await page.waitForTimeout(900);
     assert.equal(await toastPill.isVisible(), true, 'Standard toast must remain visible while focused');
 
-    // Dismissing error immediately promotes queued success toast and announces it politely
+    // Dismissing error via Enter immediately promotes queued success toast, announces it politely,
+    // and keeps keyboard focus on the dismiss button (no remount focus drop)
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => {
       const el = document.querySelector('[data-testid="docked-toast-pill"]');
       return Boolean(el && /Pairing link copied/.test(el.textContent || ''));
     });
+    const activeAfterPromotion = await page.evaluate(() => ({
+      tagName: document.activeElement?.tagName,
+      testId: document.activeElement?.getAttribute('data-testid'),
+    }));
+    assert.equal(
+      activeAfterPromotion.testId,
+      'docked-toast-pill-dismiss',
+      `Expected focus to stay on docked-toast-pill-dismiss after queued promotion, got ${JSON.stringify(activeAfterPromotion)}`
+    );
     await page.waitForTimeout(80);
     const politeText = await page.getByTestId('live-announcer-polite').textContent();
     assert.match(politeText || '', /Pairing link copied/);
-    await dismissBtn.click();
+
+    // Dismissing the final toast via Enter restores focus to the pre-entry dashboard control (never BODY)
+    await page.keyboard.press('Enter');
     await toastPill.waitFor({ state: 'hidden' });
-    console.log('  [PASS] Hover/focus pause, error queuing, and promotion announcement parity verified');
+    await page.waitForTimeout(60);
+    const activeAfterFinalEnter = await page.evaluate(() => ({
+      tagName: document.activeElement?.tagName,
+      testId: document.activeElement?.getAttribute('data-testid'),
+    }));
+    assert.notEqual(
+      activeAfterFinalEnter.tagName,
+      'BODY',
+      'Focus must not drop to BODY after dismissing the final toast'
+    );
+    assert.equal(
+      activeAfterFinalEnter.testId,
+      'stage-primary-action',
+      `Expected focus to return to pre-entry control stage-primary-action, got ${JSON.stringify(activeAfterFinalEnter)}`
+    );
+
+    // Dismissing via Space with explicit dismissFocusTarget moves focus to that target
+    await page.evaluate(() =>
+      window.__showToast('Transfer queued', 'info', {
+        durationMs: 4000,
+        dismissFocusTarget: () => document.querySelector('[data-testid="stage-secondary-action"]'),
+      })
+    );
+    await toastPill.waitFor({ state: 'visible' });
+    await stagePrimaryBtn.focus();
+    await dismissBtn.focus();
+    await page.keyboard.press('Space');
+    await toastPill.waitFor({ state: 'hidden' });
+    await page.waitForTimeout(60);
+    const activeAfterSpaceDismiss = await page.evaluate(() => ({
+      tagName: document.activeElement?.tagName,
+      testId: document.activeElement?.getAttribute('data-testid'),
+    }));
+    assert.equal(
+      activeAfterSpaceDismiss.testId,
+      'stage-secondary-action',
+      `Expected focus to move to dismissFocusTarget stage-secondary-action, got ${JSON.stringify(activeAfterSpaceDismiss)}`
+    );
+
+    // Programmatic clear while focused with no pre-entry element falls back to #main-content (never BODY)
+    await page.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      window.__showToast('Background sync finished', 'info', { durationMs: 4000 });
+    });
+    await toastPill.waitFor({ state: 'visible' });
+    await dismissBtn.focus();
+    await page.evaluate(() => window.__clearStandardToast());
+    await toastPill.waitFor({ state: 'hidden' });
+    await page.waitForTimeout(60);
+    const activeAfterProgrammaticClear = await page.evaluate(() => ({
+      tagName: document.activeElement?.tagName,
+      id: document.activeElement?.id,
+    }));
+    assert.notEqual(
+      activeAfterProgrammaticClear.tagName,
+      'BODY',
+      'Focus must not drop to BODY when a focused toast clears programmatically'
+    );
+    assert.equal(
+      activeAfterProgrammaticClear.id,
+      'main-content',
+      `Expected focus fallback to #main-content, got ${JSON.stringify(activeAfterProgrammaticClear)}`
+    );
+    console.log('  [PASS] Hover/focus pause, error queuing, promotion focus retention, and final focus recovery verified');
 
     await desktopCtx.close();
 

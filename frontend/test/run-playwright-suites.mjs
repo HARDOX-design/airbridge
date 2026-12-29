@@ -230,7 +230,11 @@ export async function runSuites(suites, options = {}) {
     options.concurrency !== undefined
       ? {
           value: options.concurrency,
-          envVarName: options.concurrencyEnvVar ?? concurrencyEnvVars[0] ?? 'PLAYWRIGHT_SUITES_CONCURRENCY',
+          envVarName:
+            options.concurrencyEnvName ??
+            options.concurrencyEnvVar ??
+            concurrencyEnvVars[0] ??
+            'PLAYWRIGHT_SUITES_CONCURRENCY',
         }
       : resolveConcurrencyFromEnv(env, concurrencyEnvVars);
 
@@ -240,8 +244,9 @@ export async function runSuites(suites, options = {}) {
   const startedAt = Date.now();
 
   if (!quiet) {
+    const suiteLabel = /\bsuites$/i.test(label) ? label : `${label} suites`;
     process.stdout.write(
-      `Running ${totalCount} ${label} suites with concurrency ${concurrency}...\n`,
+      `Running ${totalCount} ${suiteLabel} with concurrency ${concurrency}...\n`,
     );
   }
 

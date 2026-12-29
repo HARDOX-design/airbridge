@@ -44,7 +44,7 @@ import type { SecurityAuditEvent } from '../utils/securityAuditHelpers';
 import { getAuthHeaders, getHostToken, getOfficePin, getSessionAuthToken } from '../utils/device';
 import { serverUrl } from '../utils/serverUrl';
 import { copyToClipboard } from '../utils/clipboard';
-import { translateSecurityAuditEventType, useTranslation } from '../i18n';
+import { getFallbackLang, translateSecurityAuditEventType, useTranslation } from '../i18n';
 
 interface NetworkTroubleshooterModalProps {
   isOpen: boolean;
@@ -281,30 +281,31 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
     );
     const detailParts = [
       hostClipboard.displayServer && hostClipboard.displayServer !== 'native'
-        ? `Display: ${hostClipboard.displayServer}`
+        ? t('troubleshooter.hostClipboardDisplay', { displayServer: hostClipboard.displayServer })
         : null,
-      tools.length > 0 ? `Tools: ${tools.join(', ')}` : null,
+      tools.length > 0 ? t('troubleshooter.hostClipboardTools', { tools: tools.join(', ') }) : null,
     ].filter((part): part is string => Boolean(part));
     const detail = detailParts.length > 0 ? detailParts.join(' · ') : undefined;
+    const label = t('troubleshooter.hostClipboardLabel');
 
     if (hostClipboard.status === 'ready') {
       return {
         id: 'host_diagnostics',
-        label: 'Host Clipboard',
+        label,
         status: 'pass',
-        summary: 'Host clipboard ready (text & images)',
+        summary: t('troubleshooter.hostClipboardReady'),
         detail,
       };
     }
     if (hostClipboard.status === 'partial') {
       return {
         id: 'host_diagnostics',
-        label: 'Host Clipboard',
+        label,
         status: 'warn',
         summary:
           hostClipboard.canRead || hostClipboard.canWrite
-            ? 'Text clipboard ready · image clipboard unavailable'
-            : 'Host clipboard partially available',
+            ? t('troubleshooter.hostClipboardPartialTextOnly')
+            : t('troubleshooter.hostClipboardPartial'),
         detail,
         hint: hostClipboard.hint || undefined,
       };
@@ -312,21 +313,21 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
     if (hostClipboard.displayServer === 'none') {
       return {
         id: 'host_diagnostics',
-        label: 'Host Clipboard',
+        label,
         status: 'warn',
-        summary: 'Headless host (no display server detected)',
-        detail: 'Display: none',
+        summary: t('troubleshooter.hostClipboardHeadless'),
+        detail: t('troubleshooter.hostClipboardDisplay', { displayServer: hostClipboard.displayServer }),
       };
     }
     return {
       id: 'host_diagnostics',
-      label: 'Host Clipboard',
+      label,
       status: 'warn',
-      summary: `Host clipboard sync unavailable (${hostClipboard.displayServer})`,
+      summary: t('troubleshooter.hostClipboardUnavailable', { displayServer: hostClipboard.displayServer }),
       detail,
       hint: hostClipboard.hint || undefined,
     };
-  }, [hostClipboard]);
+  }, [hostClipboard, t]);
 
   const hasFailedProbe = probes.some((p) => p.status === 'fail');
   const hasWarnProbe = probes.some((p) => p.status === 'warn') || hostClipboardCheck?.status === 'warn';
@@ -665,7 +666,11 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
                 </p>
               )}
               {hostClipboardCheck.hint && (
-                <p className="text-[11px] leading-relaxed" style={{ color: 'var(--status-warning-text)' }}>
+                <p
+                  lang={getFallbackLang(locale, true)}
+                  className="text-[11px] leading-relaxed"
+                  style={{ color: 'var(--status-warning-text)' }}
+                >
                   {hostClipboardCheck.hint}
                 </p>
               )}

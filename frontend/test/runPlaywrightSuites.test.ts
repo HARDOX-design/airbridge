@@ -39,7 +39,7 @@ interface A11yRunnerModule {
   A11Y_FLOW_SUITES: string[];
   DEFAULT_CONCURRENCY: number;
   formatDuration: (durationMs: number) => string;
-  parseConcurrency: (rawValue: unknown, suiteCount?: number) => number;
+  parseConcurrency: (rawValue: unknown, suiteCount?: number, envVarName?: string) => number;
   runSuite: (suite: string, options?: Record<string, unknown>) => Promise<SuiteResult>;
   runSuites: (suites?: string[], options?: Record<string, unknown>) => Promise<RunSuitesSummary>;
 }
@@ -269,7 +269,7 @@ process.kill(process.pid, 'SIGTERM');
     }
   });
 
-  it('preserves backward-compatible exports in run-a11y-flows.mjs', () => {
+  it('preserves backward-compatible exports in run-a11y-flows.mjs', async () => {
     assert.equal(DEFAULT_CONCURRENCY, 2);
     assert.equal(A11Y_DEFAULT_CONCURRENCY, 2);
     assert.equal(A11Y_FLOW_SUITES.length, 15);
@@ -279,6 +279,19 @@ process.kill(process.pid, 'SIGTERM');
     assert.equal(typeof a11yRunSuites, 'function');
     assert.equal(a11yFormatDuration(1500), formatDuration(1500));
     assert.equal(a11yParseConcurrency(undefined), 2);
+    assert.throws(
+      () => a11yParseConcurrency('bad', 3, 'BROWSER_SUITES_CONCURRENCY'),
+      /Invalid BROWSER_SUITES_CONCURRENCY="bad"/,
+    );
+    await assert.rejects(
+      () =>
+        a11yRunSuites(['test/nonexistent.test.mjs'], {
+          concurrency: '0',
+          concurrencyEnvName: 'BROWSER_SUITES_CONCURRENCY',
+          quiet: true,
+        }),
+      /Invalid BROWSER_SUITES_CONCURRENCY="0"/,
+    );
     assert.equal(typeof runSuite, 'function');
   });
 });

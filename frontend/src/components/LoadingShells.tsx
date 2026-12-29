@@ -154,7 +154,6 @@ export const RouteLoadingShell: React.FC<RouteLoadingShellProps> = ({
 
 export interface TabLoadingShellProps {
   title: string;
-  subtitle?: string;
   onCancel?: () => void;
   cancelLabel?: string;
   delayMs?: number;
@@ -354,7 +353,6 @@ export const InlineLoadingShell: React.FC<InlineLoadingShellProps> = ({
 export interface ModalLoadingShellProps {
   title: string;
   onClose?: () => void;
-  closeLabel?: string;
   variant?: 'modal' | 'drawer';
   delayMs?: number;
 }
@@ -362,7 +360,6 @@ export interface ModalLoadingShellProps {
 const ModalLoadingShellContent: React.FC<Omit<ModalLoadingShellProps, 'delayMs'>> = ({
   title,
   onClose,
-  closeLabel,
   variant = 'modal',
 }) => {
   const { t } = useTranslation();
@@ -442,7 +439,7 @@ const ModalLoadingShellContent: React.FC<Omit<ModalLoadingShellProps, 'delayMs'>
                 onClick={onClose}
                 className="ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0"
               >
-                {closeLabel || t('common.close')}
+                {t('common.close')}
               </button>
             )}
           </div>

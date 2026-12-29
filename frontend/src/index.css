@@ -44,8 +44,9 @@
   --preview-btn-hover: rgba(17, 24, 39, 0.12);
   --preview-text: #111827;
   --preview-text-muted: #4B5563;
-  --preview-slider-track: rgba(17, 24, 39, 0.24);
-  --preview-slider-buffer: rgba(17, 24, 39, 0.18);
+  --preview-slider-track: rgba(17, 24, 39, 0.10);
+  --preview-slider-track-border: #6B7280;
+  --preview-slider-buffer: rgba(17, 24, 39, 0.30);
   --preview-slider-fill: var(--accent);
   --preview-overlay: rgba(255, 255, 255, 0.85);
   --preview-code-text: #1F2937;
@@ -159,6 +160,7 @@ html[data-layout-width="wide"] .ab-main-container {
   --preview-text: #FFFFFF;
   --preview-text-muted: #A1A1AA;
   --preview-slider-track: rgba(255, 255, 255, 0.40);
+  --preview-slider-track-border: rgba(255, 255, 255, 0.45);
   --preview-slider-buffer: rgba(255, 255, 255, 0.25);
   --preview-slider-fill: #60A5FA;
   --preview-overlay: rgba(12, 12, 14, 0.75);
@@ -176,6 +178,7 @@ html[data-layout-width="wide"] .ab-main-container {
   --preview-text: #FFFFFF;
   --preview-text-muted: #A1A1AA;
   --preview-slider-track: rgba(255, 255, 255, 0.40);
+  --preview-slider-track-border: rgba(255, 255, 255, 0.45);
   --preview-slider-buffer: rgba(255, 255, 255, 0.25);
   --preview-slider-fill: #60A5FA;
   --preview-overlay: rgba(12, 12, 14, 0.75);

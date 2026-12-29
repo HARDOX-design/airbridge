@@ -28,6 +28,7 @@ const {
   stripEncryptedExtension,
   decryptFileAesGcm,
   resolvePassphrase,
+  createCachedPassphraseResolver,
 } = require('../lib/e2ee');
 const { parseShareLinkUrl, downloadTargets } = require('../lib/receive');
 const { runCli } = require('../airbridge');
@@ -402,6 +403,90 @@ describe('ABENC1 E2EE decryption compatibility & security', () => {
         }),
       /non-interactive mode/,
     );
+  });
+
+  it('createCachedPassphraseResolver shares concurrent lookups, caches resolved values, and retries after rejections or sync throws', async () => {
+    // 1. Options-object mode: concurrent calls share one prompt, resolved value is cached.
+    let promptCalls = 0;
+    let releasePrompt;
+    const promptGate = new Promise((resolve) => {
+      releasePrompt = resolve;
+    });
+
+    const cachedFromOptions = createCachedPassphraseResolver({
+      promptPassphrase: async () => {
+        promptCalls += 1;
+        await promptGate;
+        return 'shared-secret';
+      },
+    });
+
+    const p1 = cachedFromOptions();
+    const p2 = cachedFromOptions();
+    assert.equal(p1, p2);
+    assert.equal(promptCalls, 1);
+
+    releasePrompt();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    assert.equal(r1, 'shared-secret');
+    assert.equal(r2, 'shared-secret');
+
+    const r3 = await cachedFromOptions();
+    assert.equal(r3, 'shared-secret');
+    assert.equal(promptCalls, 1);
+
+    // 2. Options-object mode: rejection clears the cache so the next call retries.
+    let retryPromptCalls = 0;
+    const retryingFromOptions = createCachedPassphraseResolver({
+      promptPassphrase: async () => {
+        retryPromptCalls += 1;
+        if (retryPromptCalls === 1) {
+          throw new Error('prompt cancelled');
+        }
+        return 'recovered-secret';
+      },
+    });
+
+    await assert.rejects(() => retryingFromOptions(), /prompt cancelled/);
+    assert.equal(retryPromptCalls, 1);
+    assert.equal(await retryingFromOptions(), 'recovered-secret');
+    assert.equal(await retryingFromOptions(), 'recovered-secret');
+    assert.equal(retryPromptCalls, 2);
+
+    // 3. Callback-getter mode: synchronous throws and async rejections clear the cache,
+    //    and concurrent/subsequent calls share the eventual resolved value.
+    let getterCalls = 0;
+    let releaseGetter;
+    const getterGate = new Promise((resolve) => {
+      releaseGetter = resolve;
+    });
+
+    const cachedFromGetter = createCachedPassphraseResolver(() => {
+      getterCalls += 1;
+      if (getterCalls === 1) {
+        throw new Error('sync getter boom');
+      }
+      if (getterCalls === 2) {
+        return Promise.reject(new Error('async getter boom'));
+      }
+      return getterGate.then(() => 'getter-secret');
+    });
+
+    await assert.rejects(() => cachedFromGetter(), /sync getter boom/);
+    assert.equal(getterCalls, 1);
+
+    await assert.rejects(() => cachedFromGetter(), /async getter boom/);
+    assert.equal(getterCalls, 2);
+
+    const g1 = cachedFromGetter();
+    const g2 = cachedFromGetter();
+    assert.equal(g1, g2);
+    releaseGetter();
+    const [gv1, gv2] = await Promise.all([g1, g2]);
+    assert.equal(gv1, 'getter-secret');
+    assert.equal(gv2, 'getter-secret');
+    assert.equal(await cachedFromGetter(), 'getter-secret');
+    assert.equal(getterCalls, 3);
   });
 });
 

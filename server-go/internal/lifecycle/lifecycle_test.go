@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -97,7 +98,7 @@ func TestStagedRebindRollbackAndStop(t *testing.T) {
 		t.Fatalf("expected staged rebind to %d, got %+v", p2, rebindRes)
 	}
 	// Old port token must be removed and new port token created.
-	if _, err := os.Stat(filepath.Join(dataDir, fmt.Sprintf("host-token-%d.json", p1))); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dataDir, fmt.Sprintf("host-token-%d.json", p1))); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected old host-token-%d.json to be removed after rebind, err=%v", p1, err)
 	}
 	rec2, err := security.ReadHostRuntimeToken(dataDir, p2)
@@ -125,7 +126,7 @@ func TestStagedRebindRollbackAndStop(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for StopChan to close")
 	}
-	if _, err := os.Stat(filepath.Join(dataDir, fmt.Sprintf("host-token-%d.json", p2))); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dataDir, fmt.Sprintf("host-token-%d.json", p2))); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected host-token-%d.json to be removed on Stop, err=%v", p2, err)
 	}
 }

@@ -30,8 +30,12 @@ export const A11Y_FLOW_SUITES = [
   'test/directDropModalA11y.test.mjs',
 ];
 
-export function parseConcurrency(rawValue, suiteCount = A11Y_FLOW_SUITES.length) {
-  return parseSharedConcurrency(rawValue, suiteCount, 'A11Y_FLOWS_CONCURRENCY');
+export function parseConcurrency(
+  rawValue,
+  suiteCount = A11Y_FLOW_SUITES.length,
+  envVarName = 'A11Y_FLOWS_CONCURRENCY',
+) {
+  return parseSharedConcurrency(rawValue, suiteCount, envVarName);
 }
 
 export async function runSuites(suites = A11Y_FLOW_SUITES, options = {}) {

@@ -56,7 +56,7 @@
 
           <nav class="island-nav" id="island-nav" aria-label="Primary navigation">
             <span class="nav-pill" id="nav-pill" aria-hidden="true"></span>
-            <a href="#demo" class="nav-link is-active">Live Demo</a>
+            <a href="#demo" class="nav-link is-active" aria-current="location">Live Demo</a>
             <a href="#features" class="nav-link">Playground</a>
             <a href="#downloads" class="nav-link">Downloads</a>
             <a href="#quickstart" class="nav-link">Quickstart</a>
@@ -208,7 +208,7 @@
 
             <div class="demo-canvas">
               <!-- Ringing alert banner (shown when user clicks Ring All) -->
-              <div class="ring-banner" id="ring-banner" hidden>
+              <div class="ring-banner" id="ring-banner" role="alert" hidden>
                 <span><i class="live-dot pulse" aria-hidden="true"></i>Ringing all nearby devices...</span>
                 <button type="button" class="demo-vact apple-press" id="ring-stop-btn">Stop</button>
               </div>
@@ -303,7 +303,7 @@
                   </div>
                   <div class="vault-controls">
                     <input type="search" id="vault-search" class="vault-search" placeholder="Search vault..." aria-label="Search shared vault" />
-                    <button type="button" class="demo-vact apple-press" id="vault-view-toggle" aria-label="Toggle grid view">Grid</button>
+                    <button type="button" class="demo-vact apple-press" id="vault-view-toggle">Grid</button>
                   </div>
                 </div>
                 <div class="demo-vault" id="demo-vault"></div>
@@ -453,7 +453,7 @@
             </div>
             <div class="mini-ui mini-qr-box">
               <div class="qr-frame" id="bento-qr-frame">
-                <svg viewBox="0 0 64 64" fill="currentColor" id="bento-qr-svg"></svg>
+                <svg viewBox="0 0 64 64" fill="currentColor" id="bento-qr-svg" role="img" aria-label="QR code to join AirBridge room at http://192.168.1.10:5050"></svg>
                 <span class="qr-scan-line"></span>
               </div>
               <div class="mini-actions">
@@ -473,7 +473,7 @@
                 <input type="text" id="bento-pin-input" maxlength="4" inputmode="numeric" class="pin-verify-input" placeholder="4829" aria-label="Enter 4-digit PIN" />
                 <button type="button" class="d-btn d-btn-solid apple-press" id="bento-pin-btn">Unlock</button>
               </div>
-              <span class="mini-sec-pill" id="bento-pin-status"><i class="live-dot" aria-hidden="true"></i>Locked · Enter PIN</span>
+              <span class="mini-sec-pill" id="bento-pin-status" role="status" aria-live="polite"><i class="live-dot" aria-hidden="true"></i>Locked · Enter PIN</span>
             </div>
           </article>
 
@@ -803,7 +803,7 @@
           <button type="button" class="seg-btn" data-pair-mode="code" aria-pressed="false">6-Digit Code</button>
         </div>
         <div class="pair-qr-pane" id="pair-qr-pane">
-          <div class="modal-qr"><svg viewBox="0 0 64 64" fill="currentColor" id="modal-qr-svg"></svg></div>
+          <div class="modal-qr"><svg viewBox="0 0 64 64" fill="currentColor" id="modal-qr-svg" role="img" aria-label="QR code to join AirBridge room at http://192.168.1.10:5050"></svg></div>
         </div>
         <div class="pair-code-pane" id="pair-code-pane" hidden>
           <div class="pair-code-display" id="pair-code-display">482 916</div>
@@ -838,7 +838,8 @@
     </dialog>
 
     <!-- Toast with optional Undo action -->
-    <div class="toast" id="toast" popover="manual" aria-live="polite">
+    <div id="toast-live-region" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+    <div class="toast" id="toast" popover="manual">
       <i class="live-dot" aria-hidden="true"></i>
       <span id="toast-text"></span>
       <button type="button" class="toast-undo" id="toast-undo" hidden>Undo</button>

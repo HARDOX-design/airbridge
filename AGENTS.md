@@ -46,6 +46,7 @@ npm run test:pairing-stage
 npm run test:drag-drop
 npm run test:docs-a11y
 npm run test:undo-flows
+npm run test:browser-suites
 ```
 
 - `npm run typecheck`: Runs `tsc -b --noEmit` to typecheck all referenced TypeScript projects (`tsconfig.app.json`, `tsconfig.node.json`, and `tsconfig.test.json`).
@@ -63,6 +64,7 @@ npm run test:undo-flows
 - `npm run test:drag-drop`: Runs the Playwright suite for `DragDropPortal` visibility, peer-chat dropzone handoff, and window blur cleanup (`contrast` job in CI).
 - `npm run test:docs-a11y`: Runs all 3 docs Playwright suites (`test/docs-a11y.audit.mjs`, `test/docs-landing-a11y.audit.mjs`, and `test/docs-mobile-handoff.test.mjs`) concurrently via `test/run-playwright-suites.mjs` with isolated Vite caches and continue-on-failure summary reporting (default concurrency 2; override with `PLAYWRIGHT_SUITES_CONCURRENCY` or `A11Y_FLOWS_CONCURRENCY`; `contrast` job in CI).
 - `npm run test:undo-flows`: Runs all 3 undo/toast Playwright suites for `ConfirmModal`, `PeerChat`, `UniversalClipboard`, and `RoomDirectoryCard` destructive guards/undo flows (`test/destructiveGuardsAndUndo.test.mjs`), the docked Undo pill across desktop and mobile viewports (`test/dockedUndoPill.test.mjs`), and the docked Toast pill (`test/dockedToastPill.test.mjs`) concurrently via `test/run-playwright-suites.mjs` with isolated Vite caches and continue-on-failure summary reporting (default concurrency 2; override with `PLAYWRIGHT_SUITES_CONCURRENCY` or `A11Y_FLOWS_CONCURRENCY`; `contrast` job in CI).
+- `npm run test:browser-suites`: Auto-discovers and runs all remaining `frontend/test/*.test.mjs` and `frontend/test/*.audit.mjs` Playwright suites not already wired into a dedicated `test:*` script in `frontend/package.json` or `A11Y_FLOW_SUITES` in `test/run-a11y-flows.mjs` (currently `test/directDropBatchSession.test.mjs`, `test/directDropRelayRace.test.mjs`, and `test/saveFolderPicker.test.mjs`) concurrently via `test/run-browser-suites.mjs` (default concurrency 2; override with `BROWSER_SUITES_CONCURRENCY`; `contrast` job in CI). Name new standalone Playwright suites `frontend/test/*.test.mjs` (or `*.audit.mjs`) so CI picks them up automatically without editing `.github/workflows/ci.yml`; non-test helpers and runners must avoid those suffixes.
 
 ### Server (`server/`)
 
