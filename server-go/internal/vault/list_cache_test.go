@@ -100,13 +100,13 @@ func TestListCacheMutationInvalidation(t *testing.T) {
 		t.Fatalf("expected 1 scan, got %d", scans.Load())
 	}
 
-	// SaveStream invalidates.
-	if _, _, err := store.SaveStream("one.txt", strings.NewReader("1")); err != nil {
-		t.Fatalf("SaveStream: %v", err)
+	// SaveStreamRel (auto_suffix) invalidates.
+	if _, _, _, err := store.SaveStreamRel("one.txt", "auto_suffix", strings.NewReader("1")); err != nil {
+		t.Fatalf("SaveStreamRel: %v", err)
 	}
 	entries, err = store.List()
 	if err != nil || !hasEntry(entries, "one.txt") {
-		t.Fatalf("List after SaveStream = %+v, %v", entries, err)
+		t.Fatalf("List after SaveStreamRel = %+v, %v", entries, err)
 	}
 
 	// SaveStreamRel (skip on existing file) should NOT force a rescan.
@@ -294,8 +294,8 @@ func TestListCacheInvalidationDuringInflightScan(t *testing.T) {
 	<-scan1Started
 
 	// Mutate the vault while scan 1 is in flight.
-	if _, _, err := store.SaveStream("during.txt", strings.NewReader("during")); err != nil {
-		t.Fatalf("SaveStream during scan: %v", err)
+	if _, _, _, err := store.SaveStreamRel("during.txt", "auto_suffix", strings.NewReader("during")); err != nil {
+		t.Fatalf("SaveStreamRel during scan: %v", err)
 	}
 	close(releaseScan1)
 	wg.Wait()

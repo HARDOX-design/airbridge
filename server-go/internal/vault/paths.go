@@ -148,18 +148,6 @@ func sanitizeUploadRelPath(raw string) (string, error) {
 	return strings.Join(clean, "/"), nil
 }
 
-func sanitizeFilename(raw string) string {
-	raw = strings.ReplaceAll(raw, "\\", "/")
-	raw = path.Base(strings.TrimSpace(raw))
-	raw = strings.ReplaceAll(raw, "\x00", "")
-	raw = strings.TrimLeft(raw, ".")
-	raw = strings.TrimSpace(raw)
-	if raw == "" || raw == "." || raw == ".." {
-		return "upload.bin"
-	}
-	return truncateSegment(raw, true)
-}
-
 func truncateSegment(seg string, preserveExt bool) string {
 	runes := []rune(seg)
 	if len(runes) <= 200 {
