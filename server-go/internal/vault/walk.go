@@ -53,11 +53,6 @@ func (s *Store) dirStatsFiltered(dirName string, permit func(relPath string) boo
 	return count, total, excluded
 }
 
-// FolderManifest enumerates all non-hidden regular files under relDir (or vault root if empty).
-func (s *Store) FolderManifest(relDir string) (Manifest, error) {
-	return s.FolderManifestFiltered(relDir, nil)
-}
-
 // FolderManifestFiltered enumerates non-hidden regular files under relDir (or
 // vault root if empty) for which permit(vaultRel) returns true.
 func (s *Store) FolderManifestFiltered(relDir string, permit func(relPath string) bool) (Manifest, error) {

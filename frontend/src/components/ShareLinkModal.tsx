@@ -99,7 +99,6 @@ interface ShareLinkModalProps {
   target?: ShareLinkTarget | null;
   config?: ShareLinkModalConfig | null;
   onClose: () => void;
-  onActiveLinkChange?: (linkId: string | null) => void;
   serverInfo?: ServerInfo | null;
   showToast?: (msg: string) => void;
 }
@@ -163,7 +162,6 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   target = null,
   config = null,
   onClose,
-  onActiveLinkChange,
   serverInfo,
   showToast,
 }) => {
@@ -718,12 +716,10 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   useEffect(() => {
     const nextLinkId = resolvedConfig ? activeModalLinkId : null;
     setOpenShareModalLinkId(nextLinkId);
-    onActiveLinkChange?.(nextLinkId);
     return () => {
       setOpenShareModalLinkId(null);
-      onActiveLinkChange?.(null);
     };
-  }, [resolvedConfig, activeModalLinkId, onActiveLinkChange, setOpenShareModalLinkId]);
+  }, [resolvedConfig, activeModalLinkId, setOpenShareModalLinkId]);
 
   const hasRawPendingRequests = Boolean(
     link && Array.isArray(link.pendingRequests) && link.pendingRequests.length > 0

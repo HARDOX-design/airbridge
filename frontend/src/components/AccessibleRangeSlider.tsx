@@ -72,8 +72,11 @@ export const AccessibleRangeSlider: React.FC<AccessibleRangeSliderProps> = ({
       } ${className}`.trim()}
     >
       <div
-        className={`relative w-full ${trackHeightClassName} rounded-full overflow-hidden pointer-events-none`}
-        style={{ background: 'var(--preview-slider-track, rgba(255, 255, 255, 0.4))' }}
+        className={`relative w-full ${trackHeightClassName} rounded-full overflow-hidden pointer-events-none border`}
+        style={{
+          background: 'var(--preview-slider-track, rgba(255, 255, 255, 0.4))',
+          borderColor: 'var(--preview-slider-track-border, rgba(255, 255, 255, 0.45))',
+        }}
         aria-hidden="true"
       >
         {clampedBuffered !== undefined && (

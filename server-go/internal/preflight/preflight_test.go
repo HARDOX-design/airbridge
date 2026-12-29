@@ -188,9 +188,12 @@ func TestPreviewResolveLongPollAndTokenVerification(t *testing.T) {
 	if resolvedAlt, err := filepath.EvalSymlinks(altDir); err == nil && resolvedAlt != "" {
 		wantDir = resolvedAlt
 	}
-	target := ResolveApprovedUploadFile(approved, "report.pdf", "auto_suffix")
-	if target.DestinationDir != wantDir || target.RelativePath != "final-report.pdf" || target.Policy != "overwrite" {
-		t.Fatalf("unexpected resolved upload target: %+v", target)
+	res, pfErr := mgr.ReserveUploadSlot(approved.SessionID, "report.pdf", "auto_suffix", 100)
+	if pfErr != nil || res == nil {
+		t.Fatalf("expected upload slot reservation to succeed, got err=%v", pfErr)
+	}
+	if res.Target.DestinationDir != wantDir || res.Target.RelativePath != "final-report.pdf" || res.Target.Policy != "overwrite" {
+		t.Fatalf("unexpected resolved upload target: %+v", res.Target)
 	}
 }
 

@@ -111,7 +111,7 @@ func TestApprovalFlowAndSSECleanup(t *testing.T) {
 	}
 
 	idx1 := 1
-	guestReq, _, err := st.CreateAccessRequest(link.Token, "192.168.1.50", "iPhone", "download", &idx1, "f2.txt (5 B)", nil)
+	guestReq, _, err := st.CreateAccessRequestWithPolicy(link.Token, "192.168.1.50", "iPhone", "download", &idx1, "f2.txt (5 B)", nil, false)
 	if err != nil || guestReq.Status != "pending" || guestReq.ApprovalToken != "" {
 		t.Fatalf("expected pending request, got %+v err=%v", guestReq, err)
 	}

@@ -159,7 +159,7 @@ func TestCreateEnforcesPerSenderAndGlobalCaps(t *testing.T) {
 	}
 
 	// Declining one pipe frees capacity for Alice.
-	if _, err := m.Decline(alicePipes[0], "bob"); err != nil {
+	if _, err := m.Cancel(alicePipes[0], "bob", "declined"); err != nil {
 		t.Fatalf("decline failed: %v", err)
 	}
 	if _, err := m.Create("alice", "Alice", "bob", "replacement.bin", "", 10); err != nil {
@@ -184,7 +184,7 @@ func TestCreateEnforcesPerSenderAndGlobalCaps(t *testing.T) {
 	}
 
 	// Declining a pipe frees global capacity.
-	if _, err := m.Decline(otherPipe, "bob"); err != nil {
+	if _, err := m.Cancel(otherPipe, "bob", "declined"); err != nil {
 		t.Fatalf("decline failed: %v", err)
 	}
 	if _, err := m.Create("fresh-sender", "Fresh", "bob", "allowed.bin", "", 10); err != nil {

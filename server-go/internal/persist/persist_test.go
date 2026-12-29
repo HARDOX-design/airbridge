@@ -516,41 +516,34 @@ func TestBuildSnapshotPopulatesAllNineFields(t *testing.T) {
 	st.SetVaultDestination(want.VaultDestination)
 	sh.Restore(want.ShareLinks)
 
-	snap := BuildSnapshot(st, sec, sh)
 	cfg := BuildConfigSnapshot(st, sec, sh)
 	hist := BuildHistorySnapshot(st)
 
-	if !snap.OfficeSecurity.Enabled || !snap.OfficeSecurity.RequireApproval {
-		t.Fatalf("OfficeSecurity mismatch: %+v", snap.OfficeSecurity)
+	if !cfg.OfficeSecurity.Enabled || !cfg.OfficeSecurity.RequireApproval {
+		t.Fatalf("OfficeSecurity mismatch: %+v", cfg.OfficeSecurity)
 	}
-	if len(snap.ApprovedDevices) != 2 {
-		t.Fatalf("ApprovedDevices mismatch: %+v", snap.ApprovedDevices)
+	if len(cfg.ApprovedDevices) != 2 {
+		t.Fatalf("ApprovedDevices mismatch: %+v", cfg.ApprovedDevices)
 	}
-	if len(snap.TargetedFiles) != 1 || len(snap.TargetedFiles["secret.pdf"].RecipientIDs) != 1 {
-		t.Fatalf("TargetedFiles mismatch: %+v", snap.TargetedFiles)
+	if len(cfg.TargetedFiles) != 1 || len(cfg.TargetedFiles["secret.pdf"].RecipientIDs) != 1 {
+		t.Fatalf("TargetedFiles mismatch: %+v", cfg.TargetedFiles)
 	}
-	if len(snap.Clipboard) != 1 || snap.Clipboard[0].Text != "hello-clip" {
-		t.Fatalf("Clipboard mismatch: %+v", snap.Clipboard)
+	if len(hist.Clipboard) != 1 || hist.Clipboard[0].Text != "hello-clip" {
+		t.Fatalf("Clipboard mismatch: %+v", hist.Clipboard)
 	}
-	if len(snap.Chat) != 1 || snap.Chat[0].Text != "hello-chat" {
-		t.Fatalf("Chat mismatch: %+v", snap.Chat)
+	if len(hist.Chat) != 1 || hist.Chat[0].Text != "hello-chat" {
+		t.Fatalf("Chat mismatch: %+v", hist.Chat)
 	}
-	if len(snap.ShareLinks) != 1 || snap.ShareLinks[0].Token != "tok-1" {
-		t.Fatalf("ShareLinks mismatch: %+v", snap.ShareLinks)
+	if len(cfg.ShareLinks) != 1 || cfg.ShareLinks[0].Token != "tok-1" {
+		t.Fatalf("ShareLinks mismatch: %+v", cfg.ShareLinks)
 	}
-	if snap.RoomSettings == nil || snap.RoomSettings.RoomName != "Studio" || !snap.RoomSettings.RequireReceiveReview {
-		t.Fatalf("RoomSettings mismatch: %+v", snap.RoomSettings)
+	if cfg.RoomSettings == nil || cfg.RoomSettings.RoomName != "Studio" || !cfg.RoomSettings.RequireReceiveReview {
+		t.Fatalf("RoomSettings mismatch: %+v", cfg.RoomSettings)
 	}
-	if snap.NetworkSettings == nil || snap.NetworkSettings.HTTPPort != 5050 || snap.NetworkSettings.HTTPSPort != 5443 {
-		t.Fatalf("NetworkSettings mismatch: %+v", snap.NetworkSettings)
+	if cfg.NetworkSettings == nil || cfg.NetworkSettings.HTTPPort != 5050 || cfg.NetworkSettings.HTTPSPort != 5443 {
+		t.Fatalf("NetworkSettings mismatch: %+v", cfg.NetworkSettings)
 	}
-	if snap.VaultDestination != want.VaultDestination {
-		t.Fatalf("VaultDestination mismatch: %q", snap.VaultDestination)
-	}
-	if cfg.VaultDestination != snap.VaultDestination || len(cfg.ShareLinks) != 1 || cfg.RoomSettings == nil || cfg.NetworkSettings == nil {
-		t.Fatalf("BuildConfigSnapshot mismatch: %+v", cfg)
-	}
-	if len(hist.Clipboard) != 1 || len(hist.Chat) != 1 {
-		t.Fatalf("BuildHistorySnapshot mismatch: %+v", hist)
+	if cfg.VaultDestination != want.VaultDestination {
+		t.Fatalf("VaultDestination mismatch: %q", cfg.VaultDestination)
 	}
 }

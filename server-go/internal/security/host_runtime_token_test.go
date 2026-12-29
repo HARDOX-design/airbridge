@@ -2,6 +2,7 @@ package security
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -92,7 +93,7 @@ func TestWriteReadAndRemoveHostRuntimeToken(t *testing.T) {
 	if !RemoveHostRuntimeToken(dataDir, 5055, 4242) {
 		t.Fatalf("expected RemoveHostRuntimeToken to delete matching PID file")
 	}
-	if _, err := os.Stat(filePath); !os.IsNotExist(err) {
+	if _, err := os.Stat(filePath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected token file to be removed, stat err=%v", err)
 	}
 

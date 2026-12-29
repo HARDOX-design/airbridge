@@ -273,10 +273,6 @@ func (m *Manager) Cancel(pipeID, callerID, reason string) (Offer, error) {
 	return p.Offer, nil
 }
 
-func (m *Manager) Decline(pipeID, callerID string) (Offer, error) {
-	return m.Cancel(pipeID, callerID, "declined")
-}
-
 // BeginDownload registers the authorized target as the stream reader and unblocks the sender.
 func (m *Manager) BeginDownload(pipeID, callerID string) (Offer, io.ReadCloser, error) {
 	p, ok := m.Get(pipeID)

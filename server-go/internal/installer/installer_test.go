@@ -172,10 +172,10 @@ func TestRunInstallAndUninstallLinuxSystemd(t *testing.T) {
 	}, opts); err != nil {
 		t.Fatalf("RunUninstall linux failed: %v", err)
 	}
-	if _, err := os.Stat(unitPath); !os.IsNotExist(err) {
+	if _, err := os.Stat(unitPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected systemd unit removed")
 	}
-	if _, err := os.Stat(binPath); !os.IsNotExist(err) {
+	if _, err := os.Stat(binPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected binary removed")
 	}
 	if _, err := os.Stat(userFile); err != nil {
@@ -244,7 +244,7 @@ func TestRunInstallAndUninstallMacOSSingleBinary(t *testing.T) {
 	}
 
 	// Stale duplicate binary must be removed.
-	if _, err := os.Stat(staleEngine); !os.IsNotExist(err) {
+	if _, err := os.Stat(staleEngine); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected stale airbridge-engine to be removed")
 	}
 
@@ -290,13 +290,13 @@ func TestRunInstallAndUninstallMacOSSingleBinary(t *testing.T) {
 	}, opts); err != nil {
 		t.Fatalf("RunUninstall darwin failed: %v", err)
 	}
-	if _, err := os.Stat(plistPath); !os.IsNotExist(err) {
+	if _, err := os.Stat(plistPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected LaunchAgent plist removed")
 	}
-	if _, err := os.Stat(filepath.Join(appDir, "AirBridge.app")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(appDir, "AirBridge.app")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected AirBridge.app removed")
 	}
-	if _, err := os.Stat(binPath); !os.IsNotExist(err) {
+	if _, err := os.Stat(binPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected binary removed")
 	}
 }
@@ -361,7 +361,7 @@ func TestRunInstallAndUninstallWindows(t *testing.T) {
 	if _, err := os.Stat(vbsPath); err != nil {
 		t.Fatalf("expected AirBridge.vbs at %s: %v", vbsPath, err)
 	}
-	if _, err := os.Stat(legacyStartupLnk); !os.IsNotExist(err) {
+	if _, err := os.Stat(legacyStartupLnk); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected legacy AirBridge.lnk to be removed during install")
 	}
 
@@ -391,13 +391,13 @@ func TestRunInstallAndUninstallWindows(t *testing.T) {
 	}, opts); err != nil {
 		t.Fatalf("RunUninstall win32 failed: %v", err)
 	}
-	if _, err := os.Stat(vbsPath); !os.IsNotExist(err) {
+	if _, err := os.Stat(vbsPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected AirBridge.vbs removed on uninstall")
 	}
-	if _, err := os.Stat(startMenuLnk); !os.IsNotExist(err) {
+	if _, err := os.Stat(startMenuLnk); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected Start Menu shortcut removed on uninstall")
 	}
-	if _, err := os.Stat(desktopLnk); !os.IsNotExist(err) {
+	if _, err := os.Stat(desktopLnk); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected Desktop shortcut removed on uninstall")
 	}
 	if _, err := os.Stat(binPath); err != nil {

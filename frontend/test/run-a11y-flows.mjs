@@ -28,7 +28,11 @@ export const A11Y_FLOW_SUITES = [
   'test/directDropModalA11y.test.mjs',
 ];
 
-export function parseConcurrency(rawValue, suiteCount = A11Y_FLOW_SUITES.length) {
+export function parseConcurrency(
+  rawValue,
+  suiteCount = A11Y_FLOW_SUITES.length,
+  envVarName = 'A11Y_FLOWS_CONCURRENCY',
+) {
   const maxWorkers = Math.max(1, suiteCount);
   if (rawValue === undefined || rawValue === null || String(rawValue).trim() === '') {
     return Math.min(DEFAULT_CONCURRENCY, maxWorkers);
@@ -37,14 +41,14 @@ export function parseConcurrency(rawValue, suiteCount = A11Y_FLOW_SUITES.length)
   const trimmed = String(rawValue).trim();
   if (!/^[1-9]\d*$/.test(trimmed)) {
     throw new Error(
-      `Invalid A11Y_FLOWS_CONCURRENCY="${rawValue}"; expected a positive integer.`,
+      `Invalid ${envVarName}="${rawValue}"; expected a positive integer.`,
     );
   }
 
   const parsed = Number.parseInt(trimmed, 10);
   if (!Number.isSafeInteger(parsed) || parsed < 1) {
     throw new Error(
-      `Invalid A11Y_FLOWS_CONCURRENCY="${rawValue}"; expected a positive integer.`,
+      `Invalid ${envVarName}="${rawValue}"; expected a positive integer.`,
     );
   }
 
@@ -162,20 +166,24 @@ function printSuiteResult(result, completedCount, totalCount) {
 }
 
 export async function runSuites(suites = A11Y_FLOW_SUITES, options = {}) {
+  const concurrencyEnvName = options.concurrencyEnvName ?? 'A11Y_FLOWS_CONCURRENCY';
   const concurrency = parseConcurrency(
     options.concurrency ?? process.env.A11Y_FLOWS_CONCURRENCY,
     suites.length,
+    concurrencyEnvName,
   );
   const cwd = options.cwd ?? FRONTEND_ROOT;
   const env = options.env ?? process.env;
   const quiet = options.quiet ?? false;
+  const label = options.label ?? 'accessibility flow suites';
+  const summaryTitle = options.summaryTitle ?? 'Accessibility Flow Suite Summary';
   const totalCount = suites.length;
   const results = new Array(totalCount);
   const startedAt = Date.now();
 
   if (!quiet) {
     process.stdout.write(
-      `Running ${totalCount} accessibility flow suites with concurrency ${concurrency}...\n`,
+      `Running ${totalCount} ${label} with concurrency ${concurrency}...\n`,
     );
   }
 
@@ -226,7 +234,7 @@ export async function runSuites(suites = A11Y_FLOW_SUITES, options = {}) {
   const failedResults = results.filter((entry) => !entry.passed);
 
   if (!quiet) {
-    process.stdout.write('\n=== Accessibility Flow Suite Summary ===\n');
+    process.stdout.write(`\n=== ${summaryTitle} ===\n`);
     for (const result of results) {
       const status = result.passed ? 'PASS' : `FAIL (${formatFailureDetail(result)})`;
       process.stdout.write(

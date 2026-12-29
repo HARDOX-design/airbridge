@@ -215,9 +215,9 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -10 }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-5xl flex items-center justify-between gap-3 px-4 py-3 mb-3 rounded-2xl bg-[var(--preview-surface)] border border-[var(--preview-border)] text-[var(--preview-text)] shadow-2xl"
+            className="w-full max-w-5xl flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 px-4 py-3 mb-3 rounded-2xl bg-[var(--preview-surface)] border border-[var(--preview-border)] text-[var(--preview-text)] shadow-2xl"
           >
-            <div className="flex items-center gap-3 min-w-0">
+            <div className="flex items-center gap-3 min-w-0 flex-1 basis-40">
               <div className="w-9 h-9 rounded-xl bg-[var(--preview-btn-bg)] border border-[var(--preview-border)] flex items-center justify-center shrink-0 text-[var(--preview-text)]">
                 {kind === 'image' && <ImageIcon className="w-4 h-4" />}
                 {kind === 'video' && <Film className="w-4 h-4" />}
@@ -236,7 +236,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center justify-end gap-2 shrink-0 ms-auto max-w-full">
               {kind === 'pdf' && (
                 <a
                   href={mediaUrl}
@@ -265,24 +265,35 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
 
               {kind === 'code' && textContent && (
                 <button
+                  type="button"
                   onClick={handleCopySnippet}
-                  className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--preview-btn-bg)] hover:bg-[var(--preview-btn-hover)] text-xs font-semibold text-[var(--preview-text)] transition-colors"
+                  className={`apple-press flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    copiedText
+                      ? 'rounded-full bg-[var(--btn-success-bg)] hover:bg-[var(--btn-success-hover)] text-[var(--btn-on-solid)]'
+                      : 'rounded-xl bg-[var(--preview-btn-bg)] hover:bg-[var(--preview-btn-hover)] text-[var(--preview-text)]'
+                  }`}
                 >
-                  {copiedText ? <Check className="w-3.5 h-3.5 text-[#10B981]" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span className="hidden sm:inline">{copiedText ? t('common.copied') : t('common.copy')}</span>
+                  {copiedText ? (
+                    <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  )}
+                  <span>{copiedText ? t('common.copied') : t('common.copy')}</span>
                 </button>
               )}
 
               <button
+                type="button"
                 onClick={() => onDownload(file)}
                 className="apple-press flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on)] text-xs font-semibold transition-colors"
               >
-                <Download className="w-3.5 h-3.5" />
+                <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span>{t('filePreview.download')}</span>
               </button>
 
               <button
                 ref={closeButtonRef}
+                type="button"
                 onClick={onClose}
                 className="group apple-press p-2 rounded-xl bg-[var(--preview-btn-bg)] hover:bg-[var(--preview-btn-hover)] text-[var(--preview-text)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                 aria-label={t('common.close')}
