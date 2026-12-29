@@ -90,14 +90,16 @@ func (s *Store) SaveStreamRel(rawRel, policy string, r io.Reader) (string, int64
 
 	if normPolicy == "overwrite" {
 		targetOS := filepath.FromSlash(relPosix)
-		if info, statErr := s.root.Lstat(targetOS); statErr == nil && (info.Mode()&os.ModeSymlink != 0 || info.IsDir()) {
+		info, statErr := s.root.Lstat(targetOS)
+		existed := statErr == nil
+		if existed && (info.Mode()&os.ModeSymlink != 0 || info.IsDir()) {
 			return "", 0, false, ErrForbidden
 		}
 		f, err := s.root.OpenFile(targetOS, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
 		if err != nil {
 			return "", 0, false, err
 		}
-		written, err := s.writeStreamToFile(f, targetOS, r, false)
+		written, err := s.writeStreamToFile(f, targetOS, r, !existed)
 		if err != nil {
 			return "", 0, false, err
 		}

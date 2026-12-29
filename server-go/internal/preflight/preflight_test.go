@@ -1,10 +1,14 @@
 package preflight
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -271,5 +275,209 @@ func TestExpiryDeclineAndBoundedSessions(t *testing.T) {
 	mgr.mu.Unlock()
 	if count > 3 {
 		t.Fatalf("expected sessions bounded to maxSessions=3, got %d", count)
+	}
+}
+
+func TestManifestSlotEnforcementAndTokenExhaustion(t *testing.T) {
+	dir := t.TempDir()
+	mgr := New(Options{})
+	peer := Requester{DeviceID: "peer-1", ClientIP: "10.0.0.2", IsHost: false}
+
+	created, pfErr := mgr.CreateSession(CreateParams{
+		Files: []ManifestFile{
+			{RelativePath: "docs/a.txt", Name: "a.txt", Size: 10},
+			{RelativePath: "dup.txt", Name: "dup.txt", Size: 5},
+			{RelativePath: "dup.txt", Name: "dup.txt", Size: 12},
+		},
+		Sender:               "Peer1",
+		Requester:            peer,
+		DestinationDir:       dir,
+		RequireReceiveReview: true,
+	})
+	if pfErr != nil || created.Status != "pending" {
+		t.Fatalf("expected pending session, got %+v (err=%v)", created, pfErr)
+	}
+	resolved, pfErr := mgr.ResolveSession(created.SessionID, true, "", nil, nil, dir)
+	if pfErr != nil || resolved.TransferToken == "" {
+		t.Fatalf("resolve failed: %+v (err=%v)", resolved, pfErr)
+	}
+
+	approved, pfErr := mgr.VerifyTransferToken(resolved.TransferToken, peer, true)
+	if pfErr != nil {
+		t.Fatalf("verify token failed: %v", pfErr)
+	}
+	if approved.FileCount != 3 || approved.TotalBytes != 27 || len(approved.Files) != 3 {
+		t.Fatalf("expected ApprovedSession manifest metadata (3 files, 27 bytes), got %+v", approved)
+	}
+
+	// Unapproved file path is rejected with 403.
+	if _, err := mgr.ReserveUploadSlot(approved.SessionID, "evil.sh", "auto_suffix", 4); err == nil || err.Status != http.StatusForbidden || err.Code != ErrCodeFileNotApproved {
+		t.Fatalf("expected 403 PREFLIGHT_FILE_NOT_APPROVED for unapproved path, got %v", err)
+	}
+
+	// Declared part size exceeding slot limit is rejected with 413 without consuming the slot.
+	if _, err := mgr.ReserveUploadSlot(approved.SessionID, "docs/a.txt", "auto_suffix", 11); err == nil || err.Status != http.StatusRequestEntityTooLarge || err.Code != ErrCodeSizeExceeded {
+		t.Fatalf("expected 413 PREFLIGHT_SIZE_EXCEEDED for oversized part header, got %v", err)
+	}
+
+	// Streaming body exceeding declared size aborts immediately with 413; releasing restores slot.
+	resA, pfErr := mgr.ReserveUploadSlot(approved.SessionID, "docs/a.txt", "auto_suffix", -1)
+	if pfErr != nil {
+		t.Fatalf("reserve docs/a.txt failed: %v", pfErr)
+	}
+	br := mgr.WrapBudgetReader(resA, bytes.NewReader([]byte("0123456789X")))
+	_, readErr := io.ReadAll(br)
+	var sizeErr *Error
+	if !errors.As(readErr, &sizeErr) || sizeErr.Status != http.StatusRequestEntityTooLarge || sizeErr.Code != ErrCodeSizeExceeded {
+		t.Fatalf("expected 413 PREFLIGHT_SIZE_EXCEEDED from budget reader, got %v", readErr)
+	}
+	mgr.ReleaseUploadSlot(resA)
+
+	// Retrying docs/a.txt within declared size succeeds.
+	resA, pfErr = mgr.ReserveUploadSlot(approved.SessionID, "docs/a.txt", "auto_suffix", -1)
+	if pfErr != nil {
+		t.Fatalf("re-reserve docs/a.txt after release failed: %v", pfErr)
+	}
+	dataA, readErr := io.ReadAll(mgr.WrapBudgetReader(resA, bytes.NewReader([]byte("0123456789"))))
+	if readErr != nil || len(dataA) != 10 {
+		t.Fatalf("expected 10 bytes read, got %d (err=%v)", len(dataA), readErr)
+	}
+	if err := mgr.CompleteUploadSlot(resA, int64(len(dataA))); err != nil {
+		t.Fatalf("complete docs/a.txt failed: %v", err)
+	}
+
+	// Duplicate path with different sizes (5 and 12): upload 5-byte file first, then 12-byte file.
+	resDup1, pfErr := mgr.ReserveUploadSlot(approved.SessionID, "dup.txt", "auto_suffix", -1)
+	if pfErr != nil {
+		t.Fatalf("reserve dup.txt #1 failed: %v", pfErr)
+	}
+	if _, err := io.ReadAll(mgr.WrapBudgetReader(resDup1, bytes.NewReader([]byte("12345")))); err != nil {
+		t.Fatalf("read dup.txt #1 failed: %v", err)
+	}
+	if err := mgr.CompleteUploadSlot(resDup1, 5); err != nil {
+		t.Fatalf("complete dup.txt #1 failed: %v", err)
+	}
+
+	resDup2, pfErr := mgr.ReserveUploadSlot(approved.SessionID, "dup.txt", "auto_suffix", -1)
+	if pfErr != nil {
+		t.Fatalf("reserve dup.txt #2 failed: %v", pfErr)
+	}
+	if _, err := io.ReadAll(mgr.WrapBudgetReader(resDup2, bytes.NewReader([]byte("123456789012")))); err != nil {
+		t.Fatalf("read dup.txt #2 (12 bytes) failed: %v", err)
+	}
+	if err := mgr.CompleteUploadSlot(resDup2, 12); err != nil {
+		t.Fatalf("complete dup.txt #2 failed: %v", err)
+	}
+
+	// All 3 slots completed -> token is now exhausted/invalidated (403).
+	if _, err := mgr.VerifyTransferToken(resolved.TransferToken, peer, true); err == nil || err.Status != http.StatusForbidden {
+		t.Fatalf("expected 403 after token exhaustion, got %v", err)
+	}
+}
+
+func TestParallelUploadSlotBindingAndChunkBudgets(t *testing.T) {
+	dir := t.TempDir()
+	mgr := New(Options{})
+	peer := Requester{DeviceID: "peer-par", ClientIP: "10.0.0.3", IsHost: false}
+
+	created, pfErr := mgr.CreateSession(CreateParams{
+		Files:                []ManifestFile{{RelativePath: "video.mp4", Name: "video.mp4", Size: 10}},
+		Sender:               "PeerPar",
+		Requester:            peer,
+		DestinationDir:       dir,
+		RequireReceiveReview: false,
+	})
+	if pfErr != nil || created.TransferToken == "" {
+		t.Fatalf("create session failed: %+v (err=%v)", created, pfErr)
+	}
+
+	// First chunk binds fileId to the single slot.
+	res0, pfErr := mgr.ReserveParallelUploadSlot(created.SessionID, "file_vid_1", "video.mp4", "auto_suffix", -1)
+	if pfErr != nil {
+		t.Fatalf("reserve parallel chunk 0 failed: %v", pfErr)
+	}
+	// A different fileId cannot claim the same single slot concurrently.
+	if _, err := mgr.ReserveParallelUploadSlot(created.SessionID, "file_vid_2", "video.mp4", "auto_suffix", -1); err == nil || err.Status != http.StatusForbidden {
+		t.Fatalf("expected 403 for second fileId competing for single slot, got %v", err)
+	}
+	// Mismatched filename on same fileId is rejected with 403.
+	if _, err := mgr.ReserveParallelUploadSlot(created.SessionID, "file_vid_1", "other.mp4", "auto_suffix", -1); err == nil || err.Status != http.StatusForbidden {
+		t.Fatalf("expected 403 for mismatched filename on bound fileId, got %v", err)
+	}
+
+	// Chunk 0 writes 6 bytes.
+	r0, rb0 := mgr.WrapChunkBudgetReader(res0, 0, bytes.NewReader([]byte("123456")))
+	if _, err := io.ReadAll(r0); err != nil {
+		rb0()
+		t.Fatalf("chunk 0 read failed: %v", err)
+	}
+
+	// Chunk 1 tries to write 5 bytes (6+5 = 11 > 10) -> 413.
+	res1, pfErr := mgr.ReserveParallelUploadSlot(created.SessionID, "file_vid_1", "video.mp4", "auto_suffix", -1)
+	if pfErr != nil {
+		t.Fatalf("reserve parallel chunk 1 failed: %v", pfErr)
+	}
+	r1, rb1 := mgr.WrapChunkBudgetReader(res1, 1, bytes.NewReader([]byte("78901")))
+	_, err1 := io.ReadAll(r1)
+	rb1()
+	var sizeErr *Error
+	if !errors.As(err1, &sizeErr) || sizeErr.Status != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 on cumulative chunk overflow, got %v", err1)
+	}
+
+	// Valid chunk 1 writes 4 bytes (6+4 = 10) and completes the slot -> token exhausted.
+	r1ok, rb1ok := mgr.WrapChunkBudgetReader(res1, 1, bytes.NewReader([]byte("7890")))
+	if _, err := io.ReadAll(r1ok); err != nil {
+		rb1ok()
+		t.Fatalf("valid chunk 1 read failed: %v", err)
+	}
+	if err := mgr.CompleteUploadSlot(res1, 10); err != nil {
+		t.Fatalf("complete parallel slot failed: %v", err)
+	}
+	if _, err := mgr.VerifyTransferToken(created.TransferToken, peer, true); err == nil || err.Status != http.StatusForbidden {
+		t.Fatalf("expected 403 after parallel upload exhausted token, got %v", err)
+	}
+}
+
+func TestConcurrentSlotReservationRaceSafety(t *testing.T) {
+	dir := t.TempDir()
+	mgr := New(Options{})
+	peer := Requester{DeviceID: "peer-race", ClientIP: "10.0.0.4", IsHost: false}
+
+	created, pfErr := mgr.CreateSession(CreateParams{
+		Files:                []ManifestFile{{RelativePath: "once.txt", Name: "once.txt", Size: 16}},
+		Sender:               "PeerRace",
+		Requester:            peer,
+		DestinationDir:       dir,
+		RequireReceiveReview: false,
+	})
+	if pfErr != nil {
+		t.Fatal(pfErr)
+	}
+
+	const workers = 12
+	var wg sync.WaitGroup
+	var wins atomic.Int32
+	var rejects atomic.Int32
+	start := make(chan struct{})
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			res, err := mgr.ReserveUploadSlot(created.SessionID, "once.txt", "auto_suffix", 4)
+			if err == nil && res != nil {
+				wins.Add(1)
+			} else if err != nil && err.Status == http.StatusForbidden {
+				rejects.Add(1)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	if wins.Load() != 1 || rejects.Load() != workers-1 {
+		t.Fatalf("expected strictly 1 reservation win and %d rejections, got wins=%d rejects=%d", workers-1, wins.Load(), rejects.Load())
 	}
 }
