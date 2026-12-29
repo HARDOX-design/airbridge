@@ -10,6 +10,7 @@ import {
   readResponseWithProgress,
   readStreamWithProgress,
   stripEncryptedExtension,
+  type Abenc2DecryptStreamHeader,
   type DecryptedPayload,
   type DownloadProgress,
 } from '../utils/e2ee';
@@ -267,6 +268,7 @@ export async function executeEncryptedFileDecrypt(
     };
     const cached = callbacks.getCache();
     let cipherBytes = cached && cached.key === cacheKey ? cached.bytes : null;
+    let preflightSession: Abenc2DecryptStreamHeader | null = null;
 
     if (!cipherBytes && fetchHeaderPrefix) {
       const cachedHeader = callbacks.getHeaderPrefixCache?.() ?? null;
@@ -290,7 +292,11 @@ export async function executeEncryptedFileDecrypt(
       if (headerPrefixBytes && detectAbencFormat(headerPrefixBytes) === 'ABENC2') {
         callbacks.setDecryptStage('decrypting');
         throwIfAborted(signal);
-        await parseAndAuthenticateAbenc2Prefix(headerPrefixBytes, passphrase, fallbackName);
+        preflightSession = await parseAndAuthenticateAbenc2Prefix(
+          headerPrefixBytes,
+          passphrase,
+          fallbackName
+        );
         throwIfAborted(signal);
       }
     }
@@ -341,7 +347,8 @@ export async function executeEncryptedFileDecrypt(
               resolvedTotal,
               (progress) => {
                 callbacks.setDecryptProgress(progress);
-              }
+              },
+              preflightSession
             );
             if (signal?.aborted) {
               await opened.cancel().catch(() => {});
@@ -551,7 +558,12 @@ export async function executeEncryptedFileDecrypt(
     await new Promise((resolve) => setTimeout(resolve, 0));
     throwIfAborted(signal);
 
-    const decrypted = await decryptBufferAesGcm(cipherBytes, passphrase, fallbackName);
+    const decrypted = await decryptBufferAesGcm(
+      cipherBytes,
+      passphrase,
+      fallbackName,
+      preflightSession
+    );
     throwIfAborted(signal);
 
     if (effectivePreAcquiredHandle) {
