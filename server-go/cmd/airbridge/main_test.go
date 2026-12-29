@@ -3,11 +3,16 @@ package main
 import (
 	"bytes"
 	"crypto/tls"
+	"errors"
 	"net"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/ursishant/airbridge/server-go/internal/config"
 	"github.com/ursishant/airbridge/server-go/internal/installer"
+	"github.com/ursishant/airbridge/server-go/internal/lifecycle"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
 	"github.com/ursishant/airbridge/server-go/internal/persist"
 	"github.com/ursishant/airbridge/server-go/internal/state"
@@ -126,5 +131,201 @@ func TestRunCLIDispatch(t *testing.T) {
 	}
 	if stdout.Len() == 0 {
 		t.Fatalf("expected autostart status output")
+	}
+}
+
+func TestResolveTrayURLsDynamicNetworkAndPorts(t *testing.T) {
+	p5443 := 5443
+	lan, https, port := resolveTrayURLs(
+		netinfo.Info{PrimaryIP: "192.168.1.42"},
+		"10.0.0.1",
+		netinfo.RuntimePorts{HTTPPort: 5055, HTTPSPort: &p5443, HTTPSEnabled: true},
+		5050,
+	)
+	if lan != "http://192.168.1.42:5055" || https != "https://192.168.1.42:5443" || port != 5055 {
+		t.Fatalf("unexpected live URLs: lan=%q https=%q port=%d", lan, https, port)
+	}
+
+	// Network switch and HTTPS disabled
+	lan2, https2, port2 := resolveTrayURLs(
+		netinfo.Info{PrimaryIP: "10.10.20.99"},
+		"192.168.1.42",
+		netinfo.RuntimePorts{HTTPPort: 6060, HTTPSEnabled: false},
+		5050,
+	)
+	if lan2 != "http://10.10.20.99:6060" || https2 != "" || port2 != 6060 {
+		t.Fatalf("unexpected switched URLs: lan=%q https=%q port=%d", lan2, https2, port2)
+	}
+
+	// Fallback when live PrimaryIP and runtime HTTPPort are empty/zero
+	lan3, https3, port3 := resolveTrayURLs(
+		netinfo.Info{},
+		"192.168.0.5",
+		netinfo.RuntimePorts{},
+		5050,
+	)
+	if lan3 != "http://192.168.0.5:5050" || https3 != "" || port3 != 5050 {
+		t.Fatalf("unexpected fallback URLs: lan=%q https=%q port=%d", lan3, https3, port3)
+	}
+}
+
+func TestHandleTrayActionFeedbackAndRestartGuard(t *testing.T) {
+	var (
+		mu             sync.Mutex
+		feedback       string
+		clearCount     int
+		refreshCount   int
+		copiedText     string
+		rebindCalls    int
+		restartingFlag atomic.Bool
+	)
+	curLAN := "http://192.168.1.10:5050"
+	curPort := 5050
+
+	baseDeps := func() trayActionDeps {
+		return trayActionDeps{
+			resolveURLs: func() (string, string, int) {
+				return curLAN, "", curPort
+			},
+			openBrowser: func(string) error { return nil },
+			writeClipboard: func(text string) error {
+				copiedText = text
+				return nil
+			},
+			officeStatus:     func() (bool, string) { return true, "4821" },
+			toggleHostClip:   func() {},
+			toggleExcludePwd: func() {},
+			toggleRoomClip:   func() {},
+			toggleAutostart:  func() error { return nil },
+			isRebinding:      func() bool { return false },
+			isStopping:       func() bool { return false },
+			rebind:           func() lifecycle.RebindResult { rebindCalls++; return lifecycle.RebindResult{OK: true} },
+			stop:             func() error { return nil },
+			restarting:       &restartingFlag,
+			setFeedback: func(msg string) {
+				mu.Lock()
+				feedback = msg
+				mu.Unlock()
+			},
+			clearFeedback: func() {
+				mu.Lock()
+				feedback = ""
+				clearCount++
+				mu.Unlock()
+			},
+			refresh: func() {
+				mu.Lock()
+				refreshCount++
+				mu.Unlock()
+			},
+		}
+	}
+
+	getFeedback := func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return feedback
+	}
+
+	// open_dashboard failure -> feedback, then success -> clears feedback
+	d := baseDeps()
+	d.openBrowser = func(string) error { return errors.New("browser missing") }
+	handleTrayAction("open_dashboard", d)
+	if got := getFeedback(); got != "Failed to open AirBridge" {
+		t.Fatalf("expected open_dashboard feedback, got %q", got)
+	}
+	handleTrayAction("open_dashboard", baseDeps())
+	if got := getFeedback(); got != "" {
+		t.Fatalf("expected feedback cleared on open_dashboard success, got %q", got)
+	}
+
+	// copy_lan_url failure -> feedback; success copies live URL
+	d = baseDeps()
+	d.writeClipboard = func(string) error { return errors.New("clip err") }
+	handleTrayAction("copy_lan_url", d)
+	if got := getFeedback(); got != "Failed to copy LAN URL" {
+		t.Fatalf("expected copy_lan_url feedback, got %q", got)
+	}
+	curLAN = "http://10.0.0.88:5090"
+	curPort = 5090
+	handleTrayAction("copy_lan_url", baseDeps())
+	if copiedText != "http://10.0.0.88:5090" {
+		t.Fatalf("expected dynamic LAN URL copied, got %q", copiedText)
+	}
+	if got := getFeedback(); got != "" {
+		t.Fatalf("expected feedback cleared on copy_lan_url success, got %q", got)
+	}
+
+	// copy_room_pin unavailable and clipboard failure
+	d = baseDeps()
+	d.officeStatus = func() (bool, string) { return false, "" }
+	handleTrayAction("copy_room_pin", d)
+	if got := getFeedback(); got != "Room PIN unavailable" {
+		t.Fatalf("expected Room PIN unavailable feedback, got %q", got)
+	}
+	d = baseDeps()
+	d.writeClipboard = func(string) error { return errors.New("clip err") }
+	handleTrayAction("copy_room_pin", d)
+	if got := getFeedback(); got != "Failed to copy Room PIN" {
+		t.Fatalf("expected copy_room_pin feedback, got %q", got)
+	}
+
+	// toggle_autostart failure
+	d = baseDeps()
+	d.toggleAutostart = func() error { return errors.New("perm denied") }
+	handleTrayAction("toggle_autostart", d)
+	if got := getFeedback(); got != "Failed to update Launch at Startup" {
+		t.Fatalf("expected toggle_autostart feedback, got %q", got)
+	}
+
+	// restart_server failure
+	d = baseDeps()
+	d.rebind = func() lifecycle.RebindResult {
+		rebindCalls++
+		return lifecycle.RebindResult{OK: false, Error: "port in use"}
+	}
+	handleTrayAction("restart_server", d)
+	if got := getFeedback(); got != "Failed to restart server" {
+		t.Fatalf("expected restart_server feedback, got %q", got)
+	}
+	if restartingFlag.Load() {
+		t.Fatal("expected restartingFlag cleared after failed restart")
+	}
+
+	// restart_server guarded when lc.IsRebinding() is true
+	prevCalls := rebindCalls
+	d = baseDeps()
+	d.isRebinding = func() bool { return true }
+	handleTrayAction("restart_server", d)
+	if rebindCalls != prevCalls {
+		t.Fatalf("expected restart_server to skip when already rebinding")
+	}
+
+	// quit_airbridge failure
+	stopErrDone := make(chan struct{})
+	d = baseDeps()
+	d.stop = func() error {
+		defer close(stopErrDone)
+		return errors.New("stop failed")
+	}
+	handleTrayAction("quit_airbridge", d)
+	select {
+	case <-stopErrDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for quit_airbridge stop call")
+	}
+	// Allow goroutine to set feedback after stop returns
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if getFeedback() == "Failed to quit AirBridge" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := getFeedback(); got != "Failed to quit AirBridge" {
+		t.Fatalf("expected quit_airbridge feedback, got %q", got)
+	}
+	if clearCount == 0 || refreshCount == 0 {
+		t.Fatalf("expected clearFeedback and refresh to be invoked")
 	}
 }

@@ -1,6 +1,9 @@
 import { serverUrl } from './serverUrl.ts';
 
+export const MAX_DEVICE_NAME_LENGTH = 64;
+
 let fallbackDeviceId = '';
+let fallbackDeviceName = '';
 let memOfficePin = '';
 let memHostToken = '';
 let memSessionToken = '';
@@ -71,19 +74,46 @@ export function setDeviceId(id: string): void {
   }
 }
 
+function getDefaultDeviceName(): string {
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  let baseName = 'Colleague Device';
+  if (/iPad|iPhone|iPod/.test(ua)) baseName = 'iPhone';
+  else if (/Android/.test(ua)) baseName = 'Android Device';
+  else if (/Macintosh/.test(ua)) baseName = 'MacBook';
+  else if (/Windows/.test(ua)) baseName = 'Windows PC';
+  else if (/Linux/.test(ua)) baseName = 'Linux Device';
+
+  const rawId = getDeviceId().replace(/[^a-zA-Z0-9]/g, '');
+  const shortTag = rawId.slice(-4).toUpperCase();
+  return shortTag ? `${baseName}-${shortTag}` : baseName;
+}
+
 export function getDeviceName(): string {
   try {
-    const stored = localStorage.getItem('airbridge_device_name');
-    if (stored) return stored;
-  } catch {}
+    const stored = localStorage.getItem('airbridge_device_name')?.trim();
+    if (stored) return stored.slice(0, MAX_DEVICE_NAME_LENGTH);
+  } catch {
+    if (fallbackDeviceName) return fallbackDeviceName;
+  }
 
-  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
-  if (/iPad|iPhone|iPod/.test(ua)) return 'iPhone';
-  if (/Android/.test(ua)) return 'Android Device';
-  if (/Macintosh/.test(ua)) return 'MacBook';
-  if (/Windows/.test(ua)) return 'Windows PC';
-  if (/Linux/.test(ua)) return 'Linux Device';
-  return 'Colleague Device';
+  return getDefaultDeviceName();
+}
+
+export function setDeviceName(name: string): string {
+  const clean = (name || '').trim().slice(0, MAX_DEVICE_NAME_LENGTH);
+  if (!clean) {
+    fallbackDeviceName = '';
+    try {
+      localStorage.removeItem('airbridge_device_name');
+    } catch {}
+    return getDefaultDeviceName();
+  }
+
+  fallbackDeviceName = clean;
+  try {
+    localStorage.setItem('airbridge_device_name', clean);
+  } catch {}
+  return clean;
 }
 
 export function getOfficePin(): string {

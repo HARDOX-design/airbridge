@@ -2132,6 +2132,9 @@
     document.querySelectorAll('.dl-card .vault-row').forEach((r) => {
       r.hidden = next !== 'all' && r.dataset.osCat !== next;
     });
+    document.querySelectorAll('.gatekeeper-card[data-os-cat]').forEach((c) => {
+      c.hidden = next !== 'all' && c.dataset.osCat !== next;
+    });
   }
   document.querySelectorAll('[data-dlfilter]').forEach((b) =>
     b.addEventListener('click', () => {

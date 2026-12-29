@@ -911,6 +911,7 @@ async function resolvePassphrase(options = {}) {
     stdin = process.stdin,
     stderr = process.stderr,
     signal = null,
+    allowInteractive = true,
     promptLabel = 'Enter decryption passphrase: ',
     nonInteractiveError = 'Passphrase required to decrypt .abenc file in non-interactive mode. Provide --passphrase-env, --passphrase-file, or --passphrase (or --keep-encrypted to save raw ciphertext).',
     emptyPassphraseError = 'Passphrase is required to decrypt',
@@ -949,8 +950,15 @@ async function resolvePassphrase(options = {}) {
 
   let entered;
   if (typeof promptPassphrase === 'function') {
-    entered = await promptPassphrase({ prompt: promptLabel, signal });
+    entered = await promptPassphrase({
+      prompt: promptLabel,
+      signal,
+      nonInteractiveError,
+    });
   } else {
+    if (!allowInteractive) {
+      throw new Error(nonInteractiveError);
+    }
     entered = await promptHiddenInput({
       prompt: promptLabel,
       stdin,

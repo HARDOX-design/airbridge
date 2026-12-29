@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
+const ROOT_INSTALL_SH = path.join(REPO_ROOT, 'install.sh');
 const INSTALL_SH = path.join(REPO_ROOT, 'server-go', 'install.sh');
 const INSTALL_PS1 = path.join(REPO_ROOT, 'server-go', 'install.ps1');
 
@@ -74,6 +75,11 @@ function createUnixFixture(options = {}) {
     includeDownloadTools = true,
     releasesBuilder = null,
     expectedApiUrl = null,
+    osName = 'Linux',
+    archName = 'x86_64',
+    assetName = UNIX_ASSET_NAME,
+    binName = UNIX_BIN_NAME,
+    recordMacosTools = false,
   } = options;
 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-install-sh-'));
@@ -84,6 +90,7 @@ function createUnixFixture(options = {}) {
   const fixtureDir = path.join(root, 'fixtures');
   const stageDir = path.join(root, 'stage');
   const stubBinDir = path.join(root, 'stub-bin');
+  const macosLogPath = path.join(root, 'macos-tools.log');
 
   for (const dir of [
     homeDir,
@@ -97,13 +104,13 @@ function createUnixFixture(options = {}) {
     fs.mkdirSync(dir, { recursive: true });
   }
 
-  const dummyBinPath = path.join(stageDir, UNIX_BIN_NAME);
+  const dummyBinPath = path.join(stageDir, binName);
   writeExecutable(dummyBinPath, '#!/bin/sh\necho "airbridge-stub $*"\n');
 
-  const archivePath = path.join(fixtureDir, UNIX_ASSET_NAME);
+  const archivePath = path.join(fixtureDir, assetName);
   const tarResult = spawnSync(
     'tar',
-    ['-cJf', archivePath, '-C', stageDir, UNIX_BIN_NAME],
+    ['-cJf', archivePath, '-C', stageDir, binName],
     { encoding: 'utf8' },
   );
   assert.equal(
@@ -117,14 +124,14 @@ function createUnixFixture(options = {}) {
     ? sumsBuilder(archiveDigest)
     : sumsContent !== null
       ? sumsContent
-      : `${archiveDigest}  ${UNIX_ASSET_NAME}\n`;
+      : `${archiveDigest}  ${assetName}\n`;
   const sumsPath = path.join(fixtureDir, 'SHA256SUMS.txt');
   fs.writeFileSync(sumsPath, resolvedSums);
 
-  const assetUrl = `https://example.invalid/downloads/${UNIX_ASSET_NAME}`;
+  const assetUrl = `https://example.invalid/downloads/${assetName}`;
   const sumsUrl = 'https://example.invalid/downloads/SHA256SUMS.txt';
   const markerUrl = `https://example.invalid/downloads/${GO_RELEASE_MARKER}`;
-  const assets = [{ name: UNIX_ASSET_NAME, browser_download_url: assetUrl }];
+  const assets = [{ name: assetName, browser_download_url: assetUrl }];
   if (includeSumsAsset) {
     assets.push({ name: 'SHA256SUMS.txt', browser_download_url: sumsUrl });
   }
@@ -176,16 +183,27 @@ function createUnixFixture(options = {}) {
     fs.symlinkSync(resolved, path.join(stubBinDir, hashTool));
   }
 
-  // Deterministic Linux x86_64 uname stub so tests behave identically on macOS/Linux.
+  if (recordMacosTools) {
+    writeExecutable(
+      path.join(stubBinDir, 'xattr'),
+      `#!/bin/sh\necho "xattr $*" >> "${macosLogPath}"\n`,
+    );
+    writeExecutable(
+      path.join(stubBinDir, 'codesign'),
+      `#!/bin/sh\necho "codesign $*" >> "${macosLogPath}"\n`,
+    );
+  }
+
+  // Deterministic uname stub so tests behave identically on macOS/Linux.
   writeExecutable(
     path.join(stubBinDir, 'uname'),
     `#!/bin/sh
 if [ "$1" = "-s" ]; then
-  echo "Linux"
+  echo "${osName}"
 elif [ "$1" = "-m" ]; then
-  echo "x86_64"
+  echo "${archName}"
 else
-  echo "Linux"
+  echo "${osName}"
 fi
 `,
   );
@@ -248,8 +266,32 @@ fi
     stubBinDir,
     dummyBinPath,
     archiveDigest,
+    macosLogPath,
     installedBinPath: path.join(binDir, 'airbridge'),
   };
+}
+
+function runRootUnixInstall(fixture, extraArgs = [], { piped = false } = {}) {
+  const bashPath = findExecutable('bash');
+  assert.ok(bashPath, 'Expected bash to exist on test host');
+  const env = {
+    HOME: fixture.homeDir,
+    PATH: fixture.stubBinDir,
+    AIRBRIDGE_BIN_DIR: fixture.binDir,
+    AIRBRIDGE_DATA_DIR: fixture.dataDir,
+    AIRBRIDGE_UPLOADS_DIR: fixture.uploadsDir,
+  };
+  const args = piped
+    ? extraArgs.length > 0
+      ? ['-s', '--', ...extraArgs]
+      : ['-s']
+    : [ROOT_INSTALL_SH, ...extraArgs];
+  const input = piped ? fs.readFileSync(ROOT_INSTALL_SH, 'utf8') : undefined;
+  return spawnSync(bashPath, args, {
+    encoding: 'utf8',
+    env,
+    input,
+  });
 }
 
 function runUnixInstall(fixture, extraArgs = [], { piped = false } = {}) {
@@ -1166,3 +1208,230 @@ test(
     }
   },
 );
+
+for (const parserTool of UNIX_PARSERS) {
+  test(
+    `root install.sh (${parserTool}) installs stable v1.2.0 from releases/latest without Go marker or install subcommand`,
+    {
+      skip: !findExecutable(parserTool) && `${parserTool} is not available`,
+    },
+    () => {
+      const fixture = createUnixFixture({
+        parserTool,
+        includeGoMarker: false,
+        assetName: 'AirBridge-v1.2.0-linux-x64.tar.xz',
+        binName: 'AirBridge-linux-x64',
+        expectedApiUrl:
+          'https://api.github.com/repos/ursishant/airbridge/releases/latest',
+        releasesBuilder: ({ assets }) => ({
+          tag_name: 'v1.2.0',
+          draft: false,
+          assets,
+        }),
+      });
+      try {
+        const result = runRootUnixInstall(fixture);
+        assert.equal(result.status, 0, result.stderr || result.stdout);
+        assert.match(result.stdout, /SHA-256 verified\./);
+        assert.match(result.stdout, /Login autostart: disabled/i);
+        assert.doesNotMatch(
+          result.stdout,
+          /airbridge-stub install/,
+          'Stable Node SEA v1.2.0 must not invoke Go-only install subcommand',
+        );
+        assert.equal(fs.existsSync(fixture.installedBinPath), true);
+      } finally {
+        fs.rmSync(fixture.root, { recursive: true, force: true });
+      }
+    },
+  );
+}
+
+test('root install.sh clears macOS quarantine and applies ad-hoc codesign for v1.2.0 without invoking install subcommand', () => {
+  const fixture = createUnixFixture({
+    osName: 'Darwin',
+    archName: 'arm64',
+    assetName: 'AirBridge-v1.2.0-macos-arm64.tar.xz',
+    binName: 'AirBridge-macos-arm64',
+    includeGoMarker: false,
+    recordMacosTools: true,
+    expectedApiUrl:
+      'https://api.github.com/repos/ursishant/airbridge/releases/latest',
+    releasesBuilder: ({ assets }) => ({
+      tag_name: 'v1.2.0',
+      draft: false,
+      assets,
+    }),
+  });
+  try {
+    const result = runRootUnixInstall(fixture);
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.match(result.stdout, /SHA-256 verified\./);
+    assert.match(result.stdout, /Cleared macOS quarantine/i);
+    assert.doesNotMatch(result.stdout, /airbridge-stub install/);
+    assert.equal(fs.existsSync(fixture.installedBinPath), true);
+
+    const macosLog = fs.readFileSync(fixture.macosLogPath, 'utf8');
+    assert.match(
+      macosLog,
+      new RegExp(
+        `xattr -d com\\.apple\\.quarantine ${fixture.installedBinPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`,
+      ),
+    );
+    assert.match(
+      macosLog,
+      new RegExp(
+        `codesign --force --sign - ${fixture.installedBinPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`,
+      ),
+    );
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('root install.sh fails closed when SHA256SUMS.txt is missing or digest mismatches', () => {
+  const missingSumsFixture = createUnixFixture({
+    includeGoMarker: false,
+    includeSumsAsset: false,
+    assetName: 'AirBridge-v1.2.0-linux-x64.tar.xz',
+    binName: 'AirBridge-linux-x64',
+    releasesBuilder: ({ assets }) => ({
+      tag_name: 'v1.2.0',
+      draft: false,
+      assets,
+    }),
+  });
+  const badDigestFixture = createUnixFixture({
+    includeGoMarker: false,
+    assetName: 'AirBridge-v1.2.0-linux-x64.tar.xz',
+    binName: 'AirBridge-linux-x64',
+    sumsContent: `${'0'.repeat(64)}  AirBridge-v1.2.0-linux-x64.tar.xz\n`,
+    releasesBuilder: ({ assets }) => ({
+      tag_name: 'v1.2.0',
+      draft: false,
+      assets,
+    }),
+  });
+  try {
+    const missingRes = runRootUnixInstall(missingSumsFixture);
+    assert.notEqual(missingRes.status, 0);
+    assert.match(missingRes.stderr, /missing SHA256SUMS\.txt/i);
+    assert.equal(fs.existsSync(missingSumsFixture.installedBinPath), false);
+
+    const badRes = runRootUnixInstall(badDigestFixture);
+    assert.notEqual(badRes.status, 0);
+    assert.match(badRes.stderr, /SHA-256 verification failed/i);
+    assert.equal(fs.existsSync(badDigestFixture.installedBinPath), false);
+  } finally {
+    fs.rmSync(missingSumsFixture.root, { recursive: true, force: true });
+    fs.rmSync(badDigestFixture.root, { recursive: true, force: true });
+  }
+});
+
+test('root install.sh supports piped curl | bash execution and safe uninstall on stable v1.2.0', () => {
+  const fixture = createUnixFixture({
+    includeGoMarker: false,
+    assetName: 'AirBridge-v1.2.0-linux-x64.tar.xz',
+    binName: 'AirBridge-linux-x64',
+    releasesBuilder: ({ assets }) => ({
+      tag_name: 'v1.2.0',
+      draft: false,
+      assets,
+    }),
+  });
+  try {
+    const installRes = runRootUnixInstall(fixture, [], { piped: true });
+    assert.equal(installRes.status, 0, installRes.stderr || installRes.stdout);
+    assert.equal(fs.existsSync(fixture.installedBinPath), true);
+
+    const uninstallRes = runRootUnixInstall(fixture, ['--uninstall']);
+    assert.equal(
+      uninstallRes.status,
+      0,
+      uninstallRes.stderr || uninstallRes.stdout,
+    );
+    assert.doesNotMatch(uninstallRes.stdout, /airbridge-stub uninstall/);
+    assert.equal(fs.existsSync(fixture.installedBinPath), false);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('root install.sh --channel go-beta delegates install subcommand with autostart opt-in only', () => {
+  const defaultBetaFixture = createUnixFixture({
+    includeGoMarker: true,
+    expectedApiUrl: 'https://api.github.com/repos/ursishant/airbridge/releases',
+  });
+  const optInBetaFixture = createUnixFixture({
+    includeGoMarker: false,
+    expectedApiUrl:
+      'https://api.github.com/repos/ursishant/airbridge/releases/tags/go-beta-1',
+    releasesBuilder: ({ assets }) => ({
+      tag_name: 'go-beta-1',
+      draft: false,
+      assets,
+    }),
+  });
+  try {
+    const defaultRes = runRootUnixInstall(defaultBetaFixture, [
+      '--channel',
+      'go-beta',
+      '--no-open',
+    ]);
+    assert.equal(defaultRes.status, 0, defaultRes.stderr || defaultRes.stdout);
+    assert.match(defaultRes.stdout, /airbridge-stub install /);
+    assert.match(defaultRes.stdout, /--no-autostart/);
+
+    const optInRes = runRootUnixInstall(optInBetaFixture, [
+      '--channel',
+      'go-beta',
+      '--tag',
+      'go-beta-1',
+      '--autostart',
+      '--no-open',
+    ]);
+    assert.equal(optInRes.status, 0, optInRes.stderr || optInRes.stdout);
+    assert.match(optInRes.stdout, /login autostart enabled/i);
+    assert.match(optInRes.stdout, /airbridge-stub install /);
+    assert.doesNotMatch(optInRes.stdout, /--no-autostart/);
+  } finally {
+    fs.rmSync(defaultBetaFixture.root, { recursive: true, force: true });
+    fs.rmSync(optInBetaFixture.root, { recursive: true, force: true });
+  }
+});
+
+test('server-go/install.sh defaults to no-autostart and enables autostart only with --autostart', () => {
+  const fixture = createUnixFixture({
+    hashTool: null,
+    includeDownloadTools: false,
+  });
+  try {
+    const bashPath = findExecutable('bash');
+    const env = {
+      HOME: fixture.homeDir,
+      PATH: fixture.stubBinDir,
+      AIRBRIDGE_BIN_DIR: fixture.binDir,
+      AIRBRIDGE_DATA_DIR: fixture.dataDir,
+      AIRBRIDGE_UPLOADS_DIR: fixture.uploadsDir,
+    };
+
+    const defaultRes = spawnSync(
+      bashPath,
+      [INSTALL_SH, '--from', fixture.dummyBinPath, '--no-open'],
+      { encoding: 'utf8', env },
+    );
+    assert.equal(defaultRes.status, 0, defaultRes.stderr || defaultRes.stdout);
+    assert.match(defaultRes.stdout, /airbridge-stub install .*--no-autostart/);
+
+    const optInRes = spawnSync(
+      bashPath,
+      [INSTALL_SH, '--from', fixture.dummyBinPath, '--autostart', '--no-open'],
+      { encoding: 'utf8', env },
+    );
+    assert.equal(optInRes.status, 0, optInRes.stderr || optInRes.stdout);
+    assert.match(optInRes.stdout, /airbridge-stub install /);
+    assert.doesNotMatch(optInRes.stdout, /--no-autostart/);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
