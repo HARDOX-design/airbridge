@@ -623,6 +623,36 @@
           <div class="cs-row"><span>linux-x64</span><code>a6a16242e4286815e6bd5b53aaa8bb4456c2a4abc002e530b265c25855489288</code><button type="button" class="demo-vact apple-press" data-copy-hash="a6a16242e4286815e6bd5b53aaa8bb4456c2a4abc002e530b265c25855489288">Copy</button></div>
           <div class="cs-row"><span>linux-arm64</span><code>4de88d9e51ac0cb13466a424b4f3729c1a918475574a7b4caff43bca5b2bf0e3</code><button type="button" class="demo-vact apple-press" data-copy-hash="4de88d9e51ac0cb13466a424b4f3729c1a918475574a7b4caff43bca5b2bf0e3">Copy</button></div>
         </div>
+
+        <div class="gatekeeper-card reveal" id="macos-first-run">
+          <div class="gk-head">
+            <div>
+              <span class="sec-kicker">MACOS FIRST-RUN · GATEKEEPER</span>
+              <h3>Seeing "Apple could not verify AirBridge"?</h3>
+              <p>Standalone binaries are currently unsigned. Use the one-line installer (clears macOS quarantine automatically) or allow the app once using either step below.</p>
+            </div>
+          </div>
+          <ol class="gk-steps">
+            <li>
+              <strong>Automatic installer (recommended):</strong>
+              <div class="gk-cmd">
+                <code tabindex="0">curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/server-go/install.sh | bash</code>
+                <button type="button" class="demo-vact apple-press" data-copy-cmd="curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/server-go/install.sh | bash">Copy</button>
+              </div>
+            </li>
+            <li>
+              <strong>Without Terminal (System Settings):</strong> Try opening AirBridge once and click <strong>Done</strong>. Open <strong>System Settings -&gt; Privacy &amp; Security</strong>, scroll to <strong>Security</strong>, and click <strong>Open Anyway</strong>.
+            </li>
+            <li>
+              <strong>Terminal one-liner (direct download):</strong>
+              <div class="gk-cmd">
+                <code tabindex="0">xattr -d com.apple.quarantine ./AirBridge-macos-arm64</code>
+                <button type="button" class="demo-vact apple-press" data-copy-cmd="xattr -d com.apple.quarantine ./AirBridge-macos-arm64">Copy</button>
+              </div>
+              <span class="gk-hint">Use <code>AirBridge-macos-x64</code> on Intel Macs, or <code>xattr -dr com.apple.quarantine /Applications/AirBridge.app</code> for the app bundle.</span>
+            </li>
+          </ol>
+        </div>
       </section>
 
       <!-- QUICKSTART (with live IP & Port command customizer!) -->

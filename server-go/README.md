@@ -62,6 +62,23 @@ VERSION=2.0.0-beta.1 PUBLIC_SRC=../server/public ./scripts/build.sh
 
 `scripts/build.sh` copies `PUBLIC_SRC` into `internal/embedui/web/` (ignored by git and deleted on exit via `trap`), builds each target with `CGO_ENABLED=0 -tags embed_ui -trimpath -ldflags="-s -w"`, compresses archives with `XZ_OPT=-9` / `zip -9`, and writes `dist/SHA256SUMS.txt`.
 
+### macOS First-Run (Gatekeeper)
+
+Because standalone binaries are currently unsigned, `server-go/install.sh` removes `com.apple.quarantine` and applies an ad-hoc signature automatically. If you run a downloaded archive directly and macOS displays **"Apple could not verify"**:
+
+1. Click **Done**, open **System Settings -> Privacy & Security**, scroll to **Security**, and click **Open Anyway**.
+2. Or remove quarantine in Terminal: `xattr -d com.apple.quarantine ./AirBridge-macos-arm64` (use `AirBridge-macos-x64` on Intel Macs, or `xattr -dr com.apple.quarantine /Applications/AirBridge.app` for the app bundle).
+
+### Menu Bar / Tray Helper (Optional)
+
+On macOS, Windows, and Linux desktops, `cmd/airbridge` automatically launches the lightweight native `airbridge-tray` helper if it is installed next to the `airbridge` binary, in `/Applications/AirBridge.app/Contents/MacOS/airbridge-tray`, in `~/.local/bin/airbridge-tray`, or specified via `AIRBRIDGE_TRAY_PATH`. The menu provides quick status, **Open AirBridge**, **Copy LAN URL**, **Copy Room PIN**, **Clipboard Settings** (`Sync Host Clipboard`, `Exclude Passwords`, `Allow Room Clipboard`), **Launch at Startup**, and **Quit AirBridge**. Disable with `--no-tray` or `AIRBRIDGE_NO_TRAY=1`.
+
+Build the native macOS menu bar helper (~50 KB):
+
+```bash
+node tools/tray-helper/build.mjs --target macos-arm64 --out ~/.local/bin/airbridge-tray
+```
+
 ## Architecture Overview
 
 ```mermaid

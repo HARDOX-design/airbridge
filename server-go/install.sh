@@ -378,6 +378,21 @@ chmod 755 "$STAGED_BIN"
 mv -f "$STAGED_BIN" "$BIN_PATH"
 STAGED_BIN=""
 
+TRAY_SRC="$(dirname "$SOURCE_BIN")/airbridge-tray"
+if [[ -f "$TRAY_SRC" ]]; then
+  TRAY_DST="$INSTALL_DIR/airbridge-tray"
+  STAGED_TRAY="$(mktemp "$INSTALL_DIR/.airbridge-tray.XXXXXX")"
+  cp "$TRAY_SRC" "$STAGED_TRAY"
+  chmod 755 "$STAGED_TRAY"
+  mv -f "$STAGED_TRAY" "$TRAY_DST"
+  if [[ "$OS_LABEL" == "macos" ]]; then
+    xattr -d com.apple.quarantine "$TRAY_DST" 2>/dev/null || true
+    if command -v codesign >/dev/null 2>&1; then
+      codesign --force --sign - "$TRAY_DST" >/dev/null 2>&1 || true
+    fi
+  fi
+fi
+
 ICON_SRC=""
 if [[ "$OS_LABEL" == "macos" ]]; then
   xattr -d com.apple.quarantine "$BIN_PATH" 2>/dev/null || true

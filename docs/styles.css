@@ -444,6 +444,17 @@ html[data-device-mode="mobile"] .hero-copy .hero-actions { margin-top: 16px; }
 .cs-row span { font-family: var(--font-mono); font-weight: 700; color: var(--ink-2); }
 .cs-row code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 0.71rem; padding: 5px 9px; border-radius: 7px; background: var(--well); border: 1px solid var(--line); color: var(--ink-3); }
 
+/* macOS Gatekeeper first-run guide */
+.gatekeeper-card { margin-top: 22px; padding: 18px 20px; border-radius: var(--r-card); background: var(--card); border: 1px solid var(--line-strong); }
+.gk-head h3 { margin-top: 4px; font-size: 1.05rem; font-weight: 700; color: var(--ink); }
+.gk-head p { margin-top: 6px; font-size: 0.88rem; color: var(--ink-2); max-width: 68ch; }
+.gk-steps { margin: 14px 0 0; padding-left: 20px; display: grid; gap: 12px; font-size: 0.86rem; color: var(--ink-2); }
+.gk-steps strong { color: var(--ink); }
+.gk-cmd { margin-top: 6px; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; }
+.gk-cmd code { overflow-x: auto; white-space: nowrap; font-family: var(--font-mono); font-size: 0.74rem; padding: 7px 10px; border-radius: 8px; background: var(--well); border: 1px solid var(--line); color: var(--ink); }
+.gk-hint { display: block; margin-top: 5px; font-size: 0.76rem; color: var(--ink-3); }
+.gk-hint code { font-family: var(--font-mono); font-size: 0.72rem; color: var(--ink-2); }
+
 /* Typing dots & PIN shake */
 .typing-dots { display: inline-flex; gap: 4px; padding: 3px 2px; }
 .typing-dots i { width: 5px; height: 5px; border-radius: 9999px; background: var(--ink-3); animation: td-bounce 1s ease-in-out infinite; }

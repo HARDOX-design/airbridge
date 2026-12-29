@@ -9,10 +9,13 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/ursishant/airbridge/server-go/internal/autostart"
 	"github.com/ursishant/airbridge/server-go/internal/clipimg"
 	"github.com/ursishant/airbridge/server-go/internal/config"
 	"github.com/ursishant/airbridge/server-go/internal/directpipe"
@@ -29,6 +32,7 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/share"
 	"github.com/ursishant/airbridge/server-go/internal/state"
 	"github.com/ursishant/airbridge/server-go/internal/tlscert"
+	"github.com/ursishant/airbridge/server-go/internal/tray"
 	"github.com/ursishant/airbridge/server-go/internal/updater"
 	"github.com/ursishant/airbridge/server-go/internal/uploads"
 	"github.com/ursishant/airbridge/server-go/internal/vault"
@@ -363,6 +367,7 @@ func main() {
 	}
 	tunedHTTPLn := &tunedListener{Listener: httpLn}
 
+	var trayMgr *tray.Manager
 	lc := lifecycle.New(lifecycle.Config{
 		Host:      cfg.Host,
 		DataDir:   cfg.DataDir,
@@ -386,6 +391,9 @@ func main() {
 			hb.CloseAllWithEvent(payload, closeCode, reason)
 		},
 		OnStop: func() {
+			if trayMgr != nil {
+				trayMgr.Stop()
+			}
 			stopCleanup()
 			sh.CloseAllSSE()
 			_ = configWriter.Flush()
@@ -395,6 +403,111 @@ func main() {
 	lc.AttachInitial(srv, tunedHTTPLn, listenPort, httpsSrv, httpsListener, httpsPort, tlsBundle)
 	api.SetLifecycle(lc)
 	api.UpdateRuntime(listenPort, httpsPort, tlsBundle, tlsStatus, tlsErrMsg)
+
+	if tray.ShouldEnable(os.Args[1:], os.Getenv, runtime.GOOS) {
+		exePath, _ := os.Executable()
+		if helperPath := tray.FindHelper(runtime.GOOS, os.Getenv, exePath); helperPath != "" {
+			var autostartEnabled atomic.Bool
+			if status, statusErr := autostart.GetStatus(autostart.Options{}); statusErr == nil {
+				autostartEnabled.Store(status.Enabled)
+			}
+			trayMgr = tray.New(tray.Config{
+				HelperPath: helperPath,
+				Snapshot: func() tray.Snapshot {
+					rt := lc.ActiveRuntime()
+					port := rt.HTTPPort
+					if port <= 0 {
+						port = listenPort
+					}
+					off := sec.OfficeStatus()
+					hc := st.HostClipboardSync()
+					rs := st.RoomSettings()
+					return tray.Snapshot{
+						LANURL:              fmt.Sprintf("http://%s:%d", info.PrimaryIP, port),
+						ConnectedPeers:      hb.ConnectedCount(),
+						OfficePINEnabled:    off.Enabled,
+						OfficePIN:           off.PIN,
+						HostClipboardPaused: hc.Paused,
+						ExcludePasswords:    hc.ExcludePasswords,
+						AllowClipboard:      rs.AllowClipboard,
+						AutostartEnabled:    autostartEnabled.Load(),
+					}
+				},
+				OnAction: func(actionID string) {
+					rt := lc.ActiveRuntime()
+					port := rt.HTTPPort
+					if port <= 0 {
+						port = listenPort
+					}
+					lanURL := fmt.Sprintf("http://%s:%d", info.PrimaryIP, port)
+					switch actionID {
+					case "open_dashboard":
+						if err := openBrowser(fmt.Sprintf("http://localhost:%d", port)); err != nil {
+							log.Printf("warning: failed to open dashboard: %v", err)
+						}
+					case "copy_lan_url":
+						clipWatcher.SetLastText(lanURL)
+						if err := clipWatcher.WriteText(lanURL); err != nil {
+							log.Printf("warning: failed to copy LAN URL: %v", err)
+						}
+					case "copy_room_pin":
+						off := sec.OfficeStatus()
+						if off.Enabled && off.PIN != "" {
+							clipWatcher.SetLastText(off.PIN)
+							if err := clipWatcher.WriteText(off.PIN); err != nil {
+								log.Printf("warning: failed to copy Room PIN: %v", err)
+							}
+						}
+					case "toggle_host_clipboard_sync":
+						cur := st.HostClipboardSync()
+						nextPaused := !cur.Paused
+						prev, next := st.UpdateHostClipboardSync(&nextPaused, nil)
+						if prev.Paused && !next.Paused {
+							clipWatcher.Reseed()
+						}
+						clipWatcher.NotifyStateChanged()
+						trayMgr.Refresh()
+					case "toggle_exclude_passwords":
+						cur := st.HostClipboardSync()
+						nextExclude := !cur.ExcludePasswords
+						st.UpdateHostClipboardSync(nil, &nextExclude)
+						clipWatcher.NotifyStateChanged()
+						trayMgr.Refresh()
+					case "toggle_room_clipboard":
+						rs := st.RoomSettings()
+						rs.AllowClipboard = !rs.AllowClipboard
+						updated := st.SetRoomSettings(rs)
+						configWriter.MarkDirty()
+						hb.Broadcast(map[string]any{
+							"type":         "room_settings_updated",
+							"roomSettings": updated,
+						})
+						clipWatcher.NotifyStateChanged()
+						trayMgr.Refresh()
+					case "toggle_autostart":
+						var status autostart.Status
+						var autoErr error
+						if autostartEnabled.Load() {
+							status, autoErr = autostart.Disable(autostart.Options{})
+						} else {
+							status, autoErr = autostart.Enable(autostart.Options{})
+						}
+						if autoErr != nil {
+							log.Printf("warning: failed to toggle autostart: %v", autoErr)
+						} else {
+							autostartEnabled.Store(status.Enabled)
+						}
+						trayMgr.Refresh()
+					case "quit_airbridge":
+						go func() { _ = lc.Stop() }()
+					}
+				},
+			})
+			if trayMgr.Start(cleanupCtx) {
+				defer trayMgr.Stop()
+			}
+		}
+	}
 
 	fmt.Println("============================================================")
 	fmt.Printf("   AirBridge (Go engine v%s) - Phase 5 Side-by-Side\n", cfg.Version)

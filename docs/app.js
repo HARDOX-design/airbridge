@@ -1598,6 +1598,21 @@
     }),
   );
 
+  document.querySelectorAll('[data-copy-cmd]').forEach((b) =>
+    b.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(b.dataset.copyCmd);
+      } catch {
+        /* ignore */
+      }
+      b.textContent = 'Copied';
+      toast('Command copied');
+      window.setTimeout(() => {
+        b.textContent = 'Copy';
+      }, 1300);
+    }),
+  );
+
   // FAQ chat with typing dots
   const FAQS = {
     size: [

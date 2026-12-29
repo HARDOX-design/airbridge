@@ -136,6 +136,23 @@ Run AirBridge on your host computer without installing Node.js or cloning the re
 - **ARM64 Linux (Raspberry Pi / ARM servers)**: Native `linux-arm64` standalone binaries are included starting with `v1.2.0`; you can also run the prebuilt multi-arch Docker image in [Option 3: Docker Compose](#option-3-docker-compose-self-hosted-linux--nas--homelab).
 - See [downloads/README.md](downloads/README.md) for unsigned binary first-run notes and verification commands.
 
+#### macOS First-Run ("Apple could not verify")
+
+Standalone binaries are currently unsigned, so macOS Gatekeeper may block the first launch:
+
+1. **Automatic (recommended):** Run the one-line installer, which removes the quarantine flag automatically:
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/server-go/install.sh | bash
+   ```
+2. **Without Terminal:** Open AirBridge once and click **Done**, then go to **System Settings -> Privacy & Security**, scroll to **Security**, and click **Open Anyway**.
+3. **Terminal (direct download):**
+   ```bash
+   # Use AirBridge-macos-x64 on Intel Macs
+   xattr -d com.apple.quarantine ./AirBridge-macos-arm64
+   # Or for the app bundle
+   xattr -dr com.apple.quarantine /Applications/AirBridge.app
+   ```
+
 #### Experimental Beta: Pure-Go Engine (`go-beta-1` / `v2.0.0-beta.1`)
 
 Try the preview rewrite of the AirBridge backend written in pure Go (`server-go/`, zero external Go dependencies) with the full `v1.2.0` React UI embedded in a single binary (`6.0x` to `7.6x` smaller downloads than Node SEA `v1.2.0`). Published as a **pre-release** on tag [`go-beta-1`](https://github.com/ursishant/airbridge/releases/tag/go-beta-1) (`feat/server-go-foundation` branch), so `v1.2.0` stays the latest stable release and existing auto-updaters are unaffected.
