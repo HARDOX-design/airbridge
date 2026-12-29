@@ -16,7 +16,11 @@ func (s *Store) EnsureDir(rawRel string) error {
 	if err != nil {
 		return err
 	}
-	return s.mkdirAllRoot(filepath.ToSlash(clean))
+	err = s.mkdirAllRoot(filepath.ToSlash(clean))
+	if err == nil {
+		s.InvalidateListCache()
+	}
+	return err
 }
 
 // SaveStreamInSubdir writes an uploaded file strictly inside subdirRel under the vault root.
@@ -50,8 +54,10 @@ func (s *Store) SaveStreamInSubdir(subdirRel, rawRel string, r io.Reader) (strin
 	}
 	written, err := s.writeStreamToFile(f, filepath.FromSlash(targetPosix), r, true)
 	if err != nil {
+		s.InvalidateListCache()
 		return "", 0, err
 	}
+	s.InvalidateListCache()
 	return targetPosix, written, nil
 }
 
@@ -83,8 +89,10 @@ func (s *Store) SaveStreamRel(rawRel, policy string, r io.Reader) (string, int64
 		}
 		written, err := s.writeStreamToFile(f, targetOS, r, true)
 		if err != nil {
+			s.InvalidateListCache()
 			return "", 0, false, err
 		}
+		s.InvalidateListCache()
 		return relPosix, written, false, nil
 	}
 
@@ -101,8 +109,10 @@ func (s *Store) SaveStreamRel(rawRel, policy string, r io.Reader) (string, int64
 		}
 		written, err := s.writeStreamToFile(f, targetOS, r, !existed)
 		if err != nil {
+			s.InvalidateListCache()
 			return "", 0, false, err
 		}
+		s.InvalidateListCache()
 		return relPosix, written, false, nil
 	}
 
@@ -112,8 +122,10 @@ func (s *Store) SaveStreamRel(rawRel, policy string, r io.Reader) (string, int64
 	}
 	written, err := s.writeStreamToFile(f, filepath.FromSlash(targetPosix), r, true)
 	if err != nil {
+		s.InvalidateListCache()
 		return "", 0, false, err
 	}
+	s.InvalidateListCache()
 	return targetPosix, written, false, nil
 }
 
@@ -128,6 +140,7 @@ func (s *Store) SaveStream(rawName string, r io.Reader) (string, int64, error) {
 	if err != nil {
 		return "", 0, err
 	}
+	s.InvalidateListCache()
 	return target, written, nil
 }
 
