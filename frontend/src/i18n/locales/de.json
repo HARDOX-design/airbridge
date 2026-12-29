@@ -1556,5 +1556,14 @@
   "troubleshooter.hostClipboardHeadless": "Headless-Host (kein Display-Server erkannt)",
   "troubleshooter.hostClipboardUnavailable": "Host-Zwischenablage-Synchronisierung nicht verfügbar ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "Anzeige: {displayServer}",
-  "troubleshooter.hostClipboardTools": "Werkzeuge: {tools}"
+  "troubleshooter.hostClipboardTools": "Werkzeuge: {tools}",
+  "fileTransfer.searchAriaLabel": "Dateien im gemeinsamen Tresor suchen",
+  "fileTransfer.clearSearch": "Suche löschen",
+  "fileTransfer.noMatchingFilesDesc": "Keine Dateien im gemeinsamen Tresor entsprechen „{query}“.",
+  "fileTransfer.searchClearedSingle": "Suche gelöscht. {count} Datei im gemeinsamen Tresor angezeigt",
+  "fileTransfer.searchClearedPlural": "Suche gelöscht. {count} Dateien im gemeinsamen Tresor angezeigt",
+  "fileTransfer.searchNoMatches": "Keine passenden Dateien im gemeinsamen Tresor für „{query}“",
+  "fileTransfer.searchMatchesSingle": "{count} passende Datei im gemeinsamen Tresor",
+  "fileTransfer.searchMatchesPlural": "{count} passende Dateien im gemeinsamen Tresor",
+  "fileTransfer.visibleItemsOnly": "Nur sichtbare Elemente"
 }

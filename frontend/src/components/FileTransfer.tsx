@@ -10,19 +10,15 @@ import {
   List,
   CheckSquare,
   Square,
-  FolderOpen,
-  Zap,
   Lock,
   Link2,
   Folder,
-  ChevronDown,
   FilePlus2,
   Film,
   Image as ImageIcon,
   Music,
   Play,
   SlidersHorizontal,
-  Check,
   X,
 } from 'lucide-react';
 import type { CollisionPolicy, PickVaultFolderResult, RoomSettings, ServerInfo } from '../hooks/useWebSocket';
@@ -45,6 +41,16 @@ import {
   type VaultFileClassification,
   type VaultFilterCategory,
 } from '../utils/fileClassification';
+import {
+  computeToggleSelectAll,
+  getBulkDeleteFilenames,
+  getVisibleSelectedFiles,
+  getVisibleSelectedItems,
+  normalizeVaultSearchQuery,
+  pruneSelectedFilesToVisible,
+} from '../utils/vaultSearchSelection';
+
+const VAULT_SEARCH_ANNOUNCE_DEBOUNCE_MS = 300;
 import type { ShareLinkModalConfig, ShareLinkTarget } from './ShareLinkModal';
 import { countPendingShareRequests, type ShareLinkRecord } from '../hooks/useShareLinks';
 import { ShareLinksContext, useShareLinksContext } from '../hooks/useShareLinksContext';
@@ -55,7 +61,7 @@ import {
   type VaultDecryptStage,
 } from '../utils/vaultItemActions';
 
-import { ModalLoadingShell, TabLoadingShell } from './LoadingShells';
+import { InlineLoadingShell, ModalLoadingShell, TabLoadingShell } from './LoadingShells';
 import {
   LazyActiveLinksDrawer,
   LazyFilePreviewModal,
@@ -64,6 +70,7 @@ import {
   LazyTextSnippetModal,
   LazyVaultDecryptModal,
   LazyVaultFolderModal,
+  LazyVaultOptionsPopover,
   createPrefetchHandlers,
 } from '../utils/lazyRegistry';
 
@@ -74,6 +81,7 @@ const ActiveLinksDrawer = LazyActiveLinksDrawer.Component;
 const TextSnippetModal = LazyTextSnippetModal.Component;
 const VaultDecryptModal = LazyVaultDecryptModal.Component;
 const VaultFolderModal = LazyVaultFolderModal.Component;
+const VaultOptionsPopover = LazyVaultOptionsPopover.Component;
 import { InteractiveSurface } from './InteractiveSurface';
 import { getAuthHeaders, ensureDownloadToken, appendAuthQueryParams } from '../utils/device';
 import {
@@ -91,7 +99,6 @@ import {
   getMobileSaveHint,
   isIosDevice,
   isMobileDevice,
-  supportsServiceWorkerStream,
 } from '../utils/downloadCapabilities';
 import type { TransferEncryptedSource } from '../utils/transferManager';
 import { useActiveDownloadForKey, useTransferActions } from '../hooks/useTransferManager';
@@ -193,10 +200,6 @@ const GRID_MEDIA_THUMB_CLASS =
   'w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]';
 const VAULT_VIEW_TOGGLE_CLASS =
   'apple-press relative z-10 w-8 h-8 rounded-md flex items-center justify-center transition-colors';
-const VAULT_MENU_ROW_CLASS =
-  'apple-press w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors text-start hover:bg-black/[0.04] dark:hover:bg-white/[0.05]';
-const VAULT_MENU_BETWEEN_CLASS =
-  'apple-press w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors text-start hover:bg-black/[0.04] dark:hover:bg-white/[0.05]';
 
 interface VaultItemBaseProps {
   entry: VaultRowEntry;
@@ -892,6 +895,9 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   }
   const [activeCategory, setActiveCategory] = useState<FilterCategory>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const [searchStatusMessage, setSearchStatusMessage] = useState('');
+  const hasSearchedRef = useRef(false);
   const [deleteTarget, setDeleteTarget] = useState<{ name: string; isDirectory?: boolean } | null>(null);
   const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set());
   const [brokenImages, setBrokenImages] = useState<Set<string>>(new Set());
@@ -950,20 +956,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const openSingleShareModal = useCallback((item: ShareLinkTarget) => {
     setShareModalConfig({ mode: 'send', items: [item] });
   }, []);
-
-  const openBulkShareModal = () => {
-    const selectedItems: ShareLinkTarget[] = allFiles
-      .filter((f) => selectedFiles.has(f.name))
-      .map((f) => ({
-        relPath: f.name,
-        name: f.name,
-        size: f.size,
-        isDirectory: f.isDirectory,
-        fileCount: f.fileCount,
-      }));
-    if (selectedItems.length === 0) return;
-    setShareModalConfig({ mode: 'send', items: selectedItems });
-  };
 
   const handleCloseShareModal = useCallback(() => {
     setShareModalConfig(null);
@@ -1181,100 +1173,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       return next;
     });
   }, []);
-
-  const toggleSelectAll = () => {
-    if (selectedFiles.size === filteredFiles.length && filteredFiles.length > 0) {
-      setSelectedFiles(new Set());
-    } else {
-      setSelectedFiles(new Set(filteredFiles.map((f) => f.name)));
-    }
-  };
-
-  const executeBulkDelete = async (): Promise<boolean> => {
-    if (selectedFiles.size === 0) return true;
-    setIsBulkDeleting(true);
-    const toDelete = Array.from(selectedFiles);
-    let totalDeleted = 0;
-    const deletedNames: string[] = [];
-    let failedError: string | null = null;
-    let failedErrorIsServer = false;
-    const pruneDeletedSelection = () => {
-      onOptimisticRemove(deletedNames);
-      setSelectedFiles((prev) => {
-        const next = new Set(prev);
-        for (const name of deletedNames) next.delete(name);
-        return next;
-      });
-    };
-    try {
-      const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
-      for (let i = 0; i < toDelete.length; i += MAX_BULK_DELETE_FILES) {
-        const chunk = toDelete.slice(i, i + MAX_BULK_DELETE_FILES);
-        const res = await fetch(serverUrl('/api/files/bulk-delete'), {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ filenames: chunk }),
-        });
-
-        if (res.ok) {
-          const data = await res.json();
-          const chunkDeleted = Array.isArray(data.deleted) ? data.deleted : chunk;
-          deletedNames.push(...chunkDeleted);
-          totalDeleted += typeof data.deletedCount === 'number' ? data.deletedCount : chunkDeleted.length;
-        } else {
-          const data = await res.json().catch(() => ({}));
-          const serverError = typeof data.error === 'string' && data.error.trim() ? data.error.trim() : '';
-          failedErrorIsServer = Boolean(serverError);
-          failedError = serverError || t('fileTransfer.bulkDeleteFailed');
-          break;
-        }
-      }
-
-      if (deletedNames.length > 0) {
-        pruneDeletedSelection();
-      }
-
-      if (!failedError || deletedNames.length > 0) {
-        onRefreshFiles();
-      }
-
-      if (failedError) {
-        const errorMessage =
-          totalDeleted > 0
-            ? t('fileTransfer.bulkDeletePartialError', { count: totalDeleted, error: failedError })
-            : failedError;
-        showToast(
-          errorMessage,
-          'error',
-          totalDeleted === 0 && failedErrorIsServer ? { lang: getFallbackLang(locale, true) } : undefined
-        );
-        throw new Error(errorMessage);
-      }
-
-      const deletedCount = totalDeleted || toDelete.length;
-      showToast(
-        t(deletedCount === 1 ? 'fileTransfer.bulkDeletedOne' : 'fileTransfer.bulkDeletedMany', {
-          count: deletedCount,
-        }),
-        'info'
-      );
-      setSelectedFiles(new Set());
-      return true;
-    } catch (err) {
-      if (deletedNames.length > 0 && !failedError) {
-        pruneDeletedSelection();
-        onRefreshFiles();
-      }
-      if (failedError && err instanceof Error) {
-        throw err;
-      }
-      const fallbackError = t('fileTransfer.bulkDeleteError');
-      showToast(fallbackError, 'error');
-      throw new Error(fallbackError);
-    } finally {
-      setIsBulkDeleting(false);
-    }
-  };
 
   const canUpdateRoomSettings = isCapabilitySupported(serverInfo?.capabilities, 'roomSettings');
   const canUpdateVaultDestination = isCapabilitySupported(
@@ -1515,32 +1413,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   }, [allFiles]);
   const { folderCount, mediaCount, docCount } = vaultFileIndex;
 
-  const { filteredEntries, filteredFiles } = useMemo(() => {
-    const entries = filterIndexedVaultFiles(
-      vaultFileIndex.entries,
-      activeCategory,
-      searchQuery
-    );
-    return {
-      filteredEntries: entries,
-      filteredFiles:
-        entries === vaultFileIndex.entries
-          ? allFiles
-          : entries.map((entry) => entry.file),
-    };
-  }, [vaultFileIndex.entries, activeCategory, searchQuery, allFiles]);
-
-  const totalVaultSize = useMemo(
-    () => allFiles.reduce((sum, f) => sum + (Number(f.size) || 0), 0),
-    [allFiles]
-  );
-
-  const filterTabs: { id: FilterCategory; label: string }[] = [
-    { id: 'all', label: t('fileTransfer.filterAll', { count: allFiles.length }) },
-    ...(folderCount > 0 ? [{ id: 'folders' as const, label: t('fileTransfer.filterFolders', { count: folderCount }) }] : []),
-    ...(mediaCount > 0 ? [{ id: 'media' as const, label: t('fileTransfer.filterMedia', { count: mediaCount }) }] : []),
-    ...(docCount > 0 ? [{ id: 'docs' as const, label: t('fileTransfer.filterDocs', { count: docCount }) }] : []),
-  ];
   const hasFolders = folderCount > 0;
   const hasMedia = mediaCount > 0;
   const hasDocs = docCount > 0;
@@ -1556,6 +1428,215 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const activeFilterTabId: FilterCategory = filterTabIds.includes(activeCategory)
     ? activeCategory
     : 'all';
+  const trimmedSearchQuery = normalizeVaultSearchQuery(searchQuery);
+
+  const { filteredEntries, filteredFiles } = useMemo(() => {
+    const entries = filterIndexedVaultFiles(
+      vaultFileIndex.entries,
+      activeFilterTabId,
+      trimmedSearchQuery
+    );
+    return {
+      filteredEntries: entries,
+      filteredFiles:
+        entries === vaultFileIndex.entries
+          ? allFiles
+          : entries.map((entry) => entry.file),
+    };
+  }, [vaultFileIndex.entries, activeFilterTabId, trimmedSearchQuery, allFiles]);
+
+  const visibleSelectedFiles = useMemo(
+    () => getVisibleSelectedFiles(selectedFiles, filteredFiles),
+    [selectedFiles, filteredFiles]
+  );
+
+  const [prevSelectionScope, setPrevSelectionScope] = useState<{
+    category: FilterCategory;
+    query: string;
+    files: VaultFileItem[];
+  }>({
+    category: activeFilterTabId,
+    query: trimmedSearchQuery,
+    files: allFiles,
+  });
+  if (
+    prevSelectionScope.category !== activeFilterTabId ||
+    prevSelectionScope.query !== trimmedSearchQuery ||
+    prevSelectionScope.files !== allFiles
+  ) {
+    setPrevSelectionScope({
+      category: activeFilterTabId,
+      query: trimmedSearchQuery,
+      files: allFiles,
+    });
+    const pruned = pruneSelectedFilesToVisible(selectedFiles, filteredFiles);
+    if (pruned !== selectedFiles) {
+      setSelectedFiles(pruned);
+    }
+    if (pruned.size === 0 && showBulkConfirm) {
+      setShowBulkConfirm(false);
+    }
+  }
+
+  const handleClearSearch = useCallback(() => {
+    setSearchQuery('');
+    scheduleFocus(() => searchInputRef.current);
+  }, [scheduleFocus]);
+
+  useEffect(() => {
+    if (!trimmedSearchQuery) {
+      if (!hasSearchedRef.current) return;
+      const timer = window.setTimeout(() => {
+        hasSearchedRef.current = false;
+        setSearchStatusMessage(
+          t(
+            filteredFiles.length === 1
+              ? 'fileTransfer.searchClearedSingle'
+              : 'fileTransfer.searchClearedPlural',
+            { count: filteredFiles.length }
+          )
+        );
+      }, VAULT_SEARCH_ANNOUNCE_DEBOUNCE_MS);
+      return () => window.clearTimeout(timer);
+    }
+
+    hasSearchedRef.current = true;
+    const timer = window.setTimeout(() => {
+      if (filteredFiles.length === 0) {
+        setSearchStatusMessage(
+          t('fileTransfer.searchNoMatches', { query: trimmedSearchQuery })
+        );
+      } else {
+        setSearchStatusMessage(
+          t(
+            filteredFiles.length === 1
+              ? 'fileTransfer.searchMatchesSingle'
+              : 'fileTransfer.searchMatchesPlural',
+            { count: filteredFiles.length }
+          )
+        );
+      }
+    }, VAULT_SEARCH_ANNOUNCE_DEBOUNCE_MS);
+
+    return () => window.clearTimeout(timer);
+  }, [trimmedSearchQuery, filteredFiles.length, t]);
+
+  const openBulkShareModal = () => {
+    const selectedItems: ShareLinkTarget[] = getVisibleSelectedItems(
+      visibleSelectedFiles,
+      filteredFiles
+    ).map((f) => ({
+      relPath: f.name,
+      name: f.name,
+      size: f.size,
+      isDirectory: f.isDirectory,
+      fileCount: f.fileCount,
+    }));
+    if (selectedItems.length === 0) return;
+    setShareModalConfig({ mode: 'send', items: selectedItems });
+  };
+
+  const toggleSelectAll = () => {
+    setSelectedFiles((prev) => computeToggleSelectAll(prev, filteredFiles));
+  };
+
+  const executeBulkDelete = async (): Promise<boolean> => {
+    const toDelete = getBulkDeleteFilenames(visibleSelectedFiles, filteredFiles);
+    if (toDelete.length === 0) return true;
+    setIsBulkDeleting(true);
+    let totalDeleted = 0;
+    const deletedNames: string[] = [];
+    let failedError: string | null = null;
+    let failedErrorIsServer = false;
+    const pruneDeletedSelection = () => {
+      onOptimisticRemove(deletedNames);
+      setSelectedFiles((prev) => {
+        const next = new Set(prev);
+        for (const name of deletedNames) next.delete(name);
+        return next;
+      });
+    };
+    try {
+      const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
+      for (let i = 0; i < toDelete.length; i += MAX_BULK_DELETE_FILES) {
+        const chunk = toDelete.slice(i, i + MAX_BULK_DELETE_FILES);
+        const res = await fetch(serverUrl('/api/files/bulk-delete'), {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ filenames: chunk }),
+        });
+
+        if (res.ok) {
+          const data = await res.json();
+          const chunkDeleted = Array.isArray(data.deleted) ? data.deleted : chunk;
+          deletedNames.push(...chunkDeleted);
+          totalDeleted += typeof data.deletedCount === 'number' ? data.deletedCount : chunkDeleted.length;
+        } else {
+          const data = await res.json().catch(() => ({}));
+          const serverError = typeof data.error === 'string' && data.error.trim() ? data.error.trim() : '';
+          failedErrorIsServer = Boolean(serverError);
+          failedError = serverError || t('fileTransfer.bulkDeleteFailed');
+          break;
+        }
+      }
+
+      if (deletedNames.length > 0) {
+        pruneDeletedSelection();
+      }
+
+      if (!failedError || deletedNames.length > 0) {
+        onRefreshFiles();
+      }
+
+      if (failedError) {
+        const errorMessage =
+          totalDeleted > 0
+            ? t('fileTransfer.bulkDeletePartialError', { count: totalDeleted, error: failedError })
+            : failedError;
+        showToast(
+          errorMessage,
+          'error',
+          totalDeleted === 0 && failedErrorIsServer ? { lang: getFallbackLang(locale, true) } : undefined
+        );
+        throw new Error(errorMessage);
+      }
+
+      const deletedCount = totalDeleted || toDelete.length;
+      showToast(
+        t(deletedCount === 1 ? 'fileTransfer.bulkDeletedOne' : 'fileTransfer.bulkDeletedMany', {
+          count: deletedCount,
+        }),
+        'info'
+      );
+      setSelectedFiles(new Set());
+      return true;
+    } catch (err) {
+      if (deletedNames.length > 0 && !failedError) {
+        pruneDeletedSelection();
+        onRefreshFiles();
+      }
+      if (failedError && err instanceof Error) {
+        throw err;
+      }
+      const fallbackError = t('fileTransfer.bulkDeleteError');
+      showToast(fallbackError, 'error');
+      throw new Error(fallbackError);
+    } finally {
+      setIsBulkDeleting(false);
+    }
+  };
+
+  const totalVaultSize = useMemo(
+    () => allFiles.reduce((sum, f) => sum + (Number(f.size) || 0), 0),
+    [allFiles]
+  );
+
+  const filterTabs: { id: FilterCategory; label: string }[] = [
+    { id: 'all', label: t('fileTransfer.filterAll', { count: allFiles.length }) },
+    ...(folderCount > 0 ? [{ id: 'folders' as const, label: t('fileTransfer.filterFolders', { count: folderCount }) }] : []),
+    ...(mediaCount > 0 ? [{ id: 'media' as const, label: t('fileTransfer.filterMedia', { count: mediaCount }) }] : []),
+    ...(docCount > 0 ? [{ id: 'docs' as const, label: t('fileTransfer.filterDocs', { count: docCount }) }] : []),
+  ];
   const hasFilterTabs = !activeOpenedFolder && allFiles.length > 0;
 
   const {
@@ -1705,6 +1786,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               ref={vaultMenuTriggerRef}
               type="button"
               onClick={() => setIsVaultMenuOpen((prev) => !prev)}
+              {...createPrefetchHandlers(LazyVaultOptionsPopover.preload)}
               aria-expanded={isVaultMenuOpen}
               aria-label={t('fileTransfer.moreOptions')}
               title={t('fileTransfer.moreOptions')}
@@ -1730,129 +1812,26 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
             <AnimatePresence>
               {isVaultMenuOpen && (
-                <m.div
-                  initial={{ opacity: 0, y: 4, scale: 0.98 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: 2, scale: 0.98 }}
-                  transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
-                  className="absolute end-0 mt-1.5 w-64 rounded-xl border shadow-xl z-30 overflow-hidden"
-                  style={{
-                    background: 'var(--surface)',
-                    borderColor: 'var(--border)',
-                  }}
-                >
-                  <div className="p-1 space-y-0.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsVaultMenuOpen(false);
-                        setShareModalConfig({ mode: 'receive' });
-                      }}
-                      {...createPrefetchHandlers(LazyShareLinkModal.preload)}
-                      className={VAULT_MENU_ROW_CLASS}
-                      style={{ color: 'var(--text-primary)' }}
-                      title={t('shareLink.receiveTitle')}
-                    >
-                      <Download className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-tertiary)' }} />
-                      <span>{t('fileTransfer.receiveLink')}</span>
-                    </button>
-
-                    {canRevealInFileManager && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsVaultMenuOpen(false);
-                          handleOpenInFinder();
-                        }}
-                        className={VAULT_MENU_ROW_CLASS}
-                        style={{ color: 'var(--text-primary)' }}
-                        title={isWindows || serverInfo?.isWindows ? t('fileTransfer.revealInExplorer') : t('fileTransfer.revealInFinder')}
-                      >
-                        <FolderOpen className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-tertiary)' }} />
-                        <span>{isWindows || serverInfo?.isWindows ? t('fileTransfer.explorer') : t('fileTransfer.finder')}</span>
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="border-t p-1 space-y-0.5" style={{ borderColor: 'var(--border)' }}>
-                    <button
-                      type="button"
-                      onClick={onToggleAutoReceiveDrops}
-                      aria-pressed={autoReceiveDrops}
-                      className={VAULT_MENU_BETWEEN_CLASS}
-                      style={{ color: 'var(--text-primary)' }}
-                      title={t('fileTransfer.autoSaveTitle')}
-                    >
-                      <span className="inline-flex items-center gap-2.5 min-w-0">
-                        <span
-                          className={`w-2 h-2 rounded-full shrink-0 ${
-                            autoReceiveDrops ? 'bg-emerald-500' : 'bg-zinc-400'
-                          }`}
-                        />
-                        <span className="truncate">
-                          {autoReceiveDrops ? t('fileTransfer.autoSaveOn') : t('fileTransfer.autoSaveOff')}
-                        </span>
-                      </span>
-                      {autoReceiveDrops && (
-                        <Check className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--success)' }} aria-hidden="true" />
-                      )}
-                    </button>
-
-                    {serverInfo?.isHost && onUpdateRoomSettings && canUpdateRoomSettings && (
-                      <label
-                        data-testid="collision-policy-control"
-                        className="relative flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs cursor-pointer transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
-                        style={{ color: 'var(--text-secondary)' }}
-                        title={t('fileTransfer.collisionPolicyTitle')}
-                      >
-                        <span className="shrink-0" style={{ color: 'var(--text-tertiary)' }}>
-                          {t('fileTransfer.collisionsLabel')}
-                        </span>
-                        <span className="relative inline-flex items-center">
-                          <select
-                            aria-label={t('fileTransfer.collisionPolicyAria')}
-                            data-testid="collision-policy-select"
-                            value={collisionPolicy}
-                            disabled={isUpdatingPolicy}
-                            onChange={(e) => handleCollisionPolicyChange(e.target.value as CollisionPolicy)}
-                            className="appearance-none bg-transparent pe-4 rounded-md font-semibold cursor-pointer text-end"
-                            style={{ color: 'var(--text-primary)' }}
-                          >
-                            <option value="auto_suffix">{t('fileTransfer.collisionAutoSuffix')}</option>
-                            <option value="overwrite">{t('fileTransfer.collisionOverwrite')}</option>
-                            <option value="skip">{t('fileTransfer.collisionSkip')}</option>
-                          </select>
-                          <ChevronDown
-                            className="pointer-events-none w-3.5 h-3.5 absolute end-0"
-                            style={{ color: 'var(--text-tertiary)' }}
-                          />
-                        </span>
-                      </label>
-                    )}
-
-                    {isMobile && !isIos && (() => {
-                      const canSwStream = supportsServiceWorkerStream();
-                      const modeTooltip = canSwStream
-                        ? t('fileTransfer.mobileDownloadModeSwTitle')
-                        : t('fileTransfer.mobileDownloadModeBlobTitle');
-                      return (
-                        <button
-                          type="button"
-                          onClick={onToggleMobileTurboParallel}
-                          aria-pressed={mobileTurboParallel}
-                          className={VAULT_MENU_BETWEEN_CLASS}
-                          style={{ color: mobileTurboParallel ? 'var(--accent)' : 'var(--text-primary)' }}
-                          title={modeTooltip}
-                        >
-                          <span className="inline-flex items-center gap-2.5">
-                            <Zap className="w-3.5 h-3.5 shrink-0" />
-                            <span>{mobileTurboParallel ? t('fileTransfer.fastDownloads') : t('fileTransfer.browserDownload')}</span>
-                          </span>
-                          {mobileTurboParallel && <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
-                        </button>
-                      );
-                    })()}
-
+                <Suspense fallback={<InlineLoadingShell title={t('fileTransfer.moreOptions')} />}>
+                  <VaultOptionsPopover
+                    serverInfo={serverInfo}
+                    isWindows={isWindows}
+                    isMobile={isMobile}
+                    isIos={isIos}
+                    canRevealInFileManager={canRevealInFileManager}
+                    canUpdateRoomSettings={canUpdateRoomSettings}
+                    hasUpdateRoomSettings={Boolean(onUpdateRoomSettings)}
+                    autoReceiveDrops={autoReceiveDrops}
+                    collisionPolicy={collisionPolicy}
+                    isUpdatingPolicy={isUpdatingPolicy}
+                    mobileTurboParallel={mobileTurboParallel}
+                    onClose={() => setIsVaultMenuOpen(false)}
+                    onOpenReceiveLink={() => setShareModalConfig({ mode: 'receive' })}
+                    onOpenInFinder={handleOpenInFinder}
+                    onToggleAutoReceiveDrops={onToggleAutoReceiveDrops}
+                    onCollisionPolicyChange={handleCollisionPolicyChange}
+                    onToggleMobileTurboParallel={onToggleMobileTurboParallel}
+                  >
                     {idleHttpsSwitchUrl && (
                       <button
                         type="button"
@@ -1863,7 +1842,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                           setIsVaultMenuOpen(false);
                           setShowHttpsSwitchConfirm(true);
                         }}
-                        className={`${VAULT_MENU_BETWEEN_CLASS} disabled:opacity-50 disabled:cursor-not-allowed`}
+                        className="apple-press w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-start transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.05] disabled:opacity-50 disabled:cursor-not-allowed"
                         style={{ color: 'var(--accent)' }}
                         title={
                           hasActiveTransfers
@@ -1877,8 +1856,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                         </span>
                       </button>
                     )}
-                  </div>
-                </m.div>
+                  </VaultOptionsPopover>
+                </Suspense>
               )}
             </AnimatePresence>
           </div>
@@ -1931,14 +1910,38 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 <Search
                   className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5"
                   style={{ color: 'var(--text-tertiary)' }}
+                  aria-hidden="true"
                 />
                 <input
+                  ref={searchInputRef}
                   type="text"
                   placeholder={t('fileTransfer.searchPlaceholder')}
+                  aria-label={t('fileTransfer.searchAriaLabel')}
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="ab-input ps-9 pe-3 h-9 text-xs"
+                  className={`ab-input ps-9 ${trimmedSearchQuery ? 'pe-9' : 'pe-3'} h-9 text-xs`}
                 />
+                {trimmedSearchQuery && (
+                  <button
+                    type="button"
+                    onClick={handleClearSearch}
+                    data-testid="vault-search-clear"
+                    className="absolute end-1 top-1/2 -translate-y-1/2 w-7 h-7 min-w-6 min-h-6 rounded-md flex items-center justify-center transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+                    style={{ color: 'var(--text-tertiary)' }}
+                    aria-label={t('fileTransfer.clearSearch')}
+                  >
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                )}
+                <span
+                  role="status"
+                  aria-live="polite"
+                  aria-atomic="true"
+                  className="sr-only"
+                  data-testid="vault-search-status"
+                >
+                  {searchStatusMessage}
+                </span>
               </div>
             )}
 
@@ -1989,26 +1992,34 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
       {/* Contextual Bulk Action Bar (root vault only) */}
       <AnimatePresence>
-      {!activeOpenedFolder && selectedFiles.size > 0 && (
+      {!activeOpenedFolder && visibleSelectedFiles.size > 0 && (
         <m.div
           initial={{ opacity: 0, y: -6 }}
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: -6 }}
           transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+          data-testid="vault-bulk-action-bar"
           className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl"
           style={{ background: 'var(--accent-soft)', border: '1px solid var(--border)' }}
         >
-          <button
-            onClick={toggleSelectAll}
-            className="flex items-center gap-2 text-xs font-medium"
-            style={{ color: 'var(--text-primary)' }}
-          >
-            <CheckSquare className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} />
-            <span>{t('fileTransfer.selectedCount', { count: selectedFiles.size })}</span>
-          </button>
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <button
+              type="button"
+              onClick={toggleSelectAll}
+              className="flex items-center gap-2 text-xs font-medium"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              <CheckSquare className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} />
+              <span>{t('fileTransfer.selectedCount', { count: visibleSelectedFiles.size })}</span>
+            </button>
+            <span className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+              {t('fileTransfer.visibleItemsOnly')}
+            </span>
+          </div>
 
           <div className="flex items-center gap-2">
             <button
+              type="button"
               onClick={() => setSelectedFiles(new Set())}
               className="text-xs font-medium px-2 py-1"
               style={{ color: 'var(--text-secondary)' }}
@@ -2022,15 +2033,16 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on)] shadow-sm transition-colors"
             >
               <Link2 className="w-3.5 h-3.5" />
-              <span>{t('common.share')} ({selectedFiles.size})</span>
+              <span>{t('common.share')} ({visibleSelectedFiles.size})</span>
             </button>
             <button
+              type="button"
               onClick={() => setShowBulkConfirm(true)}
               disabled={isBulkDeleting}
               className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-50"
             >
               {isBulkDeleting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
-              <span>{t('common.delete')} ({selectedFiles.size})</span>
+              <span>{t('common.delete')} ({visibleSelectedFiles.size})</span>
             </button>
           </div>
         </m.div>
@@ -2135,14 +2147,43 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           isRetrying={isRefreshingVault}
           testId="vault-error-card"
         />
-      ) : filteredFiles.length === 0 ? (
+      ) : allFiles.length === 0 ? (
         <div {...(hasFilterTabs ? getFilterTabPanelProps() : {})}>
           <AsyncStateNotice
             variant="empty"
-            title={searchQuery ? t('commandPalette.noResults') : t('fileTransfer.vaultEmpty')}
+            title={t('fileTransfer.vaultEmpty')}
             description={t('fileTransfer.vaultEmptyHint')}
             testId="vault-empty-state"
           />
+        </div>
+      ) : filteredFiles.length === 0 ? (
+        <div
+          {...(hasFilterTabs ? getFilterTabPanelProps() : {})}
+          data-testid="vault-no-matches-state"
+          className="py-10 px-4 text-center rounded-2xl flex flex-col items-center gap-2"
+          style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+        >
+          <div
+            className="w-10 h-10 rounded-xl flex items-center justify-center mb-1"
+            style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+          >
+            <Search className="w-5 h-5" style={{ color: 'var(--text-tertiary)' }} aria-hidden="true" />
+          </div>
+          <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+            {t('folderBrowser.noMatchingFilesTitle')}
+          </p>
+          <p className="text-xs max-w-sm" style={{ color: 'var(--text-tertiary)' }}>
+            {t('fileTransfer.noMatchingFilesDesc', { query: trimmedSearchQuery })}
+          </p>
+          <button
+            type="button"
+            onClick={handleClearSearch}
+            data-testid="vault-clear-search-btn"
+            className="ab-btn ab-btn-ghost h-8 px-3 text-xs mt-2"
+          >
+            <X className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{t('fileTransfer.clearSearch')}</span>
+          </button>
         </div>
       ) : viewMode === 'table' ? (
         <div
@@ -2158,7 +2199,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               <VaultTableRow
                 key={file.name}
                 entry={entry}
-                isSelected={selectedFiles.has(file.name)}
+                isSelected={visibleSelectedFiles.has(file.name)}
                 isEditing={renamingItem === file.name}
                 isOpeningFolder={loadingFolderName === file.name}
                 isDecrypting={isThisDecrypting}
@@ -2198,7 +2239,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
               <VaultGridCard
                 key={file.name}
                 entry={entry}
-                isSelected={selectedFiles.has(file.name)}
+                isSelected={visibleSelectedFiles.has(file.name)}
                 isEditing={renamingItem === file.name}
                 isOpeningFolder={loadingFolderName === file.name}
                 isDecrypting={isThisDecrypting}
@@ -2311,13 +2352,13 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       <ConfirmModal
         isOpen={showBulkConfirm}
         title={t(
-          selectedFiles.size === 1 ? 'fileTransfer.deleteBulkTitleSingle' : 'fileTransfer.deleteBulkTitlePlural',
-          { count: selectedFiles.size }
+          visibleSelectedFiles.size === 1 ? 'fileTransfer.deleteBulkTitleSingle' : 'fileTransfer.deleteBulkTitlePlural',
+          { count: visibleSelectedFiles.size }
         )}
-        message={t('fileTransfer.deleteBulkMessage', { count: selectedFiles.size })}
-        itemName={t('fileTransfer.deleteBulkItemName', { count: selectedFiles.size })}
+        message={t('fileTransfer.deleteBulkMessage', { count: visibleSelectedFiles.size })}
+        itemName={t('fileTransfer.deleteBulkItemName', { count: visibleSelectedFiles.size })}
         itemType="file"
-        confirmLabel={t('fileTransfer.deleteBulkConfirm', { count: selectedFiles.size })}
+        confirmLabel={t('fileTransfer.deleteBulkConfirm', { count: visibleSelectedFiles.size })}
         pendingLabel={t('fileTransfer.deleting')}
         onConfirm={executeBulkDelete}
         onClose={() => setShowBulkConfirm(false)}

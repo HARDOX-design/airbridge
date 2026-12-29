@@ -1556,5 +1556,14 @@
   "troubleshooter.hostClipboardHeadless": "Headless host (no display server detected)",
   "troubleshooter.hostClipboardUnavailable": "Host clipboard sync unavailable ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "Display: {displayServer}",
-  "troubleshooter.hostClipboardTools": "Tools: {tools}"
+  "troubleshooter.hostClipboardTools": "Tools: {tools}",
+  "fileTransfer.searchAriaLabel": "Search files in Shared Vault",
+  "fileTransfer.clearSearch": "Clear search",
+  "fileTransfer.noMatchingFilesDesc": "No files in Shared Vault match \"{query}\".",
+  "fileTransfer.searchClearedSingle": "Search cleared. Showing {count} file in Shared Vault",
+  "fileTransfer.searchClearedPlural": "Search cleared. Showing {count} files in Shared Vault",
+  "fileTransfer.searchNoMatches": "No matching files in Shared Vault for \"{query}\"",
+  "fileTransfer.searchMatchesSingle": "{count} matching file in Shared Vault",
+  "fileTransfer.searchMatchesPlural": "{count} matching files in Shared Vault",
+  "fileTransfer.visibleItemsOnly": "Visible items only"
 }
