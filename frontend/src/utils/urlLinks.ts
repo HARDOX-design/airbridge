@@ -229,3 +229,71 @@ export function formatExternalOpenLinkLabel(
   const destination = parsed.port ? `${hostname}:${parsed.port}` : hostname;
   return translate(locale, 'externalLink.openHostInNewTab', { destination });
 }
+
+export const MAX_HANDOFF_URL_LENGTH = 2048;
+
+/**
+ * Validates an incoming or explicit http/https URL strictly (no auto-prefixing).
+ * Returns the canonical URL string or null if invalid, oversized, or non-HTTP(S).
+ */
+export function validateStrictHandoffUrl(raw: string): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_HANDOFF_URL_LENGTH) return null;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+
+  if (!ALLOWED_PROTOCOLS.has(parsed.protocol)) {
+    return null;
+  }
+
+  if (!parsed.hostname || !parsed.hostname.trim()) {
+    return null;
+  }
+
+  return parsed.href;
+}
+
+/**
+ * Normalizes user-entered URLs for outbound handoff:
+ * - Explicit http:// or https:// URLs are validated strictly.
+ * - Explicit non-HTTP(S) schemes (javascript:, file:, data:, mailto:, etc.) are rejected.
+ * - Scheme-less host/domain inputs (e.g. "example.com/path" or "localhost:3000") are prefixed with https://.
+ */
+export function normalizeHandoffUrl(raw: string): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_HANDOFF_URL_LENGTH) return null;
+
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith('http://') || lower.startsWith('https://')) {
+    return validateStrictHandoffUrl(trimmed);
+  }
+
+  // Reject explicit non-HTTP schemes unless it's a host:port like example.com:8080/path
+  const schemeMatch = SCHEME_PREFIX_RE.exec(trimmed);
+  if (schemeMatch) {
+    const afterColon = trimmed.slice(schemeMatch[0].length);
+    if (!PORT_PREFIX_RE.test(afterColon)) {
+      return null;
+    }
+  }
+
+  return validateStrictHandoffUrl(`https://${trimmed}`);
+}
+
+/**
+ * Produces a concise, readable URL preview for confirmation toasts.
+ */
+export function formatUrlPreview(href: string, maxLength = 56): string {
+  const display = href.replace(/^https?:\/\//i, '').replace(/\/$/, '');
+  if (display.length <= maxLength) {
+    return display;
+  }
+  return `${display.slice(0, Math.max(12, maxLength - 1))}…`;
+}

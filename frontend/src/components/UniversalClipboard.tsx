@@ -41,6 +41,8 @@ import { isCapabilitySupported } from '../utils/serverCapabilities';
 import { formatByteCount } from '../utils/formatDuration';
 import { getFallbackLang, useTranslation } from '../i18n';
 import { tokenizeTextWithLinks } from '../utils/urlLinks';
+import { SendUrlToDeviceButton } from './SendUrlToDeviceButton';
+import type { ConnectedDevice } from '../hooks/useWebSocket';
 
 const ClipboardQrModal = LazyClipboardQrModal.Component;
 
@@ -273,6 +275,10 @@ interface ClipboardHistoryCardProps {
   onDeleteItem?: (id: string) => void;
   onPreviewImage: (item: ClipboardItem) => void;
   onOpenRemoteMacUrl: (url: string) => void;
+  devices: ConnectedDevice[];
+  myDeviceId?: string;
+  isConnected?: boolean;
+  onSendUrlToDevice?: (targetDeviceId: string, url: string, targetLabel?: string) => boolean;
 }
 
 const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
@@ -292,6 +298,10 @@ const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
   onDeleteItem,
   onPreviewImage,
   onOpenRemoteMacUrl,
+  devices,
+  myDeviceId,
+  isConnected,
+  onSendUrlToDevice,
 }) => {
   const { t, locale } = useTranslation();
   const { segments, primaryUrl } = useMemo(() => {
@@ -407,26 +417,35 @@ const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
           )}
 
           {item.kind !== 'image' && primaryUrl && (
-            canOpenUrlOnHost ? (
-              <button
-                type="button"
-                onClick={() => onOpenRemoteMacUrl(primaryUrl.href)}
-                className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
-                style={{ color: 'var(--accent)' }}
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>{t('common.open')} ({resolvedHostLabel})</span>
-              </button>
-            ) : (
-              <ExternalOpenLink
-                href={primaryUrl.href}
-                showIcon
-                className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
-                style={{ color: 'var(--accent)' }}
-              >
-                <span>{t('common.open')}</span>
-              </ExternalOpenLink>
-            )
+            <>
+              {canOpenUrlOnHost ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenRemoteMacUrl(primaryUrl.href)}
+                  className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+                  style={{ color: 'var(--accent)' }}
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>{t('common.open')} ({resolvedHostLabel})</span>
+                </button>
+              ) : (
+                <ExternalOpenLink
+                  href={primaryUrl.href}
+                  showIcon
+                  className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+                  style={{ color: 'var(--accent)' }}
+                >
+                  <span>{t('common.open')}</span>
+                </ExternalOpenLink>
+              )}
+              <SendUrlToDeviceButton
+                url={primaryUrl.href}
+                devices={devices}
+                myDeviceId={myDeviceId}
+                isConnected={isConnected}
+                onSendUrlToDevice={onSendUrlToDevice}
+              />
+            </>
           )}
 
           {item.kind !== 'image' && item.text.trim().length > 0 && (
@@ -503,6 +522,9 @@ ClipboardHistoryCard.displayName = 'ClipboardHistoryCard';
 
 interface UniversalClipboardProps {
   items: ClipboardItem[];
+  devices?: ConnectedDevice[];
+  isConnected?: boolean;
+  onSendUrlToDevice?: (targetDeviceId: string, url: string, targetLabel?: string) => boolean;
   roomDirectory?: RoomDirectoryEntry[];
   peerPreferences?: Record<string, PeerPreference>;
   onSendClipboard: (text: string) => boolean;
@@ -531,6 +553,9 @@ interface UniversalClipboardProps {
 
 export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   items,
+  devices = [],
+  isConnected = true,
+  onSendUrlToDevice,
   roomDirectory = [],
   peerPreferences = {},
   onSendClipboard,
@@ -887,6 +912,10 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                   onDeleteItem={handleDeleteItem}
                   onPreviewImage={setPreviewItem}
                   onOpenRemoteMacUrl={handleOpenRemoteMacUrl}
+                  devices={devices}
+                  myDeviceId={myDeviceId}
+                  isConnected={isConnected}
+                  onSendUrlToDevice={onSendUrlToDevice}
                 />
               ))}
             </AnimatePresence>
@@ -1027,6 +1056,10 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                   onDeleteItem={handleDeleteItem}
                   onPreviewImage={setPreviewItem}
                   onOpenRemoteMacUrl={handleOpenRemoteMacUrl}
+                  devices={devices}
+                  myDeviceId={myDeviceId}
+                  isConnected={isConnected}
+                  onSendUrlToDevice={onSendUrlToDevice}
                 />
               ))}
             </AnimatePresence>

@@ -151,11 +151,22 @@ export interface ServerRestartInfo extends ResolvedRestartTarget {
   timestamp: number;
 }
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+  variant?: 'primary' | 'secondary';
+  testId?: string;
+  dismissOnClick?: boolean;
+}
+
 export interface ToastInfo {
   message: string;
   type: 'info' | 'success' | 'error' | 'warning';
   id?: number;
   lang?: string;
+  detail?: string;
+  detailTitle?: string;
+  actions?: ToastAction[];
   actionLabel?: string;
   onAction?: () => void;
   onDismiss?: () => void;
@@ -165,6 +176,9 @@ export interface ToastInfo {
 
 export interface ShowToastOptions {
   lang?: string;
+  detail?: string;
+  detailTitle?: string;
+  actions?: ToastAction[];
   actionLabel?: string;
   onAction?: () => void;
   onDismiss?: () => void;
@@ -632,6 +646,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
   const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null);
   const serverInfoRef = useRef<ServerInfo | null>(null);
+  const pendingUrlTargetsRef = useRef<Map<string, string>>(new Map());
   useEffect(() => {
     serverInfoRef.current = serverInfo;
   }, [serverInfo]);
@@ -1042,11 +1057,27 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       const isUndoable = Boolean(options?.onAction);
       const durationMs =
         options?.durationMs ?? (isUndoable ? ROOM_DIRECTORY_UNDO_WINDOW_MS : 4500);
+      const wrappedActions: ToastAction[] | undefined =
+        options?.actions && options.actions.length > 0
+          ? options.actions.map((action) => ({
+              ...action,
+              onClick: () => {
+                if (action.dismissOnClick !== false) {
+                  const remaining = dismissToastEntry(toastQueueRef.current, toastId, Date.now());
+                  syncToastQueue(remaining);
+                }
+                action.onClick();
+              },
+            }))
+          : undefined;
       const toastObj: ToastInfo = {
         message: msg,
         type: detectedType,
         id: toastId,
         ...(options?.lang ? { lang: options.lang } : {}),
+        ...(options?.detail ? { detail: options.detail } : {}),
+        ...(options?.detailTitle ? { detailTitle: options.detailTitle } : {}),
+        ...(wrappedActions ? { actions: wrappedActions } : {}),
         ...(options?.actionLabel ? { actionLabel: options.actionLabel } : {}),
         ...(options?.restoreFocusTarget ? { restoreFocusTarget: options.restoreFocusTarget } : {}),
         ...(options?.dismissFocusTarget ? { dismissFocusTarget: options.dismissFocusTarget } : {}),
@@ -1855,6 +1886,45 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 setRingSource(data.from || 'Remote Device');
                 SoundEffects.startRinging();
               }
+              break;
+            }
+
+            case 'open_url_request': {
+              void import('../utils/urlHandoff').then(({ handleIncomingOpenUrlRequest }) => {
+                handleIncomingOpenUrlRequest({
+                  data,
+                  myDeviceId: myDeviceIdRef.current,
+                  devices: devicesRef.current,
+                  getActiveLocale,
+                  getServerInfo: () => serverInfoRef.current,
+                  showToast,
+                });
+              });
+              break;
+            }
+
+            case 'open_url_sent': {
+              void import('../utils/urlHandoff').then(({ handleOpenUrlSent }) => {
+                handleOpenUrlSent(
+                  data,
+                  pendingUrlTargetsRef.current,
+                  devicesRef.current,
+                  getActiveLocale(),
+                  showToast
+                );
+              });
+              break;
+            }
+
+            case 'open_url_error': {
+              void import('../utils/urlHandoff').then(({ handleOpenUrlError }) => {
+                handleOpenUrlError(
+                  data,
+                  pendingUrlTargetsRef.current,
+                  getActiveLocale(),
+                  showToast
+                );
+              });
               break;
             }
 
@@ -3056,6 +3126,49 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     }
   }, [showToast]);
 
+  const sendUrlToDevice = useCallback(
+    (targetDeviceId: string, rawUrl: string, targetLabel?: string): boolean => {
+      const activeLocale = getActiveLocale();
+      if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+        showToast(translate(activeLocale, 'ws.notConnectedToRoom'), 'error');
+        return false;
+      }
+      const cleanTargetId = typeof targetDeviceId === 'string' ? targetDeviceId.trim() : '';
+      const trimmedUrl = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+      if (!cleanTargetId) {
+        showToast(translate(activeLocale, 'ws.urlErrorInvalidTarget'), 'error');
+        return false;
+      }
+      if (!trimmedUrl) {
+        showToast(translate(activeLocale, 'ws.urlErrorInvalidUrl'), 'error');
+        return false;
+      }
+      void import('../utils/urlHandoff').then(({ prepareOutboundUrlHandoff }) => {
+        const prepared = prepareOutboundUrlHandoff(cleanTargetId, trimmedUrl);
+        if (!prepared.ok) {
+          showToast(translate(getActiveLocale(), prepared.errorKey), 'error');
+          return;
+        }
+        if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+          showToast(translate(getActiveLocale(), 'ws.notConnectedToRoom'), 'error');
+          return;
+        }
+        if (targetLabel && targetLabel.trim()) {
+          pendingUrlTargetsRef.current.set(prepared.targetDeviceId, targetLabel.trim());
+        }
+        wsRef.current.send(
+          JSON.stringify({
+            type: 'open_url_request',
+            targetDeviceId: prepared.targetDeviceId,
+            url: prepared.url,
+          })
+        );
+      });
+      return true;
+    },
+    [isOfficeLocked, showToast]
+  );
+
   const dismissRing = useCallback(() => {
     setIsRinging(false);
     SoundEffects.stopRinging();
@@ -3889,6 +4002,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     deleteClipboardItems,
     clearClipboard,
     ringDevice,
+    sendUrlToDevice,
     sendDirectSignal,
     dismissRing,
     pingMac: pingHost,

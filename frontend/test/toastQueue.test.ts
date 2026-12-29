@@ -255,4 +255,40 @@ describe('toastQueue two-lane behavior', () => {
     assert.equal(getActiveStandardToastEntry(queue), null);
     assert.equal(getNextToastTimeoutMs(queue, t0 + 10_200), null);
   });
+
+  it('treats standard toasts with interactive actions as priority so info toasts queue behind them', () => {
+    const t0 = 90_000;
+    let queue: ToastQueueState = createEmptyToastQueue();
+
+    queue = pushToastEntry(
+      queue,
+      {
+        id: 10,
+        toast: {
+          id: 10,
+          message: 'Pixel 9 sent a link',
+          detail: 'example.com/article',
+          type: 'info',
+          actions: [{ label: 'Open Link', onClick: () => {}, variant: 'primary' }],
+        },
+        expiresAt: t0 + 15_000,
+        durationMs: 15_000,
+        remainingMs: 15_000,
+        isUndoable: false,
+      },
+      t0
+    );
+
+    queue = pushToastEntry(
+      queue,
+      makeEntry(11, 'Peer connected: iPad', t0 + 5000, false, 'info'),
+      t0 + 500
+    );
+
+    assert.equal(getActiveStandardToastEntry(queue)?.id, 10);
+    assert.deepEqual(
+      (queue.standardQueue ?? []).map((e) => e.id),
+      [11]
+    );
+  });
 });

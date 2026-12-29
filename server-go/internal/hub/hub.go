@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,10 +31,13 @@ type RoomDirectoryEntry struct {
 }
 
 const (
-	defaultSendQueueSize = 64
-	defaultPingInterval  = 25 * time.Second
-	defaultPongWait      = 60 * time.Second
-	defaultWriteTimeout  = 10 * time.Second
+	defaultSendQueueSize   = 64
+	defaultPingInterval    = 25 * time.Second
+	defaultPongWait        = 60 * time.Second
+	defaultWriteTimeout    = 10 * time.Second
+	maxOpenURLLength       = 2048
+	openURLRateLimitMax    = 5
+	openURLRateLimitWindow = 10 * time.Second
 )
 
 type outboundKind uint8
@@ -51,14 +55,56 @@ type outboundMsg struct {
 }
 
 type client struct {
-	initMu    sync.RWMutex
-	conn      *ws.Conn
-	isHost    bool
-	info      state.DeviceInfo
-	send      chan outboundMsg
-	done      chan struct{}
-	closeOnce sync.Once
-	unregOnce sync.Once
+	initMu       sync.RWMutex
+	conn         *ws.Conn
+	isHost       bool
+	info         state.DeviceInfo
+	send         chan outboundMsg
+	done         chan struct{}
+	closeOnce    sync.Once
+	unregOnce    sync.Once
+	openURLMu    sync.Mutex
+	openURLTimes []time.Time
+}
+
+func (c *client) allowOpenURLRequest(now time.Time) bool {
+	c.openURLMu.Lock()
+	defer c.openURLMu.Unlock()
+	cutoff := now.Add(-openURLRateLimitWindow)
+	kept := c.openURLTimes[:0]
+	for _, ts := range c.openURLTimes {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) >= openURLRateLimitMax {
+		c.openURLTimes = kept
+		return false
+	}
+	c.openURLTimes = append(kept, now)
+	return true
+}
+
+func validateHandoffURL(raw string) (cleanURL string, reason string, errMsg string) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", "invalid_url", "No URL provided"
+	}
+	if len(trimmed) > maxOpenURLLength {
+		return "", "url_too_long", fmt.Sprintf("URL exceeds the %d-character limit", maxOpenURLLength)
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Scheme == "" {
+		return "", "invalid_url", "Invalid URL format"
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", "invalid_url", "Only HTTP and HTTPS URLs are permitted"
+	}
+	if strings.TrimSpace(parsed.Hostname()) == "" {
+		return "", "invalid_url", "Invalid URL format"
+	}
+	return parsed.String(), "", ""
 }
 
 func (c *client) close() {
@@ -1264,6 +1310,110 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 			"from":           c.info.Name,
 			"fromId":         c.info.ID,
 			"fromName":       c.info.Name,
+		})
+
+	case "open_url_request":
+		var p struct {
+			TargetDeviceID string `json:"targetDeviceId"`
+			TargetID       string `json:"targetId"`
+			DeviceID       string `json:"deviceId"`
+			URL            string `json:"url"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		if len(env.Payload) > 0 {
+			var sub struct {
+				TargetDeviceID string `json:"targetDeviceId"`
+				TargetID       string `json:"targetId"`
+				DeviceID       string `json:"deviceId"`
+				URL            string `json:"url"`
+			}
+			_ = json.Unmarshal(env.Payload, &sub)
+			if p.TargetDeviceID == "" {
+				p.TargetDeviceID = sub.TargetDeviceID
+			}
+			if p.TargetID == "" {
+				p.TargetID = sub.TargetID
+			}
+			if p.DeviceID == "" {
+				p.DeviceID = sub.DeviceID
+			}
+			if p.URL == "" {
+				p.URL = sub.URL
+			}
+		}
+		targetID := strings.TrimSpace(p.TargetDeviceID)
+		if targetID == "" {
+			targetID = strings.TrimSpace(p.TargetID)
+		}
+		if targetID == "" {
+			targetID = strings.TrimSpace(p.DeviceID)
+		}
+		if targetID == "" {
+			targetID = strings.TrimSpace(env.DeviceID)
+		}
+		targetID = trimStr(targetID, 80)
+
+		if !c.allowOpenURLRequest(time.Now()) {
+			errPayload := map[string]any{
+				"type":    "open_url_error",
+				"reason":  "rate_limited",
+				"message": "Too many URL handoff requests. Please wait a moment.",
+			}
+			if targetID != "" {
+				errPayload["targetDeviceId"] = targetID
+			}
+			h.sendJSON(c, errPayload)
+			return
+		}
+
+		if targetID == "" {
+			h.sendJSON(c, map[string]any{
+				"type":    "open_url_error",
+				"reason":  "invalid_target",
+				"message": "Target device is required",
+			})
+			return
+		}
+
+		cleanURL, reason, errMsg := validateHandoffURL(p.URL)
+		if reason != "" {
+			h.sendJSON(c, map[string]any{
+				"type":           "open_url_error",
+				"reason":         reason,
+				"targetDeviceId": targetID,
+				"message":        errMsg,
+			})
+			return
+		}
+
+		h.mu.RLock()
+		senderID := c.info.ID
+		senderName := c.info.Name
+		h.mu.RUnlock()
+
+		delivered := h.SendToDevice(targetID, map[string]any{
+			"type":           "open_url_request",
+			"url":            cleanURL,
+			"targetDeviceId": targetID,
+			"from":           senderName,
+			"fromId":         senderID,
+			"fromName":       senderName,
+			"timestamp":      time.Now().UnixMilli(),
+		})
+		if !delivered {
+			h.sendJSON(c, map[string]any{
+				"type":           "open_url_error",
+				"reason":         "target_offline",
+				"targetDeviceId": targetID,
+				"message":        "Target device is offline",
+			})
+			return
+		}
+
+		h.sendJSON(c, map[string]any{
+			"type":           "open_url_sent",
+			"targetDeviceId": targetID,
+			"url":            cleanURL,
 		})
 
 	case "ping_host", "ping_mac":

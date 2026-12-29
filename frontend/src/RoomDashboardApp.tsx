@@ -410,6 +410,7 @@ const RoomDashboardContent: React.FC = () => {
     deleteClipboardItems,
     clearClipboard,
     ringDevice,
+    sendUrlToDevice,
     sendDirectSignal,
     dismissRing,
     pingMac,
@@ -2351,6 +2352,9 @@ const RoomDashboardContent: React.FC = () => {
             >
               <UniversalClipboard
                 items={clipboardItems}
+                devices={cleanDevices}
+                isConnected={isConnected}
+                onSendUrlToDevice={sendUrlToDevice}
                 roomDirectory={roomDirectory}
                 peerPreferences={peerPreferences}
                 onSendClipboard={sendClipboard}
@@ -2408,6 +2412,7 @@ const RoomDashboardContent: React.FC = () => {
                 isOfficeLocked={isOfficeLocked}
                 isConnected={isConnected}
                 onRingDevice={ringDevice}
+                onSendUrlToDevice={sendUrlToDevice}
                 onOpenPairing={handleReopenPairingStage}
                 onClearChat={serverInfo?.isHost ? clearChat : undefined}
                 isHost={Boolean(serverInfo?.isHost)}
@@ -2454,6 +2459,7 @@ const RoomDashboardContent: React.FC = () => {
                 serverInfo={serverInfo}
                 onRingPhone={() => ringDevice('mobile')}
                 onPingMac={pingMac}
+                onSendUrlToDevice={sendUrlToDevice}
                 onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
                 onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}
                 pendingRoomDirectoryRemovals={pendingRoomDirectoryRemovals}

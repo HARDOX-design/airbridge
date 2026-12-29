@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { ExternalLink, Globe, QrCode, WifiOff } from 'lucide-react';
+import { ExternalLink, Globe, QrCode, Send, WifiOff } from 'lucide-react';
 import type { ConnectedDevice, RoomDirectoryEntry, ServerInfo, ShowToastOptions } from '../hooks/useWebSocket';
 import { deduplicateDevices } from '../hooks/useWebSocket';
 import { requestHostAction } from '../utils/hostActions';
 import { isCapabilitySupported } from '../utils/serverCapabilities';
+import { normalizeHandoffUrl } from '../utils/urlLinks';
 import { M3VolumeIcon, M3VibrateIcon } from './M3Icons';
 import { RoomDirectoryCard } from './RoomDirectoryCard';
 import { getHostLabel } from '../utils/deviceOs';
@@ -19,6 +20,7 @@ interface DeviceRemoteToolsProps {
   serverInfo?: ServerInfo | null;
   onRingPhone: () => void;
   onPingMac: () => void;
+  onSendUrlToDevice?: (targetDeviceId: string, url: string, targetLabel?: string) => boolean;
   onUpdateRoomDirectoryEntry?: (
     deviceId: string,
     updates: { roomAlias?: string | null; isPinned?: boolean }
@@ -46,6 +48,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   serverInfo,
   onRingPhone,
   onPingMac,
+  onSendUrlToDevice,
   onUpdateRoomDirectoryEntry,
   onRemoveRoomDirectoryEntry,
   pendingRoomDirectoryRemovals = [],
@@ -59,21 +62,68 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
 }) => {
   const { t, locale } = useTranslation();
   const [remoteUrl, setRemoteUrl] = useState('');
+  const [selectedUrlTargetId, setSelectedUrlTargetId] = useState<string>('');
   const [isRingingLocal, setIsRingingLocal] = useState(false);
   const [fallbackConnectedAt] = useState(() => Date.now());
 
+  const LOCAL_HOST_TARGET = '__local_host__';
   const hostLabel = getHostLabel(serverInfo);
   const isHost = Boolean(serverInfo?.isHost);
   const canOpenUrlOnHost =
     isHost && isCapabilitySupported(serverInfo?.capabilities, 'openUrl');
 
+  const cleanDevices = deduplicateDevices(devices);
+  const otherDevices = myDeviceId
+    ? cleanDevices.filter((d) => d.id !== myDeviceId)
+    : cleanDevices;
+  const mobilePeers = otherDevices.filter((d) => d.os === 'Android' || d.os === 'iOS');
+  const hasRemotePeers = otherDevices.length > 0;
+  const hasMobilePeers = mobilePeers.length > 0;
+
+  const effectiveUrlTargetId =
+    selectedUrlTargetId === LOCAL_HOST_TARGET && canOpenUrlOnHost
+      ? LOCAL_HOST_TARGET
+      : selectedUrlTargetId && otherDevices.some((d) => d.id === selectedUrlTargetId)
+      ? selectedUrlTargetId
+      : otherDevices.length > 0
+      ? otherDevices[0].id
+      : canOpenUrlOnHost
+      ? LOCAL_HOST_TARGET
+      : '';
+
+  const isLocalHostTarget = effectiveUrlTargetId === LOCAL_HOST_TARGET;
+  const selectedPeer = !isLocalHostTarget
+    ? otherDevices.find((d) => d.id === effectiveUrlTargetId) || null
+    : null;
+  const canSubmitUrl =
+    isConnected &&
+    Boolean(remoteUrl.trim()) &&
+    Boolean(effectiveUrlTargetId) &&
+    (isLocalHostTarget ? canOpenUrlOnHost : Boolean(onSendUrlToDevice));
+
   const handleOpenRemoteUrl = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!isConnected || !remoteUrl.trim()) return;
 
-    let formattedUrl = remoteUrl.trim();
-    if (!/^https?:\/\//i.test(formattedUrl)) {
-      formattedUrl = 'https://' + formattedUrl;
+    const formattedUrl = normalizeHandoffUrl(remoteUrl);
+    if (!formattedUrl) {
+      showToast(t('ws.urlErrorInvalidUrl'), 'error');
+      return;
+    }
+
+    if (!isLocalHostTarget) {
+      if (!effectiveUrlTargetId || !onSendUrlToDevice) {
+        showToast(t('ws.urlErrorInvalidTarget'), 'error');
+        return;
+      }
+      const targetLabel =
+        (selectedPeer?.roomAlias && selectedPeer.roomAlias.trim()) ||
+        selectedPeer?.name;
+      const sent = onSendUrlToDevice(effectiveUrlTargetId, formattedUrl, targetLabel);
+      if (sent) {
+        setRemoteUrl('');
+      }
+      return;
     }
 
     const forbiddenError = t('tools.openUrlHostOnly', { host: hostLabel });
@@ -121,14 +171,6 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
     onPingMac();
     showToast(t('tools.chimePlayedOnHost', { host: hostLabel }), 'info');
   };
-
-  const cleanDevices = deduplicateDevices(devices);
-  const otherDevices = myDeviceId
-    ? cleanDevices.filter((d) => d.id !== myDeviceId)
-    : cleanDevices;
-  const mobilePeers = otherDevices.filter((d) => d.os === 'Android' || d.os === 'iOS');
-  const hasRemotePeers = otherDevices.length > 0;
-  const hasMobilePeers = mobilePeers.length > 0;
   const displayDevices: ConnectedDevice[] =
     cleanDevices.length > 0
       ? cleanDevices
@@ -292,40 +334,84 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
             </button>
           </div>
 
-          {canOpenUrlOnHost && (
-            <div className="p-4 space-y-3" style={{ borderColor: 'var(--border)' }}>
-              <div className="flex items-center gap-3 min-w-0">
-                <Globe className="w-5 h-5 shrink-0" style={{ color: isConnected ? 'var(--accent)' : 'var(--text-tertiary)' }} />
-                <div className="min-w-0">
-                  <p className="font-display text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                    {t('common.open')} ({hostLabel})
-                  </p>
-                  <p className="text-xs truncate" style={{ color: 'var(--text-tertiary)' }}>
-                    {t('tools.subtitle')}
-                  </p>
-                </div>
+          <div
+            className="p-4 space-y-3"
+            style={{ borderColor: 'var(--border)' }}
+            data-testid="remote-send-url-card"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <Globe
+                className="w-5 h-5 shrink-0"
+                style={{ color: isConnected ? 'var(--accent)' : 'var(--text-tertiary)' }}
+              />
+              <div className="min-w-0">
+                <p className="font-display text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  {t('tools.sendUrlTitle')}
+                </p>
+                <p className="text-xs truncate" style={{ color: 'var(--text-tertiary)' }}>
+                  {t('tools.sendUrlDesc')}
+                </p>
               </div>
-
-              <form onSubmit={handleOpenRemoteUrl} className="flex flex-col sm:flex-row gap-2">
-                <input
-                  type="text"
-                  value={remoteUrl}
-                  onChange={(e) => setRemoteUrl(e.target.value)}
-                  disabled={!isConnected}
-                  placeholder="https://example.com"
-                  className="ab-input flex-1 text-xs h-9 px-3.5 disabled:opacity-50"
-                />
-                <button
-                  type="submit"
-                  disabled={!isConnected || !remoteUrl.trim()}
-                  className="ab-btn ab-btn-primary h-9 px-4 text-xs w-full sm:w-auto shrink-0"
-                >
-                  <span>{t('common.open')}</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </button>
-              </form>
             </div>
-          )}
+
+            {otherDevices.length > 0 || canOpenUrlOnHost ? (
+              <form onSubmit={handleOpenRemoteUrl} className="space-y-2.5">
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <select
+                    aria-label={t('tools.sendUrlTargetLabel')}
+                    data-testid="remote-url-target-select"
+                    value={effectiveUrlTargetId}
+                    onChange={(e) => setSelectedUrlTargetId(e.target.value)}
+                    disabled={!isConnected}
+                    className="ab-input text-xs h-9 px-3 sm:w-52 shrink-0 disabled:opacity-50"
+                  >
+                    {otherDevices.map((dev) => {
+                      const label =
+                        (dev.roomAlias && dev.roomAlias.trim()) || dev.name;
+                      return (
+                        <option key={dev.id} value={dev.id}>
+                          {label} ({dev.os})
+                        </option>
+                      );
+                    })}
+                    {canOpenUrlOnHost && (
+                      <option value={LOCAL_HOST_TARGET}>
+                        {t('tools.sendUrlThisHost', { host: hostLabel })}
+                      </option>
+                    )}
+                  </select>
+                  <input
+                    type="text"
+                    value={remoteUrl}
+                    onChange={(e) => setRemoteUrl(e.target.value)}
+                    disabled={!isConnected}
+                    placeholder="https://example.com"
+                    data-testid="remote-url-input"
+                    className="ab-input flex-1 text-xs h-9 px-3.5 disabled:opacity-50"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!canSubmitUrl}
+                    data-testid="remote-url-submit"
+                    className="ab-btn ab-btn-primary h-9 px-4 text-xs w-full sm:w-auto shrink-0"
+                  >
+                    <span>
+                      {isLocalHostTarget ? t('common.open') : t('tools.sendLink')}
+                    </span>
+                    {isLocalHostTarget ? (
+                      <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                    ) : (
+                      <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <p className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
+                {t('tools.sendUrlNoPeers')}
+              </p>
+            )}
+          </div>
         </div>
       </div>
     </div>

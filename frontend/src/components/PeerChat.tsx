@@ -85,6 +85,7 @@ import type { ChatBubbleStyle, ChatDensity } from '../utils/uiPreferences';
 
 import { ModalLoadingShell } from './LoadingShells';
 import { LiveStatusRegion } from './LiveStatusRegion';
+import { SendUrlToDeviceButton } from './SendUrlToDeviceButton';
 import { LazyFilePreviewModal } from '../utils/lazyRegistry';
 
 const FilePreviewModal = LazyFilePreviewModal.Component;
@@ -180,6 +181,7 @@ interface PeerChatProps {
   isOfficeLocked?: boolean;
   isConnected?: boolean;
   onRingDevice: (target: RingTarget, targetDeviceId?: string, targetLabel?: string) => void;
+  onSendUrlToDevice?: (targetDeviceId: string, url: string, targetLabel?: string) => boolean;
   onOpenPairing?: () => void;
   onClearChat?: () => Promise<boolean> | void;
   isHost?: boolean;
@@ -223,6 +225,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   isOfficeLocked = false,
   isConnected = true,
   onRingDevice,
+  onSendUrlToDevice,
   onOpenPairing,
   onClearChat,
   isHost: isHostProp,
@@ -2093,7 +2096,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                               </span>
                             </div>
 
-                            <div className="flex items-center gap-1.5 shrink-0">
+                            <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
                               <button
                                 type="button"
                                 onClick={() => handleCopy(detectedUrl.href, `url-${msg.id}`)}
@@ -2101,6 +2104,14 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                               >
                                 {copiedId === `url-${msg.id}` ? t('common.copied') : t('common.copy')}
                               </button>
+                              <SendUrlToDeviceButton
+                                url={detectedUrl.href}
+                                devices={devices}
+                                myDeviceId={myDeviceId}
+                                isConnected={isConnected}
+                                onSendUrlToDevice={onSendUrlToDevice}
+                                compact
+                              />
                               {canOpenUrlOnHost ? (
                                 <button
                                   type="button"
