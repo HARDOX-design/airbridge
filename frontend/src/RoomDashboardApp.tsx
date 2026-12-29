@@ -119,6 +119,7 @@ import {
   type TraversedFile,
 } from './utils/folderUpload';
 import type { DirectBatchComposerItem, DirectBatchComposerRequest } from './utils/directBatch';
+import { createDirectDropEventGate, DIRECT_DROP_EVENT_NAME } from './utils/directDropGate';
 import { TransferManagerProvider } from './contexts/TransferManagerContext';
 import { useTransferManager } from './hooks/useTransferManager';
 import type { TransferEncryptedSource } from './utils/transferManager';
@@ -452,6 +453,8 @@ const RoomDashboardContent: React.FC = () => {
   const [pairingStageDismissed, setPairingStageDismissed] = useState(false);
   const [isQrOpen, setIsQrOpen] = useState(false);
   const [isCameraSnapOpen, setIsCameraSnapOpen] = useState(false);
+  const [directDropActivated, setDirectDropActivated] = useState(false);
+  const [directDropGate] = useState(() => createDirectDropEventGate());
   const [pendingDirectSend, setPendingDirectSend] = useState<{
     peerId: string;
     peerName: string;
@@ -460,10 +463,12 @@ const RoomDashboardContent: React.FC = () => {
   } | null>(null);
   const [directComposerRequest, setDirectComposerRequest] = useState<DirectBatchComposerRequest | null>(null);
   const handleDirectDropPick = useCallback((peerId: string, peerName: string) => {
+    setDirectDropActivated(true);
     setDirectComposerRequest({ peerId, peerName, items: [], nonce: Date.now() });
   }, []);
   const handlePeerDropFiles = useCallback(
     (peerId: string, peerName: string, items: TraversedFile[]) => {
+      setDirectDropActivated(true);
       setDirectComposerRequest({
         peerId,
         peerName,
@@ -479,6 +484,25 @@ const RoomDashboardContent: React.FC = () => {
   const handleClearDirectComposer = useCallback(() => {
     setDirectComposerRequest(null);
   }, []);
+  const consumeQueuedDirectEvents = useCallback(
+    () => directDropGate.drainAndMarkReady(),
+    [directDropGate]
+  );
+
+  useEffect(() => {
+    if (directDropGate.isReady()) return;
+    const onEarlyDirectEvent = (e: Event) => {
+      const detail = (e as CustomEvent<Record<string, unknown>>).detail;
+      if (detail && typeof detail === 'object' && directDropGate.enqueue(detail)) {
+        setDirectDropActivated(true);
+      }
+    };
+    window.addEventListener(DIRECT_DROP_EVENT_NAME, onEarlyDirectEvent);
+    return () => window.removeEventListener(DIRECT_DROP_EVENT_NAME, onEarlyDirectEvent);
+  }, [directDropGate]);
+
+  const shouldMountDirectDrop =
+    directDropActivated || pendingDirectSend !== null || directComposerRequest !== null;
   const [isDiagnosticsOpen, setIsDiagnosticsOpen] = useState(false);
   const [isOfficeSecurityOpen, setIsOfficeSecurityOpen] = useState(false);
   const [isCommandOpen, setIsCommandOpen] = useState(false);
@@ -1077,6 +1101,13 @@ const RoomDashboardContent: React.FC = () => {
   useEffect(() => {
     stageIncomingFilesRef.current = handleGlobalUpload;
   }, [handleGlobalUpload]);
+
+  const handleDirectFallbackToVault = useCallback(
+    (items: DirectBatchComposerItem[], targetPeerId: string) => {
+      stageIncomingFilesRef.current?.(items, false, [targetPeerId]);
+    },
+    []
+  );
 
   // Window-level Drag & Drop detection
   useEffect(() => {
@@ -2603,20 +2634,21 @@ const RoomDashboardContent: React.FC = () => {
         </Suspense>
       )}
 
-      <Suspense fallback={<div aria-hidden="true" className="hidden" />}>
-        <DirectDropManager
-          myDeviceName={deviceName}
-          sendDirectSignal={sendDirectSignal}
-          pendingSend={pendingDirectSend}
-          onClearPendingSend={handleClearPendingDirectSend}
-          composerRequest={directComposerRequest}
-          onClearComposerRequest={handleClearDirectComposer}
-          onFallbackToVault={(items: DirectBatchComposerItem[], targetPeerId: string) => {
-            handleGlobalUpload(items, false, [targetPeerId]);
-          }}
-          showToast={showToast}
-        />
-      </Suspense>
+      {shouldMountDirectDrop && (
+        <Suspense fallback={<div aria-hidden="true" className="hidden" />}>
+          <DirectDropManager
+            myDeviceName={deviceName}
+            sendDirectSignal={sendDirectSignal}
+            pendingSend={pendingDirectSend}
+            onClearPendingSend={handleClearPendingDirectSend}
+            composerRequest={directComposerRequest}
+            onClearComposerRequest={handleClearDirectComposer}
+            onFallbackToVault={handleDirectFallbackToVault}
+            consumeQueuedEvents={consumeQueuedDirectEvents}
+            showToast={showToast}
+          />
+        </Suspense>
+      )}
 
       {isCameraSnapOpen && (
         <Suspense

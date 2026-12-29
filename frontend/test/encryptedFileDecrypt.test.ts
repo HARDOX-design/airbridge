@@ -2043,4 +2043,154 @@ describe('useEncryptedFileDecrypt pipeline', () => {
     assert.equal(cipherCalls, 1);
     assert.equal(harness.cache?.key, 'legacy-abenc1');
   });
+
+  it('reuses the PBKDF2 key derived during ABENC2 preflight across streaming and buffer decryptors (single PBKDF2 derivation per file)', async () => {
+    const chunkSize = 4096;
+    const payload = new Uint8Array(chunkSize * 2 + 321);
+    for (let i = 0; i < payload.length; i++) {
+      payload[i] = (i * 19 + 5) & 0xff;
+    }
+    const originalFile = new File([payload], 'budget-report.pdf', { type: 'application/pdf' });
+    const encryptedFile = await e2eeMod.encryptFileAesGcm(originalFile, 'single-pbkdf2-pass', chunkSize);
+    const encryptedBytes = new Uint8Array(await encryptedFile.arrayBuffer());
+    const metaCipherLen = new DataView(encryptedBytes.buffer).getUint32(
+      e2eeMod.ABENC2_HEADER_BYTES,
+      false
+    );
+    const prefixBytes = encryptedBytes.slice(0, e2eeMod.ABENC2_HEADER_BYTES + 4 + metaCipherLen);
+
+    const originalDeriveKey = crypto.subtle.deriveKey.bind(crypto.subtle);
+    let deriveKeyCalls = 0;
+    crypto.subtle.deriveKey = ((...args: Parameters<SubtleCrypto['deriveKey']>) => {
+      deriveKeyCalls++;
+      return originalDeriveKey(...args);
+    }) as SubtleCrypto['deriveKey'];
+
+    try {
+      // 1. Streaming ABENC2 path with fetchHeaderPrefix: PBKDF2 must run exactly once
+      deriveKeyCalls = 0;
+      const streamHarness = createHarness();
+      const streamRes = await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'single-pbkdf2-stream',
+          fallbackName: encryptedFile.name,
+          fallbackTotalBytes: encryptedBytes.byteLength,
+          passphrase: 'single-pbkdf2-pass',
+          fetchHeaderPrefix: async () => prefixBytes,
+          fetchCiphertext: async () =>
+            new Response(encryptedBytes, {
+              status: 200,
+              headers: { 'content-length': String(encryptedBytes.byteLength) },
+            }),
+        },
+        streamHarness.callbacks
+      );
+
+      assert.equal(streamRes.status, 'success');
+      assert.equal(
+        deriveKeyCalls,
+        1,
+        `Expected exactly 1 PBKDF2 deriveKey call for streaming ABENC2 unlock with preflight, got ${deriveKeyCalls}`
+      );
+      if (streamRes.status === 'success') {
+        assert.equal(streamRes.decrypted.name, 'budget-report.pdf');
+        assert.equal(streamRes.decrypted.mimeType, 'application/pdf');
+        assert.deepEqual(streamRes.decrypted.bytes, payload);
+      }
+
+      // 2. Buffer-fallback ABENC2 path (Response without body.getReader()): PBKDF2 must also run exactly once
+      deriveKeyCalls = 0;
+      const bufferHarness = createHarness();
+      const nonStreamingResponse = {
+        headers: new Headers({ 'content-length': String(encryptedBytes.byteLength) }),
+        body: null,
+        async arrayBuffer() {
+          return encryptedBytes.slice().buffer;
+        },
+      } as unknown as Response;
+
+      const bufferRes = await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'single-pbkdf2-buffer',
+          fallbackName: encryptedFile.name,
+          fallbackTotalBytes: encryptedBytes.byteLength,
+          passphrase: 'single-pbkdf2-pass',
+          fetchHeaderPrefix: async () => prefixBytes,
+          fetchCiphertext: async () => nonStreamingResponse,
+        },
+        bufferHarness.callbacks
+      );
+
+      assert.equal(bufferRes.status, 'success');
+      assert.equal(
+        deriveKeyCalls,
+        1,
+        `Expected exactly 1 PBKDF2 deriveKey call for buffer ABENC2 unlock with preflight, got ${deriveKeyCalls}`
+      );
+      if (bufferRes.status === 'success') {
+        assert.equal(bufferRes.decrypted.name, 'budget-report.pdf');
+        assert.deepEqual(bufferRes.decrypted.bytes, payload);
+      }
+
+      // 3. Tampered Frame 0 GCM tag in full ciphertext response still fails authentication even when key is reused
+      deriveKeyCalls = 0;
+      const tamperedFrame0 = encryptedBytes.slice();
+      tamperedFrame0[e2eeMod.ABENC2_HEADER_BYTES + 4 + metaCipherLen - 1] ^= 0xff;
+      const tamperHarness = createHarness();
+      const tamperRes = await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'single-pbkdf2-tamper',
+          fallbackName: encryptedFile.name,
+          fallbackTotalBytes: tamperedFrame0.byteLength,
+          passphrase: 'single-pbkdf2-pass',
+          fetchHeaderPrefix: async () => prefixBytes,
+          fetchCiphertext: async () =>
+            new Response(tamperedFrame0, {
+              status: 200,
+              headers: { 'content-length': String(tamperedFrame0.byteLength) },
+            }),
+        },
+        tamperHarness.callbacks
+      );
+
+      assert.equal(tamperRes.status, 'error');
+      assert.equal(deriveKeyCalls, 1, 'Tampered Frame 0 with matching salt should fail without redundant PBKDF2');
+      if (tamperRes.status === 'error') {
+        assert.match(tamperRes.error, /Incorrect passphrase or tampered/);
+      }
+
+      // 4. If the full response has a different salt (e.g. file replaced between preflight and GET), it re-derives cleanly
+      const replacedFile = await e2eeMod.encryptFileAesGcm(originalFile, 'single-pbkdf2-pass', chunkSize);
+      const replacedBytes = new Uint8Array(await replacedFile.arrayBuffer());
+      deriveKeyCalls = 0;
+      const replacedHarness = createHarness();
+      const replacedRes = await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'single-pbkdf2-replaced',
+          fallbackName: encryptedFile.name,
+          fallbackTotalBytes: replacedBytes.byteLength,
+          passphrase: 'single-pbkdf2-pass',
+          fetchHeaderPrefix: async () => prefixBytes,
+          fetchCiphertext: async () =>
+            new Response(replacedBytes, {
+              status: 200,
+              headers: { 'content-length': String(replacedBytes.byteLength) },
+            }),
+        },
+        replacedHarness.callbacks
+      );
+
+      assert.equal(replacedRes.status, 'success');
+      assert.equal(
+        deriveKeyCalls,
+        2,
+        'Mismatched salt between preflight and full download must fall back to deriving the new key'
+      );
+      if (replacedRes.status === 'success') {
+        assert.deepEqual(replacedRes.decrypted.bytes, payload);
+      }
+    } finally {
+      crypto.subtle.deriveKey = originalDeriveKey;
+    }
+  });
 });

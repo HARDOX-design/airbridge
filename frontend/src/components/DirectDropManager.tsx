@@ -224,6 +224,7 @@ export interface DirectDropManagerProps {
   composerRequest?: DirectBatchComposerRequest | null;
   onClearComposerRequest?: () => void;
   onFallbackToVault?: (items: DirectBatchComposerItem[], targetPeerId: string) => void;
+  consumeQueuedEvents?: () => Record<string, unknown>[];
   showToast: (
     msg: string,
     type?: 'info' | 'success' | 'error' | 'warning',
@@ -231,7 +232,7 @@ export interface DirectDropManagerProps {
   ) => void;
 }
 
-export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
+const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   myDeviceName,
   inviteTimeoutMs = INVITE_ACCEPT_TIMEOUT_MS,
   sendDirectSignal,
@@ -240,6 +241,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   composerRequest = null,
   onClearComposerRequest,
   onFallbackToVault,
+  consumeQueuedEvents,
   showToast,
 }) => {
   const { t, locale } = useTranslation();
@@ -1217,9 +1219,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   }, [onClearPendingSend, pendingSend, sendInviteForQueueItem]);
 
   useEffect(() => {
-    const onDirectEvent = (e: Event) => {
-      const data = (e as CustomEvent<Record<string, unknown>>).detail;
-      if (!data || typeof data !== 'object') return;
+    const handleDirectEventDetail = (data: Record<string, unknown>) => {
       const type = String(data.type || '');
       const cur = stateRef.current;
       const curBatch = batchSessionRef.current;
@@ -1904,12 +1904,25 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       }
     };
 
+    const onDirectEvent = (e: Event) => {
+      const data = (e as CustomEvent<Record<string, unknown>>).detail;
+      if (!data || typeof data !== 'object') return;
+      handleDirectEventDetail(data);
+    };
+
     window.addEventListener('airbridge_direct_event', onDirectEvent);
+    const queuedEvents = consumeQueuedEvents?.() ?? [];
+    for (const queuedDetail of queuedEvents) {
+      if (queuedDetail && typeof queuedDetail === 'object') {
+        handleDirectEventDetail(queuedDetail);
+      }
+    }
     return () => window.removeEventListener('airbridge_direct_event', onDirectEvent);
   }, [
     beginSenderWebRTC,
     clearBatchAckTimer,
     clearQueueTimer,
+    consumeQueuedEvents,
     failBatchFileSend,
     getTransportRegistry,
     locale,
@@ -3025,3 +3038,6 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
     </AccessibleModal>
   );
 };
+
+export const DirectDropManager = React.memo(DirectDropManagerImpl);
+DirectDropManager.displayName = 'DirectDropManager';

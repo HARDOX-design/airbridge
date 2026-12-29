@@ -588,10 +588,21 @@ async function decryptAbenc1Buffer(
   };
 }
 
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.byteLength !== b.byteLength) return false;
+  for (let i = 0; i < a.byteLength; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+export type Abenc2PreflightKey = Pick<Abenc2DecryptStreamHeader, 'header' | 'key'>;
+
 export async function parseAndAuthenticateAbenc2Prefix(
   prefixView: Uint8Array,
   passphrase: string,
-  fallbackName: string
+  fallbackName: string,
+  preflightKey?: Abenc2PreflightKey | null
 ): Promise<Abenc2DecryptStreamHeader> {
   if (prefixView.byteLength < ABENC2_HEADER_BYTES + 4) {
     throw new Error('Invalid or truncated encrypted payload');
@@ -626,10 +637,20 @@ export async function parseAndAuthenticateAbenc2Prefix(
   }
 
   const metaCipherBytes = prefixView.slice(ABENC2_HEADER_BYTES + 4, prefixBytesLength);
+  const canReusePreflightKey = Boolean(
+    preflightKey &&
+      preflightKey.header.byteLength >= ABENC2_MAGIC.length + SALT_BYTES &&
+      bytesEqual(
+        preflightKey.header.subarray(ABENC2_MAGIC.length, ABENC2_MAGIC.length + SALT_BYTES),
+        salt
+      )
+  );
   let key: CryptoKey;
   let metaPlainBuf: ArrayBuffer;
   try {
-    key = await deriveAesGcmKey(passphrase, salt, ['decrypt']);
+    key = canReusePreflightKey
+      ? preflightKey!.key
+      : await deriveAesGcmKey(passphrase, salt, ['decrypt']);
     metaPlainBuf = await crypto.subtle.decrypt(
       {
         name: 'AES-GCM',
@@ -757,7 +778,8 @@ export async function openAbenc2DecryptStream(
   passphrase: string,
   fallbackName = 'decrypted-file',
   totalCiphertextBytes = 0,
-  onProgress?: (progress: DownloadProgress) => void
+  onProgress?: (progress: DownloadProgress) => void,
+  preflightKey?: Abenc2PreflightKey | null
 ): Promise<OpenedAbenc2DecryptStream> {
   if (!passphrase) {
     await reader.cancel().catch(() => {});
@@ -823,7 +845,12 @@ export async function openAbenc2DecryptStream(
         ? headerPlusLen
         : mergePrefixChunks();
 
-    session = await parseAndAuthenticateAbenc2Prefix(fullPrefixBuf, passphrase, fallbackName);
+    session = await parseAndAuthenticateAbenc2Prefix(
+      fullPrefixBuf,
+      passphrase,
+      fallbackName,
+      preflightKey
+    );
     leftover =
       fullPrefixBuf.byteLength > session.prefixBytesLength
         ? fullPrefixBuf.slice(session.prefixBytesLength)
@@ -934,9 +961,15 @@ export async function openAbenc2DecryptStream(
 async function decryptAbenc2Buffer(
   raw: Uint8Array<ArrayBuffer>,
   passphrase: string,
-  fallbackName: string
+  fallbackName: string,
+  preflightKey?: Abenc2PreflightKey | null
 ): Promise<DecryptedPayload> {
-  const session = await parseAndAuthenticateAbenc2Prefix(raw, passphrase, fallbackName);
+  const session = await parseAndAuthenticateAbenc2Prefix(
+    raw,
+    passphrase,
+    fallbackName,
+    preflightKey
+  );
   const dataSection = raw.subarray(session.prefixBytesLength);
   if (dataSection.byteLength < GCM_TAG_BYTES) {
     throw new Error('Invalid or truncated encrypted payload');
@@ -1006,7 +1039,8 @@ async function decryptAbenc2Buffer(
 export async function decryptBufferAesGcm(
   encryptedInput: ArrayBuffer | Uint8Array<ArrayBuffer>,
   passphrase: string,
-  fallbackName = 'decrypted-file'
+  fallbackName = 'decrypted-file',
+  preflightKey?: Abenc2PreflightKey | null
 ): Promise<DecryptedPayload> {
   if (!passphrase) {
     throw new Error('Passphrase is required to decrypt');
@@ -1022,7 +1056,7 @@ export async function decryptBufferAesGcm(
 
   const format = detectAbencFormat(raw);
   if (format === 'ABENC2') {
-    return decryptAbenc2Buffer(raw, passphrase, fallbackName);
+    return decryptAbenc2Buffer(raw, passphrase, fallbackName, preflightKey);
   }
   if (format === 'ABENC1') {
     return decryptAbenc1Buffer(raw, passphrase, fallbackName);
