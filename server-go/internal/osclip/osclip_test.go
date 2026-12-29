@@ -356,7 +356,7 @@ func TestLinuxWriteImageFile(t *testing.T) {
 }
 
 func TestWatcherScriptsIncludeSecretMarkerFiltering(t *testing.T) {
-	macScript := FormatMacWatcherScript(500 * time.Millisecond)
+	macScript := FormatMacWatcherScriptWithOptions(500*time.Millisecond, true)
 	for _, marker := range []string{
 		"org.nspasteboard.ConcealedType",
 		"org.nspasteboard.TransientType",
@@ -372,7 +372,7 @@ func TestWatcherScriptsIncludeSecretMarkerFiltering(t *testing.T) {
 		t.Fatalf("expected macOS watcher script with excludePasswords=false to disable check")
 	}
 
-	winScript := FormatWinWatcherScript(500 * time.Millisecond)
+	winScript := FormatWinWatcherScriptWithOptions(500*time.Millisecond, true)
 	for _, token := range []string{
 		"RegisterClipboardFormat",
 		"IsClipboardFormatAvailable",
