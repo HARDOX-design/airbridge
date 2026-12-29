@@ -964,7 +964,12 @@ async function testCustomDeviceNameSubmission(browser, baseUrl) {
 
     // Cancel waiting and submit with a blank name -> should fall back to distinctive default
     await page.locator('[data-testid="join-cancel"]').click();
-    await page.waitForFunction(() => !document.querySelector('#join-device-name')?.disabled, { timeout: 5000 });
+    await page.waitForFunction(
+      () =>
+        !document.querySelector('#join-device-name')?.disabled &&
+        document.activeElement === document.querySelector('.digit-input'),
+      { timeout: 5000 }
+    );
     await nameInput.fill('   ');
     await page.locator('.digit-input').first().focus();
     await page.keyboard.type('135790');
