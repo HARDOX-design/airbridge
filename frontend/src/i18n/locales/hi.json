@@ -1583,7 +1583,7 @@
   "fileTransfer.visibleItemsOnly": "केवल दृश्यमान आइटम",
   "app.hostClipPrivacyProtected": "पासवर्ड फ़िल्टर चालू",
   "app.hostClipPrivacyOpen": "पासवर्ड फ़िल्टर बंद",
-  "app.hostClipPrivacyButtonAria": "{status} — होस्ट क्लिपबोर्ड गोपनीयता सेटिंग्स",
+  "app.hostClipPrivacyButtonAria": "{status}: होस्ट क्लिपबोर्ड गोपनीयता सेटिंग्स",
   "app.hostClipExcludePasswordsOn": "होस्ट क्लिपबोर्ड के लिए पासवर्ड फ़िल्टर सक्षम किया गया",
   "app.hostClipExcludePasswordsOff": "होस्ट क्लिपबोर्ड के लिए पासवर्ड फ़िल्टर अक्षम किया गया",
   "officeSecurity.hostClipboardTitle": "होस्ट क्लिपबोर्ड गोपनीयता",

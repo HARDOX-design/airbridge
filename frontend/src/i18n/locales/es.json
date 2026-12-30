@@ -1583,7 +1583,7 @@
   "fileTransfer.visibleItemsOnly": "Solo elementos visibles",
   "app.hostClipPrivacyProtected": "Contraseñas filtradas",
   "app.hostClipPrivacyOpen": "Filtro de contraseñas desactivado",
-  "app.hostClipPrivacyButtonAria": "{status} — Ajustes de privacidad del portapapeles del anfitrión",
+  "app.hostClipPrivacyButtonAria": "{status}: Ajustes de privacidad del portapapeles del anfitrión",
   "app.hostClipExcludePasswordsOn": "Filtro de contraseñas activado para el portapapeles del anfitrión",
   "app.hostClipExcludePasswordsOff": "Filtro de contraseñas desactivado para el portapapeles del anfitrión",
   "officeSecurity.hostClipboardTitle": "Privacidad del portapapeles del anfitrión",

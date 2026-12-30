@@ -1583,7 +1583,7 @@
   "fileTransfer.visibleItemsOnly": "仅限可见项目",
   "app.hostClipPrivacyProtected": "已过滤密码",
   "app.hostClipPrivacyOpen": "密码过滤已关闭",
-  "app.hostClipPrivacyButtonAria": "{status} — 主机剪贴板隐私设置",
+  "app.hostClipPrivacyButtonAria": "{status}: 主机剪贴板隐私设置",
   "app.hostClipExcludePasswordsOn": "已为主机剪贴板开启密码过滤",
   "app.hostClipExcludePasswordsOff": "已为主机剪贴板关闭密码过滤",
   "officeSecurity.hostClipboardTitle": "主机剪贴板隐私",

@@ -1583,7 +1583,7 @@
   "fileTransfer.visibleItemsOnly": "Nur sichtbare Elemente",
   "app.hostClipPrivacyProtected": "Passwörter gefiltert",
   "app.hostClipPrivacyOpen": "Passwortfilter aus",
-  "app.hostClipPrivacyButtonAria": "{status} — Datenschutzeinstellungen der Host-Zwischenablage",
+  "app.hostClipPrivacyButtonAria": "{status}: Datenschutzeinstellungen der Host-Zwischenablage",
   "app.hostClipExcludePasswordsOn": "Passwortfilter für Host-Zwischenablage aktiviert",
   "app.hostClipExcludePasswordsOff": "Passwortfilter für Host-Zwischenablage deaktiviert",
   "officeSecurity.hostClipboardTitle": "Datenschutz der Host-Zwischenablage",

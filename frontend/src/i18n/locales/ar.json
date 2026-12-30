@@ -1583,7 +1583,7 @@
   "fileTransfer.visibleItemsOnly": "العناصر المرئية فقط",
   "app.hostClipPrivacyProtected": "تصفية كلمات المرور مفعلة",
   "app.hostClipPrivacyOpen": "تصفية كلمات المرور متوقفة",
-  "app.hostClipPrivacyButtonAria": "{status} — إعدادات خصوصية حافظة المضيف",
+  "app.hostClipPrivacyButtonAria": "{status}: إعدادات خصوصية حافظة المضيف",
   "app.hostClipExcludePasswordsOn": "تم تفعيل تصفية كلمات المرور لحافظة المضيف",
   "app.hostClipExcludePasswordsOff": "تم إيقاف تصفية كلمات المرور لحافظة المضيف",
   "officeSecurity.hostClipboardTitle": "خصوصية حافظة المضيف",

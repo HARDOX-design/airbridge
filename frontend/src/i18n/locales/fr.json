@@ -1583,7 +1583,7 @@
   "fileTransfer.visibleItemsOnly": "Éléments visibles uniquement",
   "app.hostClipPrivacyProtected": "Mots de passe filtrés",
   "app.hostClipPrivacyOpen": "Filtre de mots de passe désactivé",
-  "app.hostClipPrivacyButtonAria": "{status} — Paramètres de confidentialité du presse-papiers hôte",
+  "app.hostClipPrivacyButtonAria": "{status}: Paramètres de confidentialité du presse-papiers hôte",
   "app.hostClipExcludePasswordsOn": "Filtre de mots de passe activé pour le presse-papiers hôte",
   "app.hostClipExcludePasswordsOff": "Filtre de mots de passe désactivé pour le presse-papiers hôte",
   "officeSecurity.hostClipboardTitle": "Confidentialité du presse-papiers hôte",

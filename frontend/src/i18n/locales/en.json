@@ -1583,7 +1583,7 @@
   "fileTransfer.visibleItemsOnly": "Visible items only",
   "app.hostClipPrivacyProtected": "Passwords filtered",
   "app.hostClipPrivacyOpen": "Password filter off",
-  "app.hostClipPrivacyButtonAria": "{status} — Host clipboard privacy settings",
+  "app.hostClipPrivacyButtonAria": "{status}: Host clipboard privacy settings",
   "app.hostClipExcludePasswordsOn": "Password filter enabled for host clipboard",
   "app.hostClipExcludePasswordsOff": "Password filter disabled for host clipboard",
   "officeSecurity.hostClipboardTitle": "Host Clipboard Privacy",
