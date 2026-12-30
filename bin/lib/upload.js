@@ -919,6 +919,7 @@ async function uploadFileParallel(options) {
       const st = await fh.stat();
       resolvedMtimeMs = st.mtimeMs;
     }
+    const normalizedMtimeMs = normalizeValidMtimeMs(resolvedMtimeMs);
 
     if (resume) {
       fileId = generateTransferFileId({
@@ -1081,6 +1082,9 @@ async function uploadFileParallel(options) {
           form.append('relativePath', uploadRelativePath);
           form.append('fileSize', String(totalSize));
           form.append('sender', senderName);
+          if (normalizedMtimeMs !== null) {
+            form.append('mtimeMs', String(normalizedMtimeMs));
+          }
           if (recipientsJson) {
             form.append('recipients', recipientsJson);
           }
@@ -1211,6 +1215,32 @@ async function uploadFileParallel(options) {
   }
 }
 
+function normalizeValidMtimeMs(value) {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value === 'boolean') return null;
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0 || num > 8640000000000000) {
+    return null;
+  }
+  return Math.floor(num);
+}
+
+async function resolveItemMtimeMs(item) {
+  const direct = normalizeValidMtimeMs(item && item.mtimeMs);
+  if (direct !== null) {
+    return direct;
+  }
+  if (item && typeof item.fullPath === 'string' && item.fullPath) {
+    try {
+      const st = await fs.promises.stat(item.fullPath);
+      return normalizeValidMtimeMs(st.mtimeMs);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 async function uploadSmallBatch(options) {
   const {
     baseUrl,
@@ -1246,6 +1276,7 @@ async function uploadSmallBatch(options) {
       if (signal && signal.aborted) {
         throw createAbortError('Upload cancelled.');
       }
+      const resolvedMtimeMs = await resolveItemMtimeMs(item);
       const shouldEncrypt = Boolean(
         encrypt &&
         !item.alreadyEncrypted &&
@@ -1263,6 +1294,7 @@ async function uploadSmallBatch(options) {
             filename: enc.encryptedName,
             relativePath: appendEncryptedExtension(item.relativePath),
             size: enc.bytes.length,
+            mtimeMs: resolvedMtimeMs,
           };
         }
         const encFile = await encryptFileToBlob(item.fullPath, {
@@ -1277,6 +1309,7 @@ async function uploadSmallBatch(options) {
           filename: encFile.filename,
           relativePath: appendEncryptedExtension(item.relativePath),
           size: encFile.size,
+          mtimeMs: resolvedMtimeMs,
         };
       }
       return {
@@ -1287,6 +1320,7 @@ async function uploadSmallBatch(options) {
         filename: item.filename,
         relativePath: item.relativePath,
         size: Number(item.size) || 0,
+        mtimeMs: resolvedMtimeMs,
       };
     },
     { abortOnError: true },
@@ -1301,6 +1335,10 @@ async function uploadSmallBatch(options) {
     'paths',
     JSON.stringify(preparedItems.map((item) => item.relativePath)),
   );
+  const mtimes = preparedItems.map((item) => item.mtimeMs);
+  if (mtimes.some((value) => value !== null)) {
+    form.append('mtimes', JSON.stringify(mtimes));
+  }
   form.append('sender', sender || os.hostname());
 
   if (Array.isArray(recipients) && recipients.length > 0) {
