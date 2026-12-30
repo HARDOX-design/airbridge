@@ -378,6 +378,92 @@ describe('CLI TLS option parsing and validation', () => {
     );
   });
 
+  it('parses --clear-fingerprint and --clear-ca-cert on hosts add and rejects conflicting or misplaced usage', () => {
+    const cleared = parseArgs(
+      [
+        'hosts',
+        'add',
+        'studio',
+        '--url',
+        'https://192.168.1.20:5443',
+        '--clear-fingerprint',
+        '--clear-ca-cert',
+      ],
+      {},
+    );
+    assert.equal(cleared.clearFingerprint, true);
+    assert.equal(cleared.clearCaCert, true);
+
+    // Env fallback does not conflict with explicit --clear-* flags
+    const clearedOverEnv = parseArgs(
+      [
+        'hosts',
+        'add',
+        'studio',
+        '--url',
+        'https://192.168.1.20:5443',
+        '--clear-fingerprint',
+        '--clear-ca-cert',
+      ],
+      {
+        AIRBRIDGE_TLS_FINGERPRINT: sampleHex,
+        AIRBRIDGE_CA_CERT: '/env/ca.pem',
+      },
+    );
+    assert.equal(clearedOverEnv.clearFingerprint, true);
+    assert.equal(clearedOverEnv.clearCaCert, true);
+
+    // Conflicting CLI flags are rejected
+    assert.throws(
+      () =>
+        parseArgs(
+          [
+            'hosts',
+            'add',
+            'studio',
+            '--url',
+            'https://192.168.1.20:5443',
+            '--fingerprint',
+            sampleHex,
+            '--clear-fingerprint',
+          ],
+          {},
+        ),
+      /Cannot combine --fingerprint with --clear-fingerprint/,
+    );
+    assert.throws(
+      () =>
+        parseArgs(
+          [
+            'hosts',
+            'add',
+            'studio',
+            '--url',
+            'https://192.168.1.20:5443',
+            '--ca-cert',
+            './ca.pem',
+            '--clear-ca-cert',
+          ],
+          {},
+        ),
+      /Cannot combine --ca-cert with --clear-ca-cert/,
+    );
+
+    // Misplaced on non-hosts commands or other hosts subactions
+    assert.throws(
+      () => parseArgs(['status', '--clear-fingerprint'], {}),
+      /--clear-fingerprint/,
+    );
+    assert.throws(
+      () => parseArgs(['hosts', 'list', '--clear-fingerprint'], {}),
+      /--clear-fingerprint is only supported with "hosts add"/,
+    );
+    assert.throws(
+      () => parseArgs(['hosts', 'remove', 'studio', '--clear-ca-cert'], {}),
+      /--clear-ca-cert is only supported with "hosts add"/,
+    );
+  });
+
   it('documents TLS flags and environment variables in help text', () => {
     const help = getHelpText();
     assert.match(help, /--ca-cert <path>/);
@@ -2099,5 +2185,306 @@ describe('Saved host profile TLS persistence and automatic HTTPS/WSS verificatio
       0,
       `CLI --fingerprint override failed: ${overrideIo.getErr()}`,
     );
+  });
+
+  it('clears saved TLS settings via --clear-fingerprint/--clear-ca-cert or http:// switch and probes merged profile settings', async () => {
+    const cfgPath = path.join(tmpDir, 'clear-tls-hosts', 'hosts.json');
+
+    // 1. Save profile with a mismatched fingerprint
+    const initIo = createCaptureIo({ hostsConfigPath: cfgPath, env: {} });
+    assert.equal(
+      await runCli(
+        [
+          'hosts',
+          'add',
+          'switchable',
+          '--url',
+          httpsBaseUrl,
+          '--fingerprint',
+          rotatedCertBundle.fingerprint256,
+          '--json',
+        ],
+        initIo,
+      ),
+      0,
+    );
+    const initJson = JSON.parse(initIo.getOut());
+    assert.equal(initJson.reachable, false);
+    assert.equal(initJson.probeStatus, 'tls_error');
+    assert.equal(initJson.tlsError.code, 'ERR_TLS_FINGERPRINT_MISMATCH');
+    assert.match(initJson.tlsError.hint, /--fingerprint/);
+
+    // 2. Switch to --ca-cert while passing --clear-fingerprint: removes fingerprint and probes with ONLY the CA cert
+    const switchIo = createCaptureIo({ hostsConfigPath: cfgPath, env: {} });
+    assert.equal(
+      await runCli(
+        [
+          'hosts',
+          'add',
+          'switchable',
+          '--url',
+          httpsBaseUrl,
+          '--ca-cert',
+          certBundle.certPath,
+          '--clear-fingerprint',
+          '--json',
+        ],
+        switchIo,
+      ),
+      0,
+      `switch to ca-cert failed: ${switchIo.getErr()}`,
+    );
+    const switchJson = JSON.parse(switchIo.getOut());
+    assert.equal(switchJson.reachable, true);
+    assert.equal(switchJson.probeStatus, 'ready');
+    assert.equal(switchJson.tlsError, undefined);
+    assert.equal(switchJson.host.fingerprint, null);
+    assert.equal(switchJson.host.caCert, certBundle.certPath);
+
+    const storeAfterSwitch = loadHostProfiles({ configPath: cfgPath });
+    assert.equal(storeAfterSwitch.hosts.switchable.fingerprint, null);
+    assert.equal(storeAfterSwitch.hosts.switchable.caCert, certBundle.certPath);
+
+    // 3. Updating metadata without repeating --ca-cert probes using the existing saved CA cert (merged probe)
+    const updateIo = createCaptureIo({ hostsConfigPath: cfgPath, env: {} });
+    assert.equal(
+      await runCli(
+        [
+          'hosts',
+          'add',
+          'switchable',
+          '--url',
+          httpsBaseUrl,
+          '--hostname',
+          'merged-probe.local',
+          '--json',
+        ],
+        updateIo,
+      ),
+      0,
+    );
+    const updateJson = JSON.parse(updateIo.getOut());
+    assert.equal(updateJson.reachable, true);
+    assert.equal(updateJson.probeStatus, 'ready');
+    assert.equal(updateJson.host.caCert, certBundle.certPath);
+
+    // 4. Clearing --ca-cert probes without CA cert and surfaces DEPTH_ZERO_SELF_SIGNED_CERT in text & JSON
+    const clearCaTextIo = createCaptureIo({
+      hostsConfigPath: cfgPath,
+      env: {},
+    });
+    assert.equal(
+      await runCli(
+        [
+          'hosts',
+          'add',
+          'switchable',
+          '--url',
+          httpsBaseUrl,
+          '--clear-ca-cert',
+        ],
+        clearCaTextIo,
+      ),
+      0,
+    );
+    assert.match(clearCaTextIo.getOut(), /DEPTH_ZERO_SELF_SIGNED_CERT/);
+    assert.match(clearCaTextIo.getOut(), /Hint:\s+.*--ca-cert/);
+    assert.equal(
+      loadHostProfiles({ configPath: cfgPath }).hosts.switchable.caCert,
+      null,
+    );
+
+    const selfSignedJsonIo = createCaptureIo({
+      hostsConfigPath: cfgPath,
+      env: {},
+    });
+    assert.equal(
+      await runCli(
+        ['hosts', 'add', 'untrusted', '--url', httpsBaseUrl, '--json'],
+        selfSignedJsonIo,
+      ),
+      0,
+    );
+    const selfSignedJson = JSON.parse(selfSignedJsonIo.getOut());
+    assert.equal(selfSignedJson.reachable, false);
+    assert.equal(selfSignedJson.probeStatus, 'tls_error');
+    assert.equal(selfSignedJson.tlsError.code, 'DEPTH_ZERO_SELF_SIGNED_CERT');
+    assert.ok(selfSignedJson.tlsError.message);
+    assert.match(selfSignedJson.tlsError.hint, /--ca-cert/);
+
+    // 5. Updating a profile with saved fingerprint + caCert to http:// without explicit TLS flags clears both and prints notice
+    const bothIo = createCaptureIo({ hostsConfigPath: cfgPath, env: {} });
+    assert.equal(
+      await runCli(
+        [
+          'hosts',
+          'add',
+          'downgrade',
+          '--url',
+          httpsBaseUrl,
+          '--fingerprint',
+          certBundle.fingerprint256,
+          '--ca-cert',
+          certBundle.certPath,
+        ],
+        bothIo,
+      ),
+      0,
+    );
+    const httpIo = createCaptureIo({
+      hostsConfigPath: cfgPath,
+      env: {},
+      probeImpl: async () => ({ status: 'unreachable' }),
+    });
+    assert.equal(
+      await runCli(
+        ['hosts', 'add', 'downgrade', '--url', 'http://127.0.0.1:5050'],
+        httpIo,
+      ),
+      0,
+    );
+    assert.match(httpIo.getOut(), /cleared saved TLS settings/i);
+    const storeAfterHttp = loadHostProfiles({ configPath: cfgPath });
+    assert.equal(storeAfterHttp.hosts.downgrade.fingerprint, null);
+    assert.equal(storeAfterHttp.hosts.downgrade.caCert, null);
+  });
+
+  it('renders TLS mode column in hosts list for fingerprint, ca-cert, fingerprint+ca, and plain hosts', async () => {
+    const cfgPath = path.join(tmpDir, 'list-tls-hosts', 'hosts.json');
+    const { upsertHostProfile } = require('../lib/hostProfiles');
+
+    upsertHostProfile(
+      {
+        alias: 'plain',
+        baseUrl: 'http://192.168.1.10:5050',
+        pin: '1234',
+      },
+      { configPath: cfgPath },
+    );
+    upsertHostProfile(
+      {
+        alias: 'fp-only',
+        baseUrl: 'https://192.168.1.11:5443',
+        fingerprint: certBundle.fingerprint256,
+      },
+      { configPath: cfgPath },
+    );
+    upsertHostProfile(
+      {
+        alias: 'ca-only',
+        baseUrl: 'https://192.168.1.12:5443',
+        caCert: certBundle.certPath,
+      },
+      { configPath: cfgPath },
+    );
+    upsertHostProfile(
+      {
+        alias: 'both-tls',
+        baseUrl: 'https://192.168.1.13:5443',
+        fingerprint: certBundle.fingerprint256,
+        caCert: certBundle.certPath,
+      },
+      { configPath: cfgPath },
+    );
+
+    const listIo = createCaptureIo({ hostsConfigPath: cfgPath, env: {} });
+    assert.equal(await runCli(['hosts', 'list'], listIo), 0);
+    const output = listIo.getOut();
+    assert.match(output, /DEFAULT\s+ALIAS\s+URL\s+HOSTNAME\s+PIN\s+TLS/);
+    assert.match(
+      output,
+      /plain\s+http:\/\/192\.168\.1\.10:5050\s+-\s+\*\*\*\*\s+-/,
+    );
+    assert.match(
+      output,
+      /fp-only\s+https:\/\/192\.168\.1\.11:5443\s+-\s+-\s+fingerprint(?:\s|$)/,
+    );
+    assert.match(
+      output,
+      /ca-only\s+https:\/\/192\.168\.1\.12:5443\s+-\s+-\s+ca-cert(?:\s|$)/,
+    );
+    assert.match(
+      output,
+      /both-tls\s+https:\/\/192\.168\.1\.13:5443\s+-\s+-\s+fingerprint\+ca(?:\s|$)/,
+    );
+    assert.ok(!output.includes('1234'));
+  });
+
+  it('forwards saved profile httpsAgent during interactive mDNS recovery discovery and retry probes', async () => {
+    const { PassThrough } = require('node:stream');
+    const { upsertHostProfile } = require('../lib/hostProfiles');
+    const cfgPath = path.join(tmpDir, 'mdns-tls-recover', 'hosts.json');
+
+    upsertHostProfile(
+      {
+        alias: 'tls-studio',
+        baseUrl: 'https://127.0.0.1:1',
+        hostname: 'tls-test-host',
+        fingerprint: certBundle.fingerprint256,
+        setDefault: true,
+      },
+      { configPath: cfgPath },
+    );
+
+    let capturedDiscoverProbeOptions = null;
+    const stdin = new PassThrough();
+    stdin.isTTY = true;
+    stdin.end('y\n');
+    let out = '';
+    let err = '';
+
+    const io = {
+      hostsConfigPath: cfgPath,
+      env: {},
+      stdin,
+      stdout: {
+        isTTY: false,
+        write: (chunk) => {
+          out += String(chunk);
+        },
+      },
+      stderr: {
+        isTTY: true,
+        write: (chunk) => {
+          err += String(chunk);
+        },
+      },
+      recoveryTimeoutMs: 50,
+      discoverHostsImpl: async (opts) => {
+        capturedDiscoverProbeOptions = opts.probeOptions;
+        const probeResult = await opts.probeImpl(
+          httpsBaseUrl,
+          1000,
+          opts.probeOptions,
+        );
+        return {
+          hosts: [
+            {
+              displayName: 'TLS Studio',
+              hostname: 'tls-test-host',
+              baseUrl: httpsBaseUrl,
+              reachable: probeResult.status === 'ready',
+            },
+          ],
+          timeoutMs: 50,
+        };
+      },
+    };
+
+    const code = await runCli(['ls'], io);
+    assert.equal(code, 0, `mDNS TLS recovery failed: ${err}`);
+    assert.ok(
+      capturedDiscoverProbeOptions &&
+        capturedDiscoverProbeOptions.agent instanceof AirBridgeTlsAgent,
+      'Expected discoverHostsImpl to receive probeOptions.agent from saved HTTPS profile',
+    );
+    assert.match(err, /Updated host profile "tls-studio"/);
+    const updatedStore = loadHostProfiles({ configPath: cfgPath });
+    assert.equal(updatedStore.hosts['tls-studio'].baseUrl, httpsBaseUrl);
+    assert.equal(
+      updatedStore.hosts['tls-studio'].fingerprint,
+      certBundle.fingerprint256,
+    );
+    assert.ok(out.length > 0);
   });
 });

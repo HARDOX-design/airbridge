@@ -763,6 +763,7 @@ async function runCli(argv, io = {}) {
 
     if (parsed.command === 'hosts') {
       const {
+        getHostProfile,
         listHostProfiles,
         upsertHostProfile,
         removeHostProfile,
@@ -783,15 +784,24 @@ async function runCli(argv, io = {}) {
           );
           return 0;
         }
+        const formatHostTlsMode = (host) => {
+          const hasFp = Boolean(host && host.fingerprint);
+          const hasCa = Boolean(host && host.caCert);
+          if (hasFp && hasCa) return 'fingerprint+ca';
+          if (hasFp) return 'fingerprint';
+          if (hasCa) return 'ca-cert';
+          return '-';
+        };
         const rows = listed.hosts.map((host) => [
           host.isDefault ? '*' : '',
           host.alias,
           host.baseUrl,
           host.hostname || '-',
           host.hasPin ? '****' : '-',
+          formatHostTlsMode(host),
         ]);
         stdout.write(
-          `${formatTable(['DEFAULT', 'ALIAS', 'URL', 'HOSTNAME', 'PIN'], rows)}\n`,
+          `${formatTable(['DEFAULT', 'ALIAS', 'URL', 'HOSTNAME', 'PIN', 'TLS'], rows)}\n`,
         );
         return 0;
       }
@@ -819,28 +829,89 @@ async function runCli(argv, io = {}) {
           );
         }
 
+        const existingProfile = getHostProfile(alias, profileOptions);
+        let targetProtocol = null;
+        try {
+          targetProtocol = new URL(rawUrl).protocol;
+        } catch {
+          targetProtocol = null;
+        }
+        const isHttpTarget = targetProtocol === 'http:';
+
         const effectivePin =
           parsed.cliFlags.pin !== null
             ? parsed.cliFlags.pin
             : parsed.envConfig.pin !== null
               ? parsed.envConfig.pin
               : undefined;
-        const effectiveFingerprint =
-          parsed.cliFlags.fingerprint !== null
-            ? parsed.cliFlags.fingerprint
-            : parsed.envConfig.fingerprint !== null
-              ? parsed.envConfig.fingerprint
-              : undefined;
-        const effectiveCaCert =
-          parsed.cliFlags.caCert !== null
-            ? parsed.cliFlags.caCert
-            : parsed.envConfig.caCert !== null
-              ? parsed.envConfig.caCert
-              : undefined;
+
+        const hasExplicitFingerprint =
+          parsed.cliFlags.fingerprint !== null ||
+          parsed.envConfig.fingerprint !== null;
+        const hasExplicitCaCert =
+          parsed.cliFlags.caCert !== null || parsed.envConfig.caCert !== null;
+        const hasExplicitTlsFlags = hasExplicitFingerprint || hasExplicitCaCert;
+
+        const autoClearFingerprintForHttp = Boolean(
+          isHttpTarget &&
+          !hasExplicitTlsFlags &&
+          !parsed.clearFingerprint &&
+          existingProfile &&
+          existingProfile.fingerprint,
+        );
+        const autoClearCaCertForHttp = Boolean(
+          isHttpTarget &&
+          !hasExplicitTlsFlags &&
+          !parsed.clearCaCert &&
+          existingProfile &&
+          existingProfile.caCert,
+        );
+        const autoClearedTlsForHttp =
+          autoClearFingerprintForHttp || autoClearCaCertForHttp;
+
+        let upsertFingerprint;
+        let probeFingerprint;
+        if (parsed.clearFingerprint) {
+          upsertFingerprint = null;
+          probeFingerprint = null;
+        } else if (parsed.cliFlags.fingerprint !== null) {
+          upsertFingerprint = parsed.cliFlags.fingerprint;
+          probeFingerprint = parsed.cliFlags.fingerprint;
+        } else if (parsed.envConfig.fingerprint !== null) {
+          upsertFingerprint = parsed.envConfig.fingerprint;
+          probeFingerprint = parsed.envConfig.fingerprint;
+        } else if (autoClearFingerprintForHttp) {
+          upsertFingerprint = null;
+          probeFingerprint = null;
+        } else {
+          upsertFingerprint = undefined;
+          probeFingerprint =
+            (existingProfile && existingProfile.fingerprint) || undefined;
+        }
+
+        let upsertCaCert;
+        let probeCaCert;
+        if (parsed.clearCaCert) {
+          upsertCaCert = null;
+          probeCaCert = null;
+        } else if (parsed.cliFlags.caCert !== null) {
+          upsertCaCert = parsed.cliFlags.caCert;
+          probeCaCert = parsed.cliFlags.caCert;
+        } else if (parsed.envConfig.caCert !== null) {
+          upsertCaCert = parsed.envConfig.caCert;
+          probeCaCert = parsed.envConfig.caCert;
+        } else if (autoClearCaCertForHttp) {
+          upsertCaCert = null;
+          probeCaCert = null;
+        } else {
+          upsertCaCert = undefined;
+          probeCaCert =
+            (existingProfile && existingProfile.caCert) || undefined;
+        }
 
         const { httpsAgent } = configureTlsClient({
-          caCert: effectiveCaCert,
-          fingerprint: effectiveFingerprint,
+          caCert: probeCaCert,
+          fingerprint: probeFingerprint,
           insecure: parsed.insecure,
         });
 
@@ -856,7 +927,8 @@ async function runCli(argv, io = {}) {
         } catch {
           probe = { status: 'unreachable' };
         }
-        const reachable = Boolean(probe && probe.status === 'ready');
+        const probeStatus = (probe && probe.status) || 'unreachable';
+        const reachable = probeStatus === 'ready';
         const probedHostname =
           reachable &&
           probe.info &&
@@ -871,26 +943,54 @@ async function runCli(argv, io = {}) {
             baseUrl: rawUrl,
             hostname: parsed.hostname || probedHostname || undefined,
             pin: effectivePin,
-            fingerprint: effectiveFingerprint,
-            caCert: effectiveCaCert,
+            fingerprint: upsertFingerprint,
+            caCert: upsertCaCert,
             setDefault: parsed.setDefault,
           },
           profileOptions,
         );
 
+        let tlsError = null;
+        if (probeStatus === 'tls_error') {
+          const { formatTlsErrorHint } = require('./lib/tlsClient');
+          const tlsCode =
+            probe.code ||
+            (probe.error && typeof probe.error.code === 'string'
+              ? probe.error.code
+              : null);
+          const tlsMessage =
+            probe.error && typeof probe.error.message === 'string'
+              ? probe.error.message
+              : typeof probe.error === 'string'
+                ? probe.error
+                : 'TLS certificate verification failed.';
+          const tlsHint =
+            (probe.error &&
+              formatTlsErrorHint(probe.error, {
+                hostAlias: saved.redacted.alias,
+                baseUrl: saved.redacted.baseUrl,
+              })) ||
+            probe.hint ||
+            null;
+          tlsError = {
+            code: tlsCode,
+            message: tlsMessage,
+            hint: tlsHint,
+          };
+        }
+
         if (parsed.json) {
-          stdout.write(
-            `${JSON.stringify(
-              {
-                host: saved.redacted,
-                defaultHost: saved.defaultHost,
-                reachable,
-                path: saved.path,
-              },
-              null,
-              2,
-            )}\n`,
-          );
+          const jsonPayload = {
+            host: saved.redacted,
+            defaultHost: saved.defaultHost,
+            reachable,
+            probeStatus,
+            path: saved.path,
+          };
+          if (tlsError) {
+            jsonPayload.tlsError = tlsError;
+          }
+          stdout.write(`${JSON.stringify(jsonPayload, null, 2)}\n`);
         } else {
           stdout.write(
             `Saved host profile "${saved.redacted.alias}" (${saved.redacted.baseUrl})${saved.redacted.isDefault ? ' [default]' : ''}.\n`,
@@ -907,9 +1007,28 @@ async function runCli(argv, io = {}) {
           if (saved.redacted.caCert) {
             stdout.write(`  CA Cert:     ${saved.redacted.caCert}\n`);
           }
-          stdout.write(
-            `  Status:     ${reachable ? 'reachable' : 'not reachable right now (saved anyway)'}\n`,
-          );
+          if (autoClearedTlsForHttp) {
+            stdout.write(
+              '  Notice:     cleared saved TLS settings after switching to http://\n',
+            );
+          }
+          if (reachable) {
+            stdout.write('  Status:     reachable\n');
+          } else if (probeStatus === 'tls_error' && tlsError) {
+            stdout.write(
+              `  Status:     not reachable right now — TLS verification failed${tlsError.code ? ` (${tlsError.code})` : ''} (saved anyway)\n`,
+            );
+            if (tlsError.message) {
+              stdout.write(`  TLS Error:  ${tlsError.message}\n`);
+            }
+            if (tlsError.hint) {
+              stdout.write(`  Hint:       ${tlsError.hint}\n`);
+            }
+          } else {
+            stdout.write(
+              '  Status:     not reachable right now (saved anyway)\n',
+            );
+          }
         }
         return 0;
       }
