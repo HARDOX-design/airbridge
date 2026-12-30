@@ -25,6 +25,8 @@ const {
   validateExcludePatterns,
   compileExcludeMatcher,
   loadExcludePatternsFromFile,
+  compileGitignoreLayer,
+  isGitignored,
 } = require('../../server/lib/excludePatterns');
 const {
   walkUploadItems,
@@ -1538,6 +1540,163 @@ describe('CLI connection target and transfer abort helpers', () => {
     assert.equal(sendCode, 1);
     assert.match(sendStderr.getText(), /At least one file or folder path/i);
     assert.equal(probeCalls, 0);
+  });
+
+  it('parses --git and --follow-symlinks flags and evaluates layered .gitignore rules', () => {
+    const defaultSend = parseArgs(['send', './folder']);
+    assert.equal(defaultSend.git, false);
+    assert.equal(defaultSend.followSymlinks, false);
+
+    const enabledSend = parseArgs([
+      'send',
+      '--git',
+      '--follow-symlinks',
+      './folder',
+    ]);
+    assert.equal(enabledSend.git, true);
+    assert.equal(enabledSend.followSymlinks, true);
+
+    const rootLayer = compileGitignoreLayer(
+      [
+        '# comment',
+        '*.log',
+        '!keep.log',
+        '/anchored.txt',
+        'dist/',
+        'cache/**',
+        '\\#literal.txt',
+      ].join('\n'),
+      '',
+    );
+    const subLayer = compileGitignoreLayer('!sub.log\n*.bak\n', 'sub');
+    const layers = [rootLayer, subLayer];
+
+    assert.equal(isGitignored(layers, 'app.log', false), true);
+    assert.equal(isGitignored(layers, 'keep.log', false), false);
+    assert.equal(isGitignored(layers, 'anchored.txt', false), true);
+    assert.equal(isGitignored(layers, 'sub/anchored.txt', false), false);
+    assert.equal(isGitignored(layers, 'dist', true), true);
+    assert.equal(isGitignored(layers, 'dist', false), false);
+    assert.equal(isGitignored(layers, 'cache', true), false);
+    assert.equal(isGitignored(layers, 'cache/entry.bin', false), true);
+    assert.equal(isGitignored(layers, '#literal.txt', false), true);
+    assert.equal(isGitignored(layers, 'sub/sub.log', false), false);
+    assert.equal(isGitignored(layers, 'sub/old.bak', false), true);
+    assert.equal(isGitignored(layers, 'root.bak', false), false);
+  });
+
+  it('reports skippedSymlinks in CLI text and JSON output and bypasses host staging for --git and --follow-symlinks', async () => {
+    const workDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'cli-git-symlink-e2e-'),
+    );
+    const outsideFile = path.join(workDir, 'outside.txt');
+    fs.writeFileSync(outsideFile, 'outside');
+
+    const folder = path.join(workDir, 'workspace');
+    fs.mkdirSync(path.join(folder, 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(folder, '.gitignore'), '*.log\n!keep.log\n');
+    fs.writeFileSync(path.join(folder, 'index.txt'), 'hello');
+    fs.writeFileSync(path.join(folder, 'drop.log'), 'ignored');
+    fs.writeFileSync(path.join(folder, 'keep.log'), 'kept');
+    fs.symlinkSync(
+      path.join(folder, 'index.txt'),
+      path.join(folder, 'safe-link.txt'),
+    );
+    fs.symlinkSync(outsideFile, path.join(folder, 'escape-link.txt'));
+
+    const httpServer = await new Promise((resolve) => {
+      const s = server.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const port = httpServer.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    try {
+      // 1. --git + --follow-symlinks JSON output uploads safe-link.txt & keep.log, excludes drop.log, skips escape-link.txt
+      const jsonOut = createCaptureStream();
+      const jsonErr = createCaptureStream();
+      const seenUrls = [];
+      const jsonCode = await runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--git',
+          '--follow-symlinks',
+          '--json',
+          folder,
+        ],
+        {
+          stdout: jsonOut,
+          stderr: jsonErr,
+          cwd: workDir,
+          fetchImpl: async (url, init) => {
+            seenUrls.push(String(url));
+            return fetch(url, init);
+          },
+        },
+      );
+      assert.equal(jsonCode, 0, jsonErr.getText());
+      assert.equal(
+        seenUrls.some((u) => u.includes('/api/host/stage')),
+        false,
+        '--git / --follow-symlinks should bypass /api/host/stage',
+      );
+      const payload = JSON.parse(jsonOut.getText());
+      assert.deepEqual(payload.files.map((f) => f.relativePath).sort(), [
+        'workspace/index.txt',
+        'workspace/keep.log',
+        'workspace/safe-link.txt',
+      ]);
+      assert.deepEqual(payload.skippedHidden, ['workspace/.gitignore']);
+      assert.deepEqual(payload.skippedSymlinks, ['workspace/escape-link.txt']);
+
+      // 2. Default send reports skippedSymlinks in text output
+      const textOut = createCaptureStream();
+      const textErr = createCaptureStream();
+      const textCode = await runCli(
+        ['send', '--url', baseUrl, '--no-autostart', '--no-progress', folder],
+        {
+          stdout: textOut,
+          stderr: textErr,
+          cwd: workDir,
+          disableLocalStage: true,
+        },
+      );
+      assert.equal(textCode, 0, textErr.getText());
+      assert.match(textOut.getText(), /Skipped 2 symlink\(s\)/);
+      assert.match(textOut.getText(), /--follow-symlinks/);
+
+      // 3. --follow-symlinks text output reports unsafe/broken symlinks clearly
+      const followTextOut = createCaptureStream();
+      const followTextErr = createCaptureStream();
+      const followTextCode = await runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--no-progress',
+          '--follow-symlinks',
+          folder,
+        ],
+        {
+          stdout: followTextOut,
+          stderr: followTextErr,
+          cwd: workDir,
+        },
+      );
+      assert.equal(followTextCode, 0, followTextErr.getText());
+      assert.match(
+        followTextOut.getText(),
+        /Skipped 1 unsafe or broken symlink\(s\)\./,
+      );
+    } finally {
+      if (typeof httpServer.closeAllConnections === 'function') {
+        httpServer.closeAllConnections();
+      }
+      await new Promise((resolve) => httpServer.close(resolve));
+    }
   });
 });
 
