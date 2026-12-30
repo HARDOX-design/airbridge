@@ -2454,6 +2454,7 @@ const RoomDashboardContent: React.FC = () => {
                 isOfficeLocked={isOfficeLocked}
                 isConnected={isConnected}
                 onRingDevice={ringDevice}
+                onPingMac={pingHost}
                 onSendUrlToDevice={sendUrlToDevice}
                 onOpenPairing={handleReopenPairingStage}
                 onClearChat={serverInfo?.isHost ? clearChat : undefined}

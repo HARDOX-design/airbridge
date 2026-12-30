@@ -1421,7 +1421,7 @@ async function testDeviceRemoteToolsRingBusyFocus(browser, baseUrl, screenshotDi
 
       const active = await getActiveSummary(page);
       assert.equal(active?.isBody, false, `[${vp.name}] Ring Device must not drop focus to document.body`);
-      assert.equal(active?.text, 'Ring Device', `[${vp.name}] Ring Device must retain focus during cooldown`);
+      assert.equal(active?.text, 'Ringing...', `[${vp.name}] Ring Device must retain focus during cooldown`);
       assert.equal(active?.disabled, false, `[${vp.name}] Ring Device must omit native disabled during cooldown`);
       assert.equal(active?.ariaDisabled, 'true', `[${vp.name}] Ring Device must set aria-disabled="true" during cooldown`);
       assert.equal(active?.ariaBusy, 'true', `[${vp.name}] Ring Device must set aria-busy="true" during cooldown`);
@@ -1435,7 +1435,7 @@ async function testDeviceRemoteToolsRingBusyFocus(browser, baseUrl, screenshotDi
       // Duplicate keyboard and pointer activations during cooldown must be ignored
       await page.keyboard.press('Enter');
       await page.keyboard.press('Space');
-      await ringBtn.click({ force: true });
+      await page.getByRole('button', { name: 'Ringing...', exact: true }).click({ force: true });
       await page.clock.runFor(50);
       assert.equal(
         await page.locator('[data-testid="ring-call-count"]').textContent(),

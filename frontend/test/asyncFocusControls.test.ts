@@ -65,8 +65,8 @@ describe('ARIA menu & aria-busy focus-preservation contracts', () => {
   it('DeviceRemoteTools Ring Device keeps native disabled for offline/no-peers, uses aria-disabled/aria-busy while ringing, guards re-entry, and clears timeout on unmount', () => {
     const src = readSrc('components/DeviceRemoteTools.tsx');
     assert.match(src, /getAsyncActionControlState\(\s*!isConnected \|\| !hasMobilePeers,\s*isRingingLocal\s*\)/s);
-    assert.match(src, /const triggerRingPhone = \(\) => \{\s*if \(!ringButtonState\.isInteractive \|\| ringTimeoutRef\.current !== null\) return;/s);
-    assert.match(src, /clearTimeout\(ringTimeoutRef\.current\)/);
+    assert.match(src, /const triggerRingPhone = \(\) => \{\s*if \(!ringButtonState\.isInteractive \|\| ringCooldownTimerRef\.current !== null\) return;/s);
+    assert.match(src, /clearTimeout\(ringCooldownTimerRef\.current\)/);
     assert.match(src, /disabled=\{ringButtonState\.disabled\}/);
     assert.match(src, /aria-disabled=\{ringButtonState\['aria-disabled'\]\}/);
     assert.match(src, /aria-busy=\{ringButtonState\['aria-busy'\]\}/);

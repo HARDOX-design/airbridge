@@ -74,14 +74,14 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   const [selectedUrlTargetId, setSelectedUrlTargetId] = useState<string>('');
   const [selectedRingTargetId, setSelectedRingTargetId] = useState<string>('');
   const [isRingingLocal, setIsRingingLocal] = useState(false);
-  const ringTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const ringCooldownTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [fallbackConnectedAt] = useState(() => Date.now());
 
   useEffect(() => {
     return () => {
-      if (ringTimeoutRef.current !== null) {
-        clearTimeout(ringTimeoutRef.current);
-        ringTimeoutRef.current = null;
+      if (ringCooldownTimerRef.current !== null) {
+        clearTimeout(ringCooldownTimerRef.current);
+        ringCooldownTimerRef.current = null;
       }
     };
   }, []);
@@ -193,7 +193,6 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   const triggerPingMac = () => {
     if (!isConnected) return;
     onPingMac();
-    showToast(t('tools.chimePlayedOnHost', { host: hostLabel }), 'info');
   };
   const ringButtonState = getAsyncActionControlState(
     !isConnected || !hasMobilePeers,
@@ -201,15 +200,15 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   );
 
   const triggerRingPhone = () => {
-    if (!ringButtonState.isInteractive || ringTimeoutRef.current !== null) return;
+    if (!ringButtonState.isInteractive || ringCooldownTimerRef.current !== null) return;
     const { target, targetDeviceId, targetLabel } = buildRingDeviceArgs(
       effectiveRingTargetId,
       resolvedMobilePeers
     );
     setIsRingingLocal(true);
     onRingDevice(target, targetDeviceId, targetLabel);
-    ringTimeoutRef.current = setTimeout(() => {
-      ringTimeoutRef.current = null;
+    ringCooldownTimerRef.current = setTimeout(() => {
+      ringCooldownTimerRef.current = null;
       setIsRingingLocal(false);
     }, 5000);
   };
@@ -376,7 +375,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
                     : 'ab-btn ab-btn-primary h-9 px-4 text-xs'
                 }`}
               >
-                {t('tools.ringDevice')}
+                {isRingingLocal ? t('tools.ringingDevice') : t('tools.ringDevice')}
               </button>
             </div>
           </div>
