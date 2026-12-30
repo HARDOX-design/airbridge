@@ -49,7 +49,7 @@ Thank you for your interest in contributing to AirBridge. We welcome bug reports
    npm run lint --prefix frontend
    npm run build --prefix frontend
    ```
-4. Verify syntax, lint, and formatting across `bin/`, `server/`, and `scripts/`, and run server tests:
+4. Verify syntax, lint, and formatting across `bin/`, `server/`, `scripts/`, `tools/tray-helper/`, and `docs/`, and run server tests:
    ```bash
    npm run check:syntax
    npm run lint:non-frontend
@@ -60,7 +60,7 @@ Thank you for your interest in contributing to AirBridge. We welcome bug reports
 5. If modifying GitHub Actions workflows, run workflow linters locally:
    ```bash
    actionlint
-   zizmor --strict-collection --collect=workflows .
+   zizmor --strict-collection --collect=all .
    ```
 6. Commit messages must be clear, conventional, and free of emojis.
 7. Submit a pull request targeting `main` with a clear explanation of changes.
