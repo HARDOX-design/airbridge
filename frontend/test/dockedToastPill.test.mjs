@@ -136,6 +136,9 @@ function HarnessInner() {
         message,
         type,
         ...(options?.lang ? { lang: options.lang } : {}),
+        ...(options?.detail ? { detail: options.detail } : {}),
+        ...(options?.detailTitle ? { detailTitle: options.detailTitle } : {}),
+        ...(options?.actions ? { actions: options.actions } : {}),
         ...(options?.actionLabel ? { actionLabel: options.actionLabel } : {}),
         ...(options?.restoreFocusTarget ? { restoreFocusTarget: options.restoreFocusTarget } : {}),
         ...(options?.dismissFocusTarget ? { dismissFocusTarget: options.dismissFocusTarget } : {}),
@@ -402,12 +405,18 @@ async function run() {
       /Use Download on HTTP or open HTTPS to copy images/
     );
 
-    // Verify no duplicate live-region attributes on the standard toast pill
+    // Verify no duplicate live-region attributes on the standard toast pill container or lane,
+    // and no detail live span when toast.detail is absent
     assert.equal(await toastPill.getAttribute('role'), null);
     assert.equal(await toastPill.getAttribute('aria-live'), null);
     const toastLane = page.getByTestId('docked-toast-pill-lane');
     assert.equal(await toastLane.getAttribute('role'), null);
     assert.equal(await toastLane.getAttribute('aria-live'), null);
+    assert.equal(
+      await page.getByTestId('docked-toast-pill-detail-live').count(),
+      0,
+      'Detail live span must not render when toast.detail is absent'
+    );
 
     // Verify LiveAnnouncer assertive region announced the warning toast
     await page.waitForTimeout(80);
@@ -585,6 +594,49 @@ async function run() {
       `Expected focus fallback to #main-content, got ${JSON.stringify(activeAfterProgrammaticClear)}`
     );
     console.log('  [PASS] Hover/focus pause, error queuing, promotion focus retention, and final focus recovery verified');
+
+    // 3b. Rich toast with toast.detail exposes a colocated visually hidden polite live span
+    console.log('3b. Verifying colocated sr-only role="status" live span for rich toast detail...');
+    const detailPreview = 'docs.example.com/guide/getting-started';
+    await page.evaluate((detail) =>
+      window.__showToast('MacBook Pro shared a link', 'info', {
+        detail,
+        detailTitle: `https://${detail}`,
+        durationMs: 15000,
+      }),
+      detailPreview
+    );
+    await toastPill.waitFor({ state: 'visible' });
+    const visibleDetail = page.getByTestId('docked-toast-pill-detail');
+    await visibleDetail.waitFor({ state: 'visible' });
+    assert.equal((await visibleDetail.textContent())?.trim(), detailPreview);
+
+    const detailLive = page.getByTestId('docked-toast-pill-detail-live');
+    assert.equal(await detailLive.count(), 1, 'Expected colocated live span when toast.detail is non-empty');
+    assert.equal(await detailLive.getAttribute('role'), 'status');
+    assert.equal(await detailLive.getAttribute('aria-live'), 'polite');
+    assert.equal(await detailLive.getAttribute('aria-atomic'), 'true');
+    assert.equal(
+      await detailLive.evaluate((el) => el.classList.contains('sr-only')),
+      true,
+      'Detail live span must be visually hidden with sr-only'
+    );
+    assert.equal((await detailLive.textContent())?.trim(), detailPreview);
+    assert.equal(await toastPill.getAttribute('role'), null);
+    assert.equal(await toastPill.getAttribute('aria-live'), null);
+
+    await page.waitForTimeout(80);
+    const richPoliteText = await page.getByTestId('live-announcer-polite').textContent();
+    assert.match(richPoliteText || '', /MacBook Pro shared a link/);
+
+    if (captureScreenshots) {
+      await page.screenshot({ path: '/tmp/docked-toast-rich-detail-dark.png' });
+    }
+
+    await dismissBtn.click();
+    await toastPill.waitFor({ state: 'hidden' });
+    assert.equal(await detailLive.count(), 0);
+    console.log('  [PASS] Rich toast exposes colocated sr-only role="status" live span for toast.detail');
 
     await desktopCtx.close();
 
