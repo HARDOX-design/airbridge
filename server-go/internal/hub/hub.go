@@ -1003,6 +1003,49 @@ type wsEnvelope struct {
 	ID       string          `json:"id"`
 }
 
+type targetEnvelope struct {
+	Target         string `json:"target"`
+	TargetDeviceID string `json:"targetDeviceId"`
+	TargetID       string `json:"targetId"`
+	DeviceID       string `json:"deviceId"`
+	URL            string `json:"url"`
+}
+
+func decodeTargetEnvelope(raw []byte, env wsEnvelope) (targetEnvelope, string) {
+	var p targetEnvelope
+	_ = json.Unmarshal(raw, &p)
+	if len(env.Payload) > 0 {
+		var sub targetEnvelope
+		_ = json.Unmarshal(env.Payload, &sub)
+		if p.Target == "" {
+			p.Target = sub.Target
+		}
+		if p.TargetDeviceID == "" {
+			p.TargetDeviceID = sub.TargetDeviceID
+		}
+		if p.TargetID == "" {
+			p.TargetID = sub.TargetID
+		}
+		if p.DeviceID == "" {
+			p.DeviceID = sub.DeviceID
+		}
+		if p.URL == "" {
+			p.URL = sub.URL
+		}
+	}
+	targetID := strings.TrimSpace(p.TargetDeviceID)
+	if targetID == "" {
+		targetID = strings.TrimSpace(p.TargetID)
+	}
+	if targetID == "" {
+		targetID = strings.TrimSpace(p.DeviceID)
+	}
+	if targetID == "" {
+		targetID = strings.TrimSpace(env.DeviceID)
+	}
+	return p, targetID
+}
+
 func (h *Hub) handleMessage(c *client, raw []byte) {
 	var env wsEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {
@@ -1263,45 +1306,8 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 		h.notifyHistoryMutated()
 
 	case "ring_device":
-		var p struct {
-			Target         string `json:"target"`
-			TargetDeviceID string `json:"targetDeviceId"`
-			DeviceID       string `json:"deviceId"`
-			TargetID       string `json:"targetId"`
-		}
-		_ = json.Unmarshal(raw, &p)
-		if len(env.Payload) > 0 {
-			var sub struct {
-				Target         string `json:"target"`
-				TargetDeviceID string `json:"targetDeviceId"`
-				DeviceID       string `json:"deviceId"`
-				TargetID       string `json:"targetId"`
-			}
-			_ = json.Unmarshal(env.Payload, &sub)
-			if p.Target == "" {
-				p.Target = sub.Target
-			}
-			if p.TargetDeviceID == "" {
-				p.TargetDeviceID = sub.TargetDeviceID
-			}
-			if p.DeviceID == "" {
-				p.DeviceID = sub.DeviceID
-			}
-			if p.TargetID == "" {
-				p.TargetID = sub.TargetID
-			}
-		}
+		p, targetID := decodeTargetEnvelope(raw, env)
 		targetName := strings.TrimSpace(p.Target)
-		targetID := strings.TrimSpace(p.TargetDeviceID)
-		if targetID == "" {
-			targetID = strings.TrimSpace(p.TargetID)
-		}
-		if targetID == "" {
-			targetID = strings.TrimSpace(p.DeviceID)
-		}
-		if targetID == "" {
-			targetID = strings.TrimSpace(env.DeviceID)
-		}
 		h.Broadcast(map[string]any{
 			"type":           "ring_device",
 			"target":         targetName,
@@ -1313,44 +1319,7 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 		})
 
 	case "open_url_request":
-		var p struct {
-			TargetDeviceID string `json:"targetDeviceId"`
-			TargetID       string `json:"targetId"`
-			DeviceID       string `json:"deviceId"`
-			URL            string `json:"url"`
-		}
-		_ = json.Unmarshal(raw, &p)
-		if len(env.Payload) > 0 {
-			var sub struct {
-				TargetDeviceID string `json:"targetDeviceId"`
-				TargetID       string `json:"targetId"`
-				DeviceID       string `json:"deviceId"`
-				URL            string `json:"url"`
-			}
-			_ = json.Unmarshal(env.Payload, &sub)
-			if p.TargetDeviceID == "" {
-				p.TargetDeviceID = sub.TargetDeviceID
-			}
-			if p.TargetID == "" {
-				p.TargetID = sub.TargetID
-			}
-			if p.DeviceID == "" {
-				p.DeviceID = sub.DeviceID
-			}
-			if p.URL == "" {
-				p.URL = sub.URL
-			}
-		}
-		targetID := strings.TrimSpace(p.TargetDeviceID)
-		if targetID == "" {
-			targetID = strings.TrimSpace(p.TargetID)
-		}
-		if targetID == "" {
-			targetID = strings.TrimSpace(p.DeviceID)
-		}
-		if targetID == "" {
-			targetID = strings.TrimSpace(env.DeviceID)
-		}
+		p, targetID := decodeTargetEnvelope(raw, env)
 		targetID = trimStr(targetID, 80)
 
 		if !c.allowOpenURLRequest(time.Now()) {

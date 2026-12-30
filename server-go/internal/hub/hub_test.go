@@ -1047,3 +1047,338 @@ func TestOpenURLRequestRoutingValidationAndRateLimit(t *testing.T) {
 		t.Fatalf("rate-limited request must not reach target")
 	}
 }
+
+func TestDecodeTargetEnvelope(t *testing.T) {
+	tests := []struct {
+		name         string
+		raw          string
+		env          wsEnvelope
+		wantEnvelope targetEnvelope
+		wantTargetID string
+	}{
+		{
+			name: "outer fields take precedence over nested payload",
+			raw:  `{"target":" Outer Phone ","targetDeviceId":" outer_dev ","targetId":"outer_tid","deviceId":"outer_did","url":"https://outer.example"}`,
+			env: wsEnvelope{
+				DeviceID: "env_dev",
+				Payload:  json.RawMessage(`{"target":"Nested Phone","targetDeviceId":"nested_dev","targetId":"nested_tid","deviceId":"nested_did","url":"https://nested.example"}`),
+			},
+			wantEnvelope: targetEnvelope{
+				Target:         " Outer Phone ",
+				TargetDeviceID: " outer_dev ",
+				TargetID:       "outer_tid",
+				DeviceID:       "outer_did",
+				URL:            "https://outer.example",
+			},
+			wantTargetID: "outer_dev",
+		},
+		{
+			name: "empty outer fields merge from nested payload",
+			raw:  `{"target":"","url":""}`,
+			env: wsEnvelope{
+				Payload: json.RawMessage(`{"target":"  Pixel 9  ","targetDeviceId":"  nested_dev  ","targetId":"nested_tid","deviceId":"nested_did","url":"https://nested.example/path"}`),
+			},
+			wantEnvelope: targetEnvelope{
+				Target:         "  Pixel 9  ",
+				TargetDeviceID: "  nested_dev  ",
+				TargetID:       "nested_tid",
+				DeviceID:       "nested_did",
+				URL:            "https://nested.example/path",
+			},
+			wantTargetID: "nested_dev",
+		},
+		{
+			name: "partial outer fields merge missing fields from nested payload",
+			raw:  `{"target":"Laptop","targetId":"outer_tid"}`,
+			env: wsEnvelope{
+				Payload: json.RawMessage(`{"target":"Ignored","targetDeviceId":"nested_dev","url":"https://merged.example"}`),
+			},
+			wantEnvelope: targetEnvelope{
+				Target:         "Laptop",
+				TargetDeviceID: "nested_dev",
+				TargetID:       "outer_tid",
+				URL:            "https://merged.example",
+			},
+			wantTargetID: "nested_dev",
+		},
+		{
+			name: "fallback level 2: whitespace targetDeviceId falls through to targetId",
+			raw:  `{"targetDeviceId":"   ","targetId":"  target_2  ","deviceId":"dev_3"}`,
+			env:  wsEnvelope{DeviceID: "env_4"},
+			wantEnvelope: targetEnvelope{
+				TargetDeviceID: "   ",
+				TargetID:       "  target_2  ",
+				DeviceID:       "dev_3",
+			},
+			wantTargetID: "target_2",
+		},
+		{
+			name: "fallback level 3: whitespace targetDeviceId and targetId fall through to deviceId",
+			raw:  `{"targetDeviceId":" \t ","targetId":"  \n ","deviceId":"  dev_3  "}`,
+			env:  wsEnvelope{DeviceID: "env_4"},
+			wantEnvelope: targetEnvelope{
+				TargetDeviceID: " \t ",
+				TargetID:       "  \n ",
+				DeviceID:       "  dev_3  ",
+			},
+			wantTargetID: "dev_3",
+		},
+		{
+			name: "fallback level 4: whitespace candidates fall through to env.DeviceID",
+			raw:  `{"targetDeviceId":"   ","targetId":"  ","deviceId":" \t "}`,
+			env:  wsEnvelope{DeviceID: "  env_4  "},
+			wantEnvelope: targetEnvelope{
+				TargetDeviceID: "   ",
+				TargetID:       "  ",
+				DeviceID:       " \t ",
+			},
+			wantTargetID: "env_4",
+		},
+		{
+			name: "malformed outer raw JSON is non-fatal and falls back to env.Payload and env.DeviceID",
+			raw:  `{not-valid-json`,
+			env: wsEnvelope{
+				DeviceID: " env_fallback ",
+				Payload:  json.RawMessage(`{"target":"Tablet","url":"https://fallback.example"}`),
+			},
+			wantEnvelope: targetEnvelope{
+				Target: "Tablet",
+				URL:    "https://fallback.example",
+			},
+			wantTargetID: "env_fallback",
+		},
+		{
+			name: "malformed nested payload JSON is non-fatal and preserves outer fields",
+			raw:  `{"target":"Phone","targetDeviceId":" outer_ok ","url":"https://outer-ok.example"}`,
+			env: wsEnvelope{
+				Payload: json.RawMessage(`{broken-payload`),
+			},
+			wantEnvelope: targetEnvelope{
+				Target:         "Phone",
+				TargetDeviceID: " outer_ok ",
+				URL:            "https://outer-ok.example",
+			},
+			wantTargetID: "outer_ok",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gotEnv, gotTargetID := decodeTargetEnvelope([]byte(tc.raw), tc.env)
+			if gotEnv != tc.wantEnvelope {
+				t.Fatalf("envelope = %+v, want %+v", gotEnv, tc.wantEnvelope)
+			}
+			if gotTargetID != tc.wantTargetID {
+				t.Fatalf("targetID = %q, want %q", gotTargetID, tc.wantTargetID)
+			}
+		})
+	}
+}
+
+func TestRingDeviceDualEnvelopeAndTargetFallback(t *testing.T) {
+	h := New(state.New(), nil)
+
+	sender := &client{
+		info: state.DeviceInfo{ID: "sender_1", Name: "Sender Mac", OS: "macOS"},
+		send: make(chan outboundMsg, 16),
+		done: make(chan struct{}),
+	}
+	listener := &client{
+		info: state.DeviceInfo{ID: "listener_1", Name: "Listener Phone", OS: "Android"},
+		send: make(chan outboundMsg, 16),
+		done: make(chan struct{}),
+	}
+	h.clients[sender] = struct{}{}
+	h.clients[listener] = struct{}{}
+
+	drainBroadcast := func() map[string]any {
+		t.Helper()
+		select {
+		case msg := <-listener.send:
+			var out map[string]any
+			if err := json.Unmarshal(msg.data, &out); err != nil {
+				t.Fatalf("unmarshal ring_device broadcast: %v", err)
+			}
+			// Drain sender's copy too so buffers stay empty between subcases.
+			select {
+			case <-sender.send:
+			case <-time.After(200 * time.Millisecond):
+				t.Fatalf("timed out draining sender broadcast copy")
+			}
+			return out
+		case <-time.After(200 * time.Millisecond):
+			t.Fatalf("timed out waiting for ring_device broadcast")
+			return nil
+		}
+	}
+
+	tests := []struct {
+		name         string
+		raw          string
+		wantTarget   string
+		wantTargetID string
+	}{
+		{
+			name:         "outer precedence over nested payload with whitespace trimming",
+			raw:          `{"type":"ring_device","target":"  Outer Phone  ","targetDeviceId":"  dev_outer  ","payload":{"target":"Nested Phone","targetDeviceId":"dev_nested"}}`,
+			wantTarget:   "Outer Phone",
+			wantTargetID: "dev_outer",
+		},
+		{
+			name:         "nested payload fills empty outer fields",
+			raw:          `{"type":"ring_device","payload":{"target":"  Nested Tablet  ","targetDeviceId":"  dev_nested  "}}`,
+			wantTarget:   "Nested Tablet",
+			wantTargetID: "dev_nested",
+		},
+		{
+			name:         "fallback to targetId when targetDeviceId is whitespace",
+			raw:          `{"type":"ring_device","targetDeviceId":"   ","payload":{"target":"Phone","targetId":"  dev_tid  ","deviceId":"dev_did"}}`,
+			wantTarget:   "Phone",
+			wantTargetID: "dev_tid",
+		},
+		{
+			name:         "fallback to nested deviceId when targetDeviceId and targetId are whitespace",
+			raw:          `{"type":"ring_device","targetDeviceId":" ","targetId":"\t","payload":{"target":"Watch","deviceId":"  dev_nested_did  "}}`,
+			wantTarget:   "Watch",
+			wantTargetID: "dev_nested_did",
+		},
+		{
+			name:         "fallback to outer env deviceId when higher-priority fields are empty or whitespace",
+			raw:          `{"type":"ring_device","targetDeviceId":"  ","targetId":" ","deviceId":"  dev_env  ","payload":{"target":"  Desktop  "}}`,
+			wantTarget:   "Desktop",
+			wantTargetID: "dev_env",
+		},
+		{
+			name:         "malformed nested payload JSON is non-fatal",
+			raw:          `{"type":"ring_device","target":"  Safe Target  ","targetDeviceId":"  dev_safe  ","payload":"not-an-object"}`,
+			wantTarget:   "Safe Target",
+			wantTargetID: "dev_safe",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h.handleMessage(sender, []byte(tc.raw))
+			got := drainBroadcast()
+			if got["type"] != "ring_device" {
+				t.Fatalf("type = %v, want ring_device", got["type"])
+			}
+			if got["target"] != tc.wantTarget {
+				t.Fatalf("target = %q, want %q", got["target"], tc.wantTarget)
+			}
+			if got["targetDeviceId"] != tc.wantTargetID {
+				t.Fatalf("targetDeviceId = %q, want %q", got["targetDeviceId"], tc.wantTargetID)
+			}
+			if got["deviceId"] != tc.wantTargetID {
+				t.Fatalf("deviceId = %q, want %q", got["deviceId"], tc.wantTargetID)
+			}
+			if got["from"] != "Sender Mac" || got["fromId"] != "sender_1" || got["fromName"] != "Sender Mac" {
+				t.Fatalf("unexpected sender metadata: %v", got)
+			}
+		})
+	}
+}
+
+func TestOpenURLRequestDualEnvelopeAndTargetFallback(t *testing.T) {
+	h := New(state.New(), nil)
+
+	targets := []string{"dev_outer", "dev_nested", "dev_tid", "dev_did", "dev_env"}
+	clientsByID := make(map[string]*client, len(targets))
+	for _, id := range targets {
+		cl := &client{
+			info: state.DeviceInfo{ID: id, Name: "Peer " + id, OS: "Linux"},
+			send: make(chan outboundMsg, 8),
+			done: make(chan struct{}),
+		}
+		h.clients[cl] = struct{}{}
+		clientsByID[id] = cl
+	}
+
+	drainJSON := func(c *client) map[string]any {
+		t.Helper()
+		select {
+		case msg := <-c.send:
+			var out map[string]any
+			if err := json.Unmarshal(msg.data, &out); err != nil {
+				t.Fatalf("unmarshal message: %v", err)
+			}
+			return out
+		case <-time.After(200 * time.Millisecond):
+			t.Fatalf("timed out waiting for message on %s", c.info.ID)
+			return nil
+		}
+	}
+
+	tests := []struct {
+		name         string
+		raw          string
+		wantTargetID string
+		wantURL      string
+	}{
+		{
+			name:         "outer precedence over nested payload",
+			raw:          `{"type":"open_url_request","targetDeviceId":"  dev_outer  ","url":"https://outer.example/a","payload":{"targetDeviceId":"dev_nested","url":"https://nested.example/b"}}`,
+			wantTargetID: "dev_outer",
+			wantURL:      "https://outer.example/a",
+		},
+		{
+			name:         "nested payload fills empty outer targetDeviceId and url",
+			raw:          `{"type":"open_url_request","payload":{"targetDeviceId":"  dev_nested  ","url":"https://nested.example/b"}}`,
+			wantTargetID: "dev_nested",
+			wantURL:      "https://nested.example/b",
+		},
+		{
+			name:         "fallback to targetId when targetDeviceId is whitespace",
+			raw:          `{"type":"open_url_request","targetDeviceId":"   ","payload":{"targetId":"  dev_tid  ","deviceId":"dev_did","url":"https://tid.example/c"}}`,
+			wantTargetID: "dev_tid",
+			wantURL:      "https://tid.example/c",
+		},
+		{
+			name:         "fallback to nested deviceId when targetDeviceId and targetId are whitespace",
+			raw:          `{"type":"open_url_request","targetDeviceId":" ","targetId":"\t","payload":{"deviceId":"  dev_did  ","url":"https://did.example/d"}}`,
+			wantTargetID: "dev_did",
+			wantURL:      "https://did.example/d",
+		},
+		{
+			name:         "fallback to outer env deviceId",
+			raw:          `{"type":"open_url_request","targetDeviceId":"  ","targetId":" ","deviceId":"  dev_env  ","payload":{"url":"https://env.example/e"}}`,
+			wantTargetID: "dev_env",
+			wantURL:      "https://env.example/e",
+		},
+	}
+
+	for idx, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			sender := &client{
+				info: state.DeviceInfo{ID: fmt.Sprintf("url_sender_%d", idx), Name: "URL Sender"},
+				send: make(chan outboundMsg, 8),
+				done: make(chan struct{}),
+			}
+			h.handleMessage(sender, []byte(tc.raw))
+
+			targetClient := clientsByID[tc.wantTargetID]
+			delivered := drainJSON(targetClient)
+			if delivered["type"] != "open_url_request" || delivered["targetDeviceId"] != tc.wantTargetID || delivered["url"] != tc.wantURL {
+				t.Fatalf("unexpected delivered message: %v", delivered)
+			}
+			ack := drainJSON(sender)
+			if ack["type"] != "open_url_sent" || ack["targetDeviceId"] != tc.wantTargetID || ack["url"] != tc.wantURL {
+				t.Fatalf("unexpected ack message: %v", ack)
+			}
+		})
+	}
+
+	// Verify targetID truncation to 80 runes is preserved on open_url_request.
+	longID := strings.Repeat("x", 95)
+	wantTruncated := strings.Repeat("x", 80)
+	truncSender := &client{
+		info: state.DeviceInfo{ID: "trunc_sender", Name: "Trunc Sender"},
+		send: make(chan outboundMsg, 4),
+		done: make(chan struct{}),
+	}
+	h.handleMessage(truncSender, []byte(fmt.Sprintf(`{"type":"open_url_request","payload":{"targetDeviceId":"  %s  ","url":"https://example.com"}}`, longID)))
+	errMsg := drainJSON(truncSender)
+	if errMsg["type"] != "open_url_error" || errMsg["reason"] != "target_offline" || errMsg["targetDeviceId"] != wantTruncated {
+		t.Fatalf("expected truncated targetDeviceId of len 80 in target_offline error, got %v", errMsg)
+	}
+}
