@@ -986,15 +986,20 @@ function resolveChromiumExecutable() {
 }
 
 async function waitForStatusText(page, selector, expectedSubstring, timeout = 5000) {
-  await page.waitForFunction(
+  const handle = await page.waitForFunction(
     ([sel, expected]) => {
       const el = document.querySelector(sel);
-      return Boolean(el && el.textContent && el.textContent.includes(expected));
+      const text = el?.textContent || '';
+      return text.includes(expected) ? text : false;
     },
     [selector, expectedSubstring],
     { timeout }
   );
-  return (await page.locator(selector).first().textContent()) || '';
+  try {
+    return (await handle.jsonValue()) || '';
+  } finally {
+    await handle.dispose().catch(() => {});
+  }
 }
 
 async function runAxeAudit(page, label) {
@@ -3555,9 +3560,32 @@ async function testLiveAnnouncerMigratedFlows(browser, baseUrl) {
     await runAxeAudit(previewPage, 'MediaPreviewSurface (code loading)');
 
     await previewPage.getByRole('button', { name: 'Finish Code Load' }).click();
+    await previewOverlay.waitFor({ state: 'hidden' });
+    await previewPage.evaluate((sel) => {
+      window.__politeMutations = 0;
+      window.__politeCleared = false;
+      window.__politeReannounced = false;
+      const target = document.querySelector(sel);
+      if (!target) return;
+      const observer = new MutationObserver(() => {
+        window.__politeMutations += 1;
+        const text = (target.textContent || '').trim();
+        if (!text) {
+          window.__politeCleared = true;
+        } else if (window.__politeCleared) {
+          window.__politeReannounced = true;
+        }
+      });
+      observer.observe(target, { childList: true, characterData: true, subtree: true });
+    }, politeSel);
     await previewPage.getByRole('button', { name: 'Switch To Image' }).click();
     await previewOverlay.waitFor({ state: 'visible' });
     assert.equal(await previewOverlay.getAttribute('role'), null, 'Image loading overlay must not have role="status"');
+    await previewPage.waitForFunction(
+      () => window.__politeMutations >= 2 && window.__politeCleared && window.__politeReannounced,
+      undefined,
+      { timeout: 3000 }
+    );
     const imageLoadAnnouncement = await waitForStatusText(previewPage, politeSel, 'Loading preview...');
     assert.equal(imageLoadAnnouncement.trim(), 'Loading preview...');
     await runAxeAudit(previewPage, 'MediaPreviewSurface (image loading)');

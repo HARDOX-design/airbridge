@@ -97,10 +97,19 @@ jobs:
           persist-credentials: false
 
       - name: Setup Go
+        id: setup-go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: server-go/go.mod
           cache: false
+
+      - name: Cache Go build cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: ${{ runner.os }}-go-build-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('server-go/go.mod', 'server-go/**/*.go') }}
+          restore-keys: |
+            ${{ runner.os }}-go-build-${{ steps.setup-go.outputs.go-version }}-
 
       - name: Check Go formatting
         working-directory: server-go
@@ -384,7 +393,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        audit: [contrast, scrollable, a11y-flows, incoming-modal, target-size, command-palette, pairing-stage, drag-drop, docs-a11y, undo-flows, browser-suites]
+        audit: [contrast, scrollable, a11y-flows, live-regions, incoming-modal, target-size, command-palette, pairing-stage, drag-drop, docs-a11y, undo-flows, browser-suites]
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

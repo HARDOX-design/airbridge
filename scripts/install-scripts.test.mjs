@@ -84,6 +84,9 @@ function createUnixFixture(options = {}) {
     parserTool = 'awk',
     failHash = false,
     includeDownloadTools = true,
+    includeXz = true,
+    failOnCurl = false,
+    dummyBinContent = null,
     releasesBuilder = null,
     expectedApiUrl = null,
     osName = 'Linux',
@@ -116,7 +119,10 @@ function createUnixFixture(options = {}) {
   }
 
   const dummyBinPath = path.join(stageDir, binName);
-  writeExecutable(dummyBinPath, '#!/bin/sh\necho "airbridge-stub $*"\n');
+  writeExecutable(
+    dummyBinPath,
+    dummyBinContent ?? '#!/bin/sh\necho "airbridge-stub $*"\n',
+  );
 
   const archivePath = path.join(fixtureDir, assetName);
   const tarResult = spawnSync(
@@ -170,7 +176,11 @@ function createUnixFixture(options = {}) {
     'cat',
     'dirname',
   ];
-  const downloadTools = includeDownloadTools ? ['tar', 'xz'] : [];
+  const downloadTools = includeDownloadTools
+    ? includeXz
+      ? ['tar', 'xz']
+      : ['tar']
+    : [];
   for (const tool of [...baseTools, ...downloadTools]) {
     const resolved = findExecutable(tool);
     if (resolved) {
@@ -225,7 +235,12 @@ fi
       : 'https://api.github.com/repos/*/releases*';
     writeExecutable(
       path.join(stubBinDir, 'curl'),
-      `#!/bin/sh
+      failOnCurl
+        ? `#!/bin/sh
+echo "unexpected curl invocation: $*" >&2
+exit 99
+`
+        : `#!/bin/sh
 set -eu
 url=""
 out=""
@@ -1587,3 +1602,579 @@ test('server-go/install.sh rejects --channel as an unknown option', () => {
     fs.rmSync(fixture.root, { recursive: true, force: true });
   }
 });
+
+function createGoStubScript(
+  logPath,
+  { servicePath = '', appBundlePath = '' } = {},
+) {
+  return `#!/bin/sh
+if [ "\${1:-}" = "install" ] && [ "\${2:-}" = "--help" ]; then
+  cat >&2 <<'EOF'
+Usage of install:
+  -bin-path string
+    	Installed AirBridge binary path
+  -no-autostart
+    	Do not register login auto-start service
+  -uninstall-cmd string
+    	Uninstall command hint to display
+EOF
+  exit 0
+fi
+echo "go-stub $*" >> "${logPath}"
+echo "go-stub $*"
+if [ "\${1:-}" = "install" ]; then
+  ${servicePath ? `mkdir -p "$(dirname "${servicePath}")" && echo "service" > "${servicePath}"` : ':'}
+  ${appBundlePath ? `mkdir -p "${appBundlePath}" && echo "app" > "${appBundlePath}/Info.plist"` : ':'}
+elif [ "\${1:-}" = "uninstall" ]; then
+  ${servicePath ? `rm -f "${servicePath}"` : ':'}
+  ${appBundlePath ? `rm -rf "${appBundlePath}"` : ':'}
+fi
+`;
+}
+
+test('root install.sh cleans up prior Go services when switching from go-beta to stable on Linux', () => {
+  const logRoot = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'airbridge-switch-linux-'),
+  );
+  const logPath = path.join(logRoot, 'go-stub.log');
+  const servicePath = path.join(logRoot, 'airbridge.service');
+  const goFixture = createUnixFixture({
+    includeGoMarker: true,
+    expectedApiUrl: 'https://api.github.com/repos/ursishant/airbridge/releases',
+    dummyBinContent: createGoStubScript(logPath, { servicePath }),
+  });
+  const stableFixture = createUnixFixture({
+    includeGoMarker: false,
+    assetName: 'AirBridge-v1.2.0-linux-x64.tar.xz',
+    binName: 'AirBridge-linux-x64',
+    expectedApiUrl:
+      'https://api.github.com/repos/ursishant/airbridge/releases/latest',
+    releasesBuilder: ({ assets }) => ({
+      tag_name: 'v1.2.0',
+      draft: false,
+      assets,
+    }),
+    dummyBinContent: '#!/bin/sh\necho "node-sea-stub $*"\n',
+  });
+  try {
+    const userUpload = path.join(goFixture.uploadsDir, 'keep-me.txt');
+    fs.writeFileSync(userUpload, 'important-user-data\n');
+
+    const goRes = runRootUnixInstall(goFixture, [
+      '--channel',
+      'go-beta',
+      '--autostart',
+      '--no-open',
+    ]);
+    assert.equal(goRes.status, 0, goRes.stderr || goRes.stdout);
+    assert.equal(
+      fs
+        .readFileSync(path.join(goFixture.dataDir, '.install-engine'), 'utf8')
+        .trim(),
+      'go',
+    );
+    assert.equal(fs.existsSync(servicePath), true);
+    const goInode = fs.statSync(goFixture.installedBinPath).ino;
+
+    // Switch back to stable using the same install/data/uploads dirs.
+    const switchFixture = {
+      ...stableFixture,
+      homeDir: goFixture.homeDir,
+      binDir: goFixture.binDir,
+      dataDir: goFixture.dataDir,
+      uploadsDir: goFixture.uploadsDir,
+      installedBinPath: goFixture.installedBinPath,
+    };
+    const stableRes = runRootUnixInstall(switchFixture);
+    assert.equal(stableRes.status, 0, stableRes.stderr || stableRes.stdout);
+    assert.equal(
+      fs
+        .readFileSync(path.join(goFixture.dataDir, '.install-engine'), 'utf8')
+        .trim(),
+      'node-sea',
+    );
+    assert.equal(
+      fs.existsSync(servicePath),
+      false,
+      'Go service must be removed',
+    );
+    assert.equal(fs.readFileSync(userUpload, 'utf8'), 'important-user-data\n');
+    assert.notEqual(
+      fs.statSync(goFixture.installedBinPath).ino,
+      goInode,
+      'Stable binary replacement must stay atomic',
+    );
+
+    const logContent = fs.readFileSync(logPath, 'utf8');
+    assert.match(
+      logContent,
+      new RegExp(
+        `go-stub uninstall --bin-path ${goFixture.installedBinPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} --data-dir ${goFixture.dataDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} --uploads-dir ${goFixture.uploadsDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} --keep-binary`,
+      ),
+    );
+  } finally {
+    fs.rmSync(logRoot, { recursive: true, force: true });
+    fs.rmSync(goFixture.root, { recursive: true, force: true });
+    fs.rmSync(stableFixture.root, { recursive: true, force: true });
+  }
+});
+
+test('root install.sh removes macOS app bundle with --app-dir and --app-name when switching from go-beta to stable', () => {
+  const logRoot = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'airbridge-switch-macos-'),
+  );
+  const logPath = path.join(logRoot, 'go-stub.log');
+  const appDir = path.join(logRoot, 'Applications');
+  const appName = 'AirBridgeTest.app';
+  const appBundlePath = path.join(appDir, appName);
+  const goFixture = createUnixFixture({
+    osName: 'Darwin',
+    archName: 'arm64',
+    assetName: 'AirBridge-2.0.0-macos-arm64.tar.xz',
+    binName: 'AirBridge-2.0.0-macos-arm64',
+    includeGoMarker: true,
+    recordMacosTools: true,
+    expectedApiUrl: 'https://api.github.com/repos/ursishant/airbridge/releases',
+    dummyBinContent: createGoStubScript(logPath, { appBundlePath }),
+  });
+  const stableFixture = createUnixFixture({
+    osName: 'Darwin',
+    archName: 'arm64',
+    assetName: 'AirBridge-v1.2.0-macos-arm64.tar.xz',
+    binName: 'AirBridge-macos-arm64',
+    includeGoMarker: false,
+    recordMacosTools: true,
+    expectedApiUrl:
+      'https://api.github.com/repos/ursishant/airbridge/releases/latest',
+    releasesBuilder: ({ assets }) => ({
+      tag_name: 'v1.2.0',
+      draft: false,
+      assets,
+    }),
+    dummyBinContent: '#!/bin/sh\necho "node-sea-stub $*"\n',
+  });
+  try {
+    const goRes = runRootUnixInstall(goFixture, [
+      '--channel',
+      'go-beta',
+      '--app-dir',
+      appDir,
+      '--app-name',
+      appName,
+      '--no-open',
+    ]);
+    assert.equal(goRes.status, 0, goRes.stderr || goRes.stdout);
+    assert.equal(fs.existsSync(appBundlePath), true);
+
+    const switchFixture = {
+      ...stableFixture,
+      homeDir: goFixture.homeDir,
+      binDir: goFixture.binDir,
+      dataDir: goFixture.dataDir,
+      uploadsDir: goFixture.uploadsDir,
+      installedBinPath: goFixture.installedBinPath,
+    };
+    const stableRes = runRootUnixInstall(switchFixture, [
+      '--app-dir',
+      appDir,
+      '--app-name',
+      appName,
+    ]);
+    assert.equal(stableRes.status, 0, stableRes.stderr || stableRes.stdout);
+    assert.equal(
+      fs.existsSync(appBundlePath),
+      false,
+      'macOS app bundle must be removed',
+    );
+    assert.equal(
+      fs
+        .readFileSync(path.join(goFixture.dataDir, '.install-engine'), 'utf8')
+        .trim(),
+      'node-sea',
+    );
+
+    const logContent = fs.readFileSync(logPath, 'utf8');
+    assert.match(logContent, /go-stub uninstall .*--keep-binary/);
+    assert.match(
+      logContent,
+      new RegExp(
+        `--app-dir ${appDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} --app-name ${appName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`,
+      ),
+    );
+  } finally {
+    fs.rmSync(logRoot, { recursive: true, force: true });
+    fs.rmSync(goFixture.root, { recursive: true, force: true });
+    fs.rmSync(stableFixture.root, { recursive: true, force: true });
+  }
+});
+
+test('root install.sh detects prior Go binary even when .install-engine marker is missing', () => {
+  const logRoot = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'airbridge-switch-nomarker-'),
+  );
+  const logPath = path.join(logRoot, 'go-stub.log');
+  const servicePath = path.join(logRoot, 'airbridge.service');
+  const stableFixture = createUnixFixture({
+    includeGoMarker: false,
+    assetName: 'AirBridge-v1.2.0-linux-x64.tar.xz',
+    binName: 'AirBridge-linux-x64',
+    expectedApiUrl:
+      'https://api.github.com/repos/ursishant/airbridge/releases/latest',
+    releasesBuilder: ({ assets }) => ({
+      tag_name: 'v1.2.0',
+      draft: false,
+      assets,
+    }),
+    dummyBinContent: '#!/bin/sh\necho "node-sea-stub $*"\n',
+  });
+  try {
+    writeExecutable(
+      stableFixture.installedBinPath,
+      createGoStubScript(logPath, { servicePath }),
+    );
+    fs.writeFileSync(servicePath, 'service\n');
+    assert.equal(
+      fs.existsSync(path.join(stableFixture.dataDir, '.install-engine')),
+      false,
+    );
+
+    const res = runRootUnixInstall(stableFixture);
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    assert.equal(fs.existsSync(servicePath), false);
+    assert.equal(
+      fs
+        .readFileSync(
+          path.join(stableFixture.dataDir, '.install-engine'),
+          'utf8',
+        )
+        .trim(),
+      'node-sea',
+    );
+    assert.match(
+      fs.readFileSync(logPath, 'utf8'),
+      /go-stub uninstall .*--keep-binary/,
+    );
+  } finally {
+    fs.rmSync(logRoot, { recursive: true, force: true });
+    fs.rmSync(stableFixture.root, { recursive: true, force: true });
+  }
+});
+
+test('root install.sh --from auto-detects local Go binary without --channel go-beta', () => {
+  const logRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-from-go-'));
+  const logPath = path.join(logRoot, 'go-stub.log');
+  const fixture = createUnixFixture({
+    hashTool: null,
+    includeDownloadTools: false,
+    dummyBinContent: createGoStubScript(logPath),
+  });
+  try {
+    const res = runRootUnixInstall(fixture, [
+      '--from',
+      fixture.dummyBinPath,
+      '--port',
+      '6262',
+      '--https-port',
+      '6643',
+      '--no-open',
+    ]);
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    assert.equal(
+      fs
+        .readFileSync(path.join(fixture.dataDir, '.install-engine'), 'utf8')
+        .trim(),
+      'go',
+    );
+    assert.match(
+      res.stdout,
+      /go-stub install .*--port 6262 --https-port 6643.*--no-autostart --no-open/,
+    );
+  } finally {
+    fs.rmSync(logRoot, { recursive: true, force: true });
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('root install.sh --from keeps non-Go binaries as node-sea and respects explicit --channel stable', () => {
+  const logRoot = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'airbridge-from-nodesea-'),
+  );
+  const logPath = path.join(logRoot, 'go-stub.log');
+  const nodeSeaFixture = createUnixFixture({
+    hashTool: null,
+    includeDownloadTools: false,
+    dummyBinContent: '#!/bin/sh\necho "node-sea-stub $*"\n',
+  });
+  const forcedStableFixture = createUnixFixture({
+    hashTool: null,
+    includeDownloadTools: false,
+    dummyBinContent: createGoStubScript(logPath),
+  });
+  try {
+    const nodeRes = runRootUnixInstall(nodeSeaFixture, [
+      '--from',
+      nodeSeaFixture.dummyBinPath,
+    ]);
+    assert.equal(nodeRes.status, 0, nodeRes.stderr || nodeRes.stdout);
+    assert.equal(
+      fs
+        .readFileSync(
+          path.join(nodeSeaFixture.dataDir, '.install-engine'),
+          'utf8',
+        )
+        .trim(),
+      'node-sea',
+    );
+    assert.doesNotMatch(nodeRes.stdout, /node-sea-stub install/);
+
+    const forcedRes = runRootUnixInstall(forcedStableFixture, [
+      '--from',
+      forcedStableFixture.dummyBinPath,
+      '--channel',
+      'stable',
+    ]);
+    assert.equal(forcedRes.status, 0, forcedRes.stderr || forcedRes.stdout);
+    assert.equal(
+      fs
+        .readFileSync(
+          path.join(forcedStableFixture.dataDir, '.install-engine'),
+          'utf8',
+        )
+        .trim(),
+      'node-sea',
+    );
+    assert.doesNotMatch(forcedRes.stdout, /go-stub install/);
+  } finally {
+    fs.rmSync(logRoot, { recursive: true, force: true });
+    fs.rmSync(nodeSeaFixture.root, { recursive: true, force: true });
+    fs.rmSync(forcedStableFixture.root, { recursive: true, force: true });
+  }
+});
+
+test('root install.sh and server-go/install.sh reject missing or empty option values with clear error and usage', () => {
+  const fixture = createUnixFixture({
+    hashTool: null,
+    includeDownloadTools: false,
+  });
+  try {
+    const rootValueFlags = [
+      '--channel',
+      '--from',
+      '--tag',
+      '--port',
+      '--https-port',
+      '--app-dir',
+      '--app-name',
+    ];
+    for (const flag of rootValueFlags) {
+      const dangling = runRootUnixInstall(fixture, [flag]);
+      assert.notEqual(
+        dangling.status,
+        0,
+        `root install.sh ${flag} must exit non-zero`,
+      );
+      assert.match(dangling.stderr, new RegExp(`option ${flag} requires`, 'i'));
+      assert.match(dangling.stderr, /Usage: install\.sh/i);
+
+      const empty = runRootUnixInstall(fixture, [flag, '']);
+      assert.notEqual(
+        empty.status,
+        0,
+        `root install.sh ${flag} "" must exit non-zero`,
+      );
+      assert.match(empty.stderr, new RegExp(`option ${flag} requires`, 'i'));
+      assert.match(empty.stderr, /Usage: install\.sh/i);
+    }
+
+    const bashPath = findExecutable('bash');
+    const env = {
+      HOME: fixture.homeDir,
+      PATH: fixture.stubBinDir,
+      AIRBRIDGE_BIN_DIR: fixture.binDir,
+      AIRBRIDGE_DATA_DIR: fixture.dataDir,
+      AIRBRIDGE_UPLOADS_DIR: fixture.uploadsDir,
+    };
+    const goValueFlags = [
+      '--from',
+      '--tag',
+      '--port',
+      '--https-port',
+      '--app-dir',
+      '--app-name',
+    ];
+    for (const flag of goValueFlags) {
+      const dangling = spawnSync(bashPath, [INSTALL_SH, flag], {
+        encoding: 'utf8',
+        env,
+      });
+      assert.notEqual(
+        dangling.status,
+        0,
+        `server-go/install.sh ${flag} must exit non-zero`,
+      );
+      assert.match(dangling.stderr, new RegExp(`option ${flag} requires`, 'i'));
+      assert.match(dangling.stderr, /Usage: install\.sh/i);
+
+      const empty = spawnSync(bashPath, [INSTALL_SH, flag, ''], {
+        encoding: 'utf8',
+        env,
+      });
+      assert.notEqual(
+        empty.status,
+        0,
+        `server-go/install.sh ${flag} "" must exit non-zero`,
+      );
+      assert.match(empty.stderr, new RegExp(`option ${flag} requires`, 'i'));
+      assert.match(empty.stderr, /Usage: install\.sh/i);
+    }
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('root install.sh and server-go/install.sh fail during preflight when xz is missing before downloading', () => {
+  const fixture = createUnixFixture({
+    includeXz: false,
+    failOnCurl: true,
+  });
+  try {
+    const rootRes = runRootUnixInstall(fixture);
+    assert.notEqual(
+      rootRes.status,
+      0,
+      'root install.sh must fail when xz is missing',
+    );
+    assert.match(rootRes.stderr, /\bxz\b/i);
+    assert.doesNotMatch(rootRes.stderr, /unexpected curl invocation/i);
+    assert.equal(fs.existsSync(fixture.installedBinPath), false);
+
+    const goRes = runUnixInstall(fixture);
+    assert.notEqual(
+      goRes.status,
+      0,
+      'server-go/install.sh must fail when xz is missing',
+    );
+    assert.match(goRes.stderr, /\bxz\b/i);
+    assert.doesNotMatch(goRes.stderr, /unexpected curl invocation/i);
+    assert.equal(fs.existsSync(fixture.installedBinPath), false);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+function runPsCommand(fixture, commandBody) {
+  const psEscape = (value) => value.replaceAll("'", "''");
+  const releaseJsonPath = path.join(fixture.root, 'fixtures', 'releases.json');
+  const zipPath = path.join(fixture.root, 'fixtures', WIN_ASSET_NAME);
+  const sumsPath = path.join(fixture.root, 'fixtures', 'SHA256SUMS.txt');
+  const assetUrl = `https://example.invalid/downloads/${WIN_ASSET_NAME}`;
+  const sumsUrl = 'https://example.invalid/downloads/SHA256SUMS.txt';
+  const script = `
+$ErrorActionPreference = 'Stop'
+function Get-Process { param([string]$Name, [string]$ErrorAction) return @() }
+function Invoke-RestMethod {
+  param([string]$Uri, [hashtable]$Headers)
+  return (Get-Content -Raw -Path '${psEscape(releaseJsonPath)}' | ConvertFrom-Json)
+}
+function Invoke-WebRequest {
+  param([string]$Uri, [string]$OutFile)
+  if ($Uri -eq '${assetUrl}') {
+    Copy-Item -Force '${psEscape(zipPath)}' $OutFile
+  } elseif ($Uri -eq '${sumsUrl}') {
+    Copy-Item -Force '${psEscape(sumsPath)}' $OutFile
+  } else {
+    throw "Unexpected URL: $Uri"
+  }
+}
+function Invoke-AirBridgeCli {
+  param([string]$Executable, [string[]]$Arguments)
+  Write-Host ("airbridge-cli-stub " + ($Arguments -join " | "))
+}
+${commandBody}
+`;
+  return spawnSync('pwsh', ['-NoProfile', '-Command', script], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      HOME: fixture.homeDir,
+      LOCALAPPDATA: fixture.localAppData,
+      APPDATA: fixture.appData,
+      TEMP: fixture.tempDir,
+    },
+  });
+}
+
+test(
+  'install.ps1 defaults to --no-autostart, enables autostart only with -AutoStart, and emits resolved local --uninstall-cmd',
+  psTestOptions,
+  () => {
+    const fixture = createPsFixture();
+    const psEscape = (value) => value.replaceAll("'", "''");
+    const resolvedPs1 = fs.realpathSync(INSTALL_PS1);
+    try {
+      const defaultRes = runPsCommand(
+        fixture,
+        `& '${psEscape(INSTALL_PS1)}' -From '${psEscape(fixture.dummyExePath)}' -NoOpen`,
+      );
+      assert.equal(
+        defaultRes.status,
+        0,
+        defaultRes.stderr || defaultRes.stdout,
+      );
+      assert.match(defaultRes.stdout, /--no-autostart/);
+      assert.doesNotMatch(defaultRes.stdout, /\.\\install\.ps1 -Uninstall/);
+      assert.ok(
+        defaultRes.stdout.includes(
+          `--uninstall-cmd | & "${resolvedPs1}" -Uninstall`,
+        ),
+        `Expected resolved local uninstall command, got: ${defaultRes.stdout}`,
+      );
+
+      const optInRes = runPsCommand(
+        fixture,
+        `& '${psEscape(INSTALL_PS1)}' -From '${psEscape(fixture.dummyExePath)}' -AutoStart -NoOpen`,
+      );
+      assert.equal(optInRes.status, 0, optInRes.stderr || optInRes.stdout);
+      assert.doesNotMatch(optInRes.stdout, /--no-autostart/);
+
+      const conflictRes = runPsCommand(
+        fixture,
+        `& '${psEscape(INSTALL_PS1)}' -From '${psEscape(fixture.dummyExePath)}' -AutoStart -NoAutoStart -NoOpen`,
+      );
+      assert.equal(
+        conflictRes.status,
+        0,
+        conflictRes.stderr || conflictRes.stdout,
+      );
+      assert.match(conflictRes.stdout, /--no-autostart/);
+    } finally {
+      fs.rmSync(fixture.root, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'install.ps1 falls back to installed binary uninstall command when executed via piped irm | iex',
+  psTestOptions,
+  () => {
+    const fixture = createPsFixture();
+    const psEscape = (value) => value.replaceAll("'", "''");
+    try {
+      const pipedRes = runPsCommand(
+        fixture,
+        `Invoke-Expression (Get-Content -Raw -Path '${psEscape(INSTALL_PS1)}')`,
+      );
+      assert.equal(pipedRes.status, 0, pipedRes.stderr || pipedRes.stdout);
+      assert.match(pipedRes.stdout, /--no-autostart/);
+      assert.doesNotMatch(pipedRes.stdout, /\.\\install\.ps1 -Uninstall/);
+      assert.ok(
+        pipedRes.stdout.includes(
+          `--uninstall-cmd | "${fixture.installedBinPath}" uninstall`,
+        ),
+        `Expected binary fallback uninstall command, got: ${pipedRes.stdout}`,
+      );
+    } finally {
+      fs.rmSync(fixture.root, { recursive: true, force: true });
+    }
+  },
+);
