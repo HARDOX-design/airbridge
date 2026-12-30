@@ -78,6 +78,9 @@ func (s *Server) createShareLink(w http.ResponseWriter, opts share.CreateOptions
 }
 
 func (s *Server) finishShareCreate(w http.ResponseWriter, link share.Link) {
+	if link.Ephemeral && link.Mode == "send" && link.ExpiresAt > 0 {
+		s.scheduleEphemeralExpiry(link)
+	}
 	s.saveConfigState()
 	s.hub.Broadcast(map[string]any{
 		"type":   "share_links_updated",
@@ -88,22 +91,231 @@ func (s *Server) finishShareCreate(w http.ResponseWriter, link share.Link) {
 	writeJSON(w, http.StatusCreated, s.shareLinkResponse(link))
 }
 
+type trackingResponseWriter struct {
+	http.ResponseWriter
+	statusCode int
+	writeErr   error
+}
+
+func (tw *trackingResponseWriter) WriteHeader(code int) {
+	tw.statusCode = code
+	tw.ResponseWriter.WriteHeader(code)
+}
+
+func (tw *trackingResponseWriter) Write(p []byte) (int, error) {
+	n, err := tw.ResponseWriter.Write(p)
+	if err != nil && tw.writeErr == nil {
+		tw.writeErr = err
+	}
+	return n, err
+}
+
+func (tw *trackingResponseWriter) Unwrap() http.ResponseWriter {
+	return tw.ResponseWriter
+}
+
+func shareMaxDownloadsAny(l share.Link) any {
+	if l.MaxDownloads > 0 {
+		return l.MaxDownloads
+	}
+	return nil
+}
+
 func (s *Server) consumeShareDownload(w http.ResponseWriter, tok string) (share.Link, bool) {
 	consumed, err := s.shares.ConsumeDownload(tok)
 	if err != nil {
 		writeShareErr(w, err)
 		return share.Link{}, false
 	}
+	if activeLink, ok := s.shares.BeginDownload(consumed.ID); ok {
+		consumed = activeLink
+	}
 	s.saveConfigState()
+	maxDL := shareMaxDownloadsAny(consumed)
 	s.hub.Broadcast(map[string]any{
-		"type":          "share_links_updated",
-		"action":        "consumed",
-		"id":            consumed.ID,
-		"path":          consumed.Path,
-		"downloadCount": consumed.DownloadCount,
+		"type":               "share_links_updated",
+		"action":             "consumed",
+		"id":                 consumed.ID,
+		"path":               consumed.Path,
+		"downloadCount":      consumed.DownloadCount,
+		"completedDownloads": consumed.CompletedDownloads,
+		"activeDownloads":    consumed.ActiveDownloads,
+		"maxDownloads":       maxDL,
+		"singleUse":          consumed.SingleUse,
+		"ephemeral":          consumed.Ephemeral,
 	})
-	s.notifyTransferConsumed(consumed)
+	s.hub.Broadcast(map[string]any{
+		"type":               "share_links_updated",
+		"action":             "download_started",
+		"id":                 consumed.ID,
+		"path":               consumed.Path,
+		"downloadCount":      consumed.DownloadCount,
+		"completedDownloads": consumed.CompletedDownloads,
+		"activeDownloads":    consumed.ActiveDownloads,
+		"maxDownloads":       maxDL,
+		"singleUse":          consumed.SingleUse,
+		"ephemeral":          consumed.Ephemeral,
+	})
+	s.shares.NotifySSE(consumed.ID, map[string]any{
+		"status":             "download_started",
+		"mode":               "send",
+		"downloadCount":      consumed.DownloadCount,
+		"completedDownloads": consumed.CompletedDownloads,
+		"activeDownloads":    consumed.ActiveDownloads,
+		"maxDownloads":       maxDL,
+		"singleUse":          consumed.SingleUse,
+		"ephemeral":          consumed.Ephemeral,
+	}, false)
 	return consumed, true
+}
+
+func (s *Server) finishShareDownload(linkID string, completed bool) {
+	updated, ok := s.shares.FinishDownload(linkID, completed)
+	if !ok {
+		return
+	}
+	s.saveConfigState()
+	maxDL := shareMaxDownloadsAny(updated)
+	if completed {
+		s.hub.Broadcast(map[string]any{
+			"type":               "share_links_updated",
+			"action":             "download_completed",
+			"id":                 updated.ID,
+			"path":               updated.Path,
+			"downloadCount":      updated.DownloadCount,
+			"completedDownloads": updated.CompletedDownloads,
+			"activeDownloads":    updated.ActiveDownloads,
+			"maxDownloads":       maxDL,
+			"singleUse":          updated.SingleUse,
+			"ephemeral":          updated.Ephemeral,
+		})
+		s.shares.NotifySSE(updated.ID, map[string]any{
+			"status":             "download_completed",
+			"mode":               "send",
+			"downloadCount":      updated.DownloadCount,
+			"completedDownloads": updated.CompletedDownloads,
+			"activeDownloads":    updated.ActiveDownloads,
+			"maxDownloads":       maxDL,
+			"singleUse":          updated.SingleUse,
+			"ephemeral":          updated.Ephemeral,
+		}, false)
+	}
+	if updated.IsExhausted() && updated.ActiveDownloads == 0 {
+		s.shares.NotifySSE(updated.ID, map[string]any{
+			"status":             "exhausted",
+			"mode":               "send",
+			"downloadCount":      updated.DownloadCount,
+			"completedDownloads": updated.CompletedDownloads,
+			"activeDownloads":    0,
+			"maxDownloads":       maxDL,
+			"singleUse":          updated.SingleUse,
+			"ephemeral":          updated.Ephemeral,
+		}, true)
+		if updated.Ephemeral {
+			s.tryPurgeEphemeralLinkByID(updated.ID)
+		}
+		return
+	}
+	if s.shares.ShouldPurgeOnFinish(updated.ID) {
+		s.tryPurgeEphemeralLinkByID(updated.ID)
+	}
+}
+
+func (s *Server) cancelEphemeralExpiry(linkID string) {
+	s.ephemeralMu.Lock()
+	if timer, ok := s.ephemeralTimers[linkID]; ok {
+		timer.Stop()
+		delete(s.ephemeralTimers, linkID)
+	}
+	s.ephemeralMu.Unlock()
+}
+
+func (s *Server) scheduleEphemeralExpiry(link share.Link) {
+	if !link.Ephemeral || link.Mode != "send" || link.ExpiresAt <= 0 {
+		return
+	}
+	delay := time.Until(time.UnixMilli(link.ExpiresAt))
+	if delay < 0 {
+		delay = 0
+	}
+	s.ephemeralMu.Lock()
+	if prev, ok := s.ephemeralTimers[link.ID]; ok {
+		prev.Stop()
+	}
+	linkID := link.ID
+	s.ephemeralTimers[linkID] = time.AfterFunc(delay, func() {
+		s.ephemeralMu.Lock()
+		delete(s.ephemeralTimers, linkID)
+		s.ephemeralMu.Unlock()
+
+		cur, exists := s.shares.GetByID(linkID)
+		if !exists || !cur.Ephemeral || cur.Mode != "send" {
+			return
+		}
+		if cur.ExpiresAt > 0 && time.Now().UnixMilli() < cur.ExpiresAt && !cur.Revoked {
+			s.scheduleEphemeralExpiry(cur)
+			return
+		}
+		s.shares.NotifySSE(cur.ID, map[string]any{"status": "expired", "mode": cur.Mode}, true)
+		s.requestEphemeralPurge(cur.ID)
+	})
+	s.ephemeralMu.Unlock()
+}
+
+func (s *Server) requestEphemeralPurge(linkID string) {
+	if _, ok := s.shares.RequestPurge(linkID); !ok {
+		return
+	}
+	s.tryPurgeEphemeralLinkByID(linkID)
+}
+
+func (s *Server) tryPurgeEphemeralLinkByID(linkID string) {
+	claimed, ok := s.shares.TryClaimPurge(linkID)
+	if !ok {
+		return
+	}
+	s.cancelEphemeralExpiry(claimed.ID)
+	s.purgeEphemeralLink(claimed)
+	s.saveConfigState()
+}
+
+func (s *Server) purgeEphemeralLink(link share.Link) {
+	if !link.Ephemeral || link.Mode != "send" {
+		return
+	}
+	items := link.Items()
+	if len(items) == 0 {
+		return
+	}
+	store, release := s.acquireStore()
+	defer release()
+
+	deleted := make([]string, 0, len(items))
+	targetedChanged := false
+	for _, item := range items {
+		if item.RelPath == "" {
+			continue
+		}
+		if s.shares.IsPathReferencedByOtherActiveLink(link.ID, item.RelPath) {
+			continue
+		}
+		if err := store.Delete(item.RelPath); err != nil {
+			continue
+		}
+		if s.sec.DeleteTargeted(item.RelPath) {
+			targetedChanged = true
+		}
+		deleted = append(deleted, item.RelPath)
+	}
+	if targetedChanged {
+		s.persistConfig()
+	}
+	if len(deleted) > 0 {
+		s.hub.Broadcast(map[string]any{
+			"type":      "files_deleted",
+			"filenames": deleted,
+		})
+	}
 }
 
 func (s *Server) serveSharePlannedZip(
@@ -124,11 +336,14 @@ func (s *Server) serveSharePlannedZip(
 	if !ok {
 		return
 	}
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Length", strconv.FormatInt(plan.TotalSize, 10))
-	w.Header().Set("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(zipName(consumed), `"`, "_")+`.zip"`)
-	w.Header().Set("Cache-Control", "no-store")
-	_ = store.StreamPlannedZip(s.rateLimiter.WrapWriter(r.Context(), w), plan)
+	tw := &trackingResponseWriter{ResponseWriter: w, statusCode: http.StatusOK}
+	tw.Header().Set("Content-Type", "application/zip")
+	tw.Header().Set("Content-Length", strconv.FormatInt(plan.TotalSize, 10))
+	tw.Header().Set("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(zipName(consumed), `"`, "_")+`.zip"`)
+	tw.Header().Set("Cache-Control", "no-store")
+	streamErr := store.StreamPlannedZip(s.rateLimiter.WrapWriter(r.Context(), tw), plan)
+	completed := streamErr == nil && tw.writeErr == nil && r.Context().Err() == nil && tw.statusCode < 400
+	s.finishShareDownload(consumed.ID, completed)
 }
 
 func (s *Server) handleShareCreate(w http.ResponseWriter, r *http.Request) {
@@ -148,6 +363,7 @@ func (s *Server) handleShareCreate(w http.ResponseWriter, r *http.Request) {
 		RequirePIN     *bool    `json:"requirePin"`
 		MaxDownloads   *int     `json:"maxDownloads"`
 		SingleUse      bool     `json:"singleUse"`
+		Ephemeral      bool     `json:"ephemeral"`
 		AutoAccept     *bool    `json:"autoAccept"`
 		ExpiresIn      string   `json:"expiresIn"`
 		ExpiresMinutes int      `json:"expiresMinutes"`
@@ -285,6 +501,7 @@ func (s *Server) handleShareCreate(w http.ResponseWriter, r *http.Request) {
 		RequirePIN:     requirePIN,
 		MaxDownloads:   maxDL,
 		SingleUse:      body.SingleUse,
+		Ephemeral:      body.Ephemeral,
 		AutoAccept:     autoAccept,
 		ExpiresIn:      body.ExpiresIn,
 		ExpiresMinutes: body.ExpiresMinutes,
@@ -305,33 +522,36 @@ func (s *Server) shareLinkResponse(l share.Link) map[string]any {
 		pending = []share.OwnerAccessRequest{}
 	}
 	return map[string]any{
-		"success":         true,
-		"link":            l,
-		"id":              l.ID,
-		"token":           l.Token,
-		"sharePath":       l.SharePath,
-		"mode":            l.Mode,
-		"path":            l.Path,
-		"items":           l.Items(),
-		"isBundle":        l.IsBundle,
-		"dropFolder":      l.DropFolderPtr(),
-		"name":            l.Name,
-		"isDirectory":     l.IsDirectory,
-		"size":            l.Size,
-		"fileCount":       l.FileCount,
-		"createdAt":       l.CreatedAt,
-		"expiresAt":       l.ExpiresAt,
-		"expiresIn":       l.ExpiresIn,
-		"requiresPin":     l.RequiresPIN,
-		"requirePin":      l.RequiresPIN,
-		"pin":             l.HostPIN(),
-		"maxDownloads":    maxDL,
-		"singleUse":       l.SingleUse,
-		"autoAccept":      l.AutoAccept,
-		"downloadCount":   l.DownloadCount,
-		"uploadCount":     l.UploadCount,
-		"pendingRequests": pending,
-		"revoked":         l.Revoked,
+		"success":            true,
+		"link":               l,
+		"id":                 l.ID,
+		"token":              l.Token,
+		"sharePath":          l.SharePath,
+		"mode":               l.Mode,
+		"path":               l.Path,
+		"items":              l.Items(),
+		"isBundle":           l.IsBundle,
+		"dropFolder":         l.DropFolderPtr(),
+		"name":               l.Name,
+		"isDirectory":        l.IsDirectory,
+		"size":               l.Size,
+		"fileCount":          l.FileCount,
+		"createdAt":          l.CreatedAt,
+		"expiresAt":          l.ExpiresAt,
+		"expiresIn":          l.ExpiresIn,
+		"requiresPin":        l.RequiresPIN,
+		"requirePin":         l.RequiresPIN,
+		"pin":                l.HostPIN(),
+		"maxDownloads":       maxDL,
+		"singleUse":          l.SingleUse,
+		"ephemeral":          l.Ephemeral,
+		"autoAccept":         l.AutoAccept,
+		"downloadCount":      l.DownloadCount,
+		"completedDownloads": l.CompletedDownloads,
+		"activeDownloads":    l.ActiveDownloads,
+		"uploadCount":        l.UploadCount,
+		"pendingRequests":    pending,
+		"revoked":            l.Revoked,
 	}
 }
 
@@ -453,7 +673,17 @@ func (s *Server) handleSharePatch(w http.ResponseWriter, r *http.Request) {
 			"status": "revoked",
 			"mode":   updated.Mode,
 		}, true)
+		if updated.Ephemeral {
+			s.requestEphemeralPurge(updated.ID)
+		}
 	} else if res.PINChanged || res.ExpiryChanged || res.SingleUseChanged || res.MaxDownloadsChanged || res.AutoAcceptChanged {
+		if res.ExpiryChanged && updated.Ephemeral {
+			if updated.ExpiresAt > 0 {
+				s.scheduleEphemeralExpiry(updated)
+			} else {
+				s.cancelEphemeralExpiry(updated.ID)
+			}
+		}
 		var maxDL any
 		if updated.MaxDownloads > 0 {
 			maxDL = updated.MaxDownloads
@@ -483,6 +713,10 @@ func (s *Server) handleShareDelete(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Share link not found"})
 		return
+	}
+	s.cancelEphemeralExpiry(deleted.ID)
+	if deleted.Ephemeral && deleted.Mode == "send" && deleted.ActiveDownloads == 0 {
+		s.purgeEphemeralLink(deleted)
 	}
 	s.saveConfigState()
 	s.hub.Broadcast(map[string]any{
@@ -798,12 +1032,22 @@ func (s *Server) handleShareEvents(w http.ResponseWriter, r *http.Request) {
 			} else if errors.Is(err, share.ErrExhausted) {
 				statusName = "exhausted"
 			}
+			payload := map[string]any{"status": statusName}
+			if inactiveLink, ok := s.shares.GetLinkByToken(tok); ok {
+				payload["mode"] = inactiveLink.Mode
+				payload["downloadCount"] = inactiveLink.DownloadCount
+				payload["completedDownloads"] = inactiveLink.CompletedDownloads
+				payload["activeDownloads"] = inactiveLink.ActiveDownloads
+				payload["maxDownloads"] = shareMaxDownloadsAny(inactiveLink)
+				payload["singleUse"] = inactiveLink.SingleUse
+				payload["ephemeral"] = inactiveLink.Ephemeral
+			}
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Connection", "keep-alive")
 			w.Header().Set("X-Accel-Buffering", "no")
 			w.WriteHeader(http.StatusOK)
-			writeSSEFrame(w, map[string]any{"status": statusName})
+			writeSSEFrame(w, payload)
 			return
 		}
 		writeShareErr(w, err)
@@ -1112,12 +1356,16 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 		http.ServeContent(w, r, baseName, info.ModTime(), f)
 		return
 	}
-	if _, ok := s.consumeShareDownload(w, tok); !ok {
+	consumed, ok := s.consumeShareDownload(w, tok)
+	if !ok {
 		return
 	}
-	w.Header().Set("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(baseName, `"`, "_")+`"`)
-	w.Header().Set("Cache-Control", "no-store")
-	http.ServeContent(w, r, baseName, info.ModTime(), f)
+	tw := &trackingResponseWriter{ResponseWriter: w, statusCode: http.StatusOK}
+	tw.Header().Set("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(baseName, `"`, "_")+`"`)
+	tw.Header().Set("Cache-Control", "no-store")
+	http.ServeContent(tw, r, baseName, info.ModTime(), f)
+	completed := tw.writeErr == nil && r.Context().Err() == nil && tw.statusCode < 400
+	s.finishShareDownload(consumed.ID, completed)
 }
 
 func (s *Server) handleShareUpload(w http.ResponseWriter, r *http.Request) {
