@@ -350,7 +350,11 @@
     });
   }
 
-  function showInlineCopyFallback(host, text, { insertBefore = null } = {}) {
+  function showInlineCopyFallback(
+    host,
+    text,
+    { insertBefore = null, trigger = null } = {},
+  ) {
     if (!host) return null;
     let box = host.querySelector(':scope > [data-copy-fallback]');
     const multiline = text.includes('\n');
@@ -375,7 +379,15 @@
       closeBtn.className = 'copy-fallback-close';
       closeBtn.textContent = 'Dismiss';
       closeBtn.addEventListener('click', () => {
+        const returnTarget = box._copyTrigger;
         box.hidden = true;
+        if (
+          returnTarget &&
+          returnTarget.isConnected &&
+          typeof returnTarget.focus === 'function'
+        ) {
+          returnTarget.focus();
+        }
       });
       head.append(lbl, closeBtn);
       box.appendChild(head);
@@ -421,6 +433,7 @@
         field.rows = Math.min(6, Math.max(2, text.split('\n').length));
       }
     }
+    box._copyTrigger = trigger || null;
     box.hidden = false;
     selectFieldContents(field);
     return box;
@@ -477,6 +490,7 @@
       if (statusEl) statusEl.textContent = statusErrorText || errorToast;
       showInlineCopyFallback(fallbackHost, text, {
         insertBefore: fallbackInsertBefore,
+        trigger,
       });
       toast(errorToast);
     }
@@ -1799,6 +1813,7 @@
       const m = t.dataset.demo === next;
       t.classList.toggle('is-active', m);
       t.setAttribute('aria-selected', String(m));
+      t.setAttribute('tabindex', m ? '0' : '-1');
       if (m) active = t;
     });
     demoPanels.forEach((p) => {
@@ -1814,15 +1829,33 @@
       });
     }
   }
-  demoTabs.forEach((t) =>
+  demoTabs.forEach((t, idx) => {
     t.addEventListener('click', () =>
       store.dispatch({
         type: 'SET_DEMO_TAB',
         tab: t.dataset.demo,
         scrollIntoView: true,
       }),
-    ),
-  );
+    );
+    t.addEventListener('keydown', (e) => {
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      let nextIdx = -1;
+      if (e.key === 'ArrowRight') nextIdx = (idx + 1) % demoTabs.length;
+      else if (e.key === 'ArrowLeft')
+        nextIdx = (idx - 1 + demoTabs.length) % demoTabs.length;
+      else if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = demoTabs.length - 1;
+      if (nextIdx === -1) return;
+      e.preventDefault();
+      const nextTab = demoTabs[nextIdx];
+      store.dispatch({
+        type: 'SET_DEMO_TAB',
+        tab: nextTab.dataset.demo,
+        scrollIntoView: true,
+      });
+      nextTab.focus();
+    });
+  });
 
   // Pair Modal & Live Join URL Renderer (single source of truth via store.getJoinUrl())
   const pairModal = document.getElementById('pair-modal');
@@ -2147,6 +2180,7 @@
   const termBox = document.getElementById('term-tablist');
   const termSlider = document.getElementById('term-slider');
   const termTabs = Array.from(document.querySelectorAll('.term-tab'));
+  const termPanel = document.getElementById('term-panel');
   const termCode = document.getElementById('term-code');
   const termNote = document.getElementById('term-note');
   function getCmds(s = store.getState()) {
@@ -2183,15 +2217,35 @@
       const m = t.dataset.term === curTerm;
       t.classList.toggle('is-active', m);
       t.setAttribute('aria-selected', String(m));
+      t.setAttribute('tabindex', m ? '0' : '-1');
       if (m) active = t;
     });
-    if (active) slide(termBox, termSlider, active);
+    if (active) {
+      if (termPanel && active.id) {
+        termPanel.setAttribute('aria-labelledby', active.id);
+      }
+      slide(termBox, termSlider, active);
+    }
   }
-  termTabs.forEach((t) =>
+  termTabs.forEach((t, idx) => {
     t.addEventListener('click', () =>
       store.dispatch({ type: 'SET_TERM_TAB', tab: t.dataset.term }),
-    ),
-  );
+    );
+    t.addEventListener('keydown', (e) => {
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      let nextIdx = -1;
+      if (e.key === 'ArrowRight') nextIdx = (idx + 1) % termTabs.length;
+      else if (e.key === 'ArrowLeft')
+        nextIdx = (idx - 1 + termTabs.length) % termTabs.length;
+      else if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = termTabs.length - 1;
+      if (nextIdx === -1) return;
+      e.preventDefault();
+      const nextTab = termTabs[nextIdx];
+      store.dispatch({ type: 'SET_TERM_TAB', tab: nextTab.dataset.term });
+      nextTab.focus();
+    });
+  });
   document.getElementById('qs-ip')?.addEventListener('input', (e) => {
     store.dispatch({ type: 'SET_QS_IP', ip: e.target.value });
   });

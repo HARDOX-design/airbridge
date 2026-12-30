@@ -480,7 +480,7 @@ html[data-device-mode="mobile"] .hero-copy .hero-actions { margin-top: 16px; }
 
 /* Quickstart */
 .term-custom-inputs { display: inline-flex; flex-wrap: wrap; gap: 8px; font-family: var(--font-mono); font-size: 0.72rem; color: var(--ink-3); }
-.term-custom-inputs label { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 9999px; background: var(--card); border: 1px solid var(--line-strong); transition: border-color 180ms ease, box-shadow 180ms ease; }
+.term-custom-inputs label { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 9999px; background: var(--card); border: 1px solid var(--control-border); transition: border-color 180ms ease, box-shadow 180ms ease; }
 .term-custom-inputs label:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 .term-custom-inputs input { width: 102px; min-height: 24px; border: 0; background: transparent; color: var(--ink); font-family: var(--font-mono); font-size: 0.74rem; border-radius: 4px; }
 .term-custom-inputs input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -499,7 +499,7 @@ html[data-device-mode="mobile"] .hero-copy .hero-actions { margin-top: 16px; }
 .copy-fallback[hidden] { display: none; }
 .copy-fallback-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .copy-fallback-lbl { font-size: 0.74rem; font-weight: 600; color: var(--ink-2); }
-.copy-fallback-close { border: 0; background: transparent; color: var(--ink-3); font-size: 0.74rem; font-weight: 600; padding: 2px 6px; border-radius: 6px; cursor: pointer; }
+.copy-fallback-close { border: 0; background: transparent; color: var(--ink-3); font-size: 0.74rem; font-weight: 600; padding: 2px 6px; min-height: 24px; min-width: 24px; border-radius: 6px; cursor: pointer; }
 .copy-fallback-close:hover { color: var(--ink); }
 .copy-fallback-input { width: 100%; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--control-border); background: var(--card); color: var(--ink); font-family: var(--font-mono); font-size: 0.74rem; resize: vertical; }
 .term-card .copy-fallback { margin: 0; border-radius: 0; border-left: 0; border-right: 0; border-top: 0; background: #17171B; border-bottom: 1px solid rgba(251,113,133,0.45); }
@@ -648,7 +648,7 @@ dialog.modal-backdrop::backdrop { background: rgba(0,0,0,0.52); backdrop-filter:
 }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
-  .canvas-glow, .live-dot.pulse::after, .qr-scan-line, .term-cursor, .enter, .bubble, .d-msg, .demo-panel { animation: none !important; }
+  .canvas-glow, .live-dot.pulse::after, .qr-scan-line, .term-cursor, .enter, .bubble, .d-msg, .demo-panel, .typing-dots i { animation: none !important; }
   .reveal { opacity: 1; transform: none; transition: none; }
   .seg-slider { transition: none; }
   .vault-row.is-entering, .demo-vrow.is-entering { animation: none !important; }
