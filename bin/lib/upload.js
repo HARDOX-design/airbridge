@@ -1427,6 +1427,70 @@ async function uploadSmallBatch(options) {
   return payload;
 }
 
+async function dispatchParallelUploadItem({
+  baseUrl,
+  item,
+  recipients,
+  sender,
+  pin,
+  chunkSizeBytes,
+  concurrency,
+  fetchImpl,
+  signal,
+  bandwidthLimiter,
+  encrypt,
+  passphrase,
+  abencChunkSize,
+  resume,
+  maxChunkRetries,
+  retryBaseDelayMs,
+  retryMaxDelayMs,
+  progress,
+  uploadedFiles,
+}) {
+  if (progress) {
+    progress.update({ label: item.relativePath }, false);
+  }
+
+  try {
+    const fileInfo = await uploadFileParallel({
+      baseUrl,
+      item,
+      recipients,
+      sender,
+      pin,
+      ...(chunkSizeBytes !== undefined ? { chunkSizeBytes } : {}),
+      concurrency,
+      fetchImpl,
+      signal,
+      bandwidthLimiter,
+      encrypt,
+      passphrase,
+      abencChunkSize,
+      resume,
+      ...(maxChunkRetries !== undefined ? { maxChunkRetries } : {}),
+      ...(retryBaseDelayMs !== undefined ? { retryBaseDelayMs } : {}),
+      ...(retryMaxDelayMs !== undefined ? { retryMaxDelayMs } : {}),
+      onChunkBytes: progress
+        ? (delta, label) => progress.addBytes(delta, label)
+        : null,
+      onResumedBytes: progress
+        ? (delta, label) => progress.addPreexistingBytes(delta, label)
+        : null,
+    });
+    uploadedFiles.push(fileInfo);
+    if (progress) {
+      progress.incrementFiles(item.relativePath);
+    }
+    return true;
+  } catch (err) {
+    if (err && err.parallelUnsupported) {
+      return false;
+    }
+    throw err;
+  }
+}
+
 async function uploadItems(options) {
   const {
     baseUrl,
@@ -1493,47 +1557,31 @@ async function uploadItems(options) {
         continue;
       }
 
-      if (progress) {
-        progress.update({ label: item.relativePath }, false);
-      }
-
-      try {
-        const fileInfo = await uploadFileParallel({
-          baseUrl,
-          item,
-          recipients,
-          sender,
-          pin,
-          ...(options.chunkSizeBytes !== undefined ? { chunkSizeBytes } : {}),
-          concurrency,
-          fetchImpl,
-          signal,
-          bandwidthLimiter: limiter,
-          encrypt,
-          passphrase,
-          abencChunkSize,
-          resume,
-          ...(maxChunkRetries !== undefined ? { maxChunkRetries } : {}),
-          ...(retryBaseDelayMs !== undefined ? { retryBaseDelayMs } : {}),
-          ...(retryMaxDelayMs !== undefined ? { retryMaxDelayMs } : {}),
-          onChunkBytes: progress
-            ? (delta, label) => progress.addBytes(delta, label)
-            : null,
-          onResumedBytes: progress
-            ? (delta, label) => progress.addPreexistingBytes(delta, label)
-            : null,
-        });
-        uploadedFiles.push(fileInfo);
-        if (progress) {
-          progress.incrementFiles(item.relativePath);
-        }
-      } catch (err) {
-        if (err && err.parallelUnsupported) {
-          parallelSupported = false;
-          smallItems.push(item);
-          continue;
-        }
-        throw err;
+      const uploaded = await dispatchParallelUploadItem({
+        baseUrl,
+        item,
+        recipients,
+        sender,
+        pin,
+        ...(options.chunkSizeBytes !== undefined ? { chunkSizeBytes } : {}),
+        concurrency,
+        fetchImpl,
+        signal,
+        bandwidthLimiter: limiter,
+        encrypt,
+        passphrase,
+        abencChunkSize,
+        resume,
+        maxChunkRetries,
+        retryBaseDelayMs,
+        retryMaxDelayMs,
+        progress,
+        uploadedFiles,
+      });
+      if (!uploaded) {
+        parallelSupported = false;
+        smallItems.push(item);
+        continue;
       }
     }
 
@@ -2050,47 +2098,31 @@ async function uploadPathsStreaming(options) {
           continue;
         }
 
-        if (progress) {
-          progress.update({ label: item.relativePath }, false);
-        }
-
-        try {
-          const fileInfo = await uploadFileParallel({
-            baseUrl,
-            item,
-            recipients,
-            sender,
-            pin,
-            ...(options.chunkSizeBytes !== undefined ? { chunkSizeBytes } : {}),
-            concurrency,
-            bandwidthLimiter: limiter,
-            fetchImpl,
-            signal: coordinatorAbort.signal,
-            encrypt,
-            passphrase,
-            abencChunkSize,
-            resume,
-            ...(maxChunkRetries !== undefined ? { maxChunkRetries } : {}),
-            ...(retryBaseDelayMs !== undefined ? { retryBaseDelayMs } : {}),
-            ...(retryMaxDelayMs !== undefined ? { retryMaxDelayMs } : {}),
-            onChunkBytes: progress
-              ? (delta, label) => progress.addBytes(delta, label)
-              : null,
-            onResumedBytes: progress
-              ? (delta, label) => progress.addPreexistingBytes(delta, label)
-              : null,
-          });
-          uploadedFiles.push(fileInfo);
-          if (progress) {
-            progress.incrementFiles(item.relativePath);
-          }
-        } catch (err) {
-          if (err && err.parallelUnsupported) {
-            parallelSupported = false;
-            await enqueueSmallItem(item);
-            continue;
-          }
-          throw err;
+        const uploaded = await dispatchParallelUploadItem({
+          baseUrl,
+          item,
+          recipients,
+          sender,
+          pin,
+          ...(options.chunkSizeBytes !== undefined ? { chunkSizeBytes } : {}),
+          concurrency,
+          fetchImpl,
+          signal: coordinatorAbort.signal,
+          bandwidthLimiter: limiter,
+          encrypt,
+          passphrase,
+          abencChunkSize,
+          resume,
+          maxChunkRetries,
+          retryBaseDelayMs,
+          retryMaxDelayMs,
+          progress,
+          uploadedFiles,
+        });
+        if (!uploaded) {
+          parallelSupported = false;
+          await enqueueSmallItem(item);
+          continue;
         }
       } else {
         await enqueueSmallItem(item);
