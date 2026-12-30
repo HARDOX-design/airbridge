@@ -374,6 +374,7 @@ html[data-device-mode="mobile"] .hero-copy .hero-actions { margin-top: 16px; }
 .demo-pin-preview > span { font-family: var(--font-mono); font-size: 0.67rem; font-weight: 600; letter-spacing: 0.1em; color: var(--ink-3); }
 .demo-pin-row { display: inline-flex; gap: 8px; margin-top: 10px; }
 .demo-pin-box { width: 42px; height: 48px; border-radius: 11px; border: 1px solid var(--control-border); background: var(--well); text-align: center; font-family: var(--font-mono); font-size: 1.15rem; font-weight: 700; color: var(--ink); }
+.demo-pin-box:disabled { opacity: 0.5; cursor: not-allowed; }
 
 /* Sections & Interactive Bento */
 .section { padding: 86px 0 0; }
@@ -549,7 +550,9 @@ dialog.modal-backdrop::backdrop { background: rgba(0,0,0,0.52); backdrop-filter:
 .modal-qr { width: 148px; height: 148px; margin: 0 auto 14px; padding: 12px; border-radius: 16px; background: #FFFFFF; color: #111827; border: 1px solid var(--line); }
 .pair-code-display { margin: 22px 0; font-family: var(--font-mono); font-size: 2.2rem; font-weight: 700; letter-spacing: 0.14em; color: var(--accent); }
 .pair-url-pill { padding: 8px 14px; border-radius: 9999px; background: var(--well); border: 1px solid var(--line); font-family: var(--font-mono); font-size: 0.78rem; color: var(--ink-2); margin-bottom: 12px; }
+.pair-url-pill[hidden] { display: none; }
 .pair-toggles { display: flex; justify-content: center; gap: 10px; margin-bottom: 16px; }
+.pair-toggles[hidden] { display: none; }
 .pair-copy-btn { width: 100%; }
 .pv-body { padding: 20px; border-radius: 14px; background: var(--well); border: 1px solid var(--line); font-family: var(--font-mono); font-size: 0.82rem; color: var(--ink-2); text-align: left; word-break: break-word; max-height: 280px; overflow: auto; }
 .pv-body img { border-radius: 10px; margin: 0 auto; max-height: 240px; }
