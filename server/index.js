@@ -3244,6 +3244,8 @@ app.use(
     getUploadsDir,
     stateStore,
     getDirectoryStatsAsync: filesRouter.getDirectoryStatsAsync,
+    invalidateCache: filesRouter.invalidateCache,
+    broadcast,
   }),
 );
 

@@ -91,10 +91,12 @@ type Server struct {
 	tlsStatus      string
 	tlsErrMsg      string
 
-	thumbs     *thumbnails.Service
-	pairingSSE *pairingSSEBroker
-	mux        *http.ServeMux
-	pubAbs     string
+	thumbs          *thumbnails.Service
+	pairingSSE      *pairingSSEBroker
+	ephemeralMu     sync.Mutex
+	ephemeralTimers map[string]*time.Timer
+	mux             *http.ServeMux
+	pubAbs          string
 }
 
 type Options struct {
@@ -269,6 +271,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		tlsErrMsg:         tlsErrMsg,
 		thumbs:            thumbnails.New(thumbnails.Options{}),
 		pairingSSE:        newPairingSSEBroker(maxPairingSSEClientsTotal, maxPairingSSEClientsPerIP),
+		ephemeralTimers:   make(map[string]*time.Timer),
 		mux:               http.NewServeMux(),
 		pubAbs:            pubAbs,
 	}
@@ -276,6 +279,11 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		s.configWriter = persist.NewWriter(0, func() error {
 			return persist.SaveConfig(s.cfg.DataDir, persist.BuildConfigSnapshot(s.state, s.sec, s.shares))
 		})
+	}
+	for _, epLink := range s.shares.ListEphemeralLinks() {
+		if epLink.ExpiresAt > 0 {
+			s.scheduleEphemeralExpiry(epLink)
+		}
 	}
 	s.routes()
 	return s

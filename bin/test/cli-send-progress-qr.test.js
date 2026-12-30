@@ -1540,3 +1540,274 @@ describe('CLI connection target and transfer abort helpers', () => {
     assert.equal(probeCalls, 0);
   });
 });
+
+describe('CLI send --qr --wait and --ephemeral flows', () => {
+  it('parses and validates --wait, --wait-timeout, and --ephemeral flags', () => {
+    const parsedWait = parseArgs([
+      'send',
+      '--qr',
+      '--qr-single-use',
+      '--wait',
+      '--wait-timeout',
+      '5s',
+      '--ephemeral',
+      'file.txt',
+    ]);
+    assert.equal(parsedWait.qr, true);
+    assert.equal(parsedWait.qrSingleUse, true);
+    assert.equal(parsedWait.wait, true);
+    assert.equal(parsedWait.waitTimeout, '5s');
+    assert.equal(parsedWait.waitTimeoutMs, 5000);
+    assert.equal(parsedWait.ephemeral, true);
+
+    // --ephemeral defaults to single-use when no cap is given
+    const parsedEphDefault = parseArgs([
+      'send',
+      '--qr',
+      '--ephemeral',
+      'file.txt',
+    ]);
+    assert.equal(parsedEphDefault.ephemeral, true);
+    assert.equal(parsedEphDefault.qrSingleUse, true);
+    assert.equal(parsedEphDefault.qrMaxDownloads, null);
+
+    // --ephemeral with --qr-max-downloads preserves the explicit cap
+    const parsedEphCap = parseArgs([
+      'send',
+      '--qr',
+      '--qr-max-downloads',
+      '2',
+      '--ephemeral',
+      'file.txt',
+    ]);
+    assert.equal(parsedEphCap.ephemeral, true);
+    assert.equal(parsedEphCap.qrMaxDownloads, 2);
+    assert.equal(parsedEphCap.qrSingleUse, false);
+
+    // Rejects --wait, --wait-timeout, and --ephemeral without --qr
+    assert.throws(
+      () => parseArgs(['send', '--wait', 'file.txt']),
+      /--wait requires --qr/i,
+    );
+    assert.throws(
+      () => parseArgs(['send', '--ephemeral', 'file.txt']),
+      /--ephemeral requires --qr/i,
+    );
+    assert.throws(
+      () => parseArgs(['send', '--qr', '--wait-timeout', '5s', 'file.txt']),
+      /--wait-timeout requires --wait/i,
+    );
+    assert.throws(
+      () =>
+        parseArgs([
+          'send',
+          '--qr',
+          '--wait',
+          '--wait-timeout',
+          'bogus',
+          'file.txt',
+        ]),
+      /Invalid duration for --wait-timeout/i,
+    );
+  });
+
+  it('blocks with --wait until download finishes, supports --wait-timeout, SIGINT revocation, --json receipt, and polling fallback', async () => {
+    const EventEmitter = require('node:events');
+    const { clearShareLinks } = require('../../server/security/shareLinks');
+
+    clearShareLinks();
+
+    await new Promise((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const baseUrl = `http://127.0.0.1:${server.address().port}`;
+    const uploadsDir = process.env.AIRBRIDGE_UPLOADS_DIR;
+    fs.mkdirSync(uploadsDir, { recursive: true });
+    const workDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'cli-wait-work-'));
+    const sampleFile = path.join(workDir, 'report.txt');
+    fs.writeFileSync(sampleFile, 'ephemeral-report-data');
+
+    const waitUntil = async (fn, timeoutMs = 2500) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (fn()) return true;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      return fn();
+    };
+
+    try {
+      // 1. Single-use --wait --ephemeral blocks until download finishes, exits 0, and purges file
+      const stdout1 = createCaptureStream();
+      const stderr1 = createCaptureStream();
+      const cliPromise1 = runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--qr',
+          '--qr-single-use',
+          '--wait',
+          '--ephemeral',
+          sampleFile,
+        ],
+        { stdout: stdout1, stderr: stderr1, cwd: workDir, qrModule: null },
+      );
+
+      assert.equal(
+        await waitUntil(() => /Share link:/.test(stdout1.getText())),
+        true,
+      );
+      const match1 = /\/s\/([^\s]+)/.exec(stdout1.getText());
+      assert.ok(match1, 'Expected share token in stdout');
+      const token1 = match1[1];
+
+      const dl1 = await fetch(
+        `${baseUrl}/api/share/${encodeURIComponent(token1)}/download`,
+      );
+      assert.equal(dl1.status, 200);
+      assert.equal(await dl1.text(), 'ephemeral-report-data');
+
+      const code1 = await cliPromise1;
+      assert.equal(code1, 0, stderr1.getText());
+      assert.match(stdout1.getText(), /Transfer confirmed \(1\/1 completed\)/i);
+      assert.equal(
+        await waitUntil(
+          () => !fs.existsSync(path.join(uploadsDir, 'report.txt')),
+        ),
+        true,
+        'Ephemeral file must be purged after single-use download',
+      );
+
+      // 2. --wait-timeout exits 124 when no recipient downloads
+      const stdout2 = createCaptureStream();
+      const stderr2 = createCaptureStream();
+      const code2 = await runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--qr',
+          '--wait',
+          '--wait-timeout',
+          '150ms',
+          sampleFile,
+        ],
+        { stdout: stdout2, stderr: stderr2, cwd: workDir, qrModule: null },
+      );
+      assert.equal(code2, 124);
+      assert.match(
+        stderr2.getText(),
+        /Timed out waiting for recipient download/i,
+      );
+
+      // 3. SIGINT during --wait --ephemeral revokes link, purges file, and exits 130
+      const abortFile = path.join(workDir, 'abort-me.txt');
+      fs.writeFileSync(abortFile, 'abort-payload');
+      const signalTarget = new EventEmitter();
+      const stdout3 = createCaptureStream();
+      const stderr3 = createCaptureStream();
+      const cliPromise3 = runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--qr',
+          '--qr-single-use',
+          '--wait',
+          '--ephemeral',
+          abortFile,
+        ],
+        {
+          stdout: stdout3,
+          stderr: stderr3,
+          cwd: workDir,
+          qrModule: null,
+          signalTarget,
+        },
+      );
+
+      assert.equal(
+        await waitUntil(() =>
+          /Waiting for recipient download/.test(stdout3.getText()),
+        ),
+        true,
+      );
+      signalTarget.emit('SIGINT');
+      const code3 = await cliPromise3;
+      assert.equal(code3, 130);
+      assert.match(stderr3.getText(), /Aborted waiting for download/i);
+      assert.equal(
+        await waitUntil(
+          () => !fs.existsSync(path.join(uploadsDir, 'abort-me.txt')),
+        ),
+        true,
+        'Ephemeral file must be purged when aborted via SIGINT',
+      );
+
+      // 4. --wait --json with SSE drop falls back to polling GET /api/share-links/:id and emits valid JSON receipt
+      const pollFile = path.join(workDir, 'poll-receipt.txt');
+      fs.writeFileSync(pollFile, 'poll-payload');
+      const stdout4 = createCaptureStream();
+      const stderr4 = createCaptureStream();
+      let capturedToken = null;
+      const droppingSseFetch = async (input, init) => {
+        const urlStr = String(input);
+        if (urlStr.includes('/events')) {
+          throw new Error('simulated SSE disconnect');
+        }
+        const res = await fetch(input, init);
+        if (urlStr.endsWith('/api/share-links') && init?.method === 'POST') {
+          const clone = res.clone();
+          const data = await clone.json();
+          capturedToken = data.token;
+        }
+        return res;
+      };
+
+      const cliPromise4 = runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--qr',
+          '--qr-single-use',
+          '--wait',
+          '--json',
+          pollFile,
+        ],
+        {
+          stdout: stdout4,
+          stderr: stderr4,
+          cwd: workDir,
+          qrModule: null,
+          fetchImpl: droppingSseFetch,
+          waitPollIntervalMs: 30,
+        },
+      );
+
+      assert.equal(await waitUntil(() => Boolean(capturedToken)), true);
+      const dl4 = await fetch(
+        `${baseUrl}/api/share/${encodeURIComponent(capturedToken)}/download`,
+      );
+      assert.equal(dl4.status, 200);
+      assert.equal(await dl4.text(), 'poll-payload');
+
+      const code4 = await cliPromise4;
+      assert.equal(code4, 0, stderr4.getText());
+      const jsonOut = JSON.parse(stdout4.getText());
+      assert.equal(jsonOut.receipt.status, 'completed');
+      assert.equal(jsonOut.receipt.completedDownloads, 1);
+      assert.equal(jsonOut.receipt.targetDownloads, 1);
+    } finally {
+      clearShareLinks();
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+});

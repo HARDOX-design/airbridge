@@ -43,6 +43,10 @@ const {
   updateShareLink,
   consumeShareDownload,
   consumeShareUpload,
+  beginShareDownload,
+  finishShareDownload,
+  requestEphemeralPurge,
+  isPathReferencedByOtherActiveShareLink,
   revokeShareLink,
   listShareLinks,
   serializeShareLinkForOwner,
@@ -504,11 +508,105 @@ function getRoomUploadControls(stateStore) {
   };
 }
 
+async function purgeEphemeralShareLinkVaultFiles({
+  link,
+  resolveUploadsDir,
+  stateStore = null,
+  invalidateCache = null,
+  broadcast = null,
+}) {
+  if (!link || !link.ephemeral || link.mode !== 'send') return [];
+  const declaredItems =
+    Array.isArray(link.items) && link.items.length > 0
+      ? link.items
+      : link.relPath
+        ? [{ relPath: link.relPath, isDirectory: Boolean(link.isDirectory) }]
+        : [];
+  if (declaredItems.length === 0) return [];
+
+  const uploadsRoot = path.resolve(resolveUploadsDir());
+  const realRoot = await resolveVaultRealRootAsync(uploadsRoot);
+  const verifiedDirs = new Set();
+  const caseInsensitive = Boolean(stateStore && stateStore.caseInsensitive);
+
+  const deletedRelPaths = [];
+  const affectedFolders = new Set();
+
+  for (const item of declaredItems) {
+    if (!item || !item.relPath) continue;
+    if (
+      isPathReferencedByOtherActiveShareLink(link.id, item.relPath, {
+        caseInsensitive,
+      })
+    ) {
+      continue;
+    }
+
+    const resolved = await resolveVaultTarget(uploadsRoot, item.relPath, {
+      realRoot,
+      verifiedDirs,
+      includeStat: true,
+    });
+    if (!resolved.ok || !resolved.stat || resolved.stat.isSymbolicLink()) {
+      continue;
+    }
+
+    try {
+      if (resolved.stat.isDirectory()) {
+        await fs.promises.rm(resolved.fullPath, {
+          recursive: true,
+          force: true,
+        });
+      } else {
+        await fs.promises.unlink(resolved.fullPath);
+      }
+      deletedRelPaths.push(resolved.relPath);
+      const topFolder = resolved.relPath.includes('/')
+        ? resolved.relPath.split('/')[0]
+        : resolved.stat.isDirectory()
+          ? resolved.relPath
+          : null;
+      if (topFolder) {
+        affectedFolders.add(topFolder);
+      }
+    } catch (err) {
+      if (!err || err.code !== 'ENOENT') {
+        // Best-effort cleanup; skip locked or already-removed entries
+      }
+    }
+  }
+
+  if (deletedRelPaths.length > 0) {
+    if (stateStore) {
+      if (typeof stateStore.removeTargetedFiles === 'function') {
+        stateStore.removeTargetedFiles(deletedRelPaths);
+      } else if (typeof stateStore.removeTargetedFile === 'function') {
+        for (const relPath of deletedRelPaths) {
+          stateStore.removeTargetedFile(relPath);
+        }
+      }
+      if (typeof stateStore.save === 'function') {
+        stateStore.save();
+      }
+    }
+    if (typeof invalidateCache === 'function') {
+      invalidateCache(Array.from(affectedFolders));
+    }
+    if (typeof broadcast === 'function') {
+      broadcast({ type: 'files_deleted', filenames: deletedRelPaths });
+    }
+  }
+
+  return deletedRelPaths;
+}
+
 function createShareLinksManagementRouter({
   UPLOADS_DIR,
   getUploadsDir,
   stateStore,
   getDirectoryStatsAsync,
+  invalidateCache = null,
+  broadcast = null,
 }) {
   const router = express.Router();
   const resolveUploadsDir =
@@ -809,6 +907,7 @@ function createShareLinksManagementRouter({
       return res.status(400).json({ error: 'Target path is required' });
     }
 
+    const ephemeral = Boolean(body.ephemeral);
     let link;
     try {
       link = createShareLink({
@@ -819,6 +918,17 @@ function createShareLinksManagementRouter({
         pin: customPin,
         singleUse: Boolean(body.singleUse),
         maxDownloads: body.maxDownloads,
+        ephemeral,
+        onEphemeralPurge: ephemeral
+          ? (expiredOrDoneLink) =>
+              purgeEphemeralShareLinkVaultFiles({
+                link: expiredOrDoneLink,
+                resolveUploadsDir,
+                stateStore,
+                invalidateCache,
+                broadcast,
+              })
+          : null,
         autoAccept,
         createdBy: {
           isHost,
@@ -897,10 +1007,29 @@ function createShareLinksManagementRouter({
       (link.mode === 'receive'
         ? (link.uploadCount || 0) >= limit
         : (link.downloadCount || 0) >= limit);
-    if (link.revoked || Date.now() > link.expiresAt || isExhausted) {
-      return res
-        .status(410)
-        .json({ error: 'This share link is no longer active' });
+    const isExpired = Date.now() > link.expiresAt;
+    if (link.revoked || isExpired || isExhausted) {
+      const inactiveStatus = link.revoked
+        ? link.revokedReason === 'target_removed'
+          ? 'unavailable'
+          : 'revoked'
+        : isExpired
+          ? 'expired'
+          : 'exhausted';
+      return res.status(410).json({
+        error: 'This share link is no longer active',
+        status: inactiveStatus,
+        id: link.id,
+        mode: link.mode || 'send',
+        downloadCount: link.downloadCount || 0,
+        completedDownloads: link.completedDownloads || 0,
+        activeDownloads: link.activeDownloads || 0,
+        maxDownloads: limit,
+        singleUse: Boolean(link.singleUse),
+        ephemeral: Boolean(link.ephemeral),
+        revoked: Boolean(link.revoked),
+        purged: Boolean(link.purged),
+      });
     }
 
     return res.json(serializeShareLinkForOwner(link));
@@ -1463,6 +1592,24 @@ function createShareLinksPublicRouter({
         status: resolvedToken.status,
         error: resolvedToken.error,
         ...(resolvedToken.mode ? { mode: resolvedToken.mode } : {}),
+        ...(typeof resolvedToken.downloadCount === 'number'
+          ? { downloadCount: resolvedToken.downloadCount }
+          : {}),
+        ...(typeof resolvedToken.completedDownloads === 'number'
+          ? { completedDownloads: resolvedToken.completedDownloads }
+          : {}),
+        ...(typeof resolvedToken.activeDownloads === 'number'
+          ? { activeDownloads: resolvedToken.activeDownloads }
+          : {}),
+        ...(resolvedToken.maxDownloads !== undefined
+          ? { maxDownloads: resolvedToken.maxDownloads }
+          : {}),
+        ...(typeof resolvedToken.singleUse === 'boolean'
+          ? { singleUse: resolvedToken.singleUse }
+          : {}),
+        ...(typeof resolvedToken.ephemeral === 'boolean'
+          ? { ephemeral: resolvedToken.ephemeral }
+          : {}),
       };
       if (typeof onError === 'function') {
         onError(errorPayload);
@@ -1793,7 +1940,28 @@ function createShareLinksPublicRouter({
     const sendSseStatusError = (err, { onlyOn410 = false } = {}) => {
       if (acceptsSse && (!onlyOn410 || err.httpStatus === 410)) {
         initSseResponse(res);
-        writeSseStatusEvent(res, { status: err.status });
+        writeSseStatusEvent(res, {
+          status: err.status,
+          ...(err.mode ? { mode: err.mode } : {}),
+          ...(typeof err.downloadCount === 'number'
+            ? { downloadCount: err.downloadCount }
+            : {}),
+          ...(typeof err.completedDownloads === 'number'
+            ? { completedDownloads: err.completedDownloads }
+            : {}),
+          ...(typeof err.activeDownloads === 'number'
+            ? { activeDownloads: err.activeDownloads }
+            : {}),
+          ...(err.maxDownloads !== undefined
+            ? { maxDownloads: err.maxDownloads }
+            : {}),
+          ...(typeof err.singleUse === 'boolean'
+            ? { singleUse: err.singleUse }
+            : {}),
+          ...(typeof err.ephemeral === 'boolean'
+            ? { ephemeral: err.ephemeral }
+            : {}),
+        });
         return res.end();
       }
       return sendJsonShareError(res, err);
@@ -2106,37 +2274,136 @@ function createShareLinksPublicRouter({
         return false;
       }
       if (request && request.method !== 'HEAD') {
-        emitShareLinksChanged({
-          type: 'share_links_updated',
-          action: 'consumed',
-          id: link.id,
-          path: link.relPath,
-          downloadCount: link.downloadCount,
-        });
         const downloadLimit =
           typeof link.maxDownloads === 'number'
             ? link.maxDownloads
             : link.singleUse
               ? 1
               : null;
-        if (downloadLimit !== null && link.downloadCount >= downloadLimit) {
-          notifyShareLinkSubscribers(
-            link.id,
-            {
-              status: 'exhausted',
+        const activeCount = beginShareDownload(link);
+
+        emitShareLinksChanged({
+          type: 'share_links_updated',
+          action: 'consumed',
+          id: link.id,
+          path: link.relPath,
+          downloadCount: link.downloadCount,
+          completedDownloads: link.completedDownloads || 0,
+          activeDownloads: activeCount,
+          maxDownloads: downloadLimit,
+          singleUse: Boolean(link.singleUse),
+          ephemeral: Boolean(link.ephemeral),
+        });
+        emitShareLinksChanged({
+          type: 'share_links_updated',
+          action: 'download_started',
+          id: link.id,
+          path: link.relPath,
+          downloadCount: link.downloadCount,
+          completedDownloads: link.completedDownloads || 0,
+          activeDownloads: activeCount,
+          maxDownloads: downloadLimit,
+          singleUse: Boolean(link.singleUse),
+          ephemeral: Boolean(link.ephemeral),
+        });
+        notifyShareLinkSubscribers(link.id, {
+          status: 'download_started',
+          mode: 'send',
+          downloadCount: link.downloadCount,
+          completedDownloads: link.completedDownloads || 0,
+          activeDownloads: activeCount,
+          maxDownloads: downloadLimit,
+          singleUse: Boolean(link.singleUse),
+          ephemeral: Boolean(link.ephemeral),
+        });
+
+        let finished = false;
+        let aborted = false;
+        let settled = false;
+
+        const onAborted = () => {
+          aborted = true;
+        };
+        const settleDownload = () => {
+          if (settled) return;
+          settled = true;
+          request.off?.('aborted', onAborted);
+          res.off?.('finish', onFinish);
+          res.off?.('close', settleDownload);
+
+          const completed =
+            finished &&
+            !aborted &&
+            !request.aborted &&
+            (typeof res.statusCode !== 'number' || res.statusCode < 400);
+          const { activeDownloads, completedDownloads } = finishShareDownload(
+            link,
+            { completed },
+          );
+
+          if (completed) {
+            emitShareLinksChanged({
+              type: 'share_links_updated',
+              action: 'download_completed',
+              id: link.id,
+              path: link.relPath,
+              downloadCount: link.downloadCount,
+              completedDownloads,
+              activeDownloads,
+              maxDownloads: downloadLimit,
+              singleUse: Boolean(link.singleUse),
+              ephemeral: Boolean(link.ephemeral),
+            });
+            notifyShareLinkSubscribers(link.id, {
+              status: 'download_completed',
               mode: 'send',
               downloadCount: link.downloadCount,
+              completedDownloads,
+              activeDownloads,
               maxDownloads: downloadLimit,
-            },
-            { close: true },
-          );
-        } else if (downloadLimit !== null) {
-          notifyShareLinkSubscribers(link.id, {
-            status: 'updated',
-            downloadCount: link.downloadCount,
-            maxDownloads: downloadLimit,
-          });
-        }
+              singleUse: Boolean(link.singleUse),
+              ephemeral: Boolean(link.ephemeral),
+            });
+          }
+
+          const reachedLimit =
+            downloadLimit !== null && link.downloadCount >= downloadLimit;
+          if (reachedLimit && activeDownloads === 0) {
+            notifyShareLinkSubscribers(
+              link.id,
+              {
+                status: 'exhausted',
+                mode: 'send',
+                downloadCount: link.downloadCount,
+                completedDownloads,
+                activeDownloads: 0,
+                maxDownloads: downloadLimit,
+                singleUse: Boolean(link.singleUse),
+                ephemeral: Boolean(link.ephemeral),
+              },
+              { close: true },
+            );
+            if (link.ephemeral) {
+              requestEphemeralPurge(link);
+            }
+          } else if (
+            link.ephemeral &&
+            (link.purgeRequested ||
+              link.revoked ||
+              Date.now() > link.expiresAt) &&
+            activeDownloads === 0
+          ) {
+            requestEphemeralPurge(link);
+          }
+        };
+        const onFinish = () => {
+          finished = true;
+          settleDownload();
+        };
+
+        request.on('aborted', onAborted);
+        res.once('finish', onFinish);
+        res.once('close', settleDownload);
       }
       return true;
     };

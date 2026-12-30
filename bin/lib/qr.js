@@ -131,6 +131,7 @@ async function createShareLinkForUpload(options = {}) {
     qrExpire = '1h',
     qrMaxDownloads = null,
     qrSingleUse = false,
+    ephemeral = false,
     fetchImpl = fetch,
     qrModule,
     requireFn,
@@ -156,6 +157,9 @@ async function createShareLinkForUpload(options = {}) {
   }
   if (qrSingleUse) {
     body.singleUse = true;
+  }
+  if (ephemeral) {
+    body.ephemeral = true;
   }
 
   const response = await fetchImpl(`${baseUrl}/api/share-links`, {
@@ -220,6 +224,10 @@ async function createShareLinkForUpload(options = {}) {
     pin: payload.pin || null,
     maxDownloads: resolvedMaxDownloads,
     singleUse: resolvedSingleUse,
+    ephemeral:
+      typeof payload.ephemeral === 'boolean'
+        ? payload.ephemeral
+        : Boolean(ephemeral),
     qrText,
   };
 }

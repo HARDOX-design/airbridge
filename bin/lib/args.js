@@ -692,6 +692,32 @@ const CLI_SPEC = Object.freeze({
       description: 'Limit the --qr share link to a single download',
     }),
     Object.freeze({
+      flags: Object.freeze(['--wait']),
+      valueType: 'boolean',
+      repeatable: false,
+      group: 'Upload & QR Share',
+      commands: Object.freeze(['send']),
+      description: 'Wait for --qr recipient download completion before exiting',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--wait-timeout']),
+      valueType: 'string',
+      valueHint: '<duration>',
+      repeatable: false,
+      group: 'Upload & QR Share',
+      commands: Object.freeze(['send']),
+      description: 'Maximum wait duration for --wait (e.g., 30s, 5m, 1h)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--ephemeral']),
+      valueType: 'boolean',
+      repeatable: false,
+      group: 'Upload & QR Share',
+      commands: Object.freeze(['send']),
+      description:
+        'Auto-delete uploaded vault files after --qr link exhaustion, expiry, or revocation',
+    }),
+    Object.freeze({
       flags: Object.freeze(['--no-progress']),
       valueType: 'boolean',
       repeatable: false,
@@ -1413,6 +1439,30 @@ function validateParsedCommand(parsed, { invokedCommand, explicitFlags }) {
     );
   }
 
+  if (parsed.wait && !parsed.qr) {
+    throw new Error('--wait requires --qr.');
+  }
+
+  if (parsed.waitTimeoutMs !== null && !parsed.qr) {
+    throw new Error('--wait-timeout requires --qr.');
+  }
+
+  if (parsed.waitTimeoutMs !== null && !parsed.wait) {
+    throw new Error('--wait-timeout requires --wait.');
+  }
+
+  if (parsed.ephemeral && !parsed.qr) {
+    throw new Error('--ephemeral requires --qr.');
+  }
+
+  if (
+    parsed.ephemeral &&
+    !parsed.qrSingleUse &&
+    parsed.qrMaxDownloads === null
+  ) {
+    parsed.qrSingleUse = true;
+  }
+
   if (parsed.decrypt && parsed.keepEncrypted) {
     throw new Error('Cannot combine --decrypt with --keep-encrypted.');
   }
@@ -1546,6 +1596,32 @@ function parseQrMaxDownloads(value, flagName) {
   return num;
 }
 
+function parseWaitTimeoutDuration(value, flagName) {
+  const trimmed = String(value).trim();
+  const match = /^(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)$/i.exec(trimmed);
+  if (!match) {
+    throw new Error(
+      `Invalid duration for ${flagName}: ${value} (expected e.g. 500ms, 5s, 2m, 1h)`,
+    );
+  }
+  const amount = Number(match[1]);
+  const unit = match[2].toLowerCase();
+  const multipliers = {
+    ms: 1,
+    s: 1000,
+    m: 60 * 1000,
+    h: 60 * 60 * 1000,
+    d: 24 * 60 * 60 * 1000,
+  };
+  const ms = Math.round(amount * multipliers[unit]);
+  if (!Number.isFinite(ms) || ms <= 0) {
+    throw new Error(
+      `Invalid duration for ${flagName}: ${value} (must be greater than 0)`,
+    );
+  }
+  return { raw: trimmed, ms };
+}
+
 function parseTimeoutMs(value, flagName) {
   const trimmed = String(value).trim();
   if (!/^\d+$/.test(trimmed)) {
@@ -1671,6 +1747,16 @@ const VALUE_OPTION_HANDLERS = new Map([
       apply(value, { parsed, flagName }) {
         parsed.qrMaxDownloads = parseQrMaxDownloads(value, flagName);
         parsed.qr = true;
+      },
+    },
+  ],
+  [
+    '--wait-timeout',
+    {
+      apply(value, { parsed, flagName }) {
+        const duration = parseWaitTimeoutDuration(value, flagName);
+        parsed.waitTimeout = duration.raw;
+        parsed.waitTimeoutMs = duration.ms;
       },
     },
   ],
@@ -2154,6 +2240,10 @@ function parseArgs(argv, env = process.env) {
     qrExpire: '1h',
     qrMaxDownloads: null,
     qrSingleUse: false,
+    wait: false,
+    waitTimeout: null,
+    waitTimeoutMs: null,
+    ephemeral: false,
     recipients: [],
     host: envHost || DEFAULT_HOST,
     port: defaultPort,
@@ -2318,6 +2408,18 @@ function parseArgs(argv, env = process.env) {
     if (arg === '--qr-single-use') {
       parsed.qrSingleUse = true;
       parsed.qr = true;
+      explicitFlags.push(arg);
+      continue;
+    }
+
+    if (arg === '--wait') {
+      parsed.wait = true;
+      explicitFlags.push(arg);
+      continue;
+    }
+
+    if (arg === '--ephemeral') {
+      parsed.ephemeral = true;
       explicitFlags.push(arg);
       continue;
     }
