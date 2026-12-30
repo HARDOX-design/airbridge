@@ -661,6 +661,9 @@
     };
   }
 
+  let hasSavedDlFilter = false;
+  let hasManualDlFilter = false;
+
   function loadState() {
     const base = initialState();
     const s = readJson(STATE_KEY);
@@ -690,7 +693,10 @@
       base.activeDemoTab = s.activeDemoTab;
     if (TERM_TABS.includes(s.activeTermTab))
       base.activeTermTab = s.activeTermTab;
-    if (DL_FILTERS.includes(s.dlFilter)) base.dlFilter = s.dlFilter;
+    if (DL_FILTERS.includes(s.dlFilter)) {
+      base.dlFilter = s.dlFilter;
+      hasSavedDlFilter = true;
+    }
     if (typeof s.qsIp === 'string' && s.qsIp.trim())
       base.qsIp = s.qsIp.trim().slice(0, 48);
     if (typeof s.qsPort === 'string' && s.qsPort.trim())
@@ -2132,12 +2138,19 @@
     document.querySelectorAll('.dl-card .vault-row').forEach((r) => {
       r.hidden = next !== 'all' && r.dataset.osCat !== next;
     });
+    document.querySelectorAll('.dl-beta-install[data-os-cat]').forEach((el) => {
+      const cats = (el.dataset.osCat || '').trim().split(/\s+/).filter(Boolean);
+      const shouldHide = next !== 'all' && !cats.includes(next);
+      el.hidden = shouldHide;
+      if (shouldHide) hideInlineCopyFallback(el);
+    });
     document.querySelectorAll('.gatekeeper-card[data-os-cat]').forEach((c) => {
       c.hidden = next !== 'all' && c.dataset.osCat !== next;
     });
   }
   document.querySelectorAll('[data-dlfilter]').forEach((b) =>
     b.addEventListener('click', () => {
+      hasManualDlFilter = true;
       store.dispatch({ type: 'SET_DL_FILTER', filter: b.dataset.dlfilter });
       animateRows('.dl-card .vault-row');
     }),
@@ -2355,7 +2368,10 @@
         errorLabel: 'Copy failed',
         successToast: 'Command copied',
         errorToast: 'Clipboard blocked: select and copy command below',
-        fallbackHost: b.closest('li') || b.closest('.gatekeeper-card'),
+        fallbackHost:
+          b.closest('li') ||
+          b.closest('.gatekeeper-card') ||
+          b.closest('.dl-beta-install'),
         durationMs: 1300,
       });
     }),
@@ -2917,6 +2933,26 @@
     });
   });
 
+  function osKeyToCategory(osKey) {
+    if (!osKey || osKey === 'mobile') return null;
+    if (osKey.startsWith('macos-')) return 'macos';
+    if (osKey.startsWith('windows-')) return 'windows';
+    if (osKey.startsWith('linux-')) return 'linux';
+    return null;
+  }
+
+  function prioritizeSetupCard(osCat) {
+    if (!osCat) return;
+    const cards = Array.from(
+      document.querySelectorAll('#downloads .gatekeeper-card[data-os-cat]'),
+    );
+    if (cards.length < 2) return;
+    const target = cards.find((c) => c.dataset.osCat === osCat);
+    const first = cards[0];
+    if (!target || target === first || !first.parentNode) return;
+    first.parentNode.insertBefore(target, first);
+  }
+
   detectVisitorOs().then((osKey) => {
     const heroBtn = document.getElementById('hero-dl-btn');
     const heroLbl = document.getElementById('hero-dl-label');
@@ -2961,6 +2997,17 @@
     if (dlBtn) {
       dlBtn.classList.remove('btn-glass');
       dlBtn.classList.add('btn-accent');
+    }
+    const osCat = osKeyToCategory(osKey);
+    if (osCat) {
+      prioritizeSetupCard(osCat);
+      if (!hasSavedDlFilter && !hasManualDlFilter) {
+        store.dispatch({
+          type: 'SET_DL_FILTER',
+          filter: osCat,
+          persist: false,
+        });
+      }
     }
   });
 
