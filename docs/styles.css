@@ -449,6 +449,8 @@ html[data-device-mode="mobile"] .hero-copy .hero-actions { margin-top: 16px; }
 .cs-row code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 0.71rem; padding: 5px 9px; border-radius: 7px; background: var(--well); border: 1px solid var(--line); color: var(--ink-3); }
 
 /* OS-specific first-run guides */
+.dl-beta-install[hidden] { display: none; }
+.dl-beta-install .copy-fallback { margin: -6px 0 14px; }
 .dl-beta-cmd { margin: 0 0 6px; }
 .dl-beta-hint { margin: 0 0 14px; }
 .gatekeeper-card { margin-top: 22px; padding: 18px 20px; border-radius: var(--r-card); background: var(--card); border: 1px solid var(--line-strong); }

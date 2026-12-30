@@ -576,11 +576,20 @@
           </div>
           <span class="v-size-pill"><i class="live-dot" aria-hidden="true"></i>6.0x to 7.6x smaller</span>
         </div>
-        <div class="gk-cmd dl-beta-cmd">
-          <code tabindex="0">curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash -s -- --channel go-beta --tag go-beta-1</code>
-          <button type="button" class="demo-vact apple-press" data-copy-cmd="curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash -s -- --channel go-beta --tag go-beta-1">Copy</button>
+        <div class="dl-beta-install" data-os-cat="macos linux">
+          <div class="gk-cmd dl-beta-cmd">
+            <code tabindex="0">curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash -s -- --channel go-beta --tag go-beta-1</code>
+            <button type="button" class="demo-vact apple-press" data-copy-cmd="curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash -s -- --channel go-beta --tag go-beta-1">Copy</button>
+          </div>
+          <span class="gk-hint dl-beta-hint">Optional beta installer (macOS / Linux): installs to <code>~/.local/bin/airbridge</code> with login autostart off by default; add <code>--autostart</code> to opt in.</span>
         </div>
-        <span class="gk-hint dl-beta-hint">Optional beta installer (macOS / Linux): installs to <code>~/.local/bin/airbridge</code> with login autostart off by default; add <code>--autostart</code> to opt in.</span>
+        <div class="dl-beta-install" data-os-cat="windows">
+          <div class="gk-cmd dl-beta-cmd">
+            <code tabindex="0">&amp; ([scriptblock]::Create((irm https://raw.githubusercontent.com/ursishant/airbridge/main/server-go/install.ps1))) -Tag go-beta-1</code>
+            <button type="button" class="demo-vact apple-press" data-copy-cmd="&amp; ([scriptblock]::Create((irm https://raw.githubusercontent.com/ursishant/airbridge/main/server-go/install.ps1))) -Tag go-beta-1">Copy</button>
+          </div>
+          <span class="gk-hint dl-beta-hint">Optional beta installer (Windows PowerShell): verifies <code>SHA256SUMS.txt</code> and installs to <code>%LOCALAPPDATA%\AirBridge\AirBridge.exe</code>; add <code>-NoAutoStart</code> to skip login autostart.</span>
+        </div>
 
         <div class="vault-card dl-card reveal" id="dl-beta-list">
           <div class="vault-row" data-os-row="go-macos-arm64" data-os-cat="macos">

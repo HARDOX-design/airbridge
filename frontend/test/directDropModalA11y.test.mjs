@@ -953,7 +953,7 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
       attach('live-announcer-assertive', window.__assertiveAnnouncements);
     });
 
-    // 1. Incoming batch offer
+    // 1. Incoming batch offer (single flat file so native pipe SSE events drive progress/completion)
     await page.evaluate(() => {
       Object.defineProperty(window, 'showDirectoryPicker', {
         value: undefined,

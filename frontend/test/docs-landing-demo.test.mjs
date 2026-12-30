@@ -427,6 +427,7 @@ async function verifyDeniedClipboardAcrossAllSixButtons(browser, url) {
     );
 
     // 6. Gatekeeper command [data-copy-cmd]
+    await page.click('#dl-filters [data-dlfilter="macos"]');
     const firstCmdBtn = page.locator('#macos-first-run [data-copy-cmd]').first();
     const expectedCmd = (await firstCmdBtn.getAttribute('data-copy-cmd')) || '';
     await assertHonestFailure(
