@@ -4,7 +4,11 @@ import { SUPPORTED_LOCALES, loadLocaleCatalog, translate } from '../src/i18n/loc
 import {
   extractFirstSafeUrl,
   formatExternalOpenLinkLabel,
+  formatUrlPreview,
+  MAX_HANDOFF_URL_LENGTH,
+  normalizeHandoffUrl,
   tokenizeTextWithLinks,
+  validateStrictHandoffUrl,
 } from '../src/utils/urlLinks.ts';
 
 describe('urlLinks utilities', () => {
@@ -273,6 +277,41 @@ describe('urlLinks utilities', () => {
           assert.notEqual(fallbackLabel, formatExternalOpenLinkLabel('', 'en'));
         }
       }
+    });
+  });
+
+  describe('handoff URL validation and preview', () => {
+    it('validates explicit http and https URLs strictly and rejects unsafe schemes or oversized URLs', () => {
+      assert.equal(validateStrictHandoffUrl('https://example.com/article?id=1'), 'https://example.com/article?id=1');
+      assert.equal(validateStrictHandoffUrl('http://192.168.1.50:5050/'), 'http://192.168.1.50:5050/');
+      assert.equal(validateStrictHandoffUrl('example.com'), null);
+      assert.equal(validateStrictHandoffUrl('javascript:alert(1)'), null);
+      assert.equal(validateStrictHandoffUrl('file:///etc/passwd'), null);
+      assert.equal(validateStrictHandoffUrl('data:text/html,<b>hi</b>'), null);
+      assert.equal(validateStrictHandoffUrl('https://'), null);
+      assert.equal(
+        validateStrictHandoffUrl(`https://example.com/${'a'.repeat(MAX_HANDOFF_URL_LENGTH)}`),
+        null
+      );
+    });
+
+    it('normalizes scheme-less host inputs while still blocking non-http schemes', () => {
+      assert.equal(normalizeHandoffUrl('example.com/docs'), 'https://example.com/docs');
+      assert.equal(normalizeHandoffUrl('localhost:3000/app'), 'https://localhost:3000/app');
+      assert.equal(normalizeHandoffUrl('http://example.org/page'), 'http://example.org/page');
+      assert.equal(normalizeHandoffUrl('javascript:alert(1)'), null);
+      assert.equal(normalizeHandoffUrl('file:///etc/passwd'), null);
+      assert.equal(normalizeHandoffUrl('data:text/plain,hello'), null);
+      assert.equal(normalizeHandoffUrl('mailto:user@example.com'), null);
+      assert.equal(normalizeHandoffUrl('   '), null);
+    });
+
+    it('formats concise truncated previews for confirmation toasts', () => {
+      assert.equal(formatUrlPreview('https://example.com/'), 'example.com');
+      const longUrl = 'https://example.com/very/long/path/to/an/article/with/query?utm_source=airbridge';
+      const preview = formatUrlPreview(longUrl, 36);
+      assert.ok(preview.length <= 36);
+      assert.ok(preview.endsWith('…'));
     });
   });
 });

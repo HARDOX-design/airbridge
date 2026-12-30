@@ -75,6 +75,7 @@ export const DockedToastPill: React.FC<DockedToastPillProps> = ({
   }, [toast, onDismissToast]);
 
   const canDismiss = Boolean(toast?.onDismiss || onDismissToast);
+  const hasRichContent = Boolean(toast?.detail || (toast?.actions && toast.actions.length > 0));
 
   return (
     <AnimatePresence initial={false}>
@@ -92,7 +93,7 @@ export const DockedToastPill: React.FC<DockedToastPillProps> = ({
           onMouseLeave={handlePointerLeave}
           onFocusCapture={handleFocusCapture}
           onBlurCapture={handleBlurCapture}
-          className={`ab-toast-pill ${islandText}`}
+          className={`ab-toast-pill ${hasRichContent ? 'ab-toast-pill-rich' : ''} ${islandText}`}
           style={{ ...islandSurfaceStyle, boxShadow: islandCompactShadow }}
         >
           <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -102,25 +103,53 @@ export const DockedToastPill: React.FC<DockedToastPillProps> = ({
             >
               {renderToastIcon(toast.type)}
             </span>
-            <span
-              className="text-xs font-medium leading-snug break-words min-w-0"
-              lang={toast.lang}
-            >
-              {toast.message}
-            </span>
+            <div className="min-w-0 flex-1">
+              <span
+                className="block text-xs font-medium leading-snug break-words min-w-0"
+                lang={toast.lang}
+              >
+                {toast.message}
+              </span>
+              {toast.detail && (
+                <span
+                  data-testid="docked-toast-pill-detail"
+                  title={toast.detailTitle || toast.detail}
+                  className="block text-[11px] font-mono truncate opacity-80 mt-0.5"
+                >
+                  {toast.detail}
+                </span>
+              )}
+            </div>
           </div>
-          {canDismiss && (
-            <CompactButton
-              variant="icon"
-              aria-label={t('common.dismiss')}
-              title={t('common.dismiss')}
-              data-testid="docked-toast-pill-dismiss"
-              onClick={handleDismiss}
-              className="apple-press ab-undo-pill-dismiss"
-            >
-              <X className="w-3.5 h-3.5" aria-hidden="true" />
-            </CompactButton>
-          )}
+          <div className="flex items-center gap-1.5 shrink-0 ms-auto">
+            {toast.actions?.map((action, idx) => (
+              <CompactButton
+                key={action.testId || `${action.label}-${idx}`}
+                variant="pill"
+                data-testid={action.testId}
+                onClick={action.onClick}
+                className={`apple-press ab-toast-pill-action ${
+                  action.variant === 'primary'
+                    ? 'ab-toast-pill-action-primary'
+                    : 'ab-toast-pill-action-secondary'
+                }`}
+              >
+                {action.label}
+              </CompactButton>
+            ))}
+            {canDismiss && (
+              <CompactButton
+                variant="icon"
+                aria-label={t('common.dismiss')}
+                title={t('common.dismiss')}
+                data-testid="docked-toast-pill-dismiss"
+                onClick={handleDismiss}
+                className="apple-press ab-undo-pill-dismiss"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </CompactButton>
+            )}
+          </div>
         </m.div>
       )}
     </AnimatePresence>

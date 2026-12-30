@@ -987,6 +987,64 @@ const allowSocketMessage = createSocketRateLimiter({
   maxMessages: 60,
   windowMs: 10000,
 });
+const allowOpenUrlRequest = createSocketRateLimiter({
+  maxMessages: 5,
+  windowMs: 10000,
+});
+const MAX_OPEN_URL_LENGTH = 2048;
+
+function validateOpenUrlPayload(rawUrl) {
+  if (typeof rawUrl !== 'string') {
+    return {
+      ok: false,
+      reason: 'invalid_url',
+      message: 'Invalid URL format',
+    };
+  }
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      reason: 'invalid_url',
+      message: 'No URL provided',
+    };
+  }
+  if (trimmed.length > MAX_OPEN_URL_LENGTH) {
+    return {
+      ok: false,
+      reason: 'url_too_long',
+      message: `URL exceeds the ${MAX_OPEN_URL_LENGTH}-character limit`,
+    };
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return {
+      ok: false,
+      reason: 'invalid_url',
+      message: 'Invalid URL format',
+    };
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return {
+      ok: false,
+      reason: 'invalid_url',
+      message: 'Only HTTP and HTTPS URLs are permitted',
+    };
+  }
+  if (!parsed.hostname || !parsed.hostname.trim()) {
+    return {
+      ok: false,
+      reason: 'invalid_url',
+      message: 'Invalid URL format',
+    };
+  }
+  return {
+    ok: true,
+    url: parsed.href,
+  };
+}
 wss.on('headers', (headers, req) => {
   if (req && req._issuedDeviceToken) {
     headers.push(
@@ -2357,6 +2415,107 @@ wss.on('connection', (ws, req, wsAuthContext) => {
             payload.targetDeviceId = targetDeviceId;
           }
           broadcast(payload);
+          break;
+        }
+
+        case 'open_url_request': {
+          const payloadSource =
+            msg.payload &&
+            typeof msg.payload === 'object' &&
+            !Array.isArray(msg.payload)
+              ? msg.payload
+              : msg;
+          const rawTargetId =
+            typeof msg.targetDeviceId === 'string' && msg.targetDeviceId.trim()
+              ? msg.targetDeviceId
+              : typeof payloadSource.targetDeviceId === 'string' &&
+                  payloadSource.targetDeviceId.trim()
+                ? payloadSource.targetDeviceId
+                : typeof payloadSource.targetId === 'string' &&
+                    payloadSource.targetId.trim()
+                  ? payloadSource.targetId
+                  : '';
+          const targetDeviceId = rawTargetId.trim().slice(0, 80);
+
+          if (!allowOpenUrlRequest(ws)) {
+            ws.send(
+              JSON.stringify({
+                type: 'open_url_error',
+                reason: 'rate_limited',
+                targetDeviceId: targetDeviceId || undefined,
+                message: 'Too many URL handoff requests. Please wait a moment.',
+              }),
+            );
+            break;
+          }
+
+          if (!targetDeviceId) {
+            ws.send(
+              JSON.stringify({
+                type: 'open_url_error',
+                reason: 'invalid_target',
+                message: 'Target device is required',
+              }),
+            );
+            break;
+          }
+
+          const rawUrl =
+            typeof msg.url === 'string' ? msg.url : payloadSource.url;
+          const validation = validateOpenUrlPayload(rawUrl);
+          if (!validation.ok) {
+            ws.send(
+              JSON.stringify({
+                type: 'open_url_error',
+                reason: validation.reason,
+                targetDeviceId,
+                message: validation.message,
+              }),
+            );
+            break;
+          }
+
+          const senderInfo = connectedClients.get(ws) || initialDeviceInfo;
+          const senderId =
+            (senderInfo &&
+              typeof senderInfo.id === 'string' &&
+              senderInfo.id.trim()) ||
+            clientId;
+          const senderName =
+            (senderInfo &&
+              typeof senderInfo.name === 'string' &&
+              senderInfo.name.trim()) ||
+            initialDeviceInfo.name;
+
+          const delivered = sendToDevice(targetDeviceId, {
+            type: 'open_url_request',
+            url: validation.url,
+            targetDeviceId,
+            from: senderName,
+            fromId: senderId,
+            fromName: senderName,
+            timestamp: Date.now(),
+          });
+
+          if (!delivered) {
+            ws.send(
+              JSON.stringify({
+                type: 'open_url_error',
+                reason: 'target_offline',
+                targetDeviceId,
+                message: 'Target device is offline',
+              }),
+            );
+            break;
+          }
+
+          ws.send(
+            JSON.stringify({
+              type: 'open_url_sent',
+              targetDeviceId,
+              url: validation.url,
+            }),
+          );
           break;
         }
 

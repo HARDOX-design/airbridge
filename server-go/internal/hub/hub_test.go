@@ -924,3 +924,126 @@ func BenchmarkBroadcastDevicesConcurrentReads(b *testing.B) {
 		}
 	})
 }
+
+func TestOpenURLRequestRoutingValidationAndRateLimit(t *testing.T) {
+	h := New(state.New(), nil)
+
+	hostClient := &client{
+		isHost: true,
+		info:   state.DeviceInfo{ID: "host_1", Name: "HostMac", OS: "macOS"},
+		send:   make(chan outboundMsg, 16),
+		done:   make(chan struct{}),
+	}
+	phoneClient := &client{
+		isHost: false,
+		info:   state.DeviceInfo{ID: "phone_1", Name: "Pixel 9", OS: "Android"},
+		send:   make(chan outboundMsg, 16),
+		done:   make(chan struct{}),
+	}
+	bystander := &client{
+		isHost: false,
+		info:   state.DeviceInfo{ID: "tablet_1", Name: "iPad", OS: "iOS"},
+		send:   make(chan outboundMsg, 16),
+		done:   make(chan struct{}),
+	}
+	h.clients[hostClient] = struct{}{}
+	h.clients[phoneClient] = struct{}{}
+	h.clients[bystander] = struct{}{}
+
+	drainJSON := func(c *client) map[string]any {
+		t.Helper()
+		select {
+		case msg := <-c.send:
+			var out map[string]any
+			if err := json.Unmarshal(msg.data, &out); err != nil {
+				t.Fatalf("failed to unmarshal message: %v", err)
+			}
+			return out
+		case <-time.After(200 * time.Millisecond):
+			t.Fatalf("timed out waiting for message on %s", c.info.ID)
+			return nil
+		}
+	}
+
+	// 1. Non-host sends valid HTTPS URL to host (spoofed sender fields ignored)
+	h.handleMessage(phoneClient, []byte(`{"type":"open_url_request","targetDeviceId":"host_1","url":"https://example.com/news","from":"Spoofed","fromId":"fake"}`))
+
+	hostMsg := drainJSON(hostClient)
+	if hostMsg["type"] != "open_url_request" {
+		t.Fatalf("expected open_url_request on host, got %v", hostMsg)
+	}
+	if hostMsg["url"] != "https://example.com/news" {
+		t.Fatalf("unexpected url: %v", hostMsg["url"])
+	}
+	if hostMsg["fromId"] != "phone_1" || hostMsg["fromName"] != "Pixel 9" {
+		t.Fatalf("expected verified sender phone_1 / Pixel 9, got %v / %v", hostMsg["fromId"], hostMsg["fromName"])
+	}
+	phoneAck := drainJSON(phoneClient)
+	if phoneAck["type"] != "open_url_sent" || phoneAck["targetDeviceId"] != "host_1" {
+		t.Fatalf("expected open_url_sent ack on phone, got %v", phoneAck)
+	}
+	if len(bystander.send) != 0 {
+		t.Fatalf("bystander should not receive targeted open_url_request")
+	}
+
+	// 2. Host sends valid HTTP URL to phone
+	h.handleMessage(hostClient, []byte(`{"type":"open_url_request","targetDeviceId":"phone_1","url":"http://example.org/map"}`))
+	phoneMsg := drainJSON(phoneClient)
+	if phoneMsg["type"] != "open_url_request" || phoneMsg["fromId"] != "host_1" || phoneMsg["url"] != "http://example.org/map" {
+		t.Fatalf("unexpected message on phone: %v", phoneMsg)
+	}
+	hostAck := drainJSON(hostClient)
+	if hostAck["type"] != "open_url_sent" {
+		t.Fatalf("expected open_url_sent on host, got %v", hostAck)
+	}
+
+	// 3. Disallowed schemes, oversized URL, missing target, offline target
+	badCases := []struct {
+		payload    string
+		wantReason string
+	}{
+		{`{"type":"open_url_request","targetDeviceId":"host_1","url":"javascript:alert(1)"}`, "invalid_url"},
+		{`{"type":"open_url_request","targetDeviceId":"host_1","url":"file:///etc/passwd"}`, "invalid_url"},
+		{`{"type":"open_url_request","targetDeviceId":"host_1","url":"https://example.com/` + strings.Repeat("a", 2100) + `"}`, "url_too_long"},
+		{`{"type":"open_url_request","targetDeviceId":"   ","url":"https://example.com"}`, "invalid_target"},
+		{`{"type":"open_url_request","targetDeviceId":"offline_peer","url":"https://example.com"}`, "target_offline"},
+	}
+	for idx, tc := range badCases {
+		tester := &client{
+			info: state.DeviceInfo{ID: fmt.Sprintf("tester_%d", idx), Name: "Tester"},
+			send: make(chan outboundMsg, 4),
+			done: make(chan struct{}),
+		}
+		h.handleMessage(tester, []byte(tc.payload))
+		errMsg := drainJSON(tester)
+		if errMsg["type"] != "open_url_error" || errMsg["reason"] != tc.wantReason {
+			t.Fatalf("case %d: got %v, want open_url_error reason=%q", idx, errMsg, tc.wantReason)
+		}
+	}
+	if len(hostClient.send) != 0 || len(bystander.send) != 0 {
+		t.Fatalf("invalid requests must not notify any peer")
+	}
+
+	// 4. Rate limit on fresh client: 5 allowed, 6th returns rate_limited
+	spammer := &client{
+		info: state.DeviceInfo{ID: "spammer_1", Name: "Spammer"},
+		send: make(chan outboundMsg, 16),
+		done: make(chan struct{}),
+	}
+	for i := 0; i < openURLRateLimitMax; i++ {
+		h.handleMessage(spammer, []byte(fmt.Sprintf(`{"type":"open_url_request","targetDeviceId":"host_1","url":"https://example.com/%d"}`, i)))
+		ack := drainJSON(spammer)
+		if ack["type"] != "open_url_sent" {
+			t.Fatalf("request %d expected open_url_sent, got %v", i, ack)
+		}
+		_ = drainJSON(hostClient)
+	}
+	h.handleMessage(spammer, []byte(`{"type":"open_url_request","targetDeviceId":"host_1","url":"https://example.com/overflow"}`))
+	rateErr := drainJSON(spammer)
+	if rateErr["type"] != "open_url_error" || rateErr["reason"] != "rate_limited" {
+		t.Fatalf("expected rate_limited error, got %v", rateErr)
+	}
+	if len(hostClient.send) != 0 {
+		t.Fatalf("rate-limited request must not reach target")
+	}
+}

@@ -26,7 +26,11 @@ export function createEmptyToastQueue(): ToastQueueState {
 }
 
 function isPriorityStandardToast(entry: QueuedToastEntry): boolean {
-  return entry.toast.type === 'error' || entry.toast.type === 'warning';
+  return (
+    entry.toast.type === 'error' ||
+    entry.toast.type === 'warning' ||
+    Boolean(entry.toast.actions && entry.toast.actions.length > 0)
+  );
 }
 
 function getEntryRemainingMs(entry: QueuedToastEntry, now: number): number {
