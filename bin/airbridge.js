@@ -1016,7 +1016,7 @@ async function runCli(argv, io = {}) {
             stdout.write('  Status:     reachable\n');
           } else if (probeStatus === 'tls_error' && tlsError) {
             stdout.write(
-              `  Status:     not reachable right now — TLS verification failed${tlsError.code ? ` (${tlsError.code})` : ''} (saved anyway)\n`,
+              `  Status:     not reachable right now: TLS verification failed${tlsError.code ? ` (${tlsError.code})` : ''} (saved anyway)\n`,
             );
             if (tlsError.message) {
               stdout.write(`  TLS Error:  ${tlsError.message}\n`);
