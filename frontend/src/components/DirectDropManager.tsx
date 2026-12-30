@@ -30,7 +30,7 @@ import {
   resolveDirectPipeDone,
   resolveLiveRelayFinalSpeed,
 } from '../utils/directDropMachine';
-import type { DirectPipeOffer } from '../utils/directDropMachine';
+import type { DirectDropState, DirectPipeOffer } from '../utils/directDropMachine';
 import {
   attachReceiverChannelHandlers,
   calcEta,
@@ -155,6 +155,14 @@ function startNativePipeDownload(offer: DirectPipeOffer, downloadToken?: string)
   document.body.appendChild(a);
   a.click();
   a.remove();
+}
+
+function declineDirectPipe(pipeId: string, reason?: 'canceled'): void {
+  const qs = reason === 'canceled' ? '?reason=canceled' : '';
+  void fetch(serverUrl(`/api/direct-pipe/${encodeURIComponent(pipeId)}/decline${qs}`), {
+    method: 'POST',
+    headers: getAuthHeaders(),
+  });
 }
 
 function renderFileTypeIcon(name: string, mime: string, muted: boolean): React.ReactNode {
@@ -342,6 +350,53 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     dispatch({ type: 'RESET' });
   }, [clearBatchAcceptTimer, clearBatchAckTimer, clearQueueTimer, dispatchBatch]);
 
+  const scheduleInviteAcceptTimeout = useCallback(
+    (
+      transferId: string,
+      peerName: string,
+      options?: {
+        beforeDispatch?: () => void;
+        afterDispatch?: (timeoutMsg: string) => void;
+      }
+    ) => {
+      const registry = getTransportRegistry();
+      const handle = registry.getOrCreate(transferId);
+      registry.clearInviteTimer(transferId);
+      handle.inviteTimer = setTimeout(() => {
+        handle.inviteTimer = null;
+        if (handle.signal.aborted) return;
+        const cur = stateRef.current;
+        if (cur.phase !== 'negotiating' || cur.role !== 'sending' || cur.transferId !== transferId) {
+          return;
+        }
+        options?.beforeDispatch?.();
+        const timeoutMsg = t('directDrop.inviteTimeout', { peerName });
+        dispatch({
+          type: 'TRANSPORT_ERROR',
+          transferId,
+          error: timeoutMsg,
+          errorLang: undefined,
+        });
+        options?.afterDispatch?.(timeoutMsg);
+      }, INVITE_ACCEPT_TIMEOUT_MS);
+    },
+    [getTransportRegistry, t]
+  );
+
+  const cancelActiveTransferTransport = useCallback(
+    (transferState: Exclude<DirectDropState, { phase: 'idle' }>) => {
+      if (transferState.phase === 'transferring_pipe' || transferState.pipeId) {
+        const pipeId = transferState.pipeId || transferState.pipeOffer?.pipeId;
+        if (pipeId) {
+          declineDirectPipe(pipeId, 'canceled');
+        }
+      } else if (transferState.peerId && transferState.sessionId) {
+        sendDirectSignal(transferState.peerId, { kind: 'cancel', sessionId: transferState.sessionId });
+      }
+    },
+    [sendDirectSignal]
+  );
+
   const sendInviteForQueueItem = useCallback(
     (q: SendQueueState) => {
       const file = q.files[q.index];
@@ -372,26 +427,13 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
         }
         return false;
       }
-      const registry = getTransportRegistry();
-      const handle = registry.getOrCreate(transferId);
-      registry.clearInviteTimer(transferId);
-      handle.inviteTimer = setTimeout(() => {
-        handle.inviteTimer = null;
-        if (handle.signal.aborted) return;
-        const cur = stateRef.current;
-        if (cur.phase !== 'negotiating' || cur.role !== 'sending' || cur.transferId !== transferId) {
-          return;
-        }
-        clearQueueTimer();
-        sendFileRef.current = null;
-        queueRef.current = null;
-        dispatch({
-          type: 'TRANSPORT_ERROR',
-          transferId,
-          error: t('directDrop.inviteTimeout', { peerName: q.peerName }),
-          errorLang: undefined,
-        });
-      }, INVITE_ACCEPT_TIMEOUT_MS);
+      scheduleInviteAcceptTimeout(transferId, q.peerName, {
+        beforeDispatch: () => {
+          clearQueueTimer();
+          sendFileRef.current = null;
+          queueRef.current = null;
+        },
+      });
       dispatch({
         type: 'START_SEND',
         transferId,
@@ -407,7 +449,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
       });
       return true;
     },
-    [clearQueueTimer, getTransportRegistry, sendDirectSignal, showToast, t]
+    [clearQueueTimer, scheduleInviteAcceptTimeout, sendDirectSignal, showToast, t]
   );
 
   const advanceSendQueue = useCallback(() => {
@@ -648,10 +690,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
             throw new LocalizedDirectDropError(t('directDrop.missingRelayPipeId'));
           }
           if (handle.signal.aborted) {
-            void fetch(serverUrl(`/api/direct-pipe/${encodeURIComponent(pipeId)}/decline?reason=canceled`), {
-              method: 'POST',
-              headers: getAuthHeaders(),
-            });
+            declineDirectPipe(pipeId, 'canceled');
             return {};
           }
           dispatch({ type: 'SET_PIPE_ID', transferId: pipeSenderTransferId, pipeId });
@@ -998,30 +1037,16 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
       return false;
     }
 
-    const registry = getTransportRegistry();
-    const handle = registry.getOrCreate(transferId);
-    registry.clearInviteTimer(transferId);
-    handle.inviteTimer = setTimeout(() => {
-      handle.inviteTimer = null;
-      if (handle.signal.aborted) return;
-      const cur = stateRef.current;
-      if (cur.phase !== 'negotiating' || cur.role !== 'sending' || cur.transferId !== transferId) {
-        return;
-      }
-      const timeoutMsg = t('directDrop.inviteTimeout', { peerName: curBatch.peerName });
-      dispatch({
-        type: 'TRANSPORT_ERROR',
-        transferId,
-        error: timeoutMsg,
-        errorLang: undefined,
-      });
-      failBatchFileSend(nextRow.fileId, timeoutMsg);
-    }, INVITE_ACCEPT_TIMEOUT_MS);
+    scheduleInviteAcceptTimeout(transferId, curBatch.peerName, {
+      afterDispatch: (timeoutMsg) => {
+        failBatchFileSend(nextRow.fileId, timeoutMsg);
+      },
+    });
     return true;
   }, [
     dispatchBatch,
     failBatchFileSend,
-    getTransportRegistry,
+    scheduleInviteAcceptTimeout,
     sendDirectSignal,
     t,
   ]);
@@ -1926,10 +1951,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     }
     if (state.phase !== 'incoming') return;
     if (state.pipeOffer) {
-      void fetch(serverUrl(`/api/direct-pipe/${encodeURIComponent(state.pipeOffer.pipeId)}/decline`), {
-        method: 'POST',
-        headers: getAuthHeaders(),
-      });
+      declineDirectPipe(state.pipeOffer.pipeId);
     } else if (state.peerId) {
       sendDirectSignal(state.peerId, { kind: 'decline', sessionId: state.sessionId });
     }
@@ -1958,20 +1980,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
           });
         }
         if (state.phase !== 'idle' && isActiveTransferPhase(state.phase)) {
-          if (state.phase === 'transferring_pipe' || state.pipeId) {
-            const pipeId = state.pipeId || state.pipeOffer?.pipeId;
-            if (pipeId) {
-              void fetch(
-                serverUrl(`/api/direct-pipe/${encodeURIComponent(pipeId)}/decline?reason=canceled`),
-                {
-                  method: 'POST',
-                  headers: getAuthHeaders(),
-                }
-              );
-            }
-          } else if (state.peerId && state.sessionId) {
-            sendDirectSignal(state.peerId, { kind: 'cancel', sessionId: state.sessionId });
-          }
+          cancelActiveTransferTransport(state);
         }
       }
       resetAll();
@@ -1998,22 +2007,13 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     queueRef.current = null;
     serverPipeSpeedRef.current = null;
 
-    if (state.phase === 'transferring_pipe' || state.pipeId) {
-      const pipeId = state.pipeId || state.pipeOffer?.pipeId;
-      if (pipeId) {
-        void fetch(serverUrl(`/api/direct-pipe/${encodeURIComponent(pipeId)}/decline?reason=canceled`), {
-          method: 'POST',
-          headers: getAuthHeaders(),
-        });
-      }
-    } else if (state.peerId && state.sessionId) {
-      sendDirectSignal(state.peerId, { kind: 'cancel', sessionId: state.sessionId });
-    }
+    cancelActiveTransferTransport(state);
 
     getTransportRegistry().teardown(state.transferId);
     setAlwaysAcceptChecked(false);
     dispatch({ type: 'USER_CANCEL', transferId: state.transferId, reason: 'user_canceled' });
   }, [
+    cancelActiveTransferTransport,
     clearBatchAcceptTimer,
     clearBatchAckTimer,
     clearQueueTimer,
@@ -2026,17 +2026,20 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
 
   const handleDisableTrust = useCallback(() => {
     const curBatch = batchStateRef.current;
-    if (curBatch.phase !== 'idle' && curBatch.peerId) {
-      setAutoAcceptPeer(curBatch.peerId, curBatch.peerName, false);
+    const isBatch = curBatch.phase !== 'idle' && Boolean(curBatch.peerId);
+    const target =
+      curBatch.phase !== 'idle' && curBatch.peerId
+        ? { peerId: curBatch.peerId, peerName: curBatch.peerName }
+        : state.phase !== 'idle' && state.peerId
+          ? { peerId: state.peerId, peerName: state.peerName }
+          : null;
+    if (!target) return;
+    setAutoAcceptPeer(target.peerId, target.peerName, false);
+    if (isBatch) {
       dispatchBatch({ type: 'DISABLE_TRUST' });
-      dispatch({ type: 'DISABLE_TRUST' });
-      showToast(t('directDrop.autoAcceptOffToast', { peerName: curBatch.peerName }), 'info');
-      return;
     }
-    if (state.phase === 'idle' || !state.peerId) return;
-    setAutoAcceptPeer(state.peerId, state.peerName, false);
     dispatch({ type: 'DISABLE_TRUST' });
-    showToast(t('directDrop.autoAcceptOffToast', { peerName: state.peerName }), 'info');
+    showToast(t('directDrop.autoAcceptOffToast', { peerName: target.peerName }), 'info');
   }, [dispatchBatch, showToast, state, t]);
 
   const handleRetryBatch = useCallback(
