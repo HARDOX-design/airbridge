@@ -381,7 +381,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        audit: [contrast, scrollable, a11y-flows, incoming-modal, target-size, command-palette, pairing-stage, drag-drop, docs-a11y, undo-flows, browser-suites]
+        audit: [contrast, scrollable, a11y-flows, live-regions, incoming-modal, target-size, command-palette, pairing-stage, drag-drop, docs-a11y, undo-flows, browser-suites]
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

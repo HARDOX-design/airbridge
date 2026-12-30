@@ -40,6 +40,7 @@ npm run test:contrast
 npm run test:scrollable
 npm run test:target-size
 npm run test:a11y-flows
+npm run test:live-regions
 npm run test:incoming-modal
 npm run test:command-palette
 npm run test:pairing-stage
@@ -57,7 +58,8 @@ npm run test:browser-suites
 - `npm run test:contrast`: Runs the Playwright light and dark accessibility contrast audit (`contrast` job in CI).
 - `npm run test:scrollable`: Runs the Playwright scrollable-region keyboard accessibility audit (`contrast` job in CI).
 - `npm run test:target-size`: Runs the Playwright touch/pointer target-size accessibility audit (`contrast` job in CI).
-- `npm run test:a11y-flows`: Runs all 15 Playwright accessibility flow suites concurrently via `test/run-a11y-flows.mjs` (backed by `test/run-playwright-suites.mjs`) with continue-on-failure summary reporting (default concurrency 2; override with `A11Y_FLOWS_CONCURRENCY` or `PLAYWRIGHT_SUITES_CONCURRENCY`, e.g., `A11Y_FLOWS_CONCURRENCY=1` for serial debugging; `contrast` job in CI).
+- `npm run test:a11y-flows`: Runs all 14 Playwright accessibility flow suites concurrently via `test/run-a11y-flows.mjs` (backed by `test/run-playwright-suites.mjs`) with continue-on-failure summary reporting (default concurrency 2; override with `A11Y_FLOWS_CONCURRENCY` or `PLAYWRIGHT_SUITES_CONCURRENCY`, e.g., `A11Y_FLOWS_CONCURRENCY=1` for serial debugging; `contrast` job in CI).
+- `npm run test:live-regions`: Runs the Playwright suite for colocated live-region and `LiveAnnouncerProvider` announcements (`test/colocatedLiveRegions.test.mjs`; `contrast` job in CI).
 - `npm run test:incoming-modal`: Runs the Playwright suite for `IncomingTransferModal` (`contrast` job in CI).
 - `npm run test:command-palette`: Runs the Playwright suite for `CommandPaletteModal` sub-menus, ring picker, and non-host `OfficeSecuritySettingsModal` guards (`contrast` job in CI).
 - `npm run test:pairing-stage`: Runs the Playwright suite for `FirstRunPairingStage` and `DevicePairingQR` 6-digit pairing codes, TLS fingerprint, and guided recovery drawer (`contrast` job in CI).
