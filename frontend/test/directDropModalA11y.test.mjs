@@ -887,14 +887,55 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
     acceptDownloads: false,
   });
 
+  const pendingPipeResolvers = new Map();
+  const releasePipeRoute = (pipeId, action = 'fulfill') => {
+    const release = pendingPipeResolvers.get(pipeId);
+    if (release) {
+      pendingPipeResolvers.delete(pipeId);
+      release(action);
+    }
+  };
+
   try {
     const page = await context.newPage();
     await page.route('**/api/direct-pipe/**', async (route) => {
-      await route.fulfill({ status: 200, contentType: 'application/octet-stream', body: '' });
+      const url = route.request().url();
+      const match = url.match(/\/api\/direct-pipe\/([^/?]+)\//);
+      const pipeId = match ? decodeURIComponent(match[1]) : url;
+      const action = await new Promise((resolve) => {
+        pendingPipeResolvers.set(pipeId, resolve);
+      });
+      if (action === 'abort') {
+        await route.abort().catch(() => {});
+        return;
+      }
+      await route
+        .fulfill({ status: 200, contentType: 'application/octet-stream', body: '' })
+        .catch(() => {});
     });
 
     await page.goto(`${baseUrl}/direct-drop-a11y.html`, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => typeof window.__dispatchDirectEvent === 'function');
+
+    // Stub showDirectoryPicker so accepting folder batch offers transitions cleanly in headless Chromium
+    await page.evaluate(() => {
+      const makeDir = (name) => ({
+        name,
+        getDirectoryHandle: async (child) => makeDir(child),
+        getFileHandle: async (fname, fopts) => {
+          if (!fopts?.create) {
+            const err = new Error('Not found');
+            err.name = 'NotFoundError';
+            throw err;
+          }
+          return {
+            name: fname,
+            createWritable: async () => ({ write: async () => {}, close: async () => {} }),
+          };
+        },
+      });
+      window.showDirectoryPicker = async () => makeDir('PickedFolder');
+    });
 
     // Observe all non-empty live-announcer-polite and live-announcer-assertive mutations
     await page.evaluate(() => {
@@ -1025,6 +1066,7 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
     }
 
     // Complete transfer
+    releasePipeRoute('pipe_milestone_f1', 'fulfill');
     await page.evaluate(() => {
       window.__dispatchDirectEvent({
         type: 'direct_pipe_done',
@@ -1174,6 +1216,9 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
     assert.equal(failLogs.assertive.length, 1, 'Failure must emit one assertive announcement');
     assert.match(failLogs.assertive[0], /Download failed: Peer disconnected/);
   } finally {
+    for (const pipeId of Array.from(pendingPipeResolvers.keys())) {
+      releasePipeRoute(pipeId, 'abort');
+    }
     await context.close();
   }
 }

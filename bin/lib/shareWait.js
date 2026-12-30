@@ -341,11 +341,7 @@ async function waitForShareReceipts(options = {}) {
               return buildReceipt('unavailable');
             }
             if (payload.status === 'exhausted' && activeDownloads === 0) {
-              return buildReceipt(
-                completedDownloads >= normalizedTarget
-                  ? 'completed'
-                  : 'exhausted',
-              );
+              return buildReceipt('exhausted');
             }
           }
         } else if (pollRes && pollRes.status === 404) {
