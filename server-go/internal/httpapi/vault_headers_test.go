@@ -385,6 +385,7 @@ func TestOpenVaultFileErrorsAndLeaseRelease(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, tc.target, nil)
+			req.Host = "127.0.0.1:5050"
 			req.RemoteAddr = "127.0.0.1:43210"
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
