@@ -489,6 +489,37 @@ async function runCli(argv, io = {}) {
       };
     };
 
+    const prepareServerControl = () => {
+      const serverControl = require('./lib/serverControl');
+      const target = serverControl.resolveCliConnectionTarget(parsed, {
+        ...profileOptions,
+        allowDefaultHost: false,
+      });
+      const { effectiveFetchImpl, httpsAgent } = configureTlsClient({
+        caCert: target.caCert,
+        fingerprint: target.fingerprint,
+        insecure: parsed.insecure,
+      });
+      return {
+        serverControl,
+        effectiveFetchImpl,
+        options: {
+          baseUrl: target.baseUrl,
+          host: target.host,
+          port: target.port,
+          portExplicit: target.portExplicit,
+          url: target.url,
+          hostAlias: target.hostAlias,
+          targetSource: target.targetSource,
+          env,
+          appDataDir: io.appDataDir || undefined,
+          homeDir: io.homeDir || undefined,
+          probeImpl: io.probeImpl || undefined,
+          httpsAgent,
+        },
+      };
+    };
+
     if (parsed.command === 'autostart') {
       const {
         enableAutostart,
@@ -996,33 +1027,8 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'status') {
-      const {
-        resolveCliConnectionTarget,
-        getServerStatus,
-      } = require('./lib/serverControl');
-      const target = resolveCliConnectionTarget(parsed, {
-        ...profileOptions,
-        allowDefaultHost: false,
-      });
-      const { httpsAgent } = configureTlsClient({
-        caCert: target.caCert,
-        fingerprint: target.fingerprint,
-        insecure: parsed.insecure,
-      });
-      const status = await getServerStatus({
-        baseUrl: target.baseUrl,
-        host: target.host,
-        port: target.port,
-        portExplicit: target.portExplicit,
-        url: target.url,
-        hostAlias: target.hostAlias,
-        targetSource: target.targetSource,
-        env,
-        appDataDir: io.appDataDir || undefined,
-        homeDir: io.homeDir || undefined,
-        probeImpl: io.probeImpl || undefined,
-        httpsAgent,
-      });
+      const { serverControl, options } = prepareServerControl();
+      const status = await serverControl.getServerStatus(options);
       if (parsed.json) {
         stdout.write(`${JSON.stringify(status, null, 2)}\n`);
       } else if (status.running) {
@@ -1096,33 +1102,10 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'start') {
-      const {
-        resolveCliConnectionTarget,
-        startServer,
-      } = require('./lib/serverControl');
-      const target = resolveCliConnectionTarget(parsed, {
-        ...profileOptions,
-        allowDefaultHost: false,
-      });
-      const { httpsAgent } = configureTlsClient({
-        caCert: target.caCert,
-        fingerprint: target.fingerprint,
-        insecure: parsed.insecure,
-      });
-      const result = await startServer({
-        baseUrl: target.baseUrl,
-        host: target.host,
-        port: target.port,
-        portExplicit: target.portExplicit,
-        url: target.url,
-        hostAlias: target.hostAlias,
-        targetSource: target.targetSource,
+      const { serverControl, options } = prepareServerControl();
+      const result = await serverControl.startServer({
+        ...options,
         projectRoot,
-        env,
-        appDataDir: io.appDataDir || undefined,
-        homeDir: io.homeDir || undefined,
-        probeImpl: io.probeImpl || undefined,
-        httpsAgent,
       });
       if (parsed.json) {
         stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -1143,33 +1126,11 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'stop') {
-      const {
-        resolveCliConnectionTarget,
-        stopServer,
-      } = require('./lib/serverControl');
-      const target = resolveCliConnectionTarget(parsed, {
-        ...profileOptions,
-        allowDefaultHost: false,
-      });
-      const { effectiveFetchImpl, httpsAgent } = configureTlsClient({
-        caCert: target.caCert,
-        fingerprint: target.fingerprint,
-        insecure: parsed.insecure,
-      });
-      const result = await stopServer({
-        baseUrl: target.baseUrl,
-        host: target.host,
-        port: target.port,
-        portExplicit: target.portExplicit,
-        url: target.url,
-        hostAlias: target.hostAlias,
-        targetSource: target.targetSource,
-        env,
-        appDataDir: io.appDataDir || undefined,
-        homeDir: io.homeDir || undefined,
+      const { serverControl, effectiveFetchImpl, options } =
+        prepareServerControl();
+      const result = await serverControl.stopServer({
+        ...options,
         fetchImpl: effectiveFetchImpl,
-        probeImpl: io.probeImpl || undefined,
-        httpsAgent,
       });
       if (parsed.json) {
         stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -1186,34 +1147,12 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'restart') {
-      const {
-        resolveCliConnectionTarget,
-        restartServer,
-      } = require('./lib/serverControl');
-      const target = resolveCliConnectionTarget(parsed, {
-        ...profileOptions,
-        allowDefaultHost: false,
-      });
-      const { effectiveFetchImpl, httpsAgent } = configureTlsClient({
-        caCert: target.caCert,
-        fingerprint: target.fingerprint,
-        insecure: parsed.insecure,
-      });
-      const result = await restartServer({
-        baseUrl: target.baseUrl,
-        host: target.host,
-        port: target.port,
-        portExplicit: target.portExplicit,
-        url: target.url,
-        hostAlias: target.hostAlias,
-        targetSource: target.targetSource,
+      const { serverControl, effectiveFetchImpl, options } =
+        prepareServerControl();
+      const result = await serverControl.restartServer({
+        ...options,
         projectRoot,
-        env,
-        appDataDir: io.appDataDir || undefined,
-        homeDir: io.homeDir || undefined,
         fetchImpl: effectiveFetchImpl,
-        probeImpl: io.probeImpl || undefined,
-        httpsAgent,
       });
       if (parsed.json) {
         stdout.write(`${JSON.stringify(result, null, 2)}\n`);
