@@ -283,6 +283,12 @@ async function verifyModalLifecycle(page, { dialogSelector, triggerSelector, clo
     // Optional: verify copy feedback stays visible/announced while modal is open
     if (testCopyFeedback) {
       await page.click('#pair-copy-btn');
+      await page
+        .waitForFunction(
+          () => Boolean((document.getElementById('pair-copy-status')?.textContent || '').trim()),
+          { timeout: 1000 },
+        )
+        .catch(() => {});
       const copyState = await page.evaluate(() => {
         const status = document.getElementById('pair-copy-status')?.textContent || '';
         const toast = document.getElementById('toast');
@@ -668,6 +674,7 @@ async function runSuiteForTheme(browser, baseUrl, theme, failures, screenshotDir
     viewport: { width: 1280, height: 900 },
     serviceWorkers: 'block',
     reducedMotion: 'reduce',
+    permissions: ['clipboard-write'],
   });
   await desktopContext.addInitScript((selectedTheme) => {
     localStorage.setItem('airbridge_site_prefs_v1', JSON.stringify({ theme: selectedTheme }));

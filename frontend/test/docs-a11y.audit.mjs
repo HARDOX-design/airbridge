@@ -733,7 +733,10 @@ async function run() {
     await handoffContext.close();
 
     // 10. Bounded animations & declarative ARIA updates (SC 1.1.1, 2.2.2, 2.5.3, 4.1.2, 4.1.3)
-    const a11yContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const a11yContext = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+      permissions: ['clipboard-write'],
+    });
     const a11yPage = await a11yContext.newPage();
     await a11yPage.route('https://api.github.com/**', (route) =>
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ stargazers_count: 128 }) }),

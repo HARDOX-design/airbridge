@@ -469,10 +469,10 @@
               <p>Type the active PIN from Tools (default 4829) to unlock this vault.</p>
             </div>
             <div class="mini-ui mini-pin-box">
-              <div class="pin-check-row">
+              <form class="pin-check-row" id="bento-pin-form">
                 <input type="text" id="bento-pin-input" maxlength="4" inputmode="numeric" class="pin-verify-input" placeholder="4829" aria-label="Enter 4-digit PIN" />
-                <button type="button" class="d-btn d-btn-solid apple-press" id="bento-pin-btn">Unlock</button>
-              </div>
+                <button type="submit" class="d-btn d-btn-solid apple-press" id="bento-pin-btn">Unlock</button>
+              </form>
               <span class="mini-sec-pill" id="bento-pin-status" role="status" aria-live="polite"><i class="live-dot" aria-hidden="true"></i>Locked · Enter PIN</span>
             </div>
           </article>
