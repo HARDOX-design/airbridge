@@ -2,6 +2,7 @@ package hub
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ursishant/airbridge/server-go/internal/clipimg"
+	"github.com/ursishant/airbridge/server-go/internal/osmedia"
 	"github.com/ursishant/airbridge/server-go/internal/state"
 	"github.com/ursishant/airbridge/server-go/internal/ws"
 )
@@ -31,13 +33,15 @@ type RoomDirectoryEntry struct {
 }
 
 const (
-	defaultSendQueueSize   = 64
-	defaultPingInterval    = 25 * time.Second
-	defaultPongWait        = 60 * time.Second
-	defaultWriteTimeout    = 10 * time.Second
-	maxOpenURLLength       = 2048
-	openURLRateLimitMax    = 5
-	openURLRateLimitWindow = 10 * time.Second
+	defaultSendQueueSize        = 64
+	defaultPingInterval         = 25 * time.Second
+	defaultPongWait             = 60 * time.Second
+	defaultWriteTimeout         = 10 * time.Second
+	maxOpenURLLength            = 2048
+	openURLRateLimitMax         = 5
+	openURLRateLimitWindow      = 10 * time.Second
+	mediaControlRateLimitMax    = 20
+	mediaControlRateLimitWindow = 10 * time.Second
 )
 
 type outboundKind uint8
@@ -55,16 +59,18 @@ type outboundMsg struct {
 }
 
 type client struct {
-	initMu       sync.RWMutex
-	conn         *ws.Conn
-	isHost       bool
-	info         state.DeviceInfo
-	send         chan outboundMsg
-	done         chan struct{}
-	closeOnce    sync.Once
-	unregOnce    sync.Once
-	openURLMu    sync.Mutex
-	openURLTimes []time.Time
+	initMu         sync.RWMutex
+	conn           *ws.Conn
+	isHost         bool
+	info           state.DeviceInfo
+	send           chan outboundMsg
+	done           chan struct{}
+	closeOnce      sync.Once
+	unregOnce      sync.Once
+	openURLMu      sync.Mutex
+	openURLTimes   []time.Time
+	mediaCtrlMu    sync.Mutex
+	mediaCtrlTimes []time.Time
 }
 
 func (c *client) allowOpenURLRequest(now time.Time) bool {
@@ -82,6 +88,24 @@ func (c *client) allowOpenURLRequest(now time.Time) bool {
 		return false
 	}
 	c.openURLTimes = append(kept, now)
+	return true
+}
+
+func (c *client) allowMediaControlRequest(now time.Time) bool {
+	c.mediaCtrlMu.Lock()
+	defer c.mediaCtrlMu.Unlock()
+	cutoff := now.Add(-mediaControlRateLimitWindow)
+	kept := c.mediaCtrlTimes[:0]
+	for _, ts := range c.mediaCtrlTimes {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) >= mediaControlRateLimitMax {
+		c.mediaCtrlTimes = kept
+		return false
+	}
+	c.mediaCtrlTimes = append(kept, now)
 	return true
 }
 
@@ -157,23 +181,55 @@ func (c *client) enqueue(msg outboundMsg) bool {
 }
 
 type Hub struct {
-	mu               sync.RWMutex
-	clients          map[*client]struct{}
-	roomDir          map[string]RoomDirectoryEntry
-	presenceGen      uint64
-	lastDevicesMu    sync.Mutex
-	lastDevices      string
-	lastDevicesGen   uint64
-	sendQueueSize    int
-	pingInterval     time.Duration
-	pongWait         time.Duration
-	writeTimeout     time.Duration
-	state            *state.Store
-	clips            *clipimg.Store
-	onClientsChanged func()
-	onPeerClipboard  func(text string)
-	onHostClipboard  func(text string)
-	onHistoryMutated func()
+	mu                     sync.RWMutex
+	clients                map[*client]struct{}
+	roomDir                map[string]RoomDirectoryEntry
+	presenceGen            uint64
+	lastDevicesMu          sync.Mutex
+	lastDevices            string
+	lastDevicesGen         uint64
+	sendQueueSize          int
+	pingInterval           time.Duration
+	pongWait               time.Duration
+	writeTimeout           time.Duration
+	state                  *state.Store
+	clips                  *clipimg.Store
+	onClientsChanged       func()
+	onPeerClipboard        func(text string)
+	onHostClipboard        func(text string)
+	onHistoryMutated       func()
+	mediaCtrl              *osmedia.Controller
+	onMediaSettingsChanged func()
+	onMediaStateBroadcast  func(osmedia.MediaState)
+}
+
+// SetMediaHooks attaches an OS media controller and poller callbacks.
+func (h *Hub) SetMediaHooks(ctrl *osmedia.Controller, onSettingsChanged func(), onBroadcast func(osmedia.MediaState)) {
+	h.mu.Lock()
+	h.mediaCtrl = ctrl
+	h.onMediaSettingsChanged = onSettingsChanged
+	h.onMediaStateBroadcast = onBroadcast
+	h.mu.Unlock()
+}
+
+// NotifyMediaSettingsChanged wakes the media poller when roomSettings.allowRemoteMediaControl changes.
+func (h *Hub) NotifyMediaSettingsChanged() {
+	h.mu.RLock()
+	cb := h.onMediaSettingsChanged
+	h.mu.RUnlock()
+	if cb != nil {
+		cb()
+	}
+}
+
+func (h *Hub) activeMediaController() *osmedia.Controller {
+	h.mu.RLock()
+	ctrl := h.mediaCtrl
+	h.mu.RUnlock()
+	if ctrl != nil {
+		return ctrl
+	}
+	return osmedia.New(osmedia.Config{})
 }
 
 // SetClipboardHooks attaches optional OS clipboard sync and history persistence hooks.
@@ -1435,6 +1491,150 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 		for _, hc := range hosts {
 			h.sendText(hc, rawMsg)
 		}
+
+	case "media_state_request":
+		ctrl := h.activeMediaController()
+		rs := h.state.RoomSettings()
+		if !rs.AllowRemoteMediaControl {
+			h.sendJSON(c, map[string]any{
+				"type":    "media_state_update",
+				"payload": ctrl.DisabledState(),
+			})
+			return
+		}
+		st := ctrl.ReadState(context.Background(), true)
+		h.sendJSON(c, map[string]any{
+			"type":    "media_state_update",
+			"payload": st,
+		})
+
+	case "media_command", "volume_set", "volume_mute":
+		if !c.allowMediaControlRequest(time.Now()) {
+			h.sendJSON(c, map[string]any{
+				"type":    "media_error",
+				"code":    "RATE_LIMITED",
+				"reason":  "rate_limited",
+				"message": "Too many media control requests. Please wait a moment.",
+			})
+			return
+		}
+		rs := h.state.RoomSettings()
+		if !rs.AllowRemoteMediaControl {
+			h.sendJSON(c, map[string]any{
+				"type":    "media_error",
+				"code":    "PERMISSION_DENIED",
+				"reason":  "disabled_by_host",
+				"message": "Remote media control is disabled by the room host",
+			})
+			return
+		}
+		ctrl := h.activeMediaController()
+		var (
+			nextState osmedia.MediaState
+			cmdErr    *osmedia.CommandError
+		)
+		switch env.Type {
+		case "media_command":
+			var top struct {
+				Action string `json:"action"`
+			}
+			_ = json.Unmarshal(raw, &top)
+			action := top.Action
+			if action == "" && len(env.Payload) > 0 {
+				var sub struct {
+					Action string `json:"action"`
+				}
+				_ = json.Unmarshal(env.Payload, &sub)
+				action = sub.Action
+			}
+			nextState, cmdErr = ctrl.ExecuteMediaCommand(context.Background(), action)
+
+		case "volume_set":
+			var top struct {
+				Volume *float64 `json:"volume"`
+				Level  *float64 `json:"level"`
+			}
+			_ = json.Unmarshal(raw, &top)
+			volPtr := top.Volume
+			if volPtr == nil {
+				volPtr = top.Level
+			}
+			if volPtr == nil && len(env.Payload) > 0 {
+				var sub struct {
+					Volume *float64 `json:"volume"`
+					Level  *float64 `json:"level"`
+				}
+				_ = json.Unmarshal(env.Payload, &sub)
+				if sub.Volume != nil {
+					volPtr = sub.Volume
+				} else if sub.Level != nil {
+					volPtr = sub.Level
+				}
+			}
+			if volPtr == nil {
+				cmdErr = &osmedia.CommandError{
+					Code:    "INVALID_ARGUMENT",
+					Reason:  "invalid_volume",
+					Message: "Volume must be a number between 0 and 100",
+				}
+			} else {
+				nextState, cmdErr = ctrl.SetVolume(context.Background(), *volPtr)
+			}
+
+		case "volume_mute":
+			var top map[string]json.RawMessage
+			_ = json.Unmarshal(raw, &top)
+			var mutedRaw json.RawMessage
+			hasMuted := false
+			if v, ok := top["muted"]; ok && string(v) != "null" {
+				mutedRaw = v
+				hasMuted = true
+			} else if len(env.Payload) > 0 {
+				var sub map[string]json.RawMessage
+				if err := json.Unmarshal(env.Payload, &sub); err == nil {
+					if v, ok := sub["muted"]; ok && string(v) != "null" {
+						mutedRaw = v
+						hasMuted = true
+					}
+				}
+			}
+			var mutedPtr *bool
+			if hasMuted {
+				var b bool
+				if err := json.Unmarshal(mutedRaw, &b); err != nil {
+					cmdErr = &osmedia.CommandError{
+						Code:    "INVALID_ARGUMENT",
+						Reason:  "invalid_mute",
+						Message: "Mute value must be a boolean or omitted to toggle",
+					}
+				} else {
+					mutedPtr = &b
+				}
+			}
+			if cmdErr == nil {
+				nextState, cmdErr = ctrl.SetMute(context.Background(), mutedPtr)
+			}
+		}
+
+		if cmdErr != nil {
+			h.sendJSON(c, map[string]any{
+				"type":    "media_error",
+				"code":    cmdErr.Code,
+				"reason":  cmdErr.Reason,
+				"message": cmdErr.Message,
+			})
+			return
+		}
+		h.mu.RLock()
+		onBroadcast := h.onMediaStateBroadcast
+		h.mu.RUnlock()
+		if onBroadcast != nil {
+			onBroadcast(nextState)
+		}
+		h.Broadcast(map[string]any{
+			"type":    "media_state_update",
+			"payload": nextState,
+		})
 
 	case "direct_signal":
 		var p struct {

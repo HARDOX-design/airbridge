@@ -12,6 +12,7 @@ export interface ServerCapabilities {
   openInFinder?: boolean;
   folderPicker?: boolean;
   openUrl?: boolean;
+  remoteMediaControl?: boolean;
 }
 
 export type ServerCapabilityKey = keyof ServerCapabilities;

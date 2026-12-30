@@ -388,6 +388,7 @@ class StateStore {
         allowClipboard: true,
         collisionPolicy: DEFAULT_COLLISION_POLICY,
         requireReceiveReview: false,
+        allowRemoteMediaControl: false,
       },
       networkSettings: {
         ...DEFAULT_NETWORK_SETTINGS,
@@ -1070,6 +1071,10 @@ class StateStore {
           this.state.roomSettings.requireReceiveReview =
             parsed.roomSettings.requireReceiveReview;
         }
+        if (typeof parsed.roomSettings.allowRemoteMediaControl === 'boolean') {
+          this.state.roomSettings.allowRemoteMediaControl =
+            parsed.roomSettings.allowRemoteMediaControl;
+        }
       }
       if (
         parsed.networkSettings &&
@@ -1481,6 +1486,9 @@ class StateStore {
           : DEFAULT_COLLISION_POLICY,
         requireReceiveReview: Boolean(
           this.state.roomSettings?.requireReceiveReview,
+        ),
+        allowRemoteMediaControl: Boolean(
+          this.state.roomSettings?.allowRemoteMediaControl,
         ),
       },
       networkSettings: normalizeNetworkSettings(this.state.networkSettings),

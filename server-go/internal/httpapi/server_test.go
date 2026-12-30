@@ -294,6 +294,7 @@ func TestInfoCapabilitiesAndUnmatchedAPI(t *testing.T) {
 		"openInFinder":       true,
 		"folderPicker":       true,
 		"openUrl":            true,
+		"remoteMediaControl": true,
 	}
 	if len(info.Capabilities) != len(expectedFlags) {
 		t.Fatalf("expected %d capability flags, got %d: %#v", len(expectedFlags), len(info.Capabilities), info.Capabilities)

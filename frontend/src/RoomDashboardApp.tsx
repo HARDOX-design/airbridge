@@ -417,6 +417,11 @@ const RoomDashboardContent: React.FC = () => {
     dismissRing,
     pingMac,
     pingHost,
+    mediaState,
+    requestMediaState,
+    sendMediaCommand,
+    setHostVolume,
+    setHostMute,
     sendChatMessage,
     queueChatMessage,
     updateOutboxMessage,
@@ -2498,6 +2503,13 @@ const RoomDashboardContent: React.FC = () => {
                 roomDirectory={roomDirectory}
                 myDeviceId={myDeviceId}
                 serverInfo={serverInfo}
+                roomSettings={roomSettings}
+                mediaState={mediaState}
+                onRequestMediaState={requestMediaState}
+                onSendMediaCommand={sendMediaCommand}
+                onSetHostVolume={setHostVolume}
+                onSetHostMute={setHostMute}
+                onUpdateRoomSettings={updateRoomSettings}
                 onRingDevice={ringDevice}
                 onPingMac={pingMac}
                 onSendUrlToDevice={sendUrlToDevice}

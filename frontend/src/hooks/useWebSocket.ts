@@ -5,6 +5,13 @@ import {
   isFeatureUnavailableResponse,
   type ServerCapabilities,
 } from '../utils/serverCapabilities';
+import {
+  clampVolumePercent,
+  normalizeRemoteMediaState,
+  resolveMediaErrorTranslationKey,
+  type MediaAction,
+  type RemoteMediaState,
+} from '../utils/remoteMedia';
 import type { HostClipboardStatus } from '../utils/networkDiagnostics';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { SoundEffects } from '../components/SoundEffects';
@@ -267,6 +274,7 @@ export interface RoomSettings {
   allowClipboard: boolean;
   collisionPolicy?: CollisionPolicy;
   requireReceiveReview?: boolean;
+  allowRemoteMediaControl?: boolean;
 }
 
 export interface HostClipboardSyncPolicy {
@@ -615,8 +623,10 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     allowClipboard: true,
     collisionPolicy: 'auto_suffix',
     requireReceiveReview: false,
+    allowRemoteMediaControl: false,
   };
   const [roomSettings, setRoomSettings] = useState<RoomSettings>(defaultRoomSettings);
+  const [mediaState, setMediaState] = useState<RemoteMediaState | null>(null);
   const confirmedRoomSettingsRef = useRef<RoomSettings>(defaultRoomSettings);
   const roomSettingsRequestSeqRef = useRef(0);
   const lastConfirmedRoomSettingsSeqRef = useRef(0);
@@ -1437,6 +1447,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 if (!prevAllowChat && nextAllowChat && hasLiveDevicesRef.current && devicesRef.current.length > 0) {
                   flushOutboxForDevices(devicesRef.current);
                 }
+                if (data.roomSettings.allowRemoteMediaControl === false) {
+                  setMediaState((prev) => (prev ? { ...prev, enabled: false } : prev));
+                }
               } else if (nextDownloadsDir) {
                 setServerInfo((prev) => prev ? { ...prev, downloadsDir: nextDownloadsDir } : prev);
               }
@@ -1912,6 +1925,26 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                   showToast
                 );
               });
+              break;
+            }
+
+            case 'media_state_update': {
+              const normalized = normalizeRemoteMediaState(data.payload ?? data);
+              if (normalized) {
+                setMediaState(normalized);
+              }
+              break;
+            }
+
+            case 'media_error': {
+              const errKey = resolveMediaErrorTranslationKey(data);
+              showToast(translate(getActiveLocale(), errKey), 'error');
+              if (
+                data.code === 'PERMISSION_DENIED' ||
+                data.reason === 'disabled_by_host'
+              ) {
+                setMediaState((prev) => (prev ? { ...prev, enabled: false } : prev));
+              }
               break;
             }
 
@@ -3179,6 +3212,54 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     }
   }, [showToast]);
 
+  const requestMediaState = useCallback(() => {
+    if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    wsRef.current.send(JSON.stringify({ type: 'media_state_request' }));
+  }, [isOfficeLocked]);
+
+  const sendMediaCommand = useCallback(
+    (action: MediaAction): boolean => {
+      if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+        showToast(translate(getActiveLocale(), 'ws.notConnectedToRoom'), 'error');
+        return false;
+      }
+      wsRef.current.send(JSON.stringify({ type: 'media_command', action }));
+      return true;
+    },
+    [isOfficeLocked, showToast]
+  );
+
+  const setHostVolume = useCallback(
+    (volume: number): boolean => {
+      if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+        showToast(translate(getActiveLocale(), 'ws.notConnectedToRoom'), 'error');
+        return false;
+      }
+      const clamped = clampVolumePercent(volume);
+      wsRef.current.send(JSON.stringify({ type: 'volume_set', volume: clamped }));
+      return true;
+    },
+    [isOfficeLocked, showToast]
+  );
+
+  const setHostMute = useCallback(
+    (muted?: boolean): boolean => {
+      if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+        showToast(translate(getActiveLocale(), 'ws.notConnectedToRoom'), 'error');
+        return false;
+      }
+      const payload: { type: 'volume_mute'; muted?: boolean } = { type: 'volume_mute' };
+      if (typeof muted === 'boolean') {
+        payload.muted = muted;
+      }
+      wsRef.current.send(JSON.stringify(payload));
+      return true;
+    },
+    [isOfficeLocked, showToast]
+  );
+
   const updateDeviceName = useCallback((newName: string) => {
     setDeviceName(newName);
     localStorage.setItem('airbridge_device_name', newName);
@@ -4003,6 +4084,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     dismissRing,
     pingMac: pingHost,
     pingHost,
+    mediaState,
+    requestMediaState,
+    sendMediaCommand,
+    setHostVolume,
+    setHostMute,
     sendChatMessage,
     queueChatMessage,
     updateOutboxMessage,
