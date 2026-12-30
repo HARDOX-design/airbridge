@@ -887,9 +887,27 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
     acceptDownloads: false,
   });
 
+  const pendingPipeRoutes = new Map();
+  const releasePipeRoute = async (pipeId) => {
+    const route = pendingPipeRoutes.get(pipeId);
+    if (!route) return;
+    pendingPipeRoutes.delete(pipeId);
+    try {
+      await route.fulfill({ status: 200, contentType: 'application/octet-stream', body: '' });
+    } catch {
+      // Route may already have been aborted by transfer cancellation/error.
+    }
+  };
+
   try {
     const page = await context.newPage();
     await page.route('**/api/direct-pipe/**', async (route) => {
+      const url = route.request().url();
+      const match = /\/api\/direct-pipe\/([^/]+)\/download(?:\?|$)/.exec(url);
+      if (match) {
+        pendingPipeRoutes.set(decodeURIComponent(match[1]), route);
+        return;
+      }
       await route.fulfill({ status: 200, contentType: 'application/octet-stream', body: '' });
     });
 
@@ -897,7 +915,28 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
     await page.waitForFunction(() => typeof window.__dispatchDirectEvent === 'function');
 
     // Observe all non-empty live-announcer-polite and live-announcer-assertive mutations
+    // and stub showDirectoryPicker so headless Chromium does not abort folder-batch acceptance
     await page.evaluate(() => {
+      const makeDir = (name) => ({
+        name,
+        getDirectoryHandle: async (child) => makeDir(child),
+        getFileHandle: async (fname, fopts) => {
+          if (!fopts?.create) {
+            const e = new Error('Not found');
+            e.name = 'NotFoundError';
+            throw e;
+          }
+          return {
+            name: fname,
+            createWritable: async () => ({
+              write: async () => {},
+              close: async () => {},
+              abort: async () => {},
+            }),
+          };
+        },
+      });
+      window.showDirectoryPicker = async () => makeDir('PickedFolder');
       window.__politeAnnouncements = [];
       window.__assertiveAnnouncements = [];
       const attach = (testId, targetArr) => {
@@ -1024,7 +1063,8 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
       }
     }
 
-    // Complete transfer
+    // Complete transfer (release structured fetch download stream and emit direct_pipe_done)
+    await releasePipeRoute('pipe_milestone_f1');
     await page.evaluate(() => {
       window.__dispatchDirectEvent({
         type: 'direct_pipe_done',
@@ -1174,6 +1214,9 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
     assert.equal(failLogs.assertive.length, 1, 'Failure must emit one assertive announcement');
     assert.match(failLogs.assertive[0], /Download failed: Peer disconnected/);
   } finally {
+    for (const pipeId of [...pendingPipeRoutes.keys()]) {
+      await releasePipeRoute(pipeId);
+    }
     await context.close();
   }
 }
