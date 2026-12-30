@@ -916,8 +916,12 @@ describe('Streaming ZIP extraction and bounded multi-file concurrency', () => {
       releaseSlow = resolve;
     });
 
-    const firstError = new Error('first download error');
-    const secondError = new Error('second download error');
+    const firstError = Object.assign(new Error('first download error'), {
+      statusCode: 404,
+    });
+    const secondError = Object.assign(new Error('second download error'), {
+      statusCode: 404,
+    });
 
     const mockFetch = async (url, init = {}) => {
       if (url.endsWith('/api/files/stat') && init.method === 'POST') {
@@ -1672,6 +1676,7 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
           url: 'http://127.0.0.1:5050/api/files/partial.bin',
           destPath: partialPath,
           resume: true,
+          maxRetries: 0,
           fetchImpl: async () =>
             new Response(failingStream, {
               status: 200,
@@ -1865,6 +1870,7 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
           url: fileUrl,
           destPath,
           resume: true,
+          maxRetries: 0,
           fetchImpl: async (_url, init) => {
             firstRangeHeader = init.headers.Range;
             return new Response(interruptedStream, {
@@ -2069,7 +2075,7 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
       );
       assert.equal(code1, 1);
       assert.ok(capturedToken && capturedToken.length >= 16);
-      assert.equal(fs.readFileSync(localFile).length, 64 * 1024);
+      assert.equal(fs.readFileSync(localFile).length, 4 * 64 * 1024);
       assert.equal(fs.existsSync(sidecarPath), true);
       assert.equal(out1.getText().includes(capturedToken), false);
       assert.equal(err1.getText().includes(capturedToken), false);
@@ -2700,6 +2706,7 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
           url: 'http://127.0.0.1:5050/api/files/multipart.bin',
           destPath,
           resume: true,
+          maxRetries: 0,
           fetchImpl: async () =>
             new Response(stream1, {
               status: 200,
@@ -2747,6 +2754,7 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
             url: 'http://127.0.0.1:5050/api/files/multipart.bin',
             destPath,
             resume: true,
+            maxRetries: 0,
             fetchImpl: async (_url, init) => {
               assert.equal(init.headers.Range, `bytes=${cut1}-`);
               return new Response(stream2, {
@@ -3890,6 +3898,458 @@ describe('Progress pausing around interactive prompts and JSON-mode prompt suppr
     assert.equal(
       sendStderr.getText().includes('Enter encryption passphrase:'),
       false,
+    );
+  });
+});
+
+describe('Automatic retry logic in downloadUrlToFile and watch pulls', () => {
+  it('retries transient socket resets, HTTP 503, and HTTP 429 (with Retry-After) and completes cleanly', async () => {
+    const outDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'dl-retry-http-'));
+    const destPath = path.join(outDir, 'recovered.bin');
+    const payload = Buffer.from('recovered-after-transient-errors');
+
+    let attempts = 0;
+    const attemptTimes = [];
+    const res = await downloadUrlToFile({
+      url: 'http://127.0.0.1:5050/api/files/recovered.bin',
+      destPath,
+      maxRetries: 3,
+      retryBaseMs: 10,
+      retryMaxMs: 60,
+      fetchImpl: async () => {
+        attempts += 1;
+        attemptTimes.push(Date.now());
+        if (attempts === 1) {
+          throw Object.assign(new TypeError('fetch failed: ECONNRESET'), {
+            code: 'ECONNRESET',
+          });
+        }
+        if (attempts === 2) {
+          return new Response(
+            JSON.stringify({ error: 'Service Unavailable' }),
+            {
+              status: 503,
+              headers: { 'content-type': 'application/json' },
+            },
+          );
+        }
+        if (attempts === 3) {
+          return new Response(JSON.stringify({ error: 'Too Many Requests' }), {
+            status: 429,
+            headers: {
+              'content-type': 'application/json',
+              'retry-after': '0.03',
+            },
+          });
+        }
+        return new Response(payload, {
+          status: 200,
+          headers: { 'content-length': String(payload.length) },
+        });
+      },
+    });
+
+    assert.equal(attempts, 4);
+    assert.ok(
+      attemptTimes[3] - attemptTimes[2] >= 25,
+      `Expected Retry-After delay >= 25ms, got ${attemptTimes[3] - attemptTimes[2]}ms`,
+    );
+    assert.equal(res.bytesWritten, payload.length);
+    assert.deepEqual(fs.readFileSync(destPath), payload);
+  });
+
+  it('resumes from the last written byte on mid-stream disconnect with resume: true and does not double-count progress', async () => {
+    const crypto = require('node:crypto');
+    const outDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'dl-retry-resume-'));
+    const destPath = path.join(outDir, 'resumed-retry.bin');
+    const payload = Buffer.alloc(64 * 1024);
+    for (let i = 0; i < payload.length; i += 1) {
+      payload[i] = (i * 31) & 0xff;
+    }
+    const expectedSha = crypto
+      .createHash('sha256')
+      .update(payload)
+      .digest('hex');
+    const resumeToken = 'tok_retry_resume_1234567890';
+
+    // Pre-populate 16 KiB on disk to verify addPreexistingBytes is counted once
+    const initialCut = 16 * 1024;
+    const midCut = 40 * 1024;
+    fs.writeFileSync(destPath, payload.subarray(0, initialCut));
+
+    const seenRanges = [];
+    const seenTokens = [];
+    let totalBytesAddedCalls = 0;
+    let totalBytesAddedSum = 0;
+    let preexistingBytesCalls = 0;
+    let preexistingBytesSum = 0;
+    let streamedBytesSum = 0;
+    let incrementedFiles = 0;
+    const progress = {
+      addTotalBytes(n) {
+        totalBytesAddedCalls += 1;
+        totalBytesAddedSum += n;
+      },
+      addPreexistingBytes(n) {
+        preexistingBytesCalls += 1;
+        preexistingBytesSum += n;
+      },
+      addBytes(n) {
+        streamedBytesSum += n;
+      },
+      incrementFiles() {
+        incrementedFiles += 1;
+      },
+    };
+
+    let attempt = 0;
+    const res = await downloadUrlToFile({
+      url: 'http://127.0.0.1:5050/api/files/resumed-retry.bin',
+      destPath,
+      resume: true,
+      addTotalFromHeader: true,
+      progress,
+      label: 'resumed-retry.bin',
+      maxRetries: 3,
+      retryBaseMs: 5,
+      retryMaxMs: 25,
+      fetchImpl: async (_url, init) => {
+        attempt += 1;
+        seenRanges.push(init.headers.Range);
+        seenTokens.push(init.headers['X-AirBridge-Resume-Token'] || null);
+
+        if (attempt === 1) {
+          // Transient 503 before any bytes are written
+          return new Response(JSON.stringify({ error: 'Busy' }), {
+            status: 503,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (attempt === 2) {
+          // Writes bytes [16 KiB .. 40 KiB) and then drops mid-stream
+          let sent = false;
+          const partialStream = new ReadableStream({
+            async pull(controller) {
+              if (!sent) {
+                sent = true;
+                controller.enqueue(payload.subarray(initialCut, midCut));
+                return;
+              }
+              await new Promise((resolve) => setTimeout(resolve, 15));
+              controller.error(new Error('Simulated mid-stream reset'));
+            },
+          });
+          return new Response(partialStream, {
+            status: 206,
+            headers: {
+              'Content-Range': `bytes ${initialCut}-${payload.length - 1}/${payload.length}`,
+              'Content-Length': String(payload.length - initialCut),
+              'X-Content-SHA256': expectedSha,
+              'X-AirBridge-Resume-Token': resumeToken,
+            },
+          });
+        }
+        // Attempt 3: resumes from midCut (40 KiB) with persisted sidecar token
+        return new Response(payload.subarray(midCut), {
+          status: 206,
+          headers: {
+            'Content-Range': `bytes ${midCut}-${payload.length - 1}/${payload.length}`,
+            'Content-Length': String(payload.length - midCut),
+            'X-Content-SHA256': expectedSha,
+            'X-AirBridge-Resume-Token': resumeToken,
+          },
+        });
+      },
+    });
+
+    assert.equal(attempt, 3);
+    assert.deepEqual(seenRanges, [
+      `bytes=${initialCut}-`,
+      `bytes=${initialCut}-`,
+      `bytes=${midCut}-`,
+    ]);
+    assert.deepEqual(seenTokens, [null, null, resumeToken]);
+    assert.equal(res.resumed, true);
+    assert.equal(res.bytesWritten, payload.length);
+    assert.deepEqual(fs.readFileSync(destPath), payload);
+    assert.equal(fs.existsSync(getResumeSidecarPath(destPath)), false);
+    assert.equal(fs.existsSync(getSha256CheckpointPath(destPath)), false);
+
+    // Progress must never double-count across retries
+    assert.equal(totalBytesAddedCalls, 1);
+    assert.equal(totalBytesAddedSum, payload.length);
+    assert.equal(preexistingBytesCalls, 1);
+    assert.equal(preexistingBytesSum, initialCut);
+    assert.equal(streamedBytesSum, payload.length - initialCut);
+    assert.equal(incrementedFiles, 1);
+  });
+
+  it('cleans up partial file and deduplicates progress on mid-stream retry when resume is false', async () => {
+    const outDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'dl-retry-no-resume-'),
+    );
+    const destPath = path.join(outDir, 'full.bin');
+    const payload = Buffer.from('0123456789abcdef0123456789abcdef');
+
+    let totalAdded = 0;
+    let totalCalls = 0;
+    let reportedBytes = 0;
+    const progress = {
+      addTotalBytes(n) {
+        totalCalls += 1;
+        totalAdded += n;
+      },
+      addBytes(n) {
+        reportedBytes += n;
+      },
+      incrementFiles() {},
+    };
+
+    let attempt = 0;
+    const res = await downloadUrlToFile({
+      url: 'http://127.0.0.1:5050/api/files/full.bin',
+      destPath,
+      resume: false,
+      addTotalFromHeader: true,
+      progress,
+      maxRetries: 2,
+      retryBaseMs: 5,
+      retryMaxMs: 20,
+      fetchImpl: async () => {
+        attempt += 1;
+        if (attempt === 1) {
+          let sent = false;
+          const brokenStream = new ReadableStream({
+            async pull(controller) {
+              if (!sent) {
+                sent = true;
+                controller.enqueue(payload.subarray(0, 12));
+                return;
+              }
+              await new Promise((resolve) => setTimeout(resolve, 15));
+              controller.error(new Error('socket reset'));
+            },
+          });
+          return new Response(brokenStream, {
+            status: 200,
+            headers: { 'content-length': String(payload.length) },
+          });
+        }
+        assert.equal(
+          fs.existsSync(destPath),
+          false,
+          'partial file must be removed before non-resume retry',
+        );
+        return new Response(payload, {
+          status: 200,
+          headers: { 'content-length': String(payload.length) },
+        });
+      },
+    });
+
+    assert.equal(attempt, 2);
+    assert.equal(res.bytesWritten, payload.length);
+    assert.deepEqual(fs.readFileSync(destPath), payload);
+    assert.equal(totalCalls, 1);
+    assert.equal(totalAdded, payload.length);
+    assert.equal(reportedBytes, payload.length);
+  });
+
+  it('fails immediately without retrying on 4xx, HTTP 416 range mismatch, ECHECKSUM, and AbortSignal', async () => {
+    const crypto = require('node:crypto');
+    const outDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'dl-retry-nonretryable-'),
+    );
+
+    // 1. HTTP 404
+    let calls404 = 0;
+    await assert.rejects(
+      () =>
+        downloadUrlToFile({
+          url: 'http://127.0.0.1:5050/api/files/missing.bin',
+          destPath: path.join(outDir, 'missing.bin'),
+          maxRetries: 3,
+          retryBaseMs: 5,
+          fetchImpl: async () => {
+            calls404 += 1;
+            return new Response(JSON.stringify({ error: 'Not Found' }), {
+              status: 404,
+              headers: { 'content-type': 'application/json' },
+            });
+          },
+        }),
+      (err) => err && err.statusCode === 404,
+    );
+    assert.equal(calls404, 1);
+
+    // 2. HTTP 416 range mismatch
+    const mismatch416Path = path.join(outDir, 'mismatch416.bin');
+    fs.writeFileSync(mismatch416Path, '1234567890');
+    let calls416 = 0;
+    await assert.rejects(
+      () =>
+        downloadUrlToFile({
+          url: 'http://127.0.0.1:5050/api/files/mismatch416.bin',
+          destPath: mismatch416Path,
+          resume: true,
+          maxRetries: 3,
+          retryBaseMs: 5,
+          fetchImpl: async () => {
+            calls416 += 1;
+            return new Response(null, {
+              status: 416,
+              headers: { 'Content-Range': 'bytes */5' },
+            });
+          },
+        }),
+      (err) => err && err.statusCode === 416,
+    );
+    assert.equal(calls416, 1);
+
+    // 3. ECHECKSUM
+    const badShaPath = path.join(outDir, 'badsha.bin');
+    const body = Buffer.from('actual-bytes');
+    const wrongSha = crypto
+      .createHash('sha256')
+      .update('different-bytes')
+      .digest('hex');
+    let callsSha = 0;
+    await assert.rejects(
+      () =>
+        downloadUrlToFile({
+          url: 'http://127.0.0.1:5050/api/files/badsha.bin',
+          destPath: badShaPath,
+          resume: true,
+          maxRetries: 3,
+          retryBaseMs: 5,
+          fetchImpl: async () => {
+            callsSha += 1;
+            return new Response(body, {
+              status: 200,
+              headers: { 'X-Content-SHA256': wrongSha },
+            });
+          },
+        }),
+      (err) => err && err.code === 'ECHECKSUM',
+    );
+    assert.equal(callsSha, 1);
+
+    // 4. AbortSignal during retry backoff
+    const ac = new AbortController();
+    let callsAbort = 0;
+    const abortPromise = downloadUrlToFile({
+      url: 'http://127.0.0.1:5050/api/files/abort.bin',
+      destPath: path.join(outDir, 'abort.bin'),
+      maxRetries: 3,
+      retryBaseMs: 500,
+      retryMaxMs: 500,
+      signal: ac.signal,
+      fetchImpl: async () => {
+        callsAbort += 1;
+        setTimeout(() => ac.abort(), 15);
+        return new Response(JSON.stringify({ error: 'Unavailable' }), {
+          status: 503,
+          headers: { 'content-type': 'application/json' },
+        });
+      },
+    });
+    await assert.rejects(
+      () => abortPromise,
+      (err) => err && (err.name === 'AbortError' || err.code === 'ABORT_ERR'),
+    );
+    assert.equal(callsAbort, 1);
+  });
+
+  it('recovers watch-mode incoming pulls automatically on transient HTTP 503 errors', async () => {
+    const { watchFiles } = require('../lib/watch');
+    const outDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'watch-retry-'));
+    const sockets = [];
+
+    class FakeWs extends EventEmitter {
+      constructor(url) {
+        super();
+        this.url = url;
+        this.readyState = 1;
+        sockets.push(this);
+      }
+      send() {}
+      close() {
+        this.readyState = 3;
+      }
+    }
+
+    const received = [];
+    const errors = [];
+    let fetchAttempts = 0;
+    const controller = new AbortController();
+
+    const watchPromise = watchFiles({
+      baseUrl: 'http://127.0.0.1:5050',
+      outDir,
+      WebSocketImpl: FakeWs,
+      signal: controller.signal,
+      fetchImpl: async () => {
+        fetchAttempts += 1;
+        if (fetchAttempts === 1) {
+          return new Response(
+            JSON.stringify({ error: 'Temporary Gateway Error' }),
+            {
+              status: 503,
+              headers: { 'content-type': 'application/json' },
+            },
+          );
+        }
+        return new Response('watch-recovered-content', {
+          status: 200,
+          headers: { 'content-type': 'text/plain' },
+        });
+      },
+      onFileReceived: (evt) => received.push(evt),
+      onFileError: (evt) => errors.push(evt),
+    });
+
+    const waitUntil = async (fn, timeoutMs = 3000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (!fn()) {
+        if (Date.now() > deadline) {
+          throw new Error('Timed out waiting for watch recovery condition');
+        }
+        await new Promise((r) => setTimeout(r, 15));
+      }
+    };
+
+    try {
+      await waitUntil(() => sockets.length === 1);
+      sockets[0].emit(
+        'message',
+        JSON.stringify({
+          type: 'init',
+          clientId: 'cli-watch-retry',
+          devices: [],
+        }),
+      );
+      sockets[0].emit(
+        'message',
+        JSON.stringify({
+          type: 'files_uploaded',
+          isSelfUpload: false,
+          sender: 'Phone',
+          files: [{ name: 'note.txt', relativePath: 'note.txt' }],
+        }),
+      );
+
+      await waitUntil(() => received.length === 1);
+    } finally {
+      controller.abort();
+      await watchPromise;
+    }
+
+    assert.equal(fetchAttempts, 2);
+    assert.equal(errors.length, 0);
+    assert.equal(received[0].remotePath, 'note.txt');
+    assert.equal(
+      fs.readFileSync(path.join(outDir, 'note.txt'), 'utf8'),
+      'watch-recovered-content',
     );
   });
 });

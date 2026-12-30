@@ -22,6 +22,7 @@ const {
   generateTransferFileId,
   isRetryableChunkError,
   uploadFileParallel,
+  uploadSmallBatch,
   uploadPathsStreaming,
   uploadStdin,
 } = require('../lib/upload');
@@ -864,6 +865,231 @@ describe('End-to-end CLI send --resume against the AirBridge server', () => {
         false,
       );
       assert.ok(nonResumeRequests.some((u) => u.endsWith('/abort')));
+    });
+  });
+
+  describe('Small-batch upload retries (uploadSmallBatch)', () => {
+    it('retries socket resets, HTTP 503, and HTTP 429 (with Retry-After) while rebuilding FormData cleanly', async () => {
+      const dir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'small-retry-'));
+      const fileA = path.join(dir, 'a.txt');
+      const fileB = path.join(dir, 'b.txt');
+      fs.writeFileSync(fileA, 'alpha-payload');
+      fs.writeFileSync(fileB, 'beta-payload');
+
+      const items = [
+        {
+          fullPath: fileA,
+          filename: 'a.txt',
+          relativePath: 'a.txt',
+          size: fs.statSync(fileA).size,
+        },
+        {
+          fullPath: fileB,
+          filename: 'b.txt',
+          relativePath: 'sub/b.txt',
+          size: fs.statSync(fileB).size,
+        },
+      ];
+
+      let attempts = 0;
+      const attemptTimes = [];
+      let receivedContents = null;
+
+      const payload = await uploadSmallBatch({
+        baseUrl: 'http://127.0.0.1:5050',
+        items,
+        maxRetries: 3,
+        retryBaseMs: 10,
+        retryMaxMs: 60,
+        fetchImpl: async (url, init) => {
+          assert.equal(String(url), 'http://127.0.0.1:5050/api/upload');
+          assert.ok(init.body instanceof FormData);
+          attempts += 1;
+          attemptTimes.push(Date.now());
+
+          if (attempts === 1) {
+            throw Object.assign(new TypeError('fetch failed: ECONNRESET'), {
+              code: 'ECONNRESET',
+            });
+          }
+          if (attempts === 2) {
+            return new Response(
+              JSON.stringify({ error: 'Service Unavailable' }),
+              {
+                status: 503,
+                headers: { 'content-type': 'application/json' },
+              },
+            );
+          }
+          if (attempts === 3) {
+            return new Response(
+              JSON.stringify({ error: 'Too Many Requests' }),
+              {
+                status: 429,
+                headers: {
+                  'content-type': 'application/json',
+                  'retry-after': '0.03',
+                },
+              },
+            );
+          }
+
+          const files = init.body.getAll('files');
+          receivedContents = await Promise.all(files.map((f) => f.text()));
+          return new Response(
+            JSON.stringify({
+              success: true,
+              files: [{ name: 'a.txt' }, { name: 'b.txt' }],
+            }),
+            {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            },
+          );
+        },
+      });
+
+      assert.equal(attempts, 4);
+      assert.ok(
+        attemptTimes[3] - attemptTimes[2] >= 25,
+        `Expected Retry-After delay >= 25ms, got ${attemptTimes[3] - attemptTimes[2]}ms`,
+      );
+      assert.deepEqual(receivedContents, ['alpha-payload', 'beta-payload']);
+      assert.equal(payload.success, true);
+      assert.equal(payload.files.length, 2);
+    });
+
+    it('tracks high-water reportedBytes across throttled retries without over-reporting progress', async () => {
+      const dir = fs.mkdtempSync(
+        path.join(TEST_ROOT_DIR, 'small-retry-progress-'),
+      );
+      const filePath = path.join(dir, 'paced.bin');
+      const data = crypto.randomBytes(64 * 1024);
+      fs.writeFileSync(filePath, data);
+
+      let reportedBytes = 0;
+      let incrementedFiles = 0;
+      const progress = {
+        update() {},
+        addBytes(delta) {
+          assert.ok(delta > 0, 'progress delta must be strictly positive');
+          reportedBytes += delta;
+        },
+        incrementFiles() {
+          incrementedFiles += 1;
+        },
+      };
+
+      let attempts = 0;
+      const payload = await uploadSmallBatch({
+        baseUrl: 'http://127.0.0.1:5050',
+        items: [
+          {
+            fullPath: filePath,
+            filename: 'paced.bin',
+            relativePath: 'paced.bin',
+            size: data.length,
+          },
+        ],
+        progress,
+        throttleBytesPerSec: 10 * 1024 * 1024,
+        maxRetries: 2,
+        retryBaseMs: 5,
+        retryMaxMs: 20,
+        fetchImpl: async (_url, init) => {
+          attempts += 1;
+          const reader = init.body.getReader();
+          if (attempts === 1) {
+            // Consume part of the throttled stream, then simulate a disconnect
+            await reader.read();
+            await reader.cancel();
+            throw Object.assign(new Error('socket reset mid-upload'), {
+              code: 'ECONNRESET',
+            });
+          }
+          let totalRead = 0;
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            totalRead += value.length;
+          }
+          assert.ok(totalRead >= data.length);
+          return new Response(
+            JSON.stringify({ success: true, files: [{ name: 'paced.bin' }] }),
+            {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            },
+          );
+        },
+      });
+
+      assert.equal(attempts, 2);
+      assert.equal(payload.success, true);
+      assert.equal(reportedBytes, data.length);
+      assert.equal(incrementedFiles, 1);
+    });
+
+    it('fails immediately without retrying on 4xx client errors and AbortSignal', async () => {
+      const dir = fs.mkdtempSync(
+        path.join(TEST_ROOT_DIR, 'small-retry-nonretryable-'),
+      );
+      const filePath = path.join(dir, 'sample.bin');
+      fs.writeFileSync(filePath, 'sample-data');
+      const items = [
+        {
+          fullPath: filePath,
+          filename: 'sample.bin',
+          relativePath: 'sample.bin',
+          size: 11,
+        },
+      ];
+
+      // 1. HTTP 400 fails immediately
+      let calls400 = 0;
+      await assert.rejects(
+        () =>
+          uploadSmallBatch({
+            baseUrl: 'http://127.0.0.1:5050',
+            items,
+            maxRetries: 3,
+            retryBaseMs: 5,
+            fetchImpl: async () => {
+              calls400 += 1;
+              return new Response(JSON.stringify({ error: 'Bad Request' }), {
+                status: 400,
+                headers: { 'content-type': 'application/json' },
+              });
+            },
+          }),
+        (err) => err && err.statusCode === 400,
+      );
+      assert.equal(calls400, 1);
+
+      // 2. AbortSignal during retry backoff fails immediately with AbortError
+      const ac = new AbortController();
+      let callsAbort = 0;
+      const abortPromise = uploadSmallBatch({
+        baseUrl: 'http://127.0.0.1:5050',
+        items,
+        maxRetries: 3,
+        retryBaseMs: 500,
+        retryMaxMs: 500,
+        signal: ac.signal,
+        fetchImpl: async () => {
+          callsAbort += 1;
+          setTimeout(() => ac.abort(), 15);
+          return new Response(JSON.stringify({ error: 'Unavailable' }), {
+            status: 503,
+            headers: { 'content-type': 'application/json' },
+          });
+        },
+      });
+      await assert.rejects(
+        () => abortPromise,
+        (err) => err && (err.name === 'AbortError' || err.code === 'ABORT_ERR'),
+      );
+      assert.equal(callsAbort, 1);
     });
   });
 });
