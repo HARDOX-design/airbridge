@@ -33,6 +33,10 @@ export const LazyJoinRoomPage = createLazyComponent(() =>
 );
 
 // ── Dashboard stage & tab chunks ──
+export const LazyPwaInstallBanner = createLazyComponent(() =>
+  import('../components/PwaInstallBanner.tsx').then((m) => ({ default: m.PwaInstallBanner }))
+);
+
 export const LazyFirstRunPairingStage = createLazyComponent(() =>
   import('../components/FirstRunPairingStage.tsx').then((m) => ({ default: m.FirstRunPairingStage }))
 );

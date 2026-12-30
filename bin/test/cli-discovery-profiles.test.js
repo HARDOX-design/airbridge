@@ -1812,4 +1812,50 @@ describe('Per-host TLS fingerprint and CA cert profile persistence and precedenc
     assert.equal(envAliasOverrideTarget.fingerprint, fpB);
     assert.equal(envAliasOverrideTarget.caCert, '/env/ca.pem');
   });
+
+  it('forwards probeOptions from discoverAirBridgeHosts to probeImpl', async () => {
+    const responseBuf = buildMdnsResponsePacket({
+      displayName: 'TLS Studio',
+      hostname: 'tls-studio.local',
+      ip: '192.168.1.55',
+      httpPort: 5050,
+      httpsPort: 5443,
+    });
+
+    const createMockSocket = () => {
+      const sock = new EventEmitter();
+      sock.bind = () => {
+        queueMicrotask(() => sock.emit('listening'));
+      };
+      sock.addMembership = () => {};
+      sock.setMulticastTTL = () => {};
+      sock.setMulticastLoopback = () => {};
+      sock.send = () => {
+        setTimeout(() => {
+          sock.emit('message', responseBuf, {
+            address: '192.168.1.55',
+            port: 5353,
+          });
+        }, 10);
+      };
+      sock.close = () => {};
+      return sock;
+    };
+
+    const sentinelAgent = { fakeAgent: true };
+    let receivedProbeOptions = null;
+    const result = await discoverAirBridgeHosts({
+      timeoutMs: 60,
+      createSocket: createMockSocket,
+      probeOptions: { agent: sentinelAgent },
+      probeImpl: async (_url, _timeout, opts) => {
+        receivedProbeOptions = opts;
+        return { status: 'ready', info: { hostname: 'tls-studio.local' } };
+      },
+    });
+
+    assert.equal(result.hosts.length, 1);
+    assert.equal(result.hosts[0].reachable, true);
+    assert.deepEqual(receivedProbeOptions, { agent: sentinelAgent });
+  });
 });

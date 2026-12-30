@@ -38,30 +38,47 @@ Options:
 EOF
 }
 
+require_option_value() {
+  local opt="$1"
+  local arg_count="$2"
+  local val="${3:-}"
+  if [[ "$arg_count" -lt 2 || -z "$val" ]]; then
+    echo "error: option $opt requires a non-empty value" >&2
+    usage >&2
+    exit 1
+  fi
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --from)
-      FROM_BIN="${2:-}"
+      require_option_value "$1" "$#" "${2:-}"
+      FROM_BIN="$2"
       shift 2
       ;;
     --tag)
-      RELEASE_TAG="${2:-}"
+      require_option_value "$1" "$#" "${2:-}"
+      RELEASE_TAG="$2"
       shift 2
       ;;
     --port)
-      PORT="${2:-}"
+      require_option_value "$1" "$#" "${2:-}"
+      PORT="$2"
       shift 2
       ;;
     --https-port)
-      HTTPS_PORT="${2:-}"
+      require_option_value "$1" "$#" "${2:-}"
+      HTTPS_PORT="$2"
       shift 2
       ;;
     --app-dir)
-      APP_BASE_DIR="${2:-}"
+      require_option_value "$1" "$#" "${2:-}"
+      APP_BASE_DIR="$2"
       shift 2
       ;;
     --app-name)
-      APP_NAME="${2:-}"
+      require_option_value "$1" "$#" "${2:-}"
+      APP_NAME="$2"
       shift 2
       ;;
     --autostart)
@@ -324,6 +341,10 @@ else
   fi
   if ! command -v tar >/dev/null 2>&1; then
     echo "error: tar is required to extract AirBridge" >&2
+    exit 1
+  fi
+  if ! command -v xz >/dev/null 2>&1; then
+    echo "error: xz is required to extract AirBridge (.tar.xz archives); install xz-utils/xz and retry" >&2
     exit 1
   fi
   if ! command -v jq >/dev/null 2>&1 && ! command -v python3 >/dev/null 2>&1 && ! command -v awk >/dev/null 2>&1; then

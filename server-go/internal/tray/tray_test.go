@@ -337,3 +337,178 @@ func TestManagerFeedbackSetClearAndAutoExpiry(t *testing.T) {
 		t.Fatalf("expected feedback_info cleared immediately, still got %q", fb)
 	}
 }
+
+func TestBuildMenuPeersListOrderingOverflowAndBounds(t *testing.T) {
+	// 0 peers: header shows (0), no peer rows, Send Clipboard disabled.
+	emptyCmd := BuildMenu(Snapshot{
+		LANURL:         "http://192.168.1.10:5050",
+		ConnectedPeers: 0,
+		AllowClipboard: true,
+	})
+	var peersHeader MenuItem
+	var sendClip MenuItem
+	for _, it := range emptyCmd.Items {
+		if it.ID == "peers_info" {
+			peersHeader = it
+		}
+		if it.ID == ActionSendClipboardToPeers {
+			sendClip = it
+		}
+	}
+	if peersHeader.Label != "Connected Peers (0)" || peersHeader.Enabled {
+		t.Fatalf("unexpected 0-peer header: %+v", peersHeader)
+	}
+	if sendClip.Label != "Send Clipboard to Peers" || sendClip.Enabled {
+		t.Fatalf("expected Send Clipboard to Peers disabled with 0 peers, got %+v", sendClip)
+	}
+
+	// 1-3 peers: preserves order, mobile uses peer:ring:<id>, desktop uses open_dashboard, no overflow.
+	threeCmd := BuildMenu(Snapshot{
+		LANURL:         "http://192.168.1.10:5050",
+		ConnectedPeers: 3,
+		AllowClipboard: true,
+		Peers: []Peer{
+			{ID: "dev_android", Name: "Pixel 9", OS: "Android"},
+			{ID: "dev_mac", Name: "Studio Mac", OS: "macOS"},
+			{ID: "dev_ios", Name: "iPhone 16", OS: "iOS"},
+		},
+	})
+	peersIdx := -1
+	for i, it := range threeCmd.Items {
+		if it.ID == "peers_info" {
+			peersIdx = i
+			break
+		}
+	}
+	if peersIdx < 0 {
+		t.Fatal("missing peers_info header")
+	}
+	if threeCmd.Items[peersIdx].Label != "Connected Peers (3)" {
+		t.Fatalf("unexpected 3-peer header: %q", threeCmd.Items[peersIdx].Label)
+	}
+	gotRows := threeCmd.Items[peersIdx+1 : peersIdx+4]
+	if gotRows[0].ID != "peer:ring:dev_android" || gotRows[0].Label != "Ring Pixel 9" || !gotRows[0].Enabled {
+		t.Fatalf("unexpected row 0: %+v", gotRows[0])
+	}
+	if gotRows[1].ID != "open_dashboard" || gotRows[1].Label != "Studio Mac (Open Dashboard)" || !gotRows[1].Enabled {
+		t.Fatalf("unexpected row 1: %+v", gotRows[1])
+	}
+	if gotRows[2].ID != "peer:ring:dev_ios" || gotRows[2].Label != "Ring iPhone 16" || !gotRows[2].Enabled {
+		t.Fatalf("unexpected row 2: %+v", gotRows[2])
+	}
+	if threeCmd.Items[peersIdx+4].Type != "separator" {
+		t.Fatalf("expected separator immediately after 3 peers (no overflow), got %+v", threeCmd.Items[peersIdx+4])
+	}
+
+	// Send Clipboard to Peers enabled when peers > 0 && AllowClipboard == true, disabled when AllowClipboard == false.
+	var enabledSend MenuItem
+	for _, it := range threeCmd.Items {
+		if it.ID == ActionSendClipboardToPeers {
+			enabledSend = it
+		}
+	}
+	if !enabledSend.Enabled {
+		t.Fatalf("expected Send Clipboard to Peers enabled when peers>0 and AllowClipboard=true")
+	}
+	disallowedCmd := BuildMenu(Snapshot{
+		LANURL:         "http://192.168.1.10:5050",
+		ConnectedPeers: 2,
+		AllowClipboard: false,
+		Peers:          []Peer{{ID: "dev_1", Name: "Pixel", OS: "Android"}},
+	})
+	for _, it := range disallowedCmd.Items {
+		if it.ID == ActionSendClipboardToPeers && it.Enabled {
+			t.Fatal("expected Send Clipboard to Peers disabled when AllowClipboard=false")
+		}
+	}
+
+	// >3 peers (5 connected, 3 bounded in snapshot): shows top 3 + overflow item opening dashboard.
+	fiveCmd := BuildMenu(Snapshot{
+		LANURL:         "http://192.168.1.10:5050",
+		ConnectedPeers: 5,
+		AllowClipboard: true,
+		Peers: []Peer{
+			{ID: "dev_1", Name: "Phone One", OS: "Android"},
+			{ID: "dev_2", Name: "Laptop Two", OS: "Windows"},
+			{ID: "dev_3", Name: "Phone Three", OS: "iOS"},
+		},
+	})
+	peersIdx = -1
+	for i, it := range fiveCmd.Items {
+		if it.ID == "peers_info" {
+			peersIdx = i
+			break
+		}
+	}
+	if fiveCmd.Items[peersIdx].Label != "Connected Peers (5)" {
+		t.Fatalf("unexpected 5-peer header: %q", fiveCmd.Items[peersIdx].Label)
+	}
+	overflow := fiveCmd.Items[peersIdx+4]
+	if overflow.ID != "open_dashboard" || !overflow.Enabled || !strings.Contains(overflow.Label, "2") {
+		t.Fatalf("expected clickable overflow item with remaining count 2, got %+v", overflow)
+	}
+
+	// Stress bound: 100 peers in snapshot still stays strictly below MAX_MENU_ITEMS (64).
+	many := make([]Peer, 100)
+	for i := range many {
+		many[i] = Peer{
+			ID:   strings.Repeat("x", 80) + string(rune('a'+(i%26))),
+			Name: "Device",
+			OS:   "Android",
+		}
+	}
+	stressCmd := BuildMenu(Snapshot{
+		LANURL:           "http://192.168.1.10:5050",
+		HTTPSURL:         "https://192.168.1.10:5443",
+		ConnectedPeers:   100,
+		Peers:            many,
+		OfficePINEnabled: true,
+		OfficePIN:        "4821",
+		AllowClipboard:   true,
+		Feedback:         "Status message",
+	})
+	if len(stressCmd.Items) >= 64 {
+		t.Fatalf("expected total menu items strictly < 64, got %d", len(stressCmd.Items))
+	}
+	for _, it := range stressCmd.Items {
+		if len(it.ID) > MaxActionIDBytes {
+			t.Fatalf("menu item ID %q exceeds MaxActionIDBytes (%d): len=%d", it.ID, MaxActionIDBytes, len(it.ID))
+		}
+	}
+}
+
+func TestPeerRingActionIDBoundsAndDeterminism(t *testing.T) {
+	shortID := "dev_0123456789abcdef"
+	gotShort := PeerRingActionID(shortID)
+	if gotShort != "peer:ring:dev_0123456789abcdef" {
+		t.Fatalf("unexpected short ring action ID: %q", gotShort)
+	}
+	if !IsPeerRingAction(gotShort) {
+		t.Fatalf("expected IsPeerRingAction(%q) == true", gotShort)
+	}
+
+	// Two long IDs sharing the first 60 bytes must remain <= 63 bytes and produce distinct action IDs.
+	prefix := strings.Repeat("a", 60)
+	longA := prefix + "_alpha"
+	longB := prefix + "_beta"
+	idA := PeerRingActionID(longA)
+	idB := PeerRingActionID(longB)
+	if len(idA) > MaxActionIDBytes || len(idB) > MaxActionIDBytes {
+		t.Fatalf("expected hashed action IDs <= %d bytes, got len(A)=%d len(B)=%d", MaxActionIDBytes, len(idA), len(idB))
+	}
+	if idA == idB {
+		t.Fatalf("expected distinct action IDs for distinct long device IDs, both got %q", idA)
+	}
+	if idA != PeerRingActionID(longA) {
+		t.Fatalf("expected deterministic PeerRingActionID")
+	}
+	if !IsPeerRingAction(idA) || !IsPeerRingAction(idB) {
+		t.Fatalf("expected hashed IDs to satisfy IsPeerRingAction")
+	}
+	if PeerRingActionID("   ") != "" {
+		t.Fatalf("expected empty action ID for blank device ID")
+	}
+	if IsPeerRingAction(PeerRingActionPrefix) {
+		t.Fatalf("expected bare prefix without target not to match IsPeerRingAction")
+	}
+}

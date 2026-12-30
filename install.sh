@@ -13,6 +13,7 @@ UPLOADS_DIR="${AIRBRIDGE_UPLOADS_DIR:-$HOME/Downloads/AirBridge}"
 ENGINE_MARKER_FILE="$DATA_DIR/.install-engine"
 
 CHANNEL="stable"
+CHANNEL_EXPLICIT=0
 FROM_BIN=""
 RELEASE_TAG=""
 ENABLE_AUTOSTART=0
@@ -42,34 +43,53 @@ Options:
 EOF
 }
 
+require_option_value() {
+  local opt="$1"
+  local arg_count="$2"
+  local val="${3:-}"
+  if [[ "$arg_count" -lt 2 || -z "$val" ]]; then
+    echo "error: option $opt requires a non-empty value" >&2
+    usage >&2
+    exit 1
+  fi
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --channel)
-      CHANNEL="${2:-}"
+      require_option_value "$1" "$#" "${2:-}"
+      CHANNEL="$2"
+      CHANNEL_EXPLICIT=1
       shift 2
       ;;
     --from)
-      FROM_BIN="${2:-}"
+      require_option_value "$1" "$#" "${2:-}"
+      FROM_BIN="$2"
       shift 2
       ;;
     --tag)
-      RELEASE_TAG="${2:-}"
+      require_option_value "$1" "$#" "${2:-}"
+      RELEASE_TAG="$2"
       shift 2
       ;;
     --port)
-      PORT="${2:-}"
+      require_option_value "$1" "$#" "${2:-}"
+      PORT="$2"
       shift 2
       ;;
     --https-port)
-      HTTPS_PORT="${2:-}"
+      require_option_value "$1" "$#" "${2:-}"
+      HTTPS_PORT="$2"
       shift 2
       ;;
     --app-dir)
-      APP_BASE_DIR="${2:-}"
+      require_option_value "$1" "$#" "${2:-}"
+      APP_BASE_DIR="$2"
       shift 2
       ;;
     --app-name)
-      APP_NAME="${2:-}"
+      require_option_value "$1" "$#" "${2:-}"
+      APP_NAME="$2"
       shift 2
       ;;
     --autostart)
@@ -360,6 +380,10 @@ else
     echo "error: tar is required to extract AirBridge" >&2
     exit 1
   fi
+  if ! command -v xz >/dev/null 2>&1; then
+    echo "error: xz is required to extract AirBridge (.tar.xz archives); install xz-utils/xz and retry" >&2
+    exit 1
+  fi
   if ! command -v jq >/dev/null 2>&1 && ! command -v python3 >/dev/null 2>&1 && ! command -v awk >/dev/null 2>&1; then
     echo "error: jq, python3, or awk is required to parse GitHub release metadata" >&2
     exit 1
@@ -428,6 +452,84 @@ else
   fi
 fi
 
+probe_is_go_binary() {
+  local candidate="$1"
+  if [[ ! -f "$candidate" ]]; then
+    return 1
+  fi
+  if command -v grep >/dev/null 2>&1 && LC_ALL=C grep -aq 'NODE_SEA_BLOB' "$candidate" 2>/dev/null; then
+    return 1
+  fi
+
+  local exec_path="$candidate"
+  if [[ ! -x "$exec_path" ]]; then
+    exec_path="$(mktemp "$TMP_DIR/probe-bin.XXXXXX")"
+    cp "$candidate" "$exec_path"
+    chmod 755 "$exec_path"
+  fi
+
+  local probe_home="$TMP_DIR/probe-home"
+  mkdir -p "$probe_home"
+
+  local help_out=""
+  local probe_status=0
+  if command -v timeout >/dev/null 2>&1; then
+    help_out="$(HOME="$probe_home" XDG_CACHE_HOME="$probe_home" AIRBRIDGE_DATA_DIR="$probe_home" AIRBRIDGE_UPLOADS_DIR="$probe_home" AUTO_OPEN=false AIRBRIDGE_NO_TRAY=1 timeout 5 "$exec_path" install --help 2>&1)" || probe_status=$?
+  else
+    help_out="$(HOME="$probe_home" XDG_CACHE_HOME="$probe_home" AIRBRIDGE_DATA_DIR="$probe_home" AIRBRIDGE_UPLOADS_DIR="$probe_home" AUTO_OPEN=false AIRBRIDGE_NO_TRAY=1 "$exec_path" install --help 2>&1)" || probe_status=$?
+  fi
+
+  if [[ "$probe_status" -eq 0 && "$help_out" == *"-bin-path"* && "$help_out" == *"-no-autostart"* ]]; then
+    return 0
+  fi
+  return 1
+}
+
+cleanup_prior_go_installation() {
+  local recorded_engine=""
+  if [[ -f "$ENGINE_MARKER_FILE" ]]; then
+    recorded_engine="$(cat "$ENGINE_MARKER_FILE" 2>/dev/null || true)"
+  fi
+  if [[ ! -x "$BIN_PATH" ]]; then
+    return 0
+  fi
+
+  local prior_is_go=0
+  if [[ "$recorded_engine" == "go" ]]; then
+    prior_is_go=1
+  elif [[ "$recorded_engine" != "node-sea" ]] && probe_is_go_binary "$BIN_PATH"; then
+    prior_is_go=1
+  fi
+
+  if [[ "$prior_is_go" -eq 1 ]]; then
+    echo "Detected existing Pure-Go installation; removing Go login services and app bundle before switching to $CHANNEL..."
+    local uninstall_args=(
+      uninstall
+      --bin-path "$BIN_PATH"
+      --data-dir "$DATA_DIR"
+      --uploads-dir "$UPLOADS_DIR"
+      --keep-binary
+    )
+    if [[ "$OS_LABEL" == "macos" ]]; then
+      uninstall_args+=(--app-dir "$APP_BASE_DIR" --app-name "$APP_NAME")
+    fi
+    "$BIN_PATH" "${uninstall_args[@]}"
+  fi
+}
+
+IS_GO_RELEASE=0
+if [[ "$CHANNEL" == "go-beta" || "${HAS_GO_MARKER:-0}" == "1" ]]; then
+  IS_GO_RELEASE=1
+elif [[ -n "$FROM_BIN" && "$CHANNEL_EXPLICIT" -eq 0 ]]; then
+  if probe_is_go_binary "$SOURCE_BIN"; then
+    IS_GO_RELEASE=1
+  fi
+fi
+
+if [[ "$IS_GO_RELEASE" -eq 0 ]]; then
+  cleanup_prior_go_installation
+fi
+
 # Atomically stage and replace the binary so active Linux services never hit ETXTBSY.
 mkdir -p "$INSTALL_DIR" "$DATA_DIR" "$UPLOADS_DIR"
 STAGED_BIN="$(mktemp "$INSTALL_DIR/.airbridge.XXXXXX")"
@@ -456,11 +558,6 @@ if [[ "$OS_LABEL" == "macos" ]]; then
   if command -v codesign >/dev/null 2>&1; then
     codesign --force --sign - "$BIN_PATH" >/dev/null 2>&1 || true
   fi
-fi
-
-IS_GO_RELEASE=0
-if [[ "$CHANNEL" == "go-beta" || "${HAS_GO_MARKER:-0}" == "1" ]]; then
-  IS_GO_RELEASE=1
 fi
 
 if [[ "$IS_GO_RELEASE" -eq 0 ]]; then
