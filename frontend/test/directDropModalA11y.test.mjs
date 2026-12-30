@@ -887,10 +887,48 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
     acceptDownloads: false,
   });
 
+  const pendingPipeResolvers = new Map();
+  const releasePipeRoute = (pipeId) => {
+    const resolve = pendingPipeResolvers.get(pipeId);
+    if (resolve) {
+      pendingPipeResolvers.delete(pipeId);
+      resolve();
+    }
+  };
+  const releaseAllPipeRoutes = () => {
+    for (const resolve of pendingPipeResolvers.values()) {
+      resolve();
+    }
+    pendingPipeResolvers.clear();
+  };
+
   try {
     const page = await context.newPage();
+    await page.addInitScript(() => {
+      Object.defineProperty(window, 'showDirectoryPicker', {
+        value: undefined,
+        configurable: true,
+        writable: true,
+      });
+    });
     await page.route('**/api/direct-pipe/**', async (route) => {
-      await route.fulfill({ status: 200, contentType: 'application/octet-stream', body: '' });
+      const url = route.request().url();
+      const match = url.match(/\/api\/direct-pipe\/([^/?]+)\/download/);
+      if (match) {
+        const pipeId = decodeURIComponent(match[1]);
+        await new Promise((resolve) => {
+          pendingPipeResolvers.set(pipeId, resolve);
+        });
+      }
+      try {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/octet-stream',
+          body: 'x'.repeat(1000),
+        });
+      } catch {
+        // Ignore route fulfillment errors if the page/context is closing during cleanup
+      }
     });
 
     await page.goto(`${baseUrl}/direct-drop-a11y.html`, { waitUntil: 'domcontentloaded' });
@@ -1025,6 +1063,7 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
     }
 
     // Complete transfer
+    releasePipeRoute('pipe_milestone_f1');
     await page.evaluate(() => {
       window.__dispatchDirectEvent({
         type: 'direct_pipe_done',
@@ -1174,6 +1213,7 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
     assert.equal(failLogs.assertive.length, 1, 'Failure must emit one assertive announcement');
     assert.match(failLogs.assertive[0], /Download failed: Peer disconnected/);
   } finally {
+    releaseAllPipeRoutes();
     await context.close();
   }
 }
