@@ -1022,9 +1022,9 @@ async function run() {
         }
       }
 
-      // Playground & FAQ inputs: #bento-pin-input, #chat-input
+      // Playground, Quickstart & FAQ inputs: #bento-pin-input, #chat-input, .term-custom-inputs label
       assertBorderChecks(
-        await measureControlBorders(matrixPage, ['#bento-pin-input', '#chat-input']),
+        await measureControlBorders(matrixPage, ['#bento-pin-input', '#chat-input', '.term-custom-inputs label']),
         `${th.name}/page`,
         failures,
       );

@@ -227,10 +227,10 @@
 
                 <div class="demo-tabs" id="demo-tablist" role="tablist" aria-label="Full AirBridge demo tabs">
                   <span class="demo-slider" id="demo-slider" aria-hidden="true"></span>
-                  <button type="button" role="tab" aria-selected="true" data-demo="transfer" class="demo-tab is-active">Transfer</button>
-                  <button type="button" role="tab" aria-selected="false" data-demo="clipboard" class="demo-tab">Clipboard</button>
-                  <button type="button" role="tab" aria-selected="false" data-demo="chat" class="demo-tab">Chat <span class="mini-badge" id="chat-unread-badge">1</span></button>
-                  <button type="button" role="tab" aria-selected="false" data-demo="tools" class="demo-tab">Tools</button>
+                  <button type="button" role="tab" id="demo-tab-transfer" aria-selected="true" aria-controls="demo-panel-transfer" tabindex="0" data-demo="transfer" class="demo-tab is-active">Transfer</button>
+                  <button type="button" role="tab" id="demo-tab-clipboard" aria-selected="false" aria-controls="demo-panel-clipboard" tabindex="-1" data-demo="clipboard" class="demo-tab">Clipboard</button>
+                  <button type="button" role="tab" id="demo-tab-chat" aria-selected="false" aria-controls="demo-panel-chat" tabindex="-1" data-demo="chat" class="demo-tab">Chat <span class="mini-badge" id="chat-unread-badge">1</span></button>
+                  <button type="button" role="tab" id="demo-tab-tools" aria-selected="false" aria-controls="demo-panel-tools" tabindex="-1" data-demo="tools" class="demo-tab">Tools</button>
                 </div>
 
                 <span class="demo-sep" aria-hidden="true"></span>
@@ -245,7 +245,7 @@
               <input type="file" id="real-file-input" multiple hidden />
 
               <!-- TAB 1: TRANSFER -->
-              <div class="demo-panel" data-demo-panel="transfer">
+              <div class="demo-panel" id="demo-panel-transfer" role="tabpanel" aria-labelledby="demo-tab-transfer" data-demo-panel="transfer">
                 <div class="demo-dropzone" id="demo-dropzone">
                   <div class="demo-dz-icon" aria-hidden="true">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
@@ -310,7 +310,7 @@
               </div>
 
               <!-- TAB 2: CLIPBOARD -->
-              <div class="demo-panel" data-demo-panel="clipboard" hidden>
+              <div class="demo-panel" id="demo-panel-clipboard" role="tabpanel" aria-labelledby="demo-tab-clipboard" data-demo-panel="clipboard" hidden>
                 <form class="demo-clip-form" id="demo-clip-form">
                   <input type="text" id="demo-clip-input" class="demo-input" placeholder="Type text or paste a screenshot (Ctrl/Cmd+V)..." aria-label="Sync clipboard snippet" />
                   <button type="submit" class="d-btn d-btn-solid apple-press">Sync</button>
@@ -323,7 +323,7 @@
               </div>
 
               <!-- TAB 3: CHAT (Broadcast + 1:1 Direct channels) -->
-              <div class="demo-panel" data-demo-panel="chat" hidden>
+              <div class="demo-panel" id="demo-panel-chat" role="tabpanel" aria-labelledby="demo-tab-chat" data-demo-panel="chat" hidden>
                 <div class="demo-chat-layout">
                   <aside class="chat-channels" id="chat-channels" aria-label="Chat channels"></aside>
                   <div class="chat-main-pane">
@@ -346,7 +346,7 @@
               </div>
 
               <!-- TAB 4: TOOLS & SECURITY -->
-              <div class="demo-panel" data-demo-panel="tools" hidden>
+              <div class="demo-panel" id="demo-panel-tools" role="tabpanel" aria-labelledby="demo-tab-tools" data-demo-panel="tools" hidden>
                 <div class="tools-room-row">
                   <label class="tools-name-wrap">
                     <span>ROOM NAME</span>
@@ -561,11 +561,11 @@
           <a href="https://github.com/ursishant/airbridge/releases" target="_blank" rel="noopener noreferrer">Browse all GitHub Releases</a>
         </div>
         <div class="checksum-drawer" id="checksum-drawer" hidden>
-          <div class="cs-row"><span>macos-arm64</span><code>df1da84ff44fbffdf3cbfc8d8b27e6b0bb6420623be90996ec632dadc23402d4</code><button type="button" class="demo-vact apple-press" data-copy-hash="df1da84ff44fbffdf3cbfc8d8b27e6b0bb6420623be90996ec632dadc23402d4">Copy</button></div>
-          <div class="cs-row"><span>macos-x64</span><code>db6013b7b40b7164806efac7bf6ccae20833a007560a1904eb58b3546089f250</code><button type="button" class="demo-vact apple-press" data-copy-hash="db6013b7b40b7164806efac7bf6ccae20833a007560a1904eb58b3546089f250">Copy</button></div>
-          <div class="cs-row"><span>windows-x64</span><code>18b78c5bb6425e856259b015895692633c7dd2d753aa0086f7a4ad3c1b9e6f2d</code><button type="button" class="demo-vact apple-press" data-copy-hash="18b78c5bb6425e856259b015895692633c7dd2d753aa0086f7a4ad3c1b9e6f2d">Copy</button></div>
-          <div class="cs-row"><span>linux-x64</span><code>2e178cddb47960a4ca031224893ae0a22ecb0cb0d675aa6e00bd85f8082d6e44</code><button type="button" class="demo-vact apple-press" data-copy-hash="2e178cddb47960a4ca031224893ae0a22ecb0cb0d675aa6e00bd85f8082d6e44">Copy</button></div>
-          <div class="cs-row"><span>linux-arm64</span><code>df141e2ebb70afc77b9a7357cf56787e11927986a7044e46b951934c941fad26</code><button type="button" class="demo-vact apple-press" data-copy-hash="df141e2ebb70afc77b9a7357cf56787e11927986a7044e46b951934c941fad26">Copy</button></div>
+          <div class="cs-row"><span>macos-arm64</span><code>df1da84ff44fbffdf3cbfc8d8b27e6b0bb6420623be90996ec632dadc23402d4</code><button type="button" class="demo-vact apple-press" data-copy-hash="df1da84ff44fbffdf3cbfc8d8b27e6b0bb6420623be90996ec632dadc23402d4" aria-label="Copy SHA-256 checksum for AirBridge v1.2.0 macOS Apple Silicon">Copy</button></div>
+          <div class="cs-row"><span>macos-x64</span><code>db6013b7b40b7164806efac7bf6ccae20833a007560a1904eb58b3546089f250</code><button type="button" class="demo-vact apple-press" data-copy-hash="db6013b7b40b7164806efac7bf6ccae20833a007560a1904eb58b3546089f250" aria-label="Copy SHA-256 checksum for AirBridge v1.2.0 macOS Intel">Copy</button></div>
+          <div class="cs-row"><span>windows-x64</span><code>18b78c5bb6425e856259b015895692633c7dd2d753aa0086f7a4ad3c1b9e6f2d</code><button type="button" class="demo-vact apple-press" data-copy-hash="18b78c5bb6425e856259b015895692633c7dd2d753aa0086f7a4ad3c1b9e6f2d" aria-label="Copy SHA-256 checksum for AirBridge v1.2.0 Windows 64-bit">Copy</button></div>
+          <div class="cs-row"><span>linux-x64</span><code>2e178cddb47960a4ca031224893ae0a22ecb0cb0d675aa6e00bd85f8082d6e44</code><button type="button" class="demo-vact apple-press" data-copy-hash="2e178cddb47960a4ca031224893ae0a22ecb0cb0d675aa6e00bd85f8082d6e44" aria-label="Copy SHA-256 checksum for AirBridge v1.2.0 Linux x64">Copy</button></div>
+          <div class="cs-row"><span>linux-arm64</span><code>df141e2ebb70afc77b9a7357cf56787e11927986a7044e46b951934c941fad26</code><button type="button" class="demo-vact apple-press" data-copy-hash="df141e2ebb70afc77b9a7357cf56787e11927986a7044e46b951934c941fad26" aria-label="Copy SHA-256 checksum for AirBridge v1.2.0 Linux ARM64">Copy</button></div>
         </div>
 
         <div class="dl-beta-head reveal">
@@ -579,14 +579,14 @@
         <div class="dl-beta-install" data-os-cat="macos linux">
           <div class="gk-cmd dl-beta-cmd">
             <code tabindex="0">curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash -s -- --channel go-beta --tag go-beta-1</code>
-            <button type="button" class="demo-vact apple-press" data-copy-cmd="curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash -s -- --channel go-beta --tag go-beta-1">Copy</button>
+            <button type="button" class="demo-vact apple-press" data-copy-cmd="curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash -s -- --channel go-beta --tag go-beta-1" aria-label="Copy Go Beta installer command">Copy</button>
           </div>
           <span class="gk-hint dl-beta-hint">Optional beta installer (macOS / Linux): installs to <code>~/.local/bin/airbridge</code> with login autostart off by default; add <code>--autostart</code> to opt in.</span>
         </div>
         <div class="dl-beta-install" data-os-cat="windows">
           <div class="gk-cmd dl-beta-cmd">
             <code tabindex="0">&amp; ([scriptblock]::Create((irm https://raw.githubusercontent.com/ursishant/airbridge/main/server-go/install.ps1))) -Tag go-beta-1</code>
-            <button type="button" class="demo-vact apple-press" data-copy-cmd="&amp; ([scriptblock]::Create((irm https://raw.githubusercontent.com/ursishant/airbridge/main/server-go/install.ps1))) -Tag go-beta-1">Copy</button>
+            <button type="button" class="demo-vact apple-press" data-copy-cmd="&amp; ([scriptblock]::Create((irm https://raw.githubusercontent.com/ursishant/airbridge/main/server-go/install.ps1))) -Tag go-beta-1" aria-label="Copy Windows Go Beta installer command">Copy</button>
           </div>
           <span class="gk-hint dl-beta-hint">Optional beta installer (Windows PowerShell): verifies <code>SHA256SUMS.txt</code> and installs to <code>%LOCALAPPDATA%\AirBridge\AirBridge.exe</code>; add <code>-NoAutoStart</code> to skip login autostart.</span>
         </div>
@@ -631,11 +631,11 @@
           <a href="https://github.com/ursishant/airbridge/releases/tag/go-beta-1" target="_blank" rel="noopener noreferrer">Release notes &amp; known beta limits</a>
         </div>
         <div class="checksum-drawer" id="beta-checksum-drawer" hidden>
-          <div class="cs-row"><span>macos-arm64</span><code>23df7d95bdbd22b0303f879487c1982384f90cc01130109f4bf4aa03d6de50ef</code><button type="button" class="demo-vact apple-press" data-copy-hash="23df7d95bdbd22b0303f879487c1982384f90cc01130109f4bf4aa03d6de50ef">Copy</button></div>
-          <div class="cs-row"><span>macos-x64</span><code>862d45adf909e909212fb74836892231de1ca9538953e760c7129c63f6921968</code><button type="button" class="demo-vact apple-press" data-copy-hash="862d45adf909e909212fb74836892231de1ca9538953e760c7129c63f6921968">Copy</button></div>
-          <div class="cs-row"><span>windows-x64</span><code>c923b73c01977e06988c02abec40256158542461d1acc6a883670a817f36d8a6</code><button type="button" class="demo-vact apple-press" data-copy-hash="c923b73c01977e06988c02abec40256158542461d1acc6a883670a817f36d8a6">Copy</button></div>
-          <div class="cs-row"><span>linux-x64</span><code>a6a16242e4286815e6bd5b53aaa8bb4456c2a4abc002e530b265c25855489288</code><button type="button" class="demo-vact apple-press" data-copy-hash="a6a16242e4286815e6bd5b53aaa8bb4456c2a4abc002e530b265c25855489288">Copy</button></div>
-          <div class="cs-row"><span>linux-arm64</span><code>4de88d9e51ac0cb13466a424b4f3729c1a918475574a7b4caff43bca5b2bf0e3</code><button type="button" class="demo-vact apple-press" data-copy-hash="4de88d9e51ac0cb13466a424b4f3729c1a918475574a7b4caff43bca5b2bf0e3">Copy</button></div>
+          <div class="cs-row"><span>macos-arm64</span><code>23df7d95bdbd22b0303f879487c1982384f90cc01130109f4bf4aa03d6de50ef</code><button type="button" class="demo-vact apple-press" data-copy-hash="23df7d95bdbd22b0303f879487c1982384f90cc01130109f4bf4aa03d6de50ef" aria-label="Copy SHA-256 checksum for Go Beta macOS Apple Silicon">Copy</button></div>
+          <div class="cs-row"><span>macos-x64</span><code>862d45adf909e909212fb74836892231de1ca9538953e760c7129c63f6921968</code><button type="button" class="demo-vact apple-press" data-copy-hash="862d45adf909e909212fb74836892231de1ca9538953e760c7129c63f6921968" aria-label="Copy SHA-256 checksum for Go Beta macOS Intel">Copy</button></div>
+          <div class="cs-row"><span>windows-x64</span><code>c923b73c01977e06988c02abec40256158542461d1acc6a883670a817f36d8a6</code><button type="button" class="demo-vact apple-press" data-copy-hash="c923b73c01977e06988c02abec40256158542461d1acc6a883670a817f36d8a6" aria-label="Copy SHA-256 checksum for Go Beta Windows 64-bit">Copy</button></div>
+          <div class="cs-row"><span>linux-x64</span><code>a6a16242e4286815e6bd5b53aaa8bb4456c2a4abc002e530b265c25855489288</code><button type="button" class="demo-vact apple-press" data-copy-hash="a6a16242e4286815e6bd5b53aaa8bb4456c2a4abc002e530b265c25855489288" aria-label="Copy SHA-256 checksum for Go Beta Linux x64">Copy</button></div>
+          <div class="cs-row"><span>linux-arm64</span><code>4de88d9e51ac0cb13466a424b4f3729c1a918475574a7b4caff43bca5b2bf0e3</code><button type="button" class="demo-vact apple-press" data-copy-hash="4de88d9e51ac0cb13466a424b4f3729c1a918475574a7b4caff43bca5b2bf0e3" aria-label="Copy SHA-256 checksum for Go Beta Linux ARM64">Copy</button></div>
         </div>
 
         <div class="gatekeeper-card reveal" id="macos-first-run" data-os-cat="macos">
@@ -651,7 +651,7 @@
               <strong>Automatic stable installer (recommended):</strong>
               <div class="gk-cmd">
                 <code tabindex="0">curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash</code>
-                <button type="button" class="demo-vact apple-press" data-copy-cmd="curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash">Copy</button>
+                <button type="button" class="demo-vact apple-press" data-copy-cmd="curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash" aria-label="Copy macOS stable installer command">Copy</button>
               </div>
               <span class="gk-hint">Installs latest stable (<code>v1.2.0</code>) to <code>~/.local/bin/airbridge</code> without registering a background login service.</span>
             </li>
@@ -662,7 +662,7 @@
               <strong>Terminal one-liner (direct download):</strong>
               <div class="gk-cmd">
                 <code tabindex="0">xattr -d com.apple.quarantine ./AirBridge-macos-arm64</code>
-                <button type="button" class="demo-vact apple-press" data-copy-cmd="xattr -d com.apple.quarantine ./AirBridge-macos-arm64">Copy</button>
+                <button type="button" class="demo-vact apple-press" data-copy-cmd="xattr -d com.apple.quarantine ./AirBridge-macos-arm64" aria-label="Copy macOS quarantine removal command">Copy</button>
               </div>
               <span class="gk-hint">Use <code>AirBridge-macos-x64</code> on Intel Macs, or <code>xattr -dr com.apple.quarantine /Applications/AirBridge.app</code> for the app bundle.</span>
             </li>
@@ -703,7 +703,7 @@
               <strong>Direct archive (x64):</strong>
               <div class="gk-cmd">
                 <code tabindex="0">tar -xJf AirBridge-v1.2.0-linux-x64.tar.xz &amp;&amp; chmod +x AirBridge-linux-x64 &amp;&amp; ./AirBridge-linux-x64</code>
-                <button type="button" class="demo-vact apple-press" data-copy-cmd="tar -xJf AirBridge-v1.2.0-linux-x64.tar.xz &amp;&amp; chmod +x AirBridge-linux-x64 &amp;&amp; ./AirBridge-linux-x64">Copy</button>
+                <button type="button" class="demo-vact apple-press" data-copy-cmd="tar -xJf AirBridge-v1.2.0-linux-x64.tar.xz &amp;&amp; chmod +x AirBridge-linux-x64 &amp;&amp; ./AirBridge-linux-x64" aria-label="Copy Linux x64 extract and run command">Copy</button>
               </div>
               <span class="gk-hint">On ARM64 / Raspberry Pi, substitute <code>AirBridge-v1.2.0-linux-arm64.tar.xz</code> and <code>AirBridge-linux-arm64</code>.</span>
             </li>
@@ -711,7 +711,7 @@
               <strong>Automatic stable installer:</strong>
               <div class="gk-cmd">
                 <code tabindex="0">curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash</code>
-                <button type="button" class="demo-vact apple-press" data-copy-cmd="curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash">Copy</button>
+                <button type="button" class="demo-vact apple-press" data-copy-cmd="curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash" aria-label="Copy Linux stable installer command">Copy</button>
               </div>
               <span class="gk-hint">Installs to <code>~/.local/bin/airbridge</code> without registering a systemd service. For host clipboard sync, install <code>wl-clipboard</code> (Wayland) or <code>xclip</code> (X11).</span>
             </li>
@@ -736,10 +736,10 @@
           <div class="term-bar">
             <div class="term-tabs" id="term-tablist" role="tablist" aria-label="Quickstart methods">
               <span class="term-slider" id="term-slider" aria-hidden="true"></span>
-              <button type="button" role="tab" aria-selected="true" data-term="standalone" class="term-tab is-active">Standalone</button>
-              <button type="button" role="tab" aria-selected="false" data-term="source" class="term-tab">Source</button>
-              <button type="button" role="tab" aria-selected="false" data-term="docker" class="term-tab">Docker</button>
-              <button type="button" role="tab" aria-selected="false" data-term="cli" class="term-tab">CLI</button>
+              <button type="button" role="tab" id="term-tab-standalone" aria-selected="true" aria-controls="term-panel" tabindex="0" data-term="standalone" class="term-tab is-active">Standalone</button>
+              <button type="button" role="tab" id="term-tab-source" aria-selected="false" aria-controls="term-panel" tabindex="-1" data-term="source" class="term-tab">Source</button>
+              <button type="button" role="tab" id="term-tab-docker" aria-selected="false" aria-controls="term-panel" tabindex="-1" data-term="docker" class="term-tab">Docker</button>
+              <button type="button" role="tab" id="term-tab-cli" aria-selected="false" aria-controls="term-panel" tabindex="-1" data-term="cli" class="term-tab">CLI</button>
             </div>
             <button type="button" class="copy-btn apple-press" id="copy-term">
               <svg class="ic-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
@@ -747,7 +747,7 @@
               <span id="copy-label">Copy</span>
             </button>
           </div>
-          <pre class="term-body" tabindex="0"><code id="term-code"></code><span class="term-cursor" aria-hidden="true"></span></pre>
+          <pre class="term-body" id="term-panel" role="tabpanel" aria-labelledby="term-tab-standalone" tabindex="0"><code id="term-code"></code><span class="term-cursor" aria-hidden="true"></span></pre>
           <p class="term-note" id="term-note"></p>
         </div>
       </section>
