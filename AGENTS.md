@@ -133,6 +133,7 @@ VERSION=2.0.0-beta.2 PUBLIC_SRC="$PWD/server/public" ./server-go/scripts/build.s
 ```bash
 node scripts/check-syntax.mjs bin scripts tools/tray-helper
 node scripts/check-docs-parity.mjs
+node scripts/generate-installers.mjs --check
 node --test scripts/check-syntax.test.mjs
 node --test scripts/check-docs-parity.test.mjs
 node --test scripts/release-scripts.test.mjs
