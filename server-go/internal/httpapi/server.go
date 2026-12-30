@@ -690,6 +690,7 @@ func (s *Server) serverCapabilities() map[string]bool {
 		"openInFinder":       true,
 		"folderPicker":       true,
 		"openUrl":            true,
+		"remoteMediaControl": true,
 	}
 }
 

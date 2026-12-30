@@ -115,6 +115,7 @@ const DEFAULT_ROOM_SETTINGS = {
   allowClipboard: true,
   collisionPolicy: 'auto_suffix',
   requireReceiveReview: false,
+  allowRemoteMediaControl: false,
 };
 
 function getOsDisplayForPlatform({ isWindows, isLinux }) {

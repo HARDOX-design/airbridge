@@ -27,6 +27,7 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/lifecycle"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
 	"github.com/ursishant/airbridge/server-go/internal/osclip"
+	"github.com/ursishant/airbridge/server-go/internal/osmedia"
 	"github.com/ursishant/airbridge/server-go/internal/persist"
 	"github.com/ursishant/airbridge/server-go/internal/ratelimit"
 	"github.com/ursishant/airbridge/server-go/internal/security"
@@ -219,9 +220,27 @@ func main() {
 		}
 	}
 
+	mediaCtrl := osmedia.New(osmedia.Config{})
+	mediaPoller := osmedia.NewPoller(osmedia.PollerConfig{
+		Controller: mediaCtrl,
+		IsEnabled: func() bool {
+			return st.RoomSettings().AllowRemoteMediaControl
+		},
+		HasClients: func() bool {
+			return hb.ActiveClientCount() > 0
+		},
+		OnUpdate: func(ms osmedia.MediaState) {
+			hb.Broadcast(map[string]any{
+				"type":    "media_state_update",
+				"payload": ms,
+			})
+		},
+	})
+	hb.SetMediaHooks(mediaCtrl, mediaPoller.NotifyStateChanged, mediaPoller.RecordBroadcastState)
 	hb.SetClipboardHooks(
 		func() {
 			clipWatcher.NotifyStateChanged()
+			mediaPoller.NotifyStateChanged()
 			go refreshTray()
 		},
 		func(text string) {
@@ -303,6 +322,8 @@ func main() {
 	defer stopCleanup()
 	clipWatcher.Start(cleanupCtx)
 	defer clipWatcher.Stop()
+	mediaPoller.Start(cleanupCtx)
+	defer mediaPoller.Stop()
 	go func() {
 		ticker := time.NewTicker(5 * time.Minute)
 		defer ticker.Stop()

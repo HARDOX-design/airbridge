@@ -1538,12 +1538,13 @@ export const Header: React.FC<HeaderProps> = ({
                       </div>
 
                       {/* Room Permissions with pure GPU translateX Spring Toggles */}
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         {(
                           [
                             { key: 'allowUploads', label: t('header.perm.uploads'), val: roomSettings.allowUploads },
                             { key: 'allowClipboard', label: t('header.perm.clipboard'), val: roomSettings.allowClipboard },
                             { key: 'allowChat', label: t('header.perm.chat'), val: roomSettings.allowChat },
+                            { key: 'allowRemoteMediaControl', label: t('header.perm.remoteMedia'), val: Boolean(roomSettings.allowRemoteMediaControl) },
                           ] as const
                         ).map((perm) => (
                           <button

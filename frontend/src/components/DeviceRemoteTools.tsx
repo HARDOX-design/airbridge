@@ -1,7 +1,8 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { ExternalLink, Globe, QrCode, Send, WifiOff } from 'lucide-react';
 import { getAsyncActionControlState } from '../utils/aria';
-import type { ConnectedDevice, RingTarget, RoomDirectoryEntry, ServerInfo, ShowToastOptions } from '../hooks/useWebSocket';
+import type { ConnectedDevice, RingTarget, RoomDirectoryEntry, RoomSettings, ServerInfo, ShowToastOptions } from '../hooks/useWebSocket';
+import type { MediaAction, RemoteMediaState } from '../utils/remoteMedia';
 import { deduplicateDevices } from '../hooks/useWebSocket';
 import { buildRingPickerPeers } from '../utils/commandPalette';
 import {
@@ -14,6 +15,7 @@ import { requestHostAction } from '../utils/hostActions';
 import { isCapabilitySupported } from '../utils/serverCapabilities';
 import { normalizeHandoffUrl } from '../utils/urlLinks';
 import { M3VolumeIcon, M3VibrateIcon } from './M3Icons';
+import { RemoteMediaCard } from './RemoteMediaCard';
 import { RoomDirectoryCard } from './RoomDirectoryCard';
 import { getHostLabel } from '../utils/deviceOs';
 import { getFallbackLang, useTranslation } from '../i18n';
@@ -26,6 +28,13 @@ interface DeviceRemoteToolsProps {
   roomDirectory?: RoomDirectoryEntry[];
   myDeviceId?: string;
   serverInfo?: ServerInfo | null;
+  roomSettings?: RoomSettings;
+  mediaState?: RemoteMediaState | null;
+  onRequestMediaState?: () => void;
+  onSendMediaCommand?: (action: MediaAction) => boolean;
+  onSetHostVolume?: (volume: number) => boolean;
+  onSetHostMute?: (muted?: boolean) => boolean;
+  onUpdateRoomSettings?: (updates: Partial<RoomSettings>) => Promise<boolean>;
   onRingDevice: (target: RingTarget, targetDeviceId?: string, targetLabel?: string) => void;
   onPingMac: () => void;
   onSendUrlToDevice?: (targetDeviceId: string, url: string, targetLabel?: string) => boolean;
@@ -54,6 +63,13 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   roomDirectory = [],
   myDeviceId,
   serverInfo,
+  roomSettings,
+  mediaState = null,
+  onRequestMediaState,
+  onSendMediaCommand,
+  onSetHostVolume,
+  onSetHostMute,
+  onUpdateRoomSettings,
   onRingDevice,
   onPingMac,
   onSendUrlToDevice,
@@ -91,6 +107,18 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   const isHost = Boolean(serverInfo?.isHost);
   const canOpenUrlOnHost =
     isHost && isCapabilitySupported(serverInfo?.capabilities, 'openUrl');
+  const supportsRemoteMedia = isCapabilitySupported(
+    serverInfo?.capabilities,
+    'remoteMediaControl'
+  );
+  const canUpdateRoomSettings = isCapabilitySupported(
+    serverInfo?.capabilities,
+    'roomSettings'
+  );
+  const allowRemoteMediaControl = Boolean(
+    roomSettings?.allowRemoteMediaControl ??
+      serverInfo?.roomSettings?.allowRemoteMediaControl
+  );
 
   const cleanDevices = deduplicateDevices(devices);
   const otherDevices = myDeviceId
@@ -324,6 +352,22 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
         </div>
 
         <div className="ab-card divide-y" style={{ borderColor: 'var(--border)' }}>
+          {supportsRemoteMedia && (
+            <RemoteMediaCard
+              isConnected={isConnected}
+              isHost={isHost}
+              hostLabel={hostLabel}
+              allowRemoteMediaControl={allowRemoteMediaControl}
+              canUpdateRoomSettings={canUpdateRoomSettings}
+              mediaState={mediaState}
+              onRequestMediaState={onRequestMediaState}
+              onSendMediaCommand={onSendMediaCommand}
+              onSetHostVolume={onSetHostVolume}
+              onSetHostMute={onSetHostMute}
+              onUpdateRoomSettings={onUpdateRoomSettings}
+            />
+          )}
+
           <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3" style={{ borderColor: 'var(--border)' }}>
             <div className="flex items-center gap-3 min-w-0">
               <M3VibrateIcon className="w-5 h-5 shrink-0" style={{ color: isConnected ? 'var(--success)' : 'var(--text-tertiary)' }} />

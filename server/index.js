@@ -44,6 +44,7 @@ const {
   hasHiddenPathSegment,
 } = require('./lib/uploadPaths');
 const { createOsClipboardPoller } = require('./lib/osClipboardPoller');
+const { getOsMediaController, createOsMediaPoller } = require('./lib/osMedia');
 const {
   probeOsClipboardCapabilities,
   formatHostClipboardStatus,
@@ -994,6 +995,10 @@ const allowOpenUrlRequest = createSocketRateLimiter({
   maxMessages: 5,
   windowMs: 10000,
 });
+const allowMediaControlRequest = createSocketRateLimiter({
+  maxMessages: 20,
+  windowMs: 10000,
+});
 const MAX_OPEN_URL_LENGTH = 2048;
 
 function validateOpenUrlPayload(rawUrl) {
@@ -1713,6 +1718,7 @@ function kickDeviceById(deviceId) {
   }
   broadcastDevicesList();
   osClipboardPoller?.refresh();
+  osMediaPoller?.refresh();
   trayController?.scheduleRefresh();
 }
 
@@ -2038,6 +2044,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
   }
 
   osClipboardPoller?.refresh();
+  osMediaPoller?.refresh();
   trayController?.scheduleRefresh();
 
   function sendClientInit(targetWs, snapshot = null) {
@@ -2554,6 +2561,113 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           break;
         }
 
+        case 'media_state_request': {
+          const mediaCtrl = getOsMediaController();
+          const mediaEnabled = Boolean(
+            s.roomSettings && s.roomSettings.allowRemoteMediaControl === true,
+          );
+          if (!mediaEnabled) {
+            ws.send(
+              JSON.stringify({
+                type: 'media_state_update',
+                payload: mediaCtrl.buildDisabledState(),
+              }),
+            );
+            break;
+          }
+          const mediaState = await mediaCtrl.readState({
+            enabled: true,
+          });
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(
+              JSON.stringify({
+                type: 'media_state_update',
+                payload: mediaState,
+              }),
+            );
+          }
+          break;
+        }
+
+        case 'media_command':
+        case 'volume_set':
+        case 'volume_mute': {
+          if (!allowMediaControlRequest(ws)) {
+            ws.send(
+              JSON.stringify({
+                type: 'media_error',
+                code: 'RATE_LIMITED',
+                reason: 'rate_limited',
+                message:
+                  'Too many media control requests. Please wait a moment.',
+              }),
+            );
+            break;
+          }
+          const mediaEnabled = Boolean(
+            s.roomSettings && s.roomSettings.allowRemoteMediaControl === true,
+          );
+          if (!mediaEnabled) {
+            ws.send(
+              JSON.stringify({
+                type: 'media_error',
+                code: 'PERMISSION_DENIED',
+                reason: 'disabled_by_host',
+                message: 'Remote media control is disabled by the room host',
+              }),
+            );
+            break;
+          }
+          const mediaCtrl = getOsMediaController();
+          const payloadSource =
+            msg.payload &&
+            typeof msg.payload === 'object' &&
+            !Array.isArray(msg.payload)
+              ? msg.payload
+              : msg;
+          let result;
+          if (msg.type === 'media_command') {
+            const action =
+              typeof msg.action === 'string'
+                ? msg.action
+                : payloadSource.action;
+            result = await mediaCtrl.executeMediaCommand(action);
+          } else if (msg.type === 'volume_set') {
+            const rawVol =
+              msg.volume !== undefined
+                ? msg.volume
+                : msg.level !== undefined
+                  ? msg.level
+                  : payloadSource.volume !== undefined
+                    ? payloadSource.volume
+                    : payloadSource.level;
+            result = await mediaCtrl.setVolume(rawVol);
+          } else {
+            const rawMuted =
+              msg.muted !== undefined ? msg.muted : payloadSource.muted;
+            result = await mediaCtrl.setMute(rawMuted);
+          }
+          if (!result.ok) {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(
+                JSON.stringify({
+                  type: 'media_error',
+                  code: result.code,
+                  reason: result.reason,
+                  message: result.message,
+                }),
+              );
+            }
+            break;
+          }
+          osMediaPoller?.recordBroadcastState(result.state);
+          broadcast({
+            type: 'media_state_update',
+            payload: result.state,
+          });
+          break;
+        }
+
         case 'send_message': {
           if (
             !ws.isHost &&
@@ -2790,6 +2904,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
     const info = connectedClients.get(ws);
     connectedClients.delete(ws);
     osClipboardPoller?.refresh();
+    osMediaPoller?.refresh();
     trayController?.scheduleRefresh();
     if (ws.deviceIpRegistered && info && info.id) {
       const targetIp = ws.remoteIp || info.ip || ip;
@@ -2852,6 +2967,7 @@ async function updateHostClipboardSyncPolicy(patch = {}) {
 }
 
 let osClipboardPoller = null;
+let osMediaPoller = null;
 const startupClipboardCapabilities = probeOsClipboardCapabilities();
 if (process.env.NODE_ENV !== 'test') {
   const clipboardCapabilities = startupClipboardCapabilities;
@@ -2897,6 +3013,14 @@ if (process.env.NODE_ENV !== 'test') {
     });
     osClipboardPoller.start();
   }
+  osMediaPoller = createOsMediaPoller({
+    controller: getOsMediaController(),
+    isEnabled: () =>
+      Boolean(stateStore.getState()?.roomSettings?.allowRemoteMediaControl),
+    hasClients: () => connectedClients.size > 0,
+    broadcast,
+  });
+  osMediaPoller.start();
 }
 
 // Periodic heartbeat
@@ -2997,6 +3121,9 @@ wss.on('close', () => {
   directPipeManager.destroyAll();
   if (osClipboardPoller) {
     osClipboardPoller.stop();
+  }
+  if (osMediaPoller) {
+    osMediaPoller.stop();
   }
 });
 
@@ -3184,6 +3311,7 @@ app.use(
     broadcastDevicesList,
     onRoomSettingsUpdated: () => {
       osClipboardPoller?.refresh();
+      osMediaPoller?.refresh({ forceBroadcast: true });
     },
     onOfficeSecurityUpdated: () => {
       trayController.scheduleRefresh();
@@ -4361,6 +4489,9 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
     } catch {}
     if (osClipboardPoller) {
       osClipboardPoller.stop();
+    }
+    if (osMediaPoller) {
+      osMediaPoller.stop();
     }
     const forceExit = setTimeout(() => process.exit(0), 1500);
     forceExit.unref?.();
