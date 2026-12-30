@@ -2223,39 +2223,38 @@ const RoomDashboardContent: React.FC = () => {
                     <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full ${autoClipSync ? 'bg-emerald-500' : 'bg-zinc-400'}`} />
                     <span>{autoClipSync ? t('app.liveClipOn') : t('app.liveClipOff')}</span>
                   </button>
-                  {serverInfo?.isHost && (
-                    <button
-                      type="button"
-                      data-testid="host-clipboard-privacy-indicator"
-                      onClick={() => setIsOfficeSecurityOpen(true)}
-                      aria-label={t('app.hostClipPrivacyButtonAria', {
-                        status: hostClipboardPolicy.excludePasswords
-                          ? t('app.hostClipPrivacyProtected')
-                          : t('app.hostClipPrivacyOpen'),
-                      })}
-                      title={t('officeSecurity.hostClipboardTitle')}
-                      className="apple-press inline-flex items-center gap-1 min-h-[26px] px-2 py-1 rounded-full text-[11px] font-medium border transition-colors cursor-pointer"
-                      style={{
-                        background: 'var(--surface-alt)',
-                        borderColor: 'var(--border)',
-                        color: 'var(--text-secondary)',
-                      }}
-                    >
-                      <ShieldCheck
-                        aria-hidden="true"
-                        className={`w-3.5 h-3.5 shrink-0 ${
-                          hostClipboardPolicy.excludePasswords
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : 'text-amber-600 dark:text-amber-400'
-                        }`}
-                      />
-                      <span className="hidden md:inline">
-                        {hostClipboardPolicy.excludePasswords
-                          ? t('app.hostClipPrivacyProtected')
-                          : t('app.hostClipPrivacyOpen')}
-                      </span>
-                    </button>
-                  )}
+                  {serverInfo?.isHost && (() => {
+                    const hostClipPrivacyStatus = hostClipboardPolicy.excludePasswords
+                      ? t('app.hostClipPrivacyProtected')
+                      : t('app.hostClipPrivacyOpen');
+                    return (
+                      <button
+                        type="button"
+                        data-testid="host-clipboard-privacy-indicator"
+                        onClick={() => setIsOfficeSecurityOpen(true)}
+                        aria-label={t('app.hostClipPrivacyButtonAria', {
+                          status: hostClipPrivacyStatus,
+                        })}
+                        title={t('officeSecurity.hostClipboardTitle')}
+                        className="apple-press inline-flex items-center gap-1 min-h-[26px] px-2 py-1 rounded-full text-[11px] font-medium border transition-colors cursor-pointer"
+                        style={{
+                          background: 'var(--surface-alt)',
+                          borderColor: 'var(--border)',
+                          color: 'var(--text-secondary)',
+                        }}
+                      >
+                        <ShieldCheck
+                          aria-hidden="true"
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            hostClipboardPolicy.excludePasswords
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-amber-600 dark:text-amber-400'
+                          }`}
+                        />
+                        <span className="hidden md:inline">{hostClipPrivacyStatus}</span>
+                      </button>
+                    );
+                  })()}
                   {clipboardItems[0] && (
                     <button
                       type="button"

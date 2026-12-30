@@ -209,8 +209,7 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
         checked={localEnabled}
         onChange={onToggleProtection}
         disabled={!isHost}
-        activeColor="bg-[#10B981]"
-        ariaLabel={t('officeSecurity.enableProtection')}
+        tone="success"
         className="mb-3"
       />
 
@@ -333,8 +332,7 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
               icon={<Inbox className="w-4 h-4 text-[var(--accent)] dark:text-[#38BDF8]" />}
               checked={localRequireReceiveReview}
               onChange={onToggleReceiveReview}
-              activeColor="bg-[#0071E3]"
-              ariaLabel={t('officeSecurity.receiveReviewAriaLabel')}
+              tone="accent"
             />
           )}
         </div>
@@ -411,8 +409,7 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
                 if (!onUpdateHostClipboardPolicy || isUpdatingHostClipboardPolicy) return;
                 void onUpdateHostClipboardPolicy({ paused: !hostClipboardPolicy.paused });
               }}
-              activeColor="bg-[#10B981]"
-              ariaLabel={t('officeSecurity.hostClipboardSyncAria')}
+              tone="success"
             />
             <ToggleCard
               title={t('officeSecurity.hostClipboardExcludePasswordsTitle')}
@@ -426,8 +423,7 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
                   excludePasswords: !hostClipboardPolicy.excludePasswords,
                 });
               }}
-              activeColor="bg-[#0071E3]"
-              ariaLabel={t('officeSecurity.hostClipboardExcludePasswordsAria')}
+              tone="accent"
             />
           </div>
         </section>
@@ -511,8 +507,7 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
               checked={localRequireApproval}
               onChange={onToggleRequireApproval}
               disabled={!isHost}
-              activeColor="bg-[#0071E3]"
-              ariaLabel={t('officeSecurity.requireApproval')}
+              tone="accent"
               className="mb-3"
             />
           </m.div>
