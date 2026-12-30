@@ -1577,6 +1577,7 @@
   "fileTransfer.searchMatchesSingle": "{count} matching file in Shared Vault",
   "fileTransfer.searchMatchesPlural": "{count} matching files in Shared Vault",
   "fileTransfer.visibleItemsOnly": "Visible items only",
+  "app.hostClipPrivacyPaused": "Paused",
   "app.hostClipPrivacyProtected": "Passwords filtered",
   "app.hostClipPrivacyOpen": "Password filter off",
   "app.hostClipPrivacyButtonAria": "Host clipboard privacy settings ({status})",

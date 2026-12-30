@@ -1577,6 +1577,7 @@
   "fileTransfer.searchMatchesSingle": "共有ボールトに {count} 件の一致するファイル",
   "fileTransfer.searchMatchesPlural": "共有ボールトに {count} 件の一致するファイル",
   "fileTransfer.visibleItemsOnly": "表示中の項目のみ",
+  "app.hostClipPrivacyPaused": "一時停止中",
   "app.hostClipPrivacyProtected": "パスワードを除外中",
   "app.hostClipPrivacyOpen": "パスワード除外オフ",
   "app.hostClipPrivacyButtonAria": "ホストクリップボードのプライバシー設定（{status}）",

@@ -1577,6 +1577,7 @@
   "fileTransfer.searchMatchesSingle": "共享文件库中有 {count} 个匹配文件",
   "fileTransfer.searchMatchesPlural": "共享文件库中有 {count} 个匹配文件",
   "fileTransfer.visibleItemsOnly": "仅限可见项目",
+  "app.hostClipPrivacyPaused": "已暂停",
   "app.hostClipPrivacyProtected": "已过滤密码",
   "app.hostClipPrivacyOpen": "密码过滤已关闭",
   "app.hostClipPrivacyButtonAria": "主机剪贴板隐私设置（{status}）",

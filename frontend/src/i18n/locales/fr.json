@@ -1577,6 +1577,7 @@
   "fileTransfer.searchMatchesSingle": "{count} fichier correspondant dans le Coffre partagé",
   "fileTransfer.searchMatchesPlural": "{count} fichiers correspondants dans le Coffre partagé",
   "fileTransfer.visibleItemsOnly": "Éléments visibles uniquement",
+  "app.hostClipPrivacyPaused": "En pause",
   "app.hostClipPrivacyProtected": "Mots de passe filtrés",
   "app.hostClipPrivacyOpen": "Filtre de mots de passe désactivé",
   "app.hostClipPrivacyButtonAria": "Paramètres de confidentialité du presse-papiers hôte ({status})",

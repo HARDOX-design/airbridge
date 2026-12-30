@@ -272,4 +272,58 @@ describe('createHostClipboardPolicyController', () => {
 
     controller.dispose();
   });
+
+  it('does not overwrite in-flight optimistic updates on concurrent syncServerSeed and applies later WS toggles back to prior state', async () => {
+    let resolvePatch!: (value: HostClipboardSyncUpdateResult) => void;
+    const patchPromise = new Promise<HostClipboardSyncUpdateResult>((resolve) => {
+      resolvePatch = resolve;
+    });
+
+    const controller = createHostClipboardPolicyController({
+      isHost: true,
+      initialPolicy: { paused: false, excludePasswords: true },
+      getHeaders: () => ({ 'x-airbridge-host-token': 'tok' }),
+      patchPolicy: () => patchPromise,
+    });
+
+    // Start optimistic pause from web UI
+    const updatePromise = controller.updatePolicy({ paused: true });
+    assert.equal(controller.getSnapshot().isUpdating, true);
+    assert.deepEqual(controller.getSnapshot().policy, {
+      paused: true,
+      excludePasswords: true,
+    });
+
+    // Concurrent WS event arrives with stale/different values while PATCH is in flight: must be ignored
+    controller.syncServerSeed({ paused: false, excludePasswords: false });
+    assert.deepEqual(controller.getSnapshot().policy, {
+      paused: true,
+      excludePasswords: true,
+    });
+
+    // Finish PATCH
+    resolvePatch({ ok: true, policy: { paused: true, excludePasswords: true } });
+    await updatePromise;
+    assert.equal(controller.getSnapshot().isUpdating, false);
+    assert.deepEqual(controller.getSnapshot().policy, {
+      paused: true,
+      excludePasswords: true,
+    });
+
+    // Go tray now unpauses back to the initial { paused: false, excludePasswords: true } state via WS
+    controller.syncServerSeed({ paused: false, excludePasswords: true });
+    assert.deepEqual(controller.getSnapshot().policy, {
+      paused: false,
+      excludePasswords: true,
+    });
+
+    // Go tray toggles excludePasswords to false via WS
+    controller.syncServerSeed({ paused: false, excludePasswords: false });
+    assert.deepEqual(controller.getSnapshot().policy, {
+      paused: false,
+      excludePasswords: false,
+    });
+
+    controller.dispose();
+  });
 });

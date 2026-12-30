@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ursishant/airbridge/server-go/internal/clipimg"
@@ -239,5 +240,159 @@ func TestHostClipboardSyncPatchPersistsConfig(t *testing.T) {
 	}
 	if snap.HostClipboardSync == nil || !snap.HostClipboardSync.Paused || snap.HostClipboardSync.ExcludePasswords {
 		t.Fatalf("unexpected persisted policy on disk: %+v", snap.HostClipboardSync)
+	}
+}
+
+func TestHostClipboardSyncPatchBroadcastsHostOnlyAndRefreshesTray(t *testing.T) {
+	base := t.TempDir()
+	uploadsDir := filepath.Join(base, "uploads")
+	dataDir := filepath.Join(base, "data")
+
+	store, err := vault.Open(uploadsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	clips, err := clipimg.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = clips.Close() })
+
+	st := state.New()
+	sec := security.New()
+	hb := hub.New(st, clips)
+	oc := osclip.New(osclip.Config{Platform: "linux"})
+
+	var trayRefreshes atomic.Int32
+	cfg := config.Config{
+		Host:       "127.0.0.1",
+		Port:       5050,
+		UploadsDir: uploadsDir,
+		DataDir:    dataDir,
+		Version:    "2.0.0",
+	}
+	info := netinfo.Info{
+		PrimaryIP:     "192.168.1.10",
+		AllIPs:        []string{"192.168.1.10"},
+		Hostname:      "test-host",
+		LocalHostname: "test-host.local",
+		OSDisplay:     "macOS",
+		IsMac:         true,
+	}
+
+	api := New(cfg, store, info, Options{
+		State:         st,
+		Clips:         clips,
+		Hub:           hb,
+		Security:      sec,
+		OSClip:        oc,
+		OnTrayRefresh: func() { trayRefreshes.Add(1) },
+	})
+	ts := httptest.NewServer(api.Handler())
+	t.Cleanup(ts.Close)
+
+	hostWS, status := dialWSWithHeaders(t, ts.URL, "ws?id=dev_host&name=HostMac", nil)
+	if status != http.StatusSwitchingProtocols {
+		t.Fatalf("expected host 101, got %d", status)
+	}
+	_ = waitForWSType(t, hostWS, "init")
+
+	peerWS, status := dialWSWithHeaders(t, ts.URL, "ws?id=dev_peer&name=Phone", map[string]string{
+		"X-Airbridge-Simulated-Peer": "1",
+	})
+	if status != http.StatusSwitchingProtocols {
+		t.Fatalf("expected peer 101, got %d", status)
+	}
+	_ = waitForWSType(t, peerWS, "init")
+
+	// 1. PATCH /api/clipboard/host-sync broadcasts host_clipboard_policy_updated to host only and refreshes tray.
+	patchReq, _ := http.NewRequest(
+		http.MethodPatch,
+		ts.URL+"/api/clipboard/host-sync",
+		strings.NewReader(`{"paused":true,"excludePasswords":false}`),
+	)
+	patchReq.Header.Set("Content-Type", "application/json")
+	patchReq.Header.Set("X-Airbridge-Host-Token", sec.HostSecret())
+	patchRes, err := http.DefaultClient.Do(patchReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patchRes.Body.Close()
+	if patchRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 from PATCH /api/clipboard/host-sync, got %d", patchRes.StatusCode)
+	}
+	if got := trayRefreshes.Load(); got != 1 {
+		t.Fatalf("expected 1 tray refresh after host clipboard PATCH, got %d", got)
+	}
+
+	hostMsg := waitForWSType(t, hostWS, "host_clipboard_policy_updated")
+	policyMap, ok := hostMsg["hostClipboardSync"].(map[string]any)
+	if !ok || policyMap["paused"] != true || policyMap["excludePasswords"] != false {
+		t.Fatalf("unexpected host_clipboard_policy_updated payload: %#v", hostMsg)
+	}
+
+	// 2. POST /api/office/room-settings refreshes tray and acts as a sentinel for peerWS.
+	roomReq, _ := http.NewRequest(
+		http.MethodPost,
+		ts.URL+"/api/office/room-settings",
+		strings.NewReader(`{"allowClipboard":false}`),
+	)
+	roomReq.Header.Set("Content-Type", "application/json")
+	roomReq.Header.Set("X-Airbridge-Host-Token", sec.HostSecret())
+	roomRes, err := http.DefaultClient.Do(roomReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roomRes.Body.Close()
+	if roomRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 from POST /api/office/room-settings, got %d", roomRes.StatusCode)
+	}
+	if got := trayRefreshes.Load(); got != 2 {
+		t.Fatalf("expected 2 tray refreshes after room settings update, got %d", got)
+	}
+
+	// Drain peerWS until room_settings_updated arrives; fail if host_clipboard_policy_updated ever leaked.
+	sawRoomSettings := false
+	for i := 0; i < 12; i++ {
+		op, payload := readWSFrame(t, peerWS)
+		if op != 1 {
+			continue
+		}
+		var msg map[string]any
+		if err := json.Unmarshal(payload, &msg); err != nil {
+			t.Fatalf("invalid peer json frame: %v", err)
+		}
+		if msg["type"] == "host_clipboard_policy_updated" {
+			t.Fatalf("non-host peer unexpectedly received host_clipboard_policy_updated: %#v", msg)
+		}
+		if msg["type"] == "room_settings_updated" {
+			sawRoomSettings = true
+			break
+		}
+	}
+	if !sawRoomSettings {
+		t.Fatal("expected peerWS to receive room_settings_updated sentinel")
+	}
+
+	// 3. POST /api/office/configure refreshes tray immediately on Office PIN changes.
+	officeReq, _ := http.NewRequest(
+		http.MethodPost,
+		ts.URL+"/api/office/configure",
+		strings.NewReader(`{"enabled":true,"requireApproval":false,"pin":"4829"}`),
+	)
+	officeReq.Header.Set("Content-Type", "application/json")
+	officeReq.Header.Set("X-Airbridge-Host-Token", sec.HostSecret())
+	officeRes, err := http.DefaultClient.Do(officeReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	officeRes.Body.Close()
+	if officeRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 from POST /api/office/configure, got %d", officeRes.StatusCode)
+	}
+	if got := trayRefreshes.Load(); got != 3 {
+		t.Fatalf("expected 3 tray refreshes after Office PIN update, got %d", got)
 	}
 }
