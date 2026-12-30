@@ -3145,6 +3145,9 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                 {headingText}
               </h3>
               <p
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
                 className="text-xs font-mono tabular-nums mt-0.5"
                 style={{ color: 'var(--text-secondary)' }}
                 data-testid="direct-drop-status"
@@ -3287,7 +3290,11 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                           </p>
                         )}
                         {row.status === 'failed' && row.error && (
-                          <p className="text-[11px] truncate mt-0.5" style={{ color: 'var(--status-danger-text)' }}>
+                          <p
+                            lang={row.errorLang}
+                            className="text-[11px] truncate mt-0.5"
+                            style={{ color: 'var(--status-danger-text)' }}
+                          >
                             {row.error}
                           </p>
                         )}
