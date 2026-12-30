@@ -1047,3 +1047,49 @@ func TestOpenURLRequestRoutingValidationAndRateLimit(t *testing.T) {
 		t.Fatalf("rate-limited request must not reach target")
 	}
 }
+
+func TestOnClientsChangedFiresOnJoinIdentifyAndLeave(t *testing.T) {
+	h := New(state.New(), nil)
+	h.pingInterval = 0
+	h.pongWait = 0
+
+	changedCh := make(chan struct{}, 16)
+	h.SetClipboardHooks(func() {
+		select {
+		case changedCh <- struct{}{}:
+		default:
+		}
+	}, nil, nil, nil)
+
+	waitChanged := func(label string) {
+		t.Helper()
+		select {
+		case <-changedCh:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for onClientsChanged (%s)", label)
+		}
+	}
+
+	srvConn, rawConn, cleanup := newTestWSConn(t)
+	defer cleanup()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.ServeConn(srvConn, state.DeviceInfo{ID: "peer_1", Name: "LAN Device", OS: "Browser"}, false, map[string]any{})
+	}()
+
+	// 1. Join triggers onClientsChanged.
+	waitChanged("join")
+
+	// 2. Identify changing Name/OS triggers onClientsChanged.
+	if err := writeMaskedClientFrame(rawConn, 0x1, []byte(`{"type":"identify","payload":{"id":"peer_1","name":"Pixel 9","os":"Android"}}`)); err != nil {
+		t.Fatalf("write identify: %v", err)
+	}
+	waitChanged("identify")
+
+	// 3. Disconnect triggers onClientsChanged.
+	_ = rawConn.Close()
+	waitChanged("leave")
+	<-done
+}
