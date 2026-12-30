@@ -1,22 +1,22 @@
 # AirBridge Go Backend (`server-go/`)
 
-Pure-Go rewrite of the AirBridge host server targeting a **single native binary** (`2.9 MB` to `4.4 MB` compressed) with the full React frontend embedded and **zero external Go dependencies** (Go `1.25` standard library only).
+Pure-Go rewrite of the AirBridge host server targeting a **single native binary** (`3.1 MB` to `4.5 MB` compressed) with the full React frontend embedded and **zero external Go dependencies** (Go `1.25` standard library only).
 
-This engine ships as the **`go-beta-1` (`v2.0.0-beta.1`) pre-release** and lives side-by-side with the existing Node.js server (`server/`), which remains the default `v1.2.0` release until full parity is verified. See [MIGRATION.md](MIGRATION.md) for phase history and the remaining pre-switchover checklist.
+This engine ships as the **`go-beta-2` (`v2.0.0-beta.2`) pre-release** and lives side-by-side with the existing Node.js server (`server/`), which remains the default `v1.2.0` release until full parity is verified. See [MIGRATION.md](MIGRATION.md) for phase history and the remaining pre-switchover checklist.
 
 ## Why Go?
 
 In the Node.js SEA standalone build (`v1.2.0`), roughly `94%` of the binary (`71.27 MB` out of `75.7 MB` on macOS arm64) is the bundled Node.js runtime, while AirBridge itself is only `4.43 MB`. Moving the host backend to pure Go eliminates the JS runtime overhead without changing the React frontend or the HTTP/WebSocket protocol.
 
-| Target | Node SEA `v1.2.0` | Go Beta 1 (`v2.0.0-beta.1`) | Go Raw Binary | Reduction |
-|:---|---:|---:|---:|---:|
-| `macos-arm64` | `19.2 MB` | **`3.1 MB`** (`3,204,000 B`) | `10.6 MB` | `-84.1%` (`6.3x` smaller) |
-| `macos-x64` | `21.3 MB` | **`3.4 MB`** (`3,561,684 B`) | `11.2 MB` | `-84.0%` (`6.3x` smaller) |
-| `linux-arm64` | `22.5 MB` | **`2.9 MB`** (`3,086,744 B`) | `10.4 MB` | `-86.9%` (`7.6x` smaller) |
-| `linux-x64` | `23.3 MB` | **`3.4 MB`** (`3,533,744 B`) | `11.0 MB` | `-85.6%` (`6.9x` smaller) |
-| `windows-x64` | `26.2 MB` | **`4.4 MB`** (`4,599,947 B`) | `11.3 MB` | `-83.3%` (`6.0x` smaller) |
+| Target | Node SEA `v1.2.0` | Go Beta 2 (`v2.0.0-beta.2`) | Reduction |
+|:---|---:|---:|---:|
+| `macos-arm64` | `19.2 MB` | **`3.3 MB`** (`3,424,684 B`) | `-83.0%` (`5.9x` smaller) |
+| `macos-x64` | `21.3 MB` | **`3.6 MB`** (`3,792,612 B`) | `-83.0%` (`5.9x` smaller) |
+| `linux-arm64` | `22.5 MB` | **`3.1 MB`** (`3,302,104 B`) | `-86.0%` (`7.1x` smaller) |
+| `linux-x64` | `23.3 MB` | **`3.6 MB`** (`3,767,244 B`) | `-84.6%` (`6.5x` smaller) |
+| `windows-x64` | `26.2 MB` | **`4.5 MB`** (`4,766,678 B`) | `-82.7%` (`5.8x` smaller) |
 
-All beta archives include the fresh `v1.2.0` React UI (`2.7 MB` uncompressed, all 8 languages).
+All beta archives include the latest embedded React UI (all 8 languages) plus `airbridge-go-release.json` and SLSA build provenance attestations.
 
 ## Quick Start
 

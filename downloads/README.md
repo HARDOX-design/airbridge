@@ -48,8 +48,8 @@ Latest release page: https://github.com/ursishant/airbridge/releases/latest
   - **Windows:** extract `AirBridge-v1.2.0-windows-x64.zip` and click **More info** -> **Run anyway** if SmartScreen prompts.
   - **Linux (x64):** run `tar -xJf AirBridge-v1.2.0-linux-x64.tar.xz && chmod +x AirBridge-linux-x64 && ./AirBridge-linux-x64` (or use `curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash` to install to `~/.local/bin/airbridge`).
   - **Linux (ARM64):** run `tar -xJf AirBridge-v1.2.0-linux-arm64.tar.xz && chmod +x AirBridge-linux-arm64 && ./AirBridge-linux-arm64`.
-- **Optional Pure-Go Beta Installer (`go-beta-1`):** To test the experimental Pure-Go engine instead of stable `v1.2.0`, opt in explicitly (add `--autostart` only if you want background login startup):
+- **Optional Pure-Go Beta Installer (`go-beta-2`):** To test the experimental Pure-Go engine instead of stable `v1.2.0`, opt in explicitly (add `--autostart` only if you want background login startup):
   ```bash
-  curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash -s -- --channel go-beta --tag go-beta-1
+  curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash -s -- --channel go-beta --tag go-beta-2
   ```
 - The default opened URL is your machine's LAN IP (`http://192.168.x.x:5050`) so other devices on the same Wi-Fi can connect immediately.

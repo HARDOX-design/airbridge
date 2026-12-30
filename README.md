@@ -10,7 +10,7 @@
 
 [![CI](https://github.com/ursishant/airbridge/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ursishant/airbridge/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/ursishant/airbridge?label=Release)](https://github.com/ursishant/airbridge/releases/latest)
-[![Go Beta](https://img.shields.io/badge/Go_Beta-v2.0.0--beta.1_(2.9--4.4_MB)-00ADD8.svg?logo=go&logoColor=white)](https://github.com/ursishant/airbridge/releases/tag/go-beta-1)
+[![Go Beta](https://img.shields.io/badge/Go_Beta-v2.0.0--beta.2_(3.1--4.5_MB)-00ADD8.svg?logo=go&logoColor=white)](https://github.com/ursishant/airbridge/releases/tag/go-beta-2)
 [![Standalone](https://img.shields.io/badge/Standalone-%3C30_MB_(No_Node.js)-0A84FF.svg)](downloads/README.md)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A520-339933.svg?logo=node.js&logoColor=white)](https://nodejs.org/)
@@ -151,26 +151,26 @@ Standalone binaries are currently unsigned, so macOS Gatekeeper may block the fi
    xattr -dr com.apple.quarantine /Applications/AirBridge.app
    ```
 
-#### Experimental Beta: Pure-Go Engine (`go-beta-1` / `v2.0.0-beta.1`)
+#### Experimental Beta: Pure-Go Engine (`go-beta-2` / `v2.0.0-beta.2`)
 
-Try the preview rewrite of the AirBridge backend written in pure Go (`server-go/`, zero external Go dependencies) with the full `v1.2.0` React UI embedded in a single binary (`6.0x` to `7.6x` smaller downloads than Node SEA `v1.2.0`). Published as a **pre-release** on tag [`go-beta-1`](https://github.com/ursishant/airbridge/releases/tag/go-beta-1) (`feat/server-go-foundation` branch), so `v1.2.0` stays the latest stable release and existing auto-updaters are unaffected.
+Try the preview rewrite of the AirBridge backend written in pure Go (`server-go/`, zero external Go dependencies) with the latest React UI embedded in a single binary (`5.8x` to `7.1x` smaller downloads than Node SEA `v1.2.0`). Published as a **pre-release** on tag [`go-beta-2`](https://github.com/ursishant/airbridge/releases/tag/go-beta-2), so `v1.2.0` stays the latest stable release and existing auto-updaters are unaffected.
 
-| Platform | Beta Download (`v2.0.0-beta.1`) | Compressed Size | vs `v1.2.0` |
+| Platform | Beta Download (`v2.0.0-beta.2`) | Compressed Size | vs `v1.2.0` |
 |:---|:---|:---:|:---:|
-| macOS (Apple Silicon M1+) | [AirBridge-v2.0.0-beta.1-macos-arm64.tar.xz](https://github.com/ursishant/airbridge/releases/download/go-beta-1/AirBridge-v2.0.0-beta.1-macos-arm64.tar.xz) | **3.1 MB** | -84.1% |
-| macOS (Intel x64) | [AirBridge-v2.0.0-beta.1-macos-x64.tar.xz](https://github.com/ursishant/airbridge/releases/download/go-beta-1/AirBridge-v2.0.0-beta.1-macos-x64.tar.xz) | **3.4 MB** | -84.0% |
-| Linux (ARM64) | [AirBridge-v2.0.0-beta.1-linux-arm64.tar.xz](https://github.com/ursishant/airbridge/releases/download/go-beta-1/AirBridge-v2.0.0-beta.1-linux-arm64.tar.xz) | **2.9 MB** | -86.9% |
-| Linux (x64) | [AirBridge-v2.0.0-beta.1-linux-x64.tar.xz](https://github.com/ursishant/airbridge/releases/download/go-beta-1/AirBridge-v2.0.0-beta.1-linux-x64.tar.xz) | **3.4 MB** | -85.6% |
-| Windows (64-bit) | [AirBridge-v2.0.0-beta.1-windows-x64.zip](https://github.com/ursishant/airbridge/releases/download/go-beta-1/AirBridge-v2.0.0-beta.1-windows-x64.zip) | **4.4 MB** | -83.3% |
-| SHA-256 Checksums | [SHA256SUMS.txt](https://github.com/ursishant/airbridge/releases/download/go-beta-1/SHA256SUMS.txt) | < 1 KB | |
+| macOS (Apple Silicon M1+) | [AirBridge-v2.0.0-beta.2-macos-arm64.tar.xz](https://github.com/ursishant/airbridge/releases/download/go-beta-2/AirBridge-v2.0.0-beta.2-macos-arm64.tar.xz) | **3.3 MB** | -83.0% |
+| macOS (Intel x64) | [AirBridge-v2.0.0-beta.2-macos-x64.tar.xz](https://github.com/ursishant/airbridge/releases/download/go-beta-2/AirBridge-v2.0.0-beta.2-macos-x64.tar.xz) | **3.6 MB** | -83.0% |
+| Linux (ARM64) | [AirBridge-v2.0.0-beta.2-linux-arm64.tar.xz](https://github.com/ursishant/airbridge/releases/download/go-beta-2/AirBridge-v2.0.0-beta.2-linux-arm64.tar.xz) | **3.1 MB** | -86.0% |
+| Linux (x64) | [AirBridge-v2.0.0-beta.2-linux-x64.tar.xz](https://github.com/ursishant/airbridge/releases/download/go-beta-2/AirBridge-v2.0.0-beta.2-linux-x64.tar.xz) | **3.6 MB** | -84.6% |
+| Windows (64-bit) | [AirBridge-v2.0.0-beta.2-windows-x64.zip](https://github.com/ursishant/airbridge/releases/download/go-beta-2/AirBridge-v2.0.0-beta.2-windows-x64.zip) | **4.5 MB** | -82.7% |
+| SHA-256 Checksums | [SHA256SUMS.txt](https://github.com/ursishant/airbridge/releases/download/go-beta-2/SHA256SUMS.txt) | < 1 KB | |
 
-- **Opt-in Go beta installer (macOS / Linux):** Pass `--channel go-beta --tag go-beta-1` explicitly (installs to `~/.local/bin/airbridge`; add `--autostart` only if you want a login background service):
+- **Opt-in Go beta installer (macOS / Linux):** Pass `--channel go-beta --tag go-beta-2` explicitly (installs to `~/.local/bin/airbridge`; add `--autostart` only if you want a login background service):
   ```bash
-  curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash -s -- --channel go-beta --tag go-beta-1
+  curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash -s -- --channel go-beta --tag go-beta-2
   ```
 - **Run side-by-side without replacing `v1.2.0`**:
   ```bash
-  tar -xJf AirBridge-v2.0.0-beta.1-macos-arm64.tar.xz
+  tar -xJf AirBridge-v2.0.0-beta.2-macos-arm64.tar.xz
   PORT=5051 HTTPS_PORT=5444 ./AirBridge-macos-arm64
   ```
 - **Beta status**: Core HTTP/HTTPS, WebSockets, Room Directory, clipboard/chat, file vault, thumbnails, streaming ZIP, upload preflight, nested folders, resumable parallel chunks, Office PIN & room settings, diagnostics, network settings, native tray launching, share links & share-request SSE, and auto-updater work; only a few helpers (`POST /api/office/download-token`, `POST /api/host/stage`, `GET /api/battery`, `POST /api/update/apply-restart`, and pure-Go mDNS) are not ported yet. Unsigned beta binaries (macOS may require `xattr -d com.apple.quarantine` on first run). See [server-go/README.md](server-go/README.md) for architecture, API reference, and build instructions.

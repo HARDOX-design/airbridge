@@ -157,7 +157,7 @@ async function verifyDesktopOs(browser, url, { label, userAgent, expectedFilter,
     assert.equal(await fallbackInput.inputValue(), expectedCmd, `${label}: fallback input must match beta command`);
     if (expectedFilter === 'windows') {
       assert.match(expectedCmd, /server-go\/install\.ps1/i, 'Windows beta command must invoke server-go/install.ps1');
-      assert.match(expectedCmd, /-Tag\s+go-beta-1/i, 'Windows beta command must pass -Tag go-beta-1');
+      assert.match(expectedCmd, /-Tag\s+go-beta-\d+/i, 'Windows beta command must pass -Tag go-beta-<n>');
     }
 
     // Switching OS filter to hide this beta block must also hide its open .copy-fallback
