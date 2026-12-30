@@ -91,10 +91,12 @@ type Server struct {
 	tlsStatus      string
 	tlsErrMsg      string
 
-	thumbs     *thumbnails.Service
-	pairingSSE *pairingSSEBroker
-	mux        *http.ServeMux
-	pubAbs     string
+	thumbs          *thumbnails.Service
+	pairingSSE      *pairingSSEBroker
+	ephemeralMu     sync.Mutex
+	ephemeralTimers map[string]*time.Timer
+	mux             *http.ServeMux
+	pubAbs          string
 }
 
 type Options struct {
@@ -269,6 +271,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		tlsErrMsg:         tlsErrMsg,
 		thumbs:            thumbnails.New(thumbnails.Options{}),
 		pairingSSE:        newPairingSSEBroker(maxPairingSSEClientsTotal, maxPairingSSEClientsPerIP),
+		ephemeralTimers:   make(map[string]*time.Timer),
 		mux:               http.NewServeMux(),
 		pubAbs:            pubAbs,
 	}
@@ -276,6 +279,11 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		s.configWriter = persist.NewWriter(0, func() error {
 			return persist.SaveConfig(s.cfg.DataDir, persist.BuildConfigSnapshot(s.state, s.sec, s.shares))
 		})
+	}
+	for _, epLink := range s.shares.ListEphemeralLinks() {
+		if epLink.ExpiresAt > 0 {
+			s.scheduleEphemeralExpiry(epLink)
+		}
 	}
 	s.routes()
 	return s
@@ -428,6 +436,11 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
+			if !s.isAllowedHost(r) {
+				s.sec.LogAudit("host_rejected", clientIP(r), "Blocked host: "+truncateDetail(r.Host, 120))
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "Host not allowed"})
+				return
+			}
 			secFetchSite := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
 			if secFetchSite == "cross-site" && !isPublicShareReadRequest(r) {
 				s.sec.LogAudit("sec_fetch_blocked", clientIP(r), fmt.Sprintf("Blocked cross-site %s %s", r.Method, truncateDetail(r.URL.Path, 100)))
@@ -504,6 +517,11 @@ func (s *Server) handleAPIUnmatched(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleWSUpgrade(w http.ResponseWriter, r *http.Request) {
+	if !s.isAllowedHost(r) {
+		s.sec.LogAudit("host_rejected", clientIP(r), "Blocked WS host: "+truncateDetail(r.Host, 120))
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Host not allowed"})
+		return
+	}
 	isHost := isLoopbackRequest(r)
 	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
 		s.sec.LogAudit("sec_fetch_blocked", clientIP(r), "Blocked cross-site WS upgrade")
@@ -836,37 +854,49 @@ func applyVaultFileHeaders(w http.ResponseWriter, r *http.Request, prefix, baseN
 	w.Header().Set("Content-Disposition", formatContentDisposition("attachment", baseName))
 }
 
+func (s *Server) openVaultFile(w http.ResponseWriter, r *http.Request, prefix, dirErrMsg string) (*os.File, os.FileInfo, string, string, func(), bool) {
+	rawRel, err := decodeRequestSubpath(r, prefix)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+		return nil, nil, "", "", nil, false
+	}
+	normRel, err := vault.NormalizeRelPath(rawRel)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+		return nil, nil, "", "", nil, false
+	}
+	if !s.isFilePermitted(r, normRel) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+		return nil, nil, "", "", nil, false
+	}
+	store, release := s.acquireStore()
+	f, info, baseName, err := store.OpenFile(normRel)
+	if err != nil {
+		release()
+		switch {
+		case errors.Is(err, vault.ErrNotFound):
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "File not found"})
+		case errors.Is(err, vault.ErrIsDir):
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": dirErrMsg})
+		default:
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+		}
+		return nil, nil, "", "", nil, false
+	}
+	cleanup := func() {
+		_ = f.Close()
+		release()
+	}
+	return f, info, baseName, normRel, cleanup, true
+}
+
 func (s *Server) handleServeFile(prefix string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		rawRel, err := decodeRequestSubpath(r, prefix)
-		if err != nil {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+		f, info, baseName, normRel, cleanup, ok := s.openVaultFile(w, r, prefix, "Cannot serve directory as file")
+		if !ok {
 			return
 		}
-		normRel, err := vault.NormalizeRelPath(rawRel)
-		if err != nil {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
-			return
-		}
-		if !s.isFilePermitted(r, normRel) {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
-			return
-		}
-		store, release := s.acquireStore()
-		defer release()
-		f, info, baseName, err := store.OpenFile(normRel)
-		if err != nil {
-			switch {
-			case errors.Is(err, vault.ErrNotFound):
-				writeJSON(w, http.StatusNotFound, map[string]string{"error": "File not found"})
-			case errors.Is(err, vault.ErrIsDir):
-				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Cannot serve directory as file"})
-			default:
-				writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
-			}
-			return
-		}
-		defer f.Close()
+		defer cleanup()
 
 		if r.Method == http.MethodGet && !isLoopbackRequest(r) {
 			permitted, consumed := s.sec.ConsumeTargetedDownload(normRel, false, s.resolveClientDeviceID(r))
@@ -898,35 +928,11 @@ func (s *Server) handleServeFile(prefix string) http.HandlerFunc {
 }
 
 func (s *Server) handleServeThumbnail(w http.ResponseWriter, r *http.Request) {
-	rawRel, err := decodeRequestSubpath(r, "/api/thumbnails/")
-	if err != nil {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+	f, info, _, normRel, cleanup, ok := s.openVaultFile(w, r, "/api/thumbnails/", "Not a file")
+	if !ok {
 		return
 	}
-	normRel, err := vault.NormalizeRelPath(rawRel)
-	if err != nil {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
-		return
-	}
-	if !s.isFilePermitted(r, normRel) {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
-		return
-	}
-	store, release := s.acquireStore()
-	defer release()
-	f, info, _, err := store.OpenFile(normRel)
-	if err != nil {
-		switch {
-		case errors.Is(err, vault.ErrNotFound):
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "File not found"})
-		case errors.Is(err, vault.ErrIsDir):
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Not a file"})
-		default:
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
-		}
-		return
-	}
-	defer f.Close()
+	defer cleanup()
 
 	width := thumbnails.NormalizeWidth(r.URL.Query().Get("w"))
 	res, ok := s.thumbs.Get(normRel, f, info, width)
@@ -1665,6 +1671,9 @@ func (s *Server) canEmitHostToken(r *http.Request) bool {
 	if !isLoopbackRequest(r) {
 		return false
 	}
+	if !s.isAllowedHost(r) {
+		return false
+	}
 	secFetchSite := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
 	if secFetchSite == "cross-site" {
 		return false
@@ -1700,11 +1709,6 @@ func (s *Server) isAllowedOrigin(r *http.Request, rawOrigin string) bool {
 		return false
 	}
 
-	originNorm := normalizeHostPort(scheme, u.Host)
-	if r.Host != "" && strings.EqualFold(originNorm, normalizeHostPort(requestScheme(r), r.Host)) {
-		return true
-	}
-
 	originHost := strings.ToLower(u.Hostname())
 	if !s.isAllowedLocalHost(originHost) {
 		return false
@@ -1719,18 +1723,56 @@ func (s *Server) isAllowedOrigin(r *http.Request, rawOrigin string) bool {
 		}
 	}
 
-	if r.Host != "" && scheme == requestScheme(r) {
-		if _, reqPort, ok := splitHostPortWithDefault(requestScheme(r), r.Host); ok && originPort == reqPort {
+	return s.isAllowedPort(r, scheme, originPort)
+}
+
+func (s *Server) isAllowedHost(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	scheme := requestScheme(r)
+	host, port, ok := splitHostPortWithDefault(scheme, r.Host)
+	if !ok {
+		return false
+	}
+	if !s.isAllowedLocalHost(host) {
+		return false
+	}
+	return s.isAllowedPort(r, scheme, port)
+}
+
+func (s *Server) isAllowedPort(r *http.Request, scheme, port string) bool {
+	if port == "" {
+		return false
+	}
+	httpPort, httpsPort := s.activePorts()
+	if scheme == "http" && httpPort > 0 && port == strconv.Itoa(httpPort) {
+		return true
+	}
+	if scheme == "https" && httpsPort > 0 && port == strconv.Itoa(httpsPort) {
+		return true
+	}
+	if scheme == requestScheme(r) {
+		if lp := localAddrPort(r); lp != "" && port == lp {
 			return true
 		}
 	}
-	if scheme == "http" && s.cfg.Port > 0 && originPort == strconv.Itoa(s.cfg.Port) {
-		return true
-	}
-	if scheme == "https" && s.httpsPort > 0 && originPort == strconv.Itoa(s.httpsPort) {
-		return true
-	}
 	return false
+}
+
+func localAddrPort(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	addr, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+	if !ok || addr == nil {
+		return ""
+	}
+	_, p, err := net.SplitHostPort(addr.String())
+	if err != nil {
+		return ""
+	}
+	return p
 }
 
 func (s *Server) isAllowedLocalHost(host string) bool {
@@ -1785,14 +1827,6 @@ func splitHostPortWithDefault(scheme, hostport string) (string, string, bool) {
 		return "", "", false
 	}
 	return strings.ToLower(h), p, true
-}
-
-func normalizeHostPort(scheme, hostport string) string {
-	h, p, ok := splitHostPortWithDefault(scheme, hostport)
-	if !ok {
-		return strings.ToLower(strings.TrimSpace(hostport))
-	}
-	return net.JoinHostPort(h, p)
 }
 
 func hasJSONContentType(r *http.Request) bool {

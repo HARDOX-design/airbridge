@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // EnsureDir creates a safe non-hidden relative directory strictly inside the vault root.
@@ -127,6 +128,23 @@ func (s *Store) SaveStreamRel(rawRel, policy string, r io.Reader) (string, int64
 	}
 	s.InvalidateListCache()
 	return targetPosix, written, false, nil
+}
+
+// SetMtime updates the access and modification times of an existing regular file
+// strictly inside the vault root.
+func (s *Store) SetMtime(rawRel string, mtime time.Time) error {
+	clean, info, err := s.resolveSafeEntry(rawRel)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() || !info.Mode().IsRegular() {
+		return ErrForbidden
+	}
+	if err := s.root.Chtimes(clean, mtime, mtime); err != nil {
+		return err
+	}
+	s.InvalidateListCache()
+	return nil
 }
 
 func (s *Store) createUniqueFile(dirPosix, base string) (*os.File, string, error) {

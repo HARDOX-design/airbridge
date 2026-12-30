@@ -516,9 +516,10 @@ func (s *Server) handleUploadParallel(w http.ResponseWriter, r *http.Request) {
 		if reservation != nil {
 			reader, rollbackChunk = s.preflight.WrapChunkBudgetReader(reservation, chunkIdx, reader)
 		}
-		st, completed, saveErr := s.uploads.WriteChunkWithPolicy(fileID, ownerID, filename, effectivePolicy, chunkIdx, totalChunks, reader, store, func(normRel string) bool {
+		mtime, hasMtime := parseValidMtimeMs(fields["mtimeMs"])
+		st, completed, saveErr := s.uploads.WriteChunkWithPolicyAndMtime(fileID, ownerID, filename, effectivePolicy, chunkIdx, totalChunks, reader, store, func(normRel string) bool {
 			return s.isFilePermitted(r, normRel)
-		})
+		}, mtime, hasMtime)
 		_ = part.Close()
 		if saveErr != nil {
 			rollbackChunk()

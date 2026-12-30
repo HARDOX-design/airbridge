@@ -40,9 +40,11 @@ function renderToastIcon(type: ToastInfo['type']) {
 
 /**
  * Dedicated docked notification pill rendered directly below the Dynamic Island
- * for standard (non-undoable) toasts. Intentionally omits `role="status"`,
- * `role="alert"`, and `aria-live` so `LiveAnnouncer` in RoomDashboardApp remains
- * the single screen-reader announcement channel with zero duplicate speech.
+ * for standard (non-undoable) toasts. The pill container intentionally omits
+ * `role="status"`, `role="alert"`, and `aria-live` so `LiveAnnouncer` in
+ * RoomDashboardApp announces `toast.message` without duplicate speech, while a
+ * visually hidden (`sr-only`) colocated `role="status"` live span announces
+ * `toast.detail` when a rich toast provides non-empty detail text.
  */
 export const DockedToastPill: React.FC<DockedToastPillProps> = ({
   toast,
@@ -75,6 +77,7 @@ export const DockedToastPill: React.FC<DockedToastPillProps> = ({
   }, [toast, onDismissToast]);
 
   const canDismiss = Boolean(toast?.onDismiss || onDismissToast);
+  const hasDetail = Boolean(toast?.detail && toast.detail.trim().length > 0);
   const hasRichContent = Boolean(toast?.detail || (toast?.actions && toast.actions.length > 0));
 
   return (
@@ -115,6 +118,17 @@ export const DockedToastPill: React.FC<DockedToastPillProps> = ({
                   data-testid="docked-toast-pill-detail"
                   title={toast.detailTitle || toast.detail}
                   className="block text-[11px] font-mono truncate opacity-80 mt-0.5"
+                >
+                  {toast.detail}
+                </span>
+              )}
+              {hasDetail && (
+                <span
+                  role="status"
+                  aria-live="polite"
+                  aria-atomic="true"
+                  data-testid="docked-toast-pill-detail-live"
+                  className="sr-only"
                 >
                   {toast.detail}
                 </span>

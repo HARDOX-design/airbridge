@@ -272,6 +272,8 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   const composerFolderInputRef = useRef<HTMLInputElement | null>(null);
   const composerAddFilesBtnRef = useRef<HTMLButtonElement | null>(null);
   const composerRemoveBtnRefs = useRef<Map<DirectBatchComposerItem, HTMLButtonElement>>(new Map());
+  const batchAcceptButtonRef = useRef<HTMLButtonElement | null>(null);
+  const singleAcceptButtonRef = useRef<HTMLButtonElement | null>(null);
   const batchProgressTrackerRef = useRef<{
     key: string;
     tracker: ProgressAnnouncer;
@@ -2673,6 +2675,66 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     }
   }, [batchProgressSummary, createProgressTracker]);
 
+  const isBatchModalVisible =
+    batchState.phase !== 'idle' && batchState.phase !== 'canceled' && batchState.rows.length > 0;
+  const isIncomingBatchOffer =
+    !composerPeer &&
+    isBatchModalVisible &&
+    batchState.role === 'incoming' &&
+    batchState.phase === 'awaiting_accept';
+  const isIncomingSingleOffer =
+    !composerPeer && !isBatchModalVisible && state.phase === 'incoming';
+  const incomingBatchSelectedCount = isIncomingBatchOffer
+    ? summarizeBatchSelection(batchState.rows).selectedCount
+    : 0;
+
+  useEffect(() => {
+    if (!isIncomingBatchOffer && !isIncomingSingleOffer) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Enter') return;
+      if (e.defaultPrevented || e.isComposing || e.repeat) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      if (target) {
+        if (
+          target.isContentEditable ||
+          target.closest(
+            'input, textarea, select, [contenteditable=""], [contenteditable="true"], a[href], [role="link"]'
+          )
+        ) {
+          return;
+        }
+        const activeAcceptBtn = isIncomingBatchOffer
+          ? batchAcceptButtonRef.current
+          : singleAcceptButtonRef.current;
+        const button = target.closest('button, [role="button"]');
+        if (button && button !== activeAcceptBtn) return;
+      }
+
+      if (isIncomingBatchOffer) {
+        if (incomingBatchSelectedCount === 0) return;
+        e.preventDefault();
+        void handleAcceptIncoming('folder');
+        return;
+      }
+
+      e.preventDefault();
+      void handleAcceptIncoming();
+    };
+
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [
+    handleAcceptIncoming,
+    incomingBatchSelectedCount,
+    isIncomingBatchOffer,
+    isIncomingSingleOffer,
+  ]);
+
   // ── 1. Peer-targeted Direct Drop Batch Composer ──
   if (composerPeer) {
     return (
@@ -3058,6 +3120,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
       <AccessibleModal
         isOpen
         onClose={isIncoming ? handleDeclineIncoming : handleCancelOrClose}
+        initialFocusRef={isIncoming ? batchAcceptButtonRef : undefined}
         focusTransitionKey={`batch:${batchState.batchId}:${batchState.role}`}
         role="dialog"
         ariaLabelledBy={titleId}
@@ -3082,6 +3145,9 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                 {headingText}
               </h3>
               <p
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
                 className="text-xs font-mono tabular-nums mt-0.5"
                 style={{ color: 'var(--text-secondary)' }}
                 data-testid="direct-drop-status"
@@ -3224,7 +3290,11 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                           </p>
                         )}
                         {row.status === 'failed' && row.error && (
-                          <p className="text-[11px] truncate mt-0.5" style={{ color: 'var(--status-danger-text)' }}>
+                          <p
+                            lang={row.errorLang}
+                            className="text-[11px] truncate mt-0.5"
+                            style={{ color: 'var(--status-danger-text)' }}
+                          >
                             {row.error}
                           </p>
                         )}
@@ -3328,14 +3398,23 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
               <button
                 type="button"
                 onClick={handleDeclineIncoming}
-                className="apple-press min-h-[38px] px-4 rounded-xl text-sm font-medium border shrink-0"
+                aria-keyshortcuts="Escape"
+                className="apple-press min-h-[38px] px-4 rounded-xl text-sm font-medium border shrink-0 inline-flex items-center gap-2"
                 style={{
                   background: 'var(--surface)',
                   borderColor: 'var(--border)',
                   color: 'var(--text-primary)',
                 }}
               >
-                {t('incomingTransfer.decline')}
+                <span>{t('incomingTransfer.decline')}</span>
+                <kbd
+                  aria-hidden="true"
+                  lang="en"
+                  className="hidden sm:inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none"
+                  style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                >
+                  Esc
+                </kbd>
               </button>
               <div className="flex items-center gap-2 min-w-0">
                 {showZipChoice && (
@@ -3356,9 +3435,11 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                   </button>
                 )}
                 <button
+                  ref={batchAcceptButtonRef}
                   type="button"
                   disabled={sel.selectedCount === 0}
                   onClick={() => void handleAcceptIncoming('folder')}
+                  aria-keyshortcuts="Enter"
                   className="apple-press min-h-[38px] px-4 rounded-xl text-sm font-medium inline-flex items-center gap-1.5 disabled:opacity-50 min-w-0"
                   style={{ background: 'var(--accent)', color: 'var(--accent-on)' }}
                   data-testid="batch-accept-btn"
@@ -3370,6 +3451,13 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                       size: formatByteCount(sel.selectedBytes),
                     })}
                   </span>
+                  <kbd
+                    aria-hidden="true"
+                    lang="en"
+                    className="hidden sm:inline-flex items-center rounded border border-current/25 px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none shrink-0"
+                  >
+                    Enter
+                  </kbd>
                 </button>
               </div>
             </>
@@ -3450,6 +3538,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     <AccessibleModal
       isOpen
       onClose={isIncoming ? handleDeclineIncoming : handleCancelOrClose}
+      initialFocusRef={isIncoming ? singleAcceptButtonRef : undefined}
       focusTransitionKey={`single:${state.transferId}:${isIncoming ? 'incoming' : 'active'}`}
       role="dialog"
       ariaLabelledBy={titleId}
@@ -3580,23 +3669,41 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
           <button
             type="button"
             onClick={handleDeclineIncoming}
-            className="apple-press flex-1 h-9 rounded-xl text-xs font-semibold border"
+            aria-keyshortcuts="Escape"
+            className="apple-press flex-1 h-9 rounded-xl text-xs font-semibold border inline-flex items-center justify-center gap-1.5"
             style={{
               background: 'var(--surface)',
               borderColor: 'var(--border)',
               color: 'var(--text-secondary)',
             }}
           >
-            {t('incomingTransfer.decline')}
+            <span>{t('incomingTransfer.decline')}</span>
+            <kbd
+              aria-hidden="true"
+              lang="en"
+              className="hidden sm:inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none"
+              style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+            >
+              Esc
+            </kbd>
           </button>
           <button
+            ref={singleAcceptButtonRef}
             type="button"
             onClick={() => void handleAcceptIncoming()}
+            aria-keyshortcuts="Enter"
             className="apple-press flex-1 h-9 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5"
             style={{ background: 'var(--accent)', color: 'var(--accent-on)' }}
           >
             <Check className="w-3.5 h-3.5" aria-hidden="true" />
-            {t('common.accept')}
+            <span>{t('common.accept')}</span>
+            <kbd
+              aria-hidden="true"
+              lang="en"
+              className="hidden sm:inline-flex items-center rounded border border-current/25 px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none shrink-0"
+            >
+              Enter
+            </kbd>
           </button>
         </div>
       ) : (

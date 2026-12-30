@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,8 +15,10 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/installer"
 	"github.com/ursishant/airbridge/server-go/internal/lifecycle"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
+	"github.com/ursishant/airbridge/server-go/internal/osclip"
 	"github.com/ursishant/airbridge/server-go/internal/persist"
 	"github.com/ursishant/airbridge/server-go/internal/state"
+	"github.com/ursishant/airbridge/server-go/internal/tray"
 )
 
 func TestNewHTTPSConfigEnablesTLS13AndSessionResumption(t *testing.T) {
@@ -327,5 +330,147 @@ func TestHandleTrayActionFeedbackAndRestartGuard(t *testing.T) {
 	}
 	if clearCount == 0 || refreshCount == 0 {
 		t.Fatalf("expected clearFeedback and refresh to be invoked")
+	}
+}
+
+func TestBuildTrayPeersCapsAtMaxVisiblePeers(t *testing.T) {
+	if got := buildTrayPeers(nil); got != nil {
+		t.Fatalf("expected nil for empty devices, got %+v", got)
+	}
+	devs := []state.DeviceInfo{
+		{ID: "d1", Name: "Phone 1", OS: "Android"},
+		{ID: "d2", Name: "Laptop 2", OS: "macOS"},
+		{ID: "d3", Name: "Phone 3", OS: "iOS"},
+		{ID: "d4", Name: "Tablet 4", OS: "Android"},
+		{ID: "d5", Name: "Desktop 5", OS: "Linux"},
+	}
+	got := buildTrayPeers(devs)
+	if len(got) != tray.MaxVisiblePeers {
+		t.Fatalf("expected %d peers, got %d", tray.MaxVisiblePeers, len(got))
+	}
+	if got[0].ID != "d1" || got[1].ID != "d2" || got[2].ID != "d3" {
+		t.Fatalf("unexpected peer order: %+v", got)
+	}
+}
+
+func TestHandleTrayActionRingPeerAndSendClipboard(t *testing.T) {
+	var (
+		feedback     string
+		refreshCount int
+		sentTargetID string
+		sentPayload  map[string]any
+		sharedClip   string
+	)
+	longDeviceID := strings.Repeat("longdev_", 10) + "end"
+	liveDevices := []state.DeviceInfo{
+		{ID: "phone_1", Name: "Pixel 9", OS: "Android"},
+		{ID: longDeviceID, Name: "iPhone Pro", OS: "iOS"},
+	}
+	allowClip := true
+	peerCount := len(liveDevices)
+	clipText := "hello from desktop"
+	var clipErr error
+	sendResult := true
+
+	makeDeps := func() trayActionDeps {
+		return trayActionDeps{
+			resolveURLs:        func() (string, string, int) { return "http://192.168.1.10:5050", "", 5050 },
+			openBrowser:        func(string) error { return nil },
+			writeClipboard:     func(string) error { return nil },
+			officeStatus:       func() (bool, string) { return false, "" },
+			devices:            func() []state.DeviceInfo { return liveDevices },
+			connectedCount:     func() int { return peerCount },
+			hostName:           "Work-MacBook",
+			roomAllowClipboard: func() bool { return allowClip },
+			readHostClipboard:  func() (string, error) { return clipText, clipErr },
+			shareClipboardText: func(text string) { sharedClip = text },
+			sendToDevice: func(targetID string, msg any) bool {
+				sentTargetID = targetID
+				if m, ok := msg.(map[string]any); ok {
+					sentPayload = m
+				}
+				return sendResult
+			},
+			setFeedback:   func(msg string) { feedback = msg },
+			clearFeedback: func() { feedback = "" },
+			refresh:       func() { refreshCount++ },
+		}
+	}
+
+	// 1. Ring Android peer sends targeted ring_device message and sets confirmation feedback.
+	handleTrayAction(tray.PeerRingActionID("phone_1"), makeDeps())
+	if sentTargetID != "phone_1" {
+		t.Fatalf("expected targetID phone_1, got %q", sentTargetID)
+	}
+	if sentPayload["type"] != "ring_device" || sentPayload["target"] != "android" || sentPayload["targetDeviceId"] != "phone_1" {
+		t.Fatalf("unexpected ring payload: %+v", sentPayload)
+	}
+	if feedback != "Ringing Pixel 9..." {
+		t.Fatalf("unexpected ring feedback: %q", feedback)
+	}
+
+	// 2. Ring peer with >63-byte device ID resolves via hashed PeerRingActionID.
+	sentTargetID = ""
+	sentPayload = nil
+	handleTrayAction(tray.PeerRingActionID(longDeviceID), makeDeps())
+	if sentTargetID != longDeviceID {
+		t.Fatalf("expected hashed action ID to resolve to %q, got %q", longDeviceID, sentTargetID)
+	}
+	if sentPayload["target"] != "ios" || feedback != "Ringing iPhone Pro..." {
+		t.Fatalf("unexpected iOS ring result: payload=%+v feedback=%q", sentPayload, feedback)
+	}
+
+	// 3. Ring unknown / offline peer shows offline feedback and triggers refresh.
+	prevRefresh := refreshCount
+	handleTrayAction(tray.PeerRingActionID("missing_peer"), makeDeps())
+	if feedback != "Peer is offline" || refreshCount <= prevRefresh {
+		t.Fatalf("expected offline feedback + refresh, got feedback=%q refreshDelta=%d", feedback, refreshCount-prevRefresh)
+	}
+
+	// 4. SendToDevice returning false shows peer-specific offline feedback.
+	sendResult = false
+	handleTrayAction(tray.PeerRingActionID("phone_1"), makeDeps())
+	if feedback != "Pixel 9 is offline" {
+		t.Fatalf("expected Pixel 9 offline feedback, got %q", feedback)
+	}
+	sendResult = true
+
+	// 5. Send Clipboard to Peers succeeds when enabled and non-empty.
+	handleTrayAction(tray.ActionSendClipboardToPeers, makeDeps())
+	if sharedClip != "hello from desktop" || feedback != "Sent clipboard to peers" {
+		t.Fatalf("expected clipboard shared + confirmation, got shared=%q feedback=%q", sharedClip, feedback)
+	}
+
+	// 6. Send Clipboard to Peers errors cleanly when empty.
+	sharedClip = ""
+	clipText = "   \n\t  "
+	handleTrayAction(tray.ActionSendClipboardToPeers, makeDeps())
+	if sharedClip != "" || feedback != "Host clipboard is empty" {
+		t.Fatalf("expected empty clipboard feedback, got shared=%q feedback=%q", sharedClip, feedback)
+	}
+
+	// 7. Send Clipboard to Peers respects password-exclusion error.
+	clipText = ""
+	clipErr = osclip.ErrClipboardExcluded
+	handleTrayAction(tray.ActionSendClipboardToPeers, makeDeps())
+	if sharedClip != "" || feedback != "Clipboard excluded (password protection)" {
+		t.Fatalf("expected password-excluded feedback, got shared=%q feedback=%q", sharedClip, feedback)
+	}
+
+	// 8. Send Clipboard to Peers respects AllowClipboard=false.
+	clipErr = nil
+	clipText = "secret"
+	allowClip = false
+	handleTrayAction(tray.ActionSendClipboardToPeers, makeDeps())
+	if sharedClip != "" || feedback != "Room clipboard sync is disabled" {
+		t.Fatalf("expected room clipboard disabled feedback, got shared=%q feedback=%q", sharedClip, feedback)
+	}
+
+	// 9. Send Clipboard to Peers errors cleanly when no peers are connected.
+	allowClip = true
+	peerCount = 0
+	handleTrayAction(tray.ActionSendClipboardToPeers, makeDeps())
+	if sharedClip != "" || feedback != "No connected peers" {
+		t.Fatalf("expected no connected peers feedback, got shared=%q feedback=%q", sharedClip, feedback)
 	}
 }

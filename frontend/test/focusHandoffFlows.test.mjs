@@ -674,6 +674,7 @@ async function getActiveSummary(page) {
       tag: el.tagName,
       role: el.getAttribute('role'),
       ariaLabel: el.getAttribute('aria-label'),
+      ariaLabelledBy: el.getAttribute('aria-labelledby'),
       ariaDisabled: el.getAttribute('aria-disabled'),
       ariaBusy: el.getAttribute('aria-busy'),
       ariaChecked: el.getAttribute('aria-checked'),
@@ -1350,7 +1351,8 @@ async function testSecurityModalClipboardPrivacyBusyFocus(browser, baseUrl, scre
 
       for (const idx of [0, 1]) {
         const sw = switches.nth(idx);
-        const expectedAriaLabel = await sw.getAttribute('aria-label');
+        const expectedLabelledBy = await sw.getAttribute('aria-labelledby');
+        assert.ok(expectedLabelledBy, `[${vp.name}] switch[${idx}] must bind aria-labelledby to visible title`);
         const initialChecked = await sw.getAttribute('aria-checked');
         await sw.focus();
         await page.keyboard.press('Space');
@@ -1358,9 +1360,10 @@ async function testSecurityModalClipboardPrivacyBusyFocus(browser, baseUrl, scre
 
         const active = await getActiveSummary(page);
         assert.equal(active?.isBody, false, `[${vp.name}] switch[${idx}] must not drop focus to body`);
+        assert.equal(active?.role, 'switch', `[${vp.name}] switch[${idx}] must keep focus on switch role`);
         assert.equal(
-          active?.ariaLabel,
-          expectedAriaLabel,
+          active?.ariaLabelledBy,
+          expectedLabelledBy,
           `[${vp.name}] switch[${idx}] must retain focus inside modal instead of jumping to modal top`
         );
         assert.equal(active?.disabled, false, `[${vp.name}] switch[${idx}] must omit native disabled while busy`);
@@ -1385,7 +1388,7 @@ async function testSecurityModalClipboardPrivacyBusyFocus(browser, baseUrl, scre
         await page.evaluate(() => window.__resolveClipboardPolicyPatch());
         await waitForRafs(page, 4);
         const afterResolve = await getActiveSummary(page);
-        assert.equal(afterResolve?.ariaLabel, expectedAriaLabel, `[${vp.name}] switch[${idx}] must keep focus after PATCH completes`);
+        assert.equal(afterResolve?.ariaLabelledBy, expectedLabelledBy, `[${vp.name}] switch[${idx}] must keep focus after PATCH completes`);
         assert.equal(afterResolve?.ariaDisabled, null);
         assert.equal(afterResolve?.ariaBusy, null);
         assert.notEqual(afterResolve?.ariaChecked, initialChecked);
