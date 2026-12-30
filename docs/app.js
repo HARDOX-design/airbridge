@@ -369,7 +369,7 @@
       const lbl = document.createElement('label');
       lbl.className = 'copy-fallback-lbl';
       lbl.setAttribute('for', inputId);
-      lbl.textContent = 'Clipboard blocked — select and copy manually:';
+      lbl.textContent = 'Clipboard blocked: select and copy manually:';
       const closeBtn = document.createElement('button');
       closeBtn.type = 'button';
       closeBtn.className = 'copy-fallback-close';
@@ -434,7 +434,7 @@
     copiedLabel = 'Copied',
     errorLabel = 'Manual copy',
     successToast = 'Copied to clipboard',
-    errorToast = 'Clipboard blocked — select and copy below',
+    errorToast = 'Clipboard blocked: select and copy below',
     statusEl = null,
     statusSuccessText = '',
     statusErrorText = '',
@@ -1527,7 +1527,7 @@
           copiedLabel: 'Copied',
           errorLabel: 'Copy failed',
           successToast: 'Copied snippet',
-          errorToast: 'Clipboard blocked — select and copy snippet below',
+          errorToast: 'Clipboard blocked: select and copy snippet below',
           fallbackHost: clipListEl,
           durationMs: 1200,
         });
@@ -1911,7 +1911,7 @@
       copiedLabel: 'Copied join link',
       errorLabel: 'Copy failed',
       successToast: `Copied ${url}`,
-      errorToast: 'Clipboard blocked — select and copy join link below',
+      errorToast: 'Clipboard blocked: select and copy join link below',
       statusEl: pairCopyStatus,
       statusSuccessText: `Copied ${url}`,
       statusErrorText: `Clipboard blocked. Select and copy ${url} manually.`,
@@ -2087,7 +2087,7 @@
       copiedLabel: 'Copied',
       errorLabel: 'Copy failed',
       successToast: `Copied ${url}`,
-      errorToast: 'Clipboard blocked — select and copy join URL below',
+      errorToast: 'Clipboard blocked: select and copy join URL below',
       fallbackHost: host,
       durationMs: 1400,
     });
@@ -2213,7 +2213,7 @@
       copiedLabel: 'Copied',
       errorLabel: 'Copy failed',
       successToast: 'Commands copied',
-      errorToast: 'Clipboard blocked — select and copy commands below',
+      errorToast: 'Clipboard blocked: select and copy commands below',
       fallbackHost: termCard,
       fallbackInsertBefore: termNote,
       copiedClass: 'is-copied',
@@ -2338,7 +2338,7 @@
         copiedLabel: 'Copied',
         errorLabel: 'Copy failed',
         successToast: 'SHA-256 hash copied',
-        errorToast: 'Clipboard blocked — select and copy SHA-256 hash below',
+        errorToast: 'Clipboard blocked: select and copy SHA-256 hash below',
         fallbackHost: b.closest('.checksum-drawer'),
         durationMs: 1300,
       });
@@ -2354,7 +2354,7 @@
         copiedLabel: 'Copied',
         errorLabel: 'Copy failed',
         successToast: 'Command copied',
-        errorToast: 'Clipboard blocked — select and copy command below',
+        errorToast: 'Clipboard blocked: select and copy command below',
         fallbackHost: b.closest('li') || b.closest('.gatekeeper-card'),
         durationMs: 1300,
       });

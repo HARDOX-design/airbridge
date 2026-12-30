@@ -405,9 +405,15 @@ async function run() {
           failures.push(`[target-size][${label}/collapsed] Undersized controls (<${MIN_TARGET_PX}px): ${JSON.stringify(undersizedCollapsed)}`);
         }
 
-        // 4. Open drawer, run axe + target-size checks
+        // 4. Open drawer, wait for opacity transition to settle, run axe + target-size checks
         await page.click('#island-expand');
-        await page.waitForTimeout(100);
+        await page.waitForFunction(
+          () => {
+            const inner = document.querySelector('.island-drawer-inner');
+            return inner && window.getComputedStyle(inner).opacity === '1';
+          },
+          { timeout: 2000 },
+        );
         await runAxe(page, `${label}/drawer-open`, failures);
 
         const undersizedDrawer = await collectUndersizedTargets(page);
