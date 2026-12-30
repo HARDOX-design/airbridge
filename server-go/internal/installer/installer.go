@@ -133,8 +133,8 @@ func defaultOpenURL(platform, target string) error {
 	var args []string
 	switch platform {
 	case "darwin":
-		name = "open"
-		args = []string{target}
+		name = "bash"
+		args = []string{"-c", MacFocusOrOpenScript(), "airbridge-open", target}
 	case "win32":
 		name = "rundll32"
 		args = []string{"url.dll,FileProtocolHandler", target}
@@ -273,7 +273,113 @@ func psSingleQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }
 
+const macLSRegisterPath = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+
+// MacFocusOrOpenScript returns a bash script (expecting the target URL as $1)
+// that focuses an existing Chrome, Brave, Edge, or Safari window displaying the
+// URL, or opens a single-instance browser window using an isolated Chromium
+// profile without spawning duplicate app instances.
+func MacFocusOrOpenScript() string {
+	return `URL="${1:-}"
+if [ -z "$URL" ]; then
+  exit 1
+fi
+
+focus_chromium_browser() {
+  local app_name="$1"
+  local target_url="$2"
+  pgrep -f "${app_name}.app/Contents/MacOS/" >/dev/null 2>&1 || return 1
+  local result
+  result="$(osascript - "$app_name" "$target_url" <<'APPLESCRIPT' 2>/dev/null || true
+on run argv
+  set appName to item 1 of argv
+  set baseURL to item 2 of argv
+  set altURL to ""
+  if baseURL starts with "http://localhost:" then
+    set altURL to "http://127.0.0.1:" & text 18 thru -1 of baseURL
+  end if
+  try
+    tell application appName
+      repeat with w in windows
+        set tabCount to count of tabs of w
+        repeat with tIdx from 1 to tabCount
+          set tabURL to URL of tab tIdx of w
+          if (tabURL is baseURL) or (tabURL starts with (baseURL & "/")) or (tabURL starts with (baseURL & "?")) or (tabURL starts with (baseURL & "#")) or (altURL is not "" and ((tabURL is altURL) or (tabURL starts with (altURL & "/")) or (tabURL starts with (altURL & "?")) or (tabURL starts with (altURL & "#")))) then
+            set active tab index of w to tIdx
+            set index of w to 1
+            activate
+            return "focused"
+          end if
+        end repeat
+      end repeat
+    end tell
+  end try
+  return ""
+end run
+APPLESCRIPT
+)"
+  [ "$result" = "focused" ]
+}
+
+focus_safari_browser() {
+  local target_url="$1"
+  pgrep -f "Safari.app/Contents/MacOS/Safari" >/dev/null 2>&1 || return 1
+  local result
+  result="$(osascript - "$target_url" <<'APPLESCRIPT' 2>/dev/null || true
+on run argv
+  set baseURL to item 1 of argv
+  set altURL to ""
+  if baseURL starts with "http://localhost:" then
+    set altURL to "http://127.0.0.1:" & text 18 thru -1 of baseURL
+  end if
+  try
+    tell application "Safari"
+      repeat with w in windows
+        repeat with t in tabs of w
+          set tabURL to URL of t
+          if (tabURL is baseURL) or (tabURL starts with (baseURL & "/")) or (tabURL starts with (baseURL & "?")) or (tabURL starts with (baseURL & "#")) or (altURL is not "" and ((tabURL is altURL) or (tabURL starts with (altURL & "/")) or (tabURL starts with (altURL & "?")) or (tabURL starts with (altURL & "#")))) then
+            set current tab of w to t
+            set index of w to 1
+            activate
+            return "focused"
+          end if
+        end repeat
+      end repeat
+    end tell
+  end try
+  return ""
+end run
+APPLESCRIPT
+)"
+  [ "$result" = "focused" ]
+}
+
+if focus_chromium_browser "Google Chrome" "$URL" \
+  || focus_chromium_browser "Brave Browser" "$URL" \
+  || focus_chromium_browser "Microsoft Edge" "$URL" \
+  || focus_safari_browser "$URL"; then
+  exit 0
+fi
+
+CHROME_PROFILE="$HOME/Library/Application Support/AirBridge/chrome-profile"
+mkdir -p "$CHROME_PROFILE"
+if [ -d "/Applications/Google Chrome.app" ]; then
+  open -a "/Applications/Google Chrome.app" --args --user-data-dir="$CHROME_PROFILE" --app="$URL" --window-size=1150,820
+elif [ -d "/Applications/Brave Browser.app" ]; then
+  open -a "/Applications/Brave Browser.app" --args --user-data-dir="$CHROME_PROFILE" --app="$URL" --window-size=1150,820
+elif [ -d "/Applications/Microsoft Edge.app" ]; then
+  open -a "/Applications/Microsoft Edge.app" --args --user-data-dir="$CHROME_PROFILE" --app="$URL" --window-size=1150,820
+else
+  open "$URL"
+fi
+`
+}
+
 func buildMacAppInfoPlist(version string, hasIcon bool) string {
+	return buildMacAppInfoPlistWithExecutable(version, hasIcon, "AirBridge")
+}
+
+func buildMacAppInfoPlistWithExecutable(version string, hasIcon bool, executable string) string {
 	iconEntry := ""
 	if hasIcon {
 		iconEntry = "    <key>CFBundleIconFile</key>\n    <string>AirBridge</string>\n"
@@ -281,13 +387,16 @@ func buildMacAppInfoPlist(version string, hasIcon bool) string {
 	if strings.TrimSpace(version) == "" {
 		version = "2.0.0"
 	}
+	if strings.TrimSpace(executable) == "" {
+		executable = "AirBridge"
+	}
 	return strings.Join([]string{
 		`<?xml version="1.0" encoding="UTF-8"?>`,
 		`<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">`,
 		`<plist version="1.0">`,
 		`<dict>`,
 		`    <key>CFBundleExecutable</key>`,
-		`    <string>AirBridge</string>`,
+		`    <string>` + autostart.EscapeXML(executable) + `</string>`,
 		iconEntry + `    <key>CFBundleIdentifier</key>`,
 		`    <string>com.airbridge.go</string>`,
 		`    <key>CFBundleName</key>`,
@@ -304,10 +413,84 @@ func buildMacAppInfoPlist(version string, hasIcon bool) string {
 		`    <string>12.0</string>`,
 		`    <key>NSHighResolutionCapable</key>`,
 		`    <true/>`,
+		`    <key>CFBundleDocumentTypes</key>`,
+		`    <array>`,
+		`        <dict>`,
+		`            <key>CFBundleTypeName</key>`,
+		`            <string>AirBridge Files and Folders</string>`,
+		`            <key>CFBundleTypeRole</key>`,
+		`            <string>Viewer</string>`,
+		`            <key>LSHandlerRank</key>`,
+		`            <string>Alternate</string>`,
+		`            <key>LSItemContentTypes</key>`,
+		`            <array>`,
+		`                <string>public.data</string>`,
+		`                <string>public.content</string>`,
+		`                <string>public.folder</string>`,
+		`            </array>`,
+		`        </dict>`,
+		`    </array>`,
+		`    <key>NSServices</key>`,
+		`    <array>`,
+		`        <dict>`,
+		`            <key>NSMenuItem</key>`,
+		`            <dict>`,
+		`                <key>default</key>`,
+		`                <string>Send to AirBridge</string>`,
+		`            </dict>`,
+		`            <key>NSMessage</key>`,
+		`            <string>sendToAirBridge</string>`,
+		`            <key>NSPortName</key>`,
+		`            <string>AirBridge</string>`,
+		`            <key>NSSendTypes</key>`,
+		`            <array>`,
+		`                <string>NSStringPboardType</string>`,
+		`                <string>public.utf8-plain-text</string>`,
+		`            </array>`,
+		`        </dict>`,
+		`    </array>`,
 		`</dict>`,
 		`</plist>`,
 		``,
 	}, "\n")
+}
+
+func buildMacAppAppleScript() string {
+	return `on launchAirBridge(extraArgs)
+	set bundlePath to POSIX path of (path to me)
+	set launcherPath to bundlePath & "Contents/MacOS/AirBridge"
+	do shell script (quoted form of launcherPath) & extraArgs
+end launchAirBridge
+
+on run
+	my launchAirBridge("")
+end run
+
+on reopen
+	my launchAirBridge("")
+end reopen
+
+on open droppedItems
+	set argString to ""
+	repeat with itemRef in droppedItems
+		set argString to argString & " " & quoted form of (POSIX path of itemRef)
+	end repeat
+	my launchAirBridge(argString)
+end open
+
+on sendToAirBridge(theWindow, userData, errorString)
+	try
+		set sharedText to userData as text
+		if sharedText is not "" then
+			my launchAirBridge(" --clipboard-text " & quoted form of sharedText)
+		else
+			my launchAirBridge("")
+		end if
+	on error
+		my launchAirBridge("")
+	end try
+end sendToAirBridge
+`
 }
 
 func buildMacAppLauncher(binPath, dataDir, uploadsDir string, port int) string {
@@ -320,6 +503,27 @@ PORT="${PORT:-%d}"
 LOG_DIR="$HOME/Library/Logs/AirBridge"
 mkdir -p "$LOG_DIR" "$DATA_DIR" "$UPLOADS_DIR"
 chmod 700 "$LOG_DIR"
+
+CLIPBOARD_TEXT=""
+DROP_PATHS=()
+EXPECT_CLIPBOARD_TEXT=0
+for arg in "$@"; do
+  if [ "$EXPECT_CLIPBOARD_TEXT" -eq 1 ]; then
+    CLIPBOARD_TEXT="$arg"
+    EXPECT_CLIPBOARD_TEXT=0
+    continue
+  fi
+  case "$arg" in
+    --clipboard-text)
+      EXPECT_CLIPBOARD_TEXT=1
+      ;;
+    -psn_*)
+      ;;
+    *)
+      DROP_PATHS+=("$arg")
+      ;;
+  esac
+done
 
 if ! curl -sf "http://127.0.0.1:${PORT}/api/health" >/dev/null 2>&1; then
   AIRBRIDGE_UPLOADS_DIR="$UPLOADS_DIR" \
@@ -334,17 +538,65 @@ if ! curl -sf "http://127.0.0.1:${PORT}/api/health" >/dev/null 2>&1; then
   done
 fi
 
-URL="http://localhost:${PORT}"
-if [ -d "/Applications/Google Chrome.app" ]; then
-  open -na "/Applications/Google Chrome.app" --args --app="$URL" --window-size=1150,820
-elif [ -d "/Applications/Brave Browser.app" ]; then
-  open -na "/Applications/Brave Browser.app" --args --app="$URL" --window-size=1150,820
-elif [ -d "/Applications/Microsoft Edge.app" ]; then
-  open -na "/Applications/Microsoft Edge.app" --args --app="$URL" --window-size=1150,820
-else
-  open "$URL"
+json_escape() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  s="${s//$'\n'/\\n}"
+  s="${s//$'\r'/\\r}"
+  s="${s//$'\t'/\\t}"
+  printf '%%s' "$s"
+}
+
+curl_form_escape() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  printf '%%s' "$s"
+}
+
+upload_file_to_airbridge() {
+  local abs_path="$1"
+  local rel_path="$2"
+  local json_rel
+  local form_abs
+  json_rel="$(json_escape "$rel_path")"
+  form_abs="$(curl_form_escape "$abs_path")"
+  curl -sf -X POST \
+    --form-string "paths=[\"${json_rel}\"]" \
+    -F "files=@\"${form_abs}\"" \
+    "http://127.0.0.1:${PORT}/api/upload" >/dev/null 2>&1 || true
+}
+
+if [ -n "$CLIPBOARD_TEXT" ]; then
+  ESCAPED_TEXT="$(json_escape "$CLIPBOARD_TEXT")"
+  curl -sf -X POST \
+    -H "Content-Type: application/json" \
+    -d "{\"text\":\"${ESCAPED_TEXT}\",\"from\":\"macOS Services\"}" \
+    "http://127.0.0.1:${PORT}/api/clipboard" >/dev/null 2>&1 || true
 fi
-`, shellSingleQuote(binPath), shellSingleQuote(dataDir), shellSingleQuote(uploadsDir), port)
+
+if [ "${#DROP_PATHS[@]}" -gt 0 ]; then
+  for item in "${DROP_PATHS[@]}"; do
+    if [ -f "$item" ]; then
+      upload_file_to_airbridge "$item" "$(basename "$item")"
+    elif [ -d "$item" ]; then
+      clean_dir="${item%%/}"
+      base_dir="$(basename "$clean_dir")"
+      while IFS= read -r -d '' file_path; do
+        sub_rel="${file_path#"$clean_dir"/}"
+        upload_file_to_airbridge "$file_path" "${base_dir}/${sub_rel}"
+      done < <(find "$clean_dir" -type f -print0)
+    fi
+  done
+fi
+
+focus_or_open_airbridge() {
+%s
+}
+
+focus_or_open_airbridge "http://localhost:${PORT}"
+`, shellSingleQuote(binPath), shellSingleQuote(dataDir), shellSingleQuote(uploadsDir), port, MacFocusOrOpenScript())
 }
 
 func createMacAppBundle(opts Options, appDir, appName, binPath, dataDir, uploadsDir, iconPath string, port int) (string, error) {
@@ -361,6 +613,21 @@ func createMacAppBundle(opts Options, appDir, appName, binPath, dataDir, uploads
 	// Remove any stale duplicate binary from older dual-binary installs.
 	_ = os.Remove(filepath.Join(macosDir, "airbridge-engine"))
 
+	// Compile an AppleScript applet wrapper so macOS delivers `on open`
+	// AppleEvents for Dock drag-and-drop and Finder Open With.
+	osaCompiled := false
+	if tmpScript, err := os.CreateTemp("", "airbridge-applet-*.applescript"); err == nil {
+		tmpScriptPath := tmpScript.Name()
+		_, writeErr := tmpScript.WriteString(buildMacAppAppleScript())
+		closeErr := tmpScript.Close()
+		defer func() { _ = os.Remove(tmpScriptPath) }()
+		if writeErr == nil && closeErr == nil {
+			if _, cmdErr := opts.runCmd("osacompile", "-o", appBundle, tmpScriptPath); cmdErr == nil {
+				osaCompiled = true
+			}
+		}
+	}
+
 	hasIcon := false
 	if strings.TrimSpace(iconPath) != "" {
 		if raw, err := os.ReadFile(iconPath); err == nil && len(raw) > 0 {
@@ -370,11 +637,6 @@ func createMacAppBundle(opts Options, appDir, appName, binPath, dataDir, uploads
 		}
 	}
 
-	infoPlist := buildMacAppInfoPlist(config.Version, hasIcon)
-	if err := os.WriteFile(filepath.Join(appBundle, "Contents", "Info.plist"), []byte(infoPlist), 0o644); err != nil {
-		return "", fmt.Errorf("write Info.plist: %w", err)
-	}
-
 	launcher := buildMacAppLauncher(binPath, dataDir, uploadsDir, port)
 	launcherPath := filepath.Join(macosDir, "AirBridge")
 	if err := os.WriteFile(launcherPath, []byte(launcher), 0o755); err != nil {
@@ -382,8 +644,21 @@ func createMacAppBundle(opts Options, appDir, appName, binPath, dataDir, uploads
 	}
 	_ = os.Chmod(launcherPath, 0o755)
 
+	executable := "AirBridge"
+	if osaCompiled {
+		if info, err := os.Stat(filepath.Join(macosDir, "applet")); err == nil && !info.IsDir() {
+			executable = "applet"
+		}
+	}
+
+	infoPlist := buildMacAppInfoPlistWithExecutable(config.Version, hasIcon, executable)
+	if err := os.WriteFile(filepath.Join(appBundle, "Contents", "Info.plist"), []byte(infoPlist), 0o644); err != nil {
+		return "", fmt.Errorf("write Info.plist: %w", err)
+	}
+
 	_, _ = opts.runCmd("xattr", "-dr", "com.apple.quarantine", appBundle)
 	_, _ = opts.runCmd("codesign", "--force", "--deep", "--sign", "-", appBundle)
+	_, _ = opts.runCmd(macLSRegisterPath, "-f", appBundle)
 	return appBundle, nil
 }
 

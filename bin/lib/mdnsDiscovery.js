@@ -489,6 +489,7 @@ async function discoverAirBridgeHosts(options = {}) {
     (() => dgram.createSocket({ type: 'udp4', reuseAddr: true }));
   const shouldProbe = options.probe !== false;
   const probeImpl = options.probeImpl || probeAirBridge;
+  const probeOptions = options.probeOptions;
   const probeTimeoutMs =
     Number.isInteger(options.probeTimeoutMs) && options.probeTimeoutMs > 0
       ? options.probeTimeoutMs
@@ -621,7 +622,11 @@ async function discoverAirBridgeHosts(options = {}) {
     await Promise.all(
       discovered.map(async (host) => {
         try {
-          const probe = await probeImpl(host.baseUrl, probeTimeoutMs);
+          const probe = await probeImpl(
+            host.baseUrl,
+            probeTimeoutMs,
+            probeOptions,
+          );
           host.reachable = Boolean(probe && probe.status === 'ready');
           if (probe && probe.status === 'ready' && probe.info) {
             if (probe.info.roomSettings && probe.info.roomSettings.roomName) {
