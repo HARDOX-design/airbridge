@@ -635,6 +635,14 @@ describe('bin/lib/args.js consolidated option parsing and action validation', ()
         pattern: /Cannot use --exclude with "get"/,
       },
       {
+        args: ['get', '--git', '--all'],
+        pattern: /Cannot use --git with "get"/,
+      },
+      {
+        args: ['ls', '--follow-symlinks'],
+        pattern: /Cannot use --follow-symlinks with "ls"/,
+      },
+      {
         args: ['send', '--zip', 'file.txt'],
         pattern: /Cannot use --zip with "send"/,
       },

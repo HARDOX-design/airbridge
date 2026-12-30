@@ -11,6 +11,7 @@ import {
   buildRingDeviceArgs,
   getMobileRingTarget,
   isMobileDeviceOs,
+  resolvePeerChatHeaderActions,
   resolvePeerChatRingAction,
   resolveSelectedRingTargetId,
 } from '../src/utils/targetedRing.ts';
@@ -399,5 +400,147 @@ describe('Targeted device ringing across Remote Tools, Header, and Peer Chat', (
         args: null,
       }
     );
+  });
+
+  it('exposes unified PeerChat Ring and Ping Host actions without caller OS gating', () => {
+    // Non-host peer (e.g. Linux or mobile) in online mobile DM sees both targeted Ring and Ping Host
+    assert.deepEqual(
+      resolvePeerChatHeaderActions({
+        isHost: false,
+        isConnected: true,
+        isBroadcastChannel: false,
+        hasMobilePeer: true,
+        selectedChannel: { id: 'peer-ios-1', os: 'iOS', isOnline: true },
+        selectedPeerName: 'Work iPhone',
+      }),
+      {
+        showRing: true,
+        ring: {
+          disabled: false,
+          isTargeted: true,
+          args: {
+            target: 'ios',
+            targetDeviceId: 'peer-ios-1',
+            targetLabel: 'Work iPhone',
+          },
+        },
+        showPingHost: true,
+        pingHostDisabled: false,
+      }
+    );
+
+    // Non-host peer in room broadcast with mobile peers sees both mobile broadcast Ring and Ping Host
+    assert.deepEqual(
+      resolvePeerChatHeaderActions({
+        isHost: false,
+        isConnected: true,
+        isBroadcastChannel: true,
+        hasMobilePeer: true,
+        selectedChannel: null,
+        selectedPeerName: 'broadcast',
+      }),
+      {
+        showRing: true,
+        ring: {
+          disabled: false,
+          isTargeted: false,
+          args: { target: 'mobile' },
+        },
+        showPingHost: true,
+        pingHostDisabled: false,
+      }
+    );
+
+    // Non-host peer with no mobile peers still sees Ping Host while keeping toolbar compact
+    assert.deepEqual(
+      resolvePeerChatHeaderActions({
+        isHost: false,
+        isConnected: true,
+        isBroadcastChannel: true,
+        hasMobilePeer: false,
+        selectedChannel: null,
+        selectedPeerName: 'broadcast',
+      }),
+      {
+        showRing: false,
+        ring: {
+          disabled: true,
+          isTargeted: false,
+          args: null,
+        },
+        showPingHost: true,
+        pingHostDisabled: false,
+      }
+    );
+
+    // Disconnected non-host peer disables both Ring and Ping Host
+    assert.deepEqual(
+      resolvePeerChatHeaderActions({
+        isHost: false,
+        isConnected: false,
+        isBroadcastChannel: true,
+        hasMobilePeer: true,
+        selectedChannel: null,
+        selectedPeerName: 'broadcast',
+      }),
+      {
+        showRing: true,
+        ring: {
+          disabled: true,
+          isTargeted: false,
+          args: null,
+        },
+        showPingHost: true,
+        pingHostDisabled: true,
+      }
+    );
+
+    // Host sees Ring (never Ping Host), disabled when disconnected or no mobile peers
+    assert.deepEqual(
+      resolvePeerChatHeaderActions({
+        isHost: true,
+        isConnected: true,
+        isBroadcastChannel: true,
+        hasMobilePeer: false,
+        selectedChannel: null,
+        selectedPeerName: 'broadcast',
+      }),
+      {
+        showRing: true,
+        ring: {
+          disabled: true,
+          isTargeted: false,
+          args: null,
+        },
+        showPingHost: false,
+        pingHostDisabled: false,
+      }
+    );
+  });
+
+  it('dispatches PeerChat Ping Host exclusively through onPingMac instead of ring_device', () => {
+    const dispatched: string[] = [];
+    const onPingMac = () => dispatched.push('ping_mac');
+    const onRingDevice = (target: string) => dispatched.push(`ring_device:${target}`);
+
+    const actions = resolvePeerChatHeaderActions({
+      isHost: false,
+      isConnected: true,
+      isBroadcastChannel: true,
+      hasMobilePeer: true,
+      selectedChannel: null,
+      selectedPeerName: 'broadcast',
+    });
+
+    assert.equal(actions.showPingHost, true);
+    assert.equal(actions.pingHostDisabled, false);
+    if (!actions.pingHostDisabled) {
+      onPingMac();
+    }
+    if (actions.ring.args) {
+      onRingDevice(actions.ring.args.target);
+    }
+
+    assert.deepEqual(dispatched, ['ping_mac', 'ring_device:mobile']);
   });
 });

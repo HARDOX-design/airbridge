@@ -4,12 +4,14 @@ import (
 	"log"
 	"os/exec"
 	"runtime"
+
+	"github.com/ursishant/airbridge/server-go/internal/installer"
 )
 
 func browserCommand(goos, rawURL string) (string, []string) {
 	switch goos {
 	case "darwin":
-		return "open", []string{rawURL}
+		return "bash", []string{"-c", installer.MacFocusOrOpenScript(), "airbridge-open", rawURL}
 	case "windows":
 		return "rundll32", []string{"url.dll,FileProtocolHandler", rawURL}
 	default:

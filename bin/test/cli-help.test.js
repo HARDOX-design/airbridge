@@ -167,6 +167,10 @@ describe('CLI_SPEC-driven help rendering', () => {
     assert.ok(hostsHelp.includes('Actions:'));
     assert.ok(hostsHelp.includes('--default'));
     assert.ok(hostsHelp.includes('--clear'));
+    assert.ok(hostsHelp.includes('--fingerprint'));
+    assert.ok(hostsHelp.includes('--ca-cert'));
+    assert.ok(hostsHelp.includes('--clear-fingerprint'));
+    assert.ok(hostsHelp.includes('--clear-ca-cert'));
     assert.ok(!hostsHelp.includes('--qr-pin'));
 
     const addIo = createCaptureIo();
@@ -175,6 +179,10 @@ describe('CLI_SPEC-driven help rendering', () => {
       addIo.getOut(),
       /airbridge hosts add <alias> <url\|--url <url>>/,
     );
+    assert.ok(addIo.getOut().includes('--fingerprint'));
+    assert.ok(addIo.getOut().includes('--ca-cert'));
+    assert.ok(addIo.getOut().includes('--clear-fingerprint'));
+    assert.ok(addIo.getOut().includes('--clear-ca-cert'));
     assert.doesNotMatch(addIo.getOut(), /^\s+remove - /m);
 
     const serviceInstallIo = createCaptureIo();
