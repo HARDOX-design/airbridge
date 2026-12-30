@@ -89,9 +89,49 @@ export interface UseModalFocusTrapOptions {
   containerRef: RefObject<HTMLElement | null>;
   portalRef?: RefObject<HTMLElement | null>;
   initialFocusRef?: RefObject<HTMLElement | null>;
+  focusTransitionKey?: unknown;
   dismissible?: boolean;
   onClose?: () => void;
   restoreFocus?: boolean;
+}
+
+function isClipboardHelperElement(node: EventTarget | Node | null): boolean {
+  return node instanceof HTMLElement && node.dataset.clipboardHelper === 'true';
+}
+
+function isFocusLostToDocument(active: Element | null): boolean {
+  return (
+    active === null ||
+    active === document.body ||
+    active === document.documentElement
+  );
+}
+
+function focusFirstOrContainer(
+  container: HTMLElement,
+  initialFocusRef?: RefObject<HTMLElement | null>,
+  preferInitialTarget = false
+): void {
+  if (preferInitialTarget) {
+    const target = initialFocusRef?.current;
+    if (target && container.contains(target) && isElementVisible(target)) {
+      target.focus({ preventScroll: true });
+      return;
+    }
+
+    const autoFocusEl = container.querySelector<HTMLElement>('[autofocus]');
+    if (autoFocusEl && isElementVisible(autoFocusEl)) {
+      autoFocusEl.focus({ preventScroll: true });
+      return;
+    }
+  }
+
+  const focusables = getFocusableElements(container);
+  if (focusables.length > 0) {
+    focusables[0].focus({ preventScroll: true });
+  } else {
+    container.focus({ preventScroll: true });
+  }
 }
 
 export function useModalFocusTrap({
@@ -99,12 +139,16 @@ export function useModalFocusTrap({
   containerRef,
   portalRef,
   initialFocusRef,
+  focusTransitionKey,
   dismissible = true,
   onClose,
   restoreFocus = true,
 }: UseModalFocusTrapOptions): void {
   const onCloseRef = useRef(onClose);
   const dismissibleRef = useRef(dismissible);
+  const activeModalIdRef = useRef<symbol | null>(null);
+  const wasOpenRef = useRef(false);
+  const prevFocusTransitionKeyRef = useRef<unknown>(focusTransitionKey);
 
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -119,6 +163,7 @@ export function useModalFocusTrap({
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
     const modalId = Symbol('accessible-modal');
+    activeModalIdRef.current = modalId;
     const entry: ModalStackEntry = {
       id: modalId,
       portalElement: portalRef?.current ?? null,
@@ -134,25 +179,7 @@ export function useModalFocusTrap({
     const focusInitialElement = () => {
       const container = containerRef.current;
       if (!container || !isTopmost()) return;
-
-      const target = initialFocusRef?.current;
-      if (target && container.contains(target) && isElementVisible(target)) {
-        target.focus({ preventScroll: true });
-        return;
-      }
-
-      const autoFocusEl = container.querySelector<HTMLElement>('[autofocus]');
-      if (autoFocusEl && isElementVisible(autoFocusEl)) {
-        autoFocusEl.focus({ preventScroll: true });
-        return;
-      }
-
-      const focusables = getFocusableElements(container);
-      if (focusables.length > 0) {
-        focusables[0].focus({ preventScroll: true });
-      } else {
-        container.focus({ preventScroll: true });
-      }
+      focusFirstOrContainer(container, initialFocusRef, true);
     };
 
     // Focus immediately if mounted, and confirm on next animation frame in case of portal/motion mount
@@ -164,6 +191,64 @@ export function useModalFocusTrap({
         focusInitialElement();
       }
     });
+
+    // Guard against focus dropping to document.body when an active control inside
+    // the topmost modal is unmounted or disabled. Deferred to the next animation frame
+    // so local useFocusTransition handlers (e.g. list-removal focus) take precedence.
+    let recoveryRafId: number | null = null;
+    const isActiveInsideAndInteractable = (
+      container: HTMLElement,
+      active: Element | null
+    ): boolean => {
+      if (!(active instanceof Node) || !container.contains(active)) {
+        return false;
+      }
+      if (active instanceof HTMLElement) {
+        return isElementInteractable(active);
+      }
+      return true;
+    };
+
+    const scheduleFocusLossRecovery = () => {
+      if (!isTopmost()) return;
+      const container = containerRef.current;
+      if (!container) return;
+      const active = document.activeElement;
+      if (isClipboardHelperElement(active)) return;
+      if (isActiveInsideAndInteractable(container, active)) return;
+      const activeInsideContainer = active instanceof Node && container.contains(active);
+      if (!isFocusLostToDocument(active) && !activeInsideContainer) return;
+
+      if (recoveryRafId !== null) {
+        window.cancelAnimationFrame(recoveryRafId);
+      }
+      recoveryRafId = window.requestAnimationFrame(() => {
+        recoveryRafId = null;
+        if (!isTopmost()) return;
+        const currentContainer = containerRef.current;
+        if (!currentContainer) return;
+        const currentActive = document.activeElement;
+        if (isClipboardHelperElement(currentActive)) return;
+        if (isActiveInsideAndInteractable(currentContainer, currentActive)) return;
+        const currentInsideContainer =
+          currentActive instanceof Node && currentContainer.contains(currentActive);
+        if (!isFocusLostToDocument(currentActive) && !currentInsideContainer) return;
+        focusFirstOrContainer(currentContainer, undefined, false);
+      });
+    };
+
+    let mutationObserver: MutationObserver | null = null;
+    if (typeof MutationObserver === 'function' && containerRef.current) {
+      mutationObserver = new MutationObserver(() => {
+        scheduleFocusLossRecovery();
+      });
+      mutationObserver.observe(containerRef.current, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['disabled', 'hidden', 'inert'],
+      });
+    }
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!isTopmost()) return;
@@ -219,17 +304,12 @@ export function useModalFocusTrap({
       const target = e.target;
       if (
         (target instanceof Node && container.contains(target)) ||
-        (target instanceof HTMLElement && target.dataset.clipboardHelper === 'true')
+        isClipboardHelperElement(target)
       ) {
         return;
       }
 
-      const focusables = getFocusableElements(container);
-      if (focusables.length > 0) {
-        focusables[0].focus({ preventScroll: true });
-      } else {
-        container.focus({ preventScroll: true });
-      }
+      focusFirstOrContainer(container, undefined, false);
     };
 
     document.addEventListener('keydown', handleKeyDown);
@@ -237,10 +317,18 @@ export function useModalFocusTrap({
 
     return () => {
       window.cancelAnimationFrame(rafId);
+      if (recoveryRafId !== null) {
+        window.cancelAnimationFrame(recoveryRafId);
+        recoveryRafId = null;
+      }
+      mutationObserver?.disconnect();
       document.removeEventListener('keydown', handleKeyDown);
       document.removeEventListener('focusin', handleFocusIn);
 
       const wasTopmost = isTopmost();
+      if (activeModalIdRef.current === modalId) {
+        activeModalIdRef.current = null;
+      }
       const idx = activeModalStack.findIndex((item) => item.id === modalId);
       if (idx !== -1) {
         activeModalStack.splice(idx, 1);
@@ -274,4 +362,41 @@ export function useModalFocusTrap({
       }
     };
   }, [isOpen, containerRef, portalRef, initialFocusRef, restoreFocus]);
+
+  useEffect(() => {
+    const wasOpen = wasOpenRef.current;
+    const prevKey = prevFocusTransitionKeyRef.current;
+    wasOpenRef.current = isOpen;
+    prevFocusTransitionKeyRef.current = focusTransitionKey;
+
+    if (!isOpen || !wasOpen || Object.is(prevKey, focusTransitionKey)) {
+      return;
+    }
+
+    const isTopmost = () =>
+      activeModalIdRef.current !== null &&
+      activeModalStack.length > 0 &&
+      activeModalStack[activeModalStack.length - 1].id === activeModalIdRef.current;
+
+    const focusPhaseStart = () => {
+      const container = containerRef.current;
+      if (!container || !isTopmost()) return;
+      focusFirstOrContainer(container, initialFocusRef, true);
+    };
+
+    focusPhaseStart();
+    const transitionRafId = window.requestAnimationFrame(() => {
+      const container = containerRef.current;
+      if (!container || !isTopmost()) return;
+      const active = document.activeElement;
+      if (isClipboardHelperElement(active)) return;
+      if (!active || !container.contains(active)) {
+        focusPhaseStart();
+      }
+    });
+
+    return () => {
+      window.cancelAnimationFrame(transitionRafId);
+    };
+  }, [isOpen, focusTransitionKey, containerRef, initialFocusRef]);
 }

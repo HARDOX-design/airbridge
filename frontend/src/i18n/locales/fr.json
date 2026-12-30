@@ -1594,5 +1594,8 @@
   "officeSecurity.hostClipboardReady": "Prêt",
   "officeSecurity.hostClipboardPartial": "Limité (texte uniquement)",
   "officeSecurity.hostClipboardHeadless": "Indisponible (sans interface)",
-  "officeSecurity.hostClipboardUnavailable": "Indisponible"
+  "officeSecurity.hostClipboardUnavailable": "Indisponible",
+  "directDrop.stagedFilesListAria": "Fichiers préparés",
+  "directDrop.batchFilesListAria": "Fichiers de transfert",
+  "directDrop.removeStagedFileAria": "Retirer {name}"
 }

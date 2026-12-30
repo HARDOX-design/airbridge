@@ -128,6 +128,10 @@ export const LiveAnnouncerProvider: React.FC<{ children: React.ReactNode }> = ({
         fail: (reason?: string) => {
           if (finished) return;
           finished = true;
+          if (politeTimerRef.current !== null) {
+            window.clearTimeout(politeTimerRef.current);
+            politeTimerRef.current = null;
+          }
           const trimmedReason = reason?.trim();
           announceAssertive(
             trimmedReason

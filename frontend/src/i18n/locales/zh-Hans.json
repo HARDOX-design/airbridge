@@ -1594,5 +1594,8 @@
   "officeSecurity.hostClipboardReady": "就绪",
   "officeSecurity.hostClipboardPartial": "受限（仅文本）",
   "officeSecurity.hostClipboardHeadless": "不可用（无界面环境）",
-  "officeSecurity.hostClipboardUnavailable": "不可用"
+  "officeSecurity.hostClipboardUnavailable": "不可用",
+  "directDrop.stagedFilesListAria": "待发送文件",
+  "directDrop.batchFilesListAria": "传输文件",
+  "directDrop.removeStagedFileAria": "移除 {name}"
 }

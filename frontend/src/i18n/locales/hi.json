@@ -1594,5 +1594,8 @@
   "officeSecurity.hostClipboardReady": "तैयार",
   "officeSecurity.hostClipboardPartial": "सीमित (केवल टेक्स्ट)",
   "officeSecurity.hostClipboardHeadless": "अनुपलब्ध (हेडलेस)",
-  "officeSecurity.hostClipboardUnavailable": "अनुपलब्ध"
+  "officeSecurity.hostClipboardUnavailable": "अनुपलब्ध",
+  "directDrop.stagedFilesListAria": "तैयार फ़ाइलें",
+  "directDrop.batchFilesListAria": "ट्रांसफ़र फ़ाइलें",
+  "directDrop.removeStagedFileAria": "{name} हटाएँ"
 }

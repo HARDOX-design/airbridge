@@ -1594,5 +1594,8 @@
   "officeSecurity.hostClipboardReady": "準備完了",
   "officeSecurity.hostClipboardPartial": "制限あり（テキストのみ）",
   "officeSecurity.hostClipboardHeadless": "利用不可（ヘッドレス）",
-  "officeSecurity.hostClipboardUnavailable": "利用不可"
+  "officeSecurity.hostClipboardUnavailable": "利用不可",
+  "directDrop.stagedFilesListAria": "ステージ済みファイル",
+  "directDrop.batchFilesListAria": "転送ファイル",
+  "directDrop.removeStagedFileAria": "{name} を削除"
 }

@@ -13,6 +13,7 @@ export interface AccessibleModalProps {
   ariaDescribedBy?: string;
   dismissible?: boolean;
   initialFocusRef?: React.RefObject<HTMLElement | null>;
+  focusTransitionKey?: unknown;
   className?: string;
   barePanel?: boolean;
   backdropClassName?: string;
@@ -62,6 +63,7 @@ export const AccessibleModal: React.FC<AccessibleModalProps> = ({
   ariaDescribedBy,
   dismissible = true,
   initialFocusRef,
+  focusTransitionKey,
   className = '',
   barePanel = false,
   backdropClassName = '',
@@ -81,6 +83,7 @@ export const AccessibleModal: React.FC<AccessibleModalProps> = ({
     containerRef: dialogRef,
     portalRef,
     initialFocusRef,
+    focusTransitionKey,
     dismissible,
     onClose,
   });

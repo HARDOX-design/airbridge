@@ -30,6 +30,8 @@ import { createRoot } from 'react-dom/client';
 import { LazyMotion, domAnimation } from 'framer-motion';
 import '/src/index.css';
 import { loadLocaleCatalog } from '/src/i18n/locale.ts';
+import { LiveAnnouncerProvider } from '/src/components/LiveAnnouncer.tsx';
+import { AccessibleModal } from '/src/components/AccessibleModal.tsx';
 import { DirectDropManager } from '/src/components/DirectDropManager.tsx';
 import { setAutoAcceptPeer } from '/src/utils/directPrefs.ts';
 
@@ -40,6 +42,12 @@ window.__dispatchDirectEvent = (detail) => {
 
 function DirectDropA11yHarness() {
   const [pendingSend, setPendingSend] = React.useState(null);
+  const [composerRequest, setComposerRequest] = React.useState(null);
+  const [guardModalOpen, setGuardModalOpen] = React.useState(false);
+  const [showRemovableBtn, setShowRemovableBtn] = React.useState(true);
+  const [disableableDisabled, setDisableableDisabled] = React.useState(false);
+  const [guardTick, setGuardTick] = React.useState(0);
+  const [childModalOpen, setChildModalOpen] = React.useState(false);
   const nonceRef = React.useRef(1);
 
   React.useEffect(() => {
@@ -50,34 +58,114 @@ function DirectDropA11yHarness() {
       nonceRef.current += 1;
       setPendingSend({ peerId, peerName, files, nonce: nonceRef.current });
     };
+    window.__openComposer = (peerId, peerName, fileSpecs) => {
+      const items = fileSpecs.map((spec) => ({
+        file: new File([new Uint8Array(spec.size)], spec.name, { type: spec.type || 'application/octet-stream' }),
+        relativePath: spec.relativePath || spec.name,
+      }));
+      nonceRef.current += 1;
+      setComposerRequest({ peerId, peerName, items, nonce: nonceRef.current });
+    };
+    window.__openGuardModal = () => {
+      setShowRemovableBtn(true);
+      setDisableableDisabled(false);
+      setChildModalOpen(false);
+      setGuardModalOpen(true);
+    };
+    window.__closeGuardModal = () => {
+      setChildModalOpen(false);
+      setGuardModalOpen(false);
+    };
+    window.__mutateGuardModal = () => {
+      setGuardTick((n) => n + 1);
+    };
+    window.__setChildGuardModal = (open) => {
+      setChildModalOpen(Boolean(open));
+    };
   }, []);
 
   return React.createElement(
     React.StrictMode,
     null,
     React.createElement(
-      LazyMotion,
-      { features: domAnimation, strict: true },
+      LiveAnnouncerProvider,
+      null,
       React.createElement(
-        'main',
-        {
-          className: 'min-h-screen p-6',
-          style: { background: 'var(--surface)', color: 'var(--text-primary)' },
-        },
-        React.createElement('h1', { className: 'sr-only' }, 'Direct Drop Accessibility Harness'),
-        React.createElement(DirectDropManager, {
-          myDeviceName: 'Test MacBook',
-          httpPort: null,
-          sendDirectSignal: (targetId, signal) => {
-            window.__sentSignals.push({ targetId, signal });
-            return true;
+        LazyMotion,
+        { features: domAnimation, strict: true },
+        React.createElement(
+          'main',
+          {
+            className: 'min-h-screen p-6',
+            style: { background: 'var(--surface)', color: 'var(--text-primary)' },
           },
-          pendingSend,
-          onClearPendingSend: () => setPendingSend(null),
-          showToast: (msg, type) => {
-            window.__toasts.push({ msg, type });
-          },
-        })
+          React.createElement('h1', { className: 'sr-only' }, 'Direct Drop Accessibility Harness'),
+          React.createElement(DirectDropManager, {
+            myDeviceName: 'Test MacBook',
+            httpPort: null,
+            sendDirectSignal: (targetId, signal) => {
+              window.__sentSignals.push({ targetId, signal });
+              return true;
+            },
+            pendingSend,
+            onClearPendingSend: () => setPendingSend(null),
+            composerRequest,
+            onClearComposerRequest: () => setComposerRequest(null),
+            showToast: (msg, type) => {
+              window.__toasts.push({ msg, type });
+            },
+          }),
+          React.createElement(
+            AccessibleModal,
+            {
+              isOpen: guardModalOpen,
+              onClose: () => setGuardModalOpen(false),
+              ariaLabel: 'Focus Guard Test Modal',
+              className: 'max-w-sm w-full p-4',
+            },
+            React.createElement('p', { 'data-testid': 'guard-tick' }, 'Tick ' + guardTick),
+            React.createElement(
+              'button',
+              { type: 'button', 'data-testid': 'guard-first-btn' },
+              'First Action'
+            ),
+            showRemovableBtn
+              ? React.createElement(
+                  'button',
+                  {
+                    type: 'button',
+                    'data-testid': 'guard-removable-btn',
+                    onClick: () => setShowRemovableBtn(false),
+                  },
+                  'Remove Self'
+                )
+              : null,
+            React.createElement(
+              'button',
+              {
+                type: 'button',
+                'data-testid': 'guard-disableable-btn',
+                disabled: disableableDisabled,
+                onClick: () => setDisableableDisabled(true),
+              },
+              'Disable Self'
+            )
+          ),
+          React.createElement(
+            AccessibleModal,
+            {
+              isOpen: childModalOpen,
+              onClose: () => setChildModalOpen(false),
+              ariaLabel: 'Nested Child Modal',
+              className: 'max-w-xs w-full p-4',
+            },
+            React.createElement(
+              'button',
+              { type: 'button', 'data-testid': 'child-modal-btn' },
+              'Child Action'
+            )
+          )
+        )
       )
     )
   );
@@ -624,6 +712,553 @@ async function runSenderMultiFileRelaySuite(browser, baseUrl) {
   }
 }
 
+async function waitForAnimationFrames(page, count = 2) {
+  await page.evaluate(
+    (n) =>
+      new Promise((resolve) => {
+        let remaining = n;
+        const step = () => {
+          remaining -= 1;
+          if (remaining <= 0) {
+            resolve();
+          } else {
+            window.requestAnimationFrame(step);
+          }
+        };
+        window.requestAnimationFrame(step);
+      }),
+    count
+  );
+}
+
+async function runComposerAndBatchFocusSuite(browser, baseUrl) {
+  console.log('Testing DirectDropManager composer focus retention, ScrollableRegion, labels, and phase transitions...');
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    serviceWorkers: 'block',
+    reducedMotion: 'reduce',
+    acceptDownloads: false,
+  });
+
+  try {
+    const page = await context.newPage();
+    await page.goto(`${baseUrl}/direct-drop-a11y.html`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => typeof window.__openComposer === 'function');
+
+    await page.evaluate(() => {
+      window.__sentSignals = [];
+      window.__openComposer('peer-studio', 'Studio iPad', [
+        { name: 'alpha.png', size: 2048, type: 'image/png' },
+        { name: 'beta.pdf', size: 4096, type: 'application/pdf' },
+        { name: 'gamma.txt', size: 1024, type: 'text/plain' },
+      ]);
+    });
+
+    const dialog = page.locator('[role="dialog"]');
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    await waitForAnimationFrames(page, 2);
+
+    // 1. Composer scrollable list exposes ScrollableRegion semantics
+    const composerList = dialog.locator('[data-testid="direct-composer-list"]');
+    assert.equal(await composerList.getAttribute('role'), 'region');
+    assert.equal(await composerList.getAttribute('tabindex'), '0');
+    assert.equal(await composerList.getAttribute('aria-label'), 'Staged files');
+    assert.equal(
+      await composerList.evaluate((el) => el.classList.contains('ab-focus-inset')),
+      true,
+      'direct-composer-list must include .ab-focus-inset'
+    );
+
+    // 2. Row remove buttons expose file-specific accessible names
+    const removeAlpha = dialog.getByRole('button', { name: 'Remove alpha.png' });
+    const removeBeta = dialog.getByRole('button', { name: 'Remove beta.pdf' });
+    const removeGamma = dialog.getByRole('button', { name: 'Remove gamma.txt' });
+    assert.equal(await removeAlpha.count(), 1);
+    assert.equal(await removeBeta.count(), 1);
+    assert.equal(await removeGamma.count(), 1);
+
+    await assertZeroAxeViolations(page, 'composer-staged-files');
+    await maybeScreenshot(page, 'direct-drop-composer-a11y.png');
+
+    // 3. Removing first item by keyboard focuses next row's remove button (never document.body)
+    await removeAlpha.focus();
+    await page.keyboard.press('Enter');
+    await waitForAnimationFrames(page, 2);
+    let activeInfo = await page.evaluate(() => ({
+      tag: document.activeElement?.tagName || '',
+      ariaLabel: document.activeElement?.getAttribute('aria-label') || '',
+      text: (document.activeElement?.textContent || '').trim(),
+      isBody: document.activeElement === document.body,
+    }));
+    assert.equal(activeInfo.isBody, false, 'Focus must not drop to document.body after removing first staged file');
+    assert.equal(activeInfo.ariaLabel, 'Remove beta.pdf', 'Focus must move to next row remove button');
+
+    // 4. Removing last item by keyboard focuses previous row's remove button
+    await removeGamma.focus();
+    await page.keyboard.press('Enter');
+    await waitForAnimationFrames(page, 2);
+    activeInfo = await page.evaluate(() => ({
+      tag: document.activeElement?.tagName || '',
+      ariaLabel: document.activeElement?.getAttribute('aria-label') || '',
+      text: (document.activeElement?.textContent || '').trim(),
+      isBody: document.activeElement === document.body,
+    }));
+    assert.equal(activeInfo.isBody, false, 'Focus must not drop to document.body after removing last staged file');
+    assert.equal(activeInfo.ariaLabel, 'Remove beta.pdf', 'Focus must move to previous row remove button');
+
+    // 5. Removing final remaining item moves focus to the Send files toolbar button
+    await page.keyboard.press('Enter');
+    await waitForAnimationFrames(page, 2);
+    activeInfo = await page.evaluate(() => ({
+      tag: document.activeElement?.tagName || '',
+      ariaLabel: document.activeElement?.getAttribute('aria-label') || '',
+      text: (document.activeElement?.textContent || '').trim(),
+      isBody: document.activeElement === document.body,
+    }));
+    assert.equal(activeInfo.isBody, false, 'Focus must not drop to document.body when staged list becomes empty');
+    assert.equal(activeInfo.text, 'Send files', 'Focus must move to add-files button when list becomes empty');
+
+    // 6. Re-open composer and submit via keyboard -> Composer -> Batch Session keeps portal mounted & focus inside dialog
+    await page.evaluate(() => {
+      window.__sentSignals = [];
+      window.__openComposer('peer-studio', 'Studio iPad', [
+        { name: 'hero.png', size: 2048, type: 'image/png' },
+        { name: 'slides.pdf', size: 4096, type: 'application/pdf' },
+      ]);
+    });
+    await composerList.waitFor({ state: 'visible', timeout: 5000 });
+    await page.evaluate(() => {
+      window.__composerPortalRef = document.querySelector('[data-accessible-modal-portal]');
+    });
+
+    const submitBtn = dialog.locator('[data-testid="direct-composer-submit"]');
+    await submitBtn.focus();
+    await page.keyboard.press('Enter');
+
+    const batchList = dialog.locator('[data-testid="direct-batch-list"]');
+    await batchList.waitFor({ state: 'visible', timeout: 5000 });
+    await waitForAnimationFrames(page, 2);
+
+    const transitionState = await page.evaluate(() => {
+      const dialogEl = document.querySelector('[role="dialog"]');
+      const portalEl = document.querySelector('[data-accessible-modal-portal]');
+      return {
+        samePortal: portalEl === window.__composerPortalRef,
+        focusInsideDialog: Boolean(dialogEl && document.activeElement && dialogEl.contains(document.activeElement)),
+        isBody: document.activeElement === document.body,
+      };
+    });
+    assert.equal(transitionState.samePortal, true, 'Composer -> Batch Session must not unmount modal portal');
+    assert.equal(transitionState.isBody, false, 'Focus must not drop to document.body on Composer -> Batch Session');
+    assert.equal(transitionState.focusInsideDialog, true, 'Focus must land inside Batch Session dialog');
+
+    // 7. Batch list exposes ScrollableRegion semantics & status is a plain <p>
+    assert.equal(await batchList.getAttribute('role'), 'region');
+    assert.equal(await batchList.getAttribute('tabindex'), '0');
+    assert.equal(await batchList.getAttribute('aria-label'), 'Transfer files');
+    assert.equal(
+      await batchList.evaluate((el) => el.classList.contains('ab-focus-inset')),
+      true,
+      'direct-batch-list must include .ab-focus-inset'
+    );
+
+    const batchStatusMeta = await dialog.locator('[data-testid="direct-drop-status"]').evaluate((el) => ({
+      tag: el.tagName,
+      role: el.getAttribute('role'),
+      ariaLive: el.getAttribute('aria-live'),
+    }));
+    assert.equal(batchStatusMeta.tag, 'P', 'Batch status subtitle must render inside a plain <p>');
+    assert.equal(batchStatusMeta.role, null, 'Batch status subtitle must not set role="status"');
+    assert.equal(batchStatusMeta.ariaLive, null, 'Batch status subtitle must not set aria-live');
+
+    await assertZeroAxeViolations(page, 'batch-session-sending');
+    await maybeScreenshot(page, 'direct-drop-batch-session-a11y.png');
+  } finally {
+    await context.close();
+  }
+}
+
+async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
+  console.log('Testing Incoming -> Receiving focus retention and milestone-only LiveAnnouncer updates...');
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    serviceWorkers: 'block',
+    reducedMotion: 'reduce',
+    acceptDownloads: false,
+  });
+
+  try {
+    const page = await context.newPage();
+    await page.route('**/api/direct-pipe/**', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/octet-stream', body: '' });
+    });
+
+    await page.goto(`${baseUrl}/direct-drop-a11y.html`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => typeof window.__dispatchDirectEvent === 'function');
+
+    // Observe all non-empty live-announcer-polite and live-announcer-assertive mutations
+    await page.evaluate(() => {
+      window.__politeAnnouncements = [];
+      window.__assertiveAnnouncements = [];
+      const attach = (testId, targetArr) => {
+        const el = document.querySelector(`[data-testid="${testId}"]`);
+        if (!el) throw new Error(`Missing ${testId}`);
+        const obs = new MutationObserver(() => {
+          const text = (el.textContent || '').trim();
+          if (text) targetArr.push(text);
+        });
+        obs.observe(el, { childList: true, subtree: true, characterData: true });
+      };
+      attach('live-announcer-polite', window.__politeAnnouncements);
+      attach('live-announcer-assertive', window.__assertiveAnnouncements);
+    });
+
+    // 1. Incoming batch offer
+    await page.evaluate(() => {
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-macbook',
+        fromName: 'MacBook Pro',
+        signal: {
+          kind: 'batch_offer',
+          batchId: 'batch_milestone_1',
+          sessionId: 'sess_milestone_1',
+          folderName: 'release-assets',
+          totalSize: 1000,
+          files: [
+            {
+              fileId: 'f1',
+              name: 'bundle.zip',
+              relativePath: 'release-assets/bundle.zip',
+              size: 1000,
+              mime: 'application/zip',
+            },
+          ],
+        },
+      });
+    });
+
+    const dialog = page.locator('[role="dialog"]');
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    await page.evaluate(() => {
+      window.__incomingPortalRef = document.querySelector('[data-accessible-modal-portal]');
+    });
+
+    // Accept via keyboard -> Incoming -> Receiving
+    const acceptBtn = dialog.locator('[data-testid="batch-accept-btn"]');
+    await acceptBtn.focus();
+    await page.keyboard.press('Enter');
+    await acceptBtn.waitFor({ state: 'detached', timeout: 5000 });
+    await waitForAnimationFrames(page, 2);
+
+    const incomingTransition = await page.evaluate(() => {
+      const dialogEl = document.querySelector('[role="dialog"]');
+      const portalEl = document.querySelector('[data-accessible-modal-portal]');
+      return {
+        samePortal: portalEl === window.__incomingPortalRef,
+        focusInsideDialog: Boolean(dialogEl && document.activeElement && dialogEl.contains(document.activeElement)),
+        isBody: document.activeElement === document.body,
+      };
+    });
+    assert.equal(incomingTransition.samePortal, true, 'Incoming -> Receiving must not unmount modal portal');
+    assert.equal(incomingTransition.isBody, false, 'Focus must not drop to document.body on Incoming -> Receiving');
+    assert.equal(incomingTransition.focusInsideDialog, true, 'Focus must remain inside dialog after Accept');
+
+    // Wait for the LiveAnnouncer start announcement to commit
+    await page.waitForFunction(
+      () => window.__politeAnnouncements.includes('Downloading release-assets'),
+      undefined,
+      { timeout: 5000 }
+    );
+
+    // Emit pipe offer for f1 and wait for transferring_pipe state commit
+    await page.evaluate(() => {
+      window.__dispatchDirectEvent({
+        type: 'direct_pipe_offer',
+        offer: {
+          pipeId: 'pipe_milestone_f1',
+          senderId: 'peer-macbook',
+          senderName: 'MacBook Pro',
+          targetId: 'peer-local',
+          filename: 'bundle.zip',
+          size: 1000,
+          contentType: 'application/zip',
+          batchId: 'batch_milestone_1',
+          fileId: 'f1',
+          expiresAt: Date.now() + 60000,
+        },
+      });
+    });
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="direct-drop-status"]')?.textContent?.includes('Live Relay'),
+      undefined,
+      { timeout: 5000 }
+    );
+
+    const milestones = new Set([25, 50, 75]);
+    const ticks = [10, 20, 25, 35, 50, 62, 75, 88];
+    for (const pct of ticks) {
+      await page.evaluate((transferred) => {
+        window.__dispatchDirectEvent({
+          type: 'direct_pipe_progress',
+          pipeId: 'pipe_milestone_f1',
+          transferred,
+          total: 1000,
+          speedBps: 5 * 1024 * 1024,
+          etaSecs: 2,
+        });
+      }, pct * 10);
+      await page.waitForFunction(
+        (expectedPct) =>
+          document.querySelector('[data-testid="direct-drop-status"]')?.textContent?.includes(`${expectedPct}%`),
+        pct,
+        { timeout: 5000 }
+      );
+      if (milestones.has(pct)) {
+        await page.waitForFunction(
+          (expectedPct) =>
+            window.__politeAnnouncements.includes(`Downloading release-assets, ${expectedPct}% complete`),
+          pct,
+          { timeout: 5000 }
+        );
+      }
+    }
+
+    // Complete transfer
+    await page.evaluate(() => {
+      window.__dispatchDirectEvent({
+        type: 'direct_pipe_done',
+        pipeId: 'pipe_milestone_f1',
+        transferred: 1000,
+        total: 1000,
+        speedBps: 8 * 1024 * 1024,
+      });
+    });
+    await page.waitForFunction(
+      () => window.__politeAnnouncements.includes('Download complete: release-assets'),
+      undefined,
+      { timeout: 5000 }
+    );
+
+    const politeLog = await page.evaluate(() => window.__politeAnnouncements.slice());
+    const assertiveLog = await page.evaluate(() => window.__assertiveAnnouncements.slice());
+    assert.deepEqual(
+      politeLog,
+      [
+        'Downloading release-assets',
+        'Downloading release-assets, 25% complete',
+        'Downloading release-assets, 50% complete',
+        'Downloading release-assets, 75% complete',
+        'Download complete: release-assets',
+      ],
+      `Expected milestone-only polite announcements, got: ${JSON.stringify(politeLog)}`
+    );
+    assert.deepEqual(assertiveLog, [], 'Successful transfer must not emit assertive announcements');
+
+    // Close completed modal
+    await dialog.getByRole('button', { name: 'Done' }).click();
+    await dialog.waitFor({ state: 'detached' });
+
+    // 2. Rapid failure cancels pending polite progress announcement and announces assertively
+    await page.evaluate(() => {
+      window.__politeAnnouncements.length = 0;
+      window.__assertiveAnnouncements.length = 0;
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-macbook',
+        fromName: 'MacBook Pro',
+        signal: {
+          kind: 'batch_offer',
+          batchId: 'batch_fail_1',
+          sessionId: 'sess_fail_1',
+          folderName: 'broken-kit',
+          totalSize: 1000,
+          files: [
+            {
+              fileId: 'f_err',
+              name: 'broken.bin',
+              relativePath: 'broken-kit/broken.bin',
+              size: 1000,
+              mime: 'application/octet-stream',
+            },
+          ],
+        },
+      });
+    });
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    await dialog.locator('[data-testid="batch-accept-btn"]').click();
+    await page.waitForFunction(
+      () => window.__politeAnnouncements.includes('Downloading broken-kit'),
+      undefined,
+      { timeout: 5000 }
+    );
+
+    // Clear start announcement, attach pipe offer, then emit 25% progress + immediate failure within 50ms
+    await page.evaluate(() => {
+      window.__politeAnnouncements.length = 0;
+      window.__assertiveAnnouncements.length = 0;
+      window.__dispatchDirectEvent({
+        type: 'direct_pipe_offer',
+        offer: {
+          pipeId: 'pipe_fail_f1',
+          senderId: 'peer-macbook',
+          senderName: 'MacBook Pro',
+          targetId: 'peer-local',
+          filename: 'broken.bin',
+          size: 1000,
+          contentType: 'application/octet-stream',
+          batchId: 'batch_fail_1',
+          fileId: 'f_err',
+          expiresAt: Date.now() + 60000,
+        },
+      });
+    });
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="direct-drop-status"]')?.textContent?.includes('Live Relay'),
+      undefined,
+      { timeout: 5000 }
+    );
+    await page.evaluate(() => {
+      return new Promise((resolve) => {
+        const statusEl = document.querySelector('[data-testid="direct-drop-status"]');
+        let dispatchedError = false;
+        const dispatchErrorOnce = () => {
+          if (dispatchedError) return;
+          dispatchedError = true;
+          obs.disconnect();
+          // Run right after React's passive useEffect schedules the 50ms polite milestone timer
+          window.setTimeout(() => {
+            window.__dispatchDirectEvent({
+              type: 'direct_pipe_error',
+              pipeId: 'pipe_fail_f1',
+              error: 'Peer disconnected',
+            });
+            resolve();
+          }, 0);
+        };
+        const obs = new MutationObserver(() => {
+          if (statusEl?.textContent?.includes('30%')) {
+            dispatchErrorOnce();
+          }
+        });
+        if (statusEl) {
+          obs.observe(statusEl, { childList: true, subtree: true, characterData: true });
+        }
+        window.__dispatchDirectEvent({
+          type: 'direct_pipe_progress',
+          pipeId: 'pipe_fail_f1',
+          transferred: 300,
+          total: 1000,
+          speedBps: 1024 * 1024,
+          etaSecs: 2,
+        });
+      });
+    });
+    await page.waitForFunction(
+      () => window.__assertiveAnnouncements.length >= 1,
+      undefined,
+      { timeout: 5000 }
+    );
+    // Allow more than ANNOUNCE_DELAY_MS (50ms) to confirm no stale polite progress announcement fires
+    await page.waitForTimeout(100);
+
+    const failLogs = await page.evaluate(() => ({
+      polite: window.__politeAnnouncements.slice(),
+      assertive: window.__assertiveAnnouncements.slice(),
+    }));
+    assert.deepEqual(
+      failLogs.polite,
+      [],
+      `Pending polite progress announcement must be canceled on rapid failure, got: ${JSON.stringify(failLogs.polite)}`
+    );
+    assert.equal(failLogs.assertive.length, 1, 'Failure must emit one assertive announcement');
+    assert.match(failLogs.assertive[0], /Download failed: Peer disconnected/);
+  } finally {
+    await context.close();
+  }
+}
+
+async function runModalFocusLossGuardSuite(browser, baseUrl) {
+  console.log('Testing useModalFocusTrap active-element loss guard, clipboard helper, and nested modal handling...');
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    serviceWorkers: 'block',
+    reducedMotion: 'reduce',
+  });
+
+  try {
+    const page = await context.newPage();
+    await page.goto(`${baseUrl}/direct-drop-a11y.html`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => typeof window.__openGuardModal === 'function');
+
+    await page.evaluate(() => window.__openGuardModal());
+    const removableBtn = page.locator('[data-testid="guard-removable-btn"]');
+    await removableBtn.waitFor({ state: 'visible', timeout: 5000 });
+
+    // 1. Unmounting a focused button without local focus handoff recovers focus to first focusable control
+    await removableBtn.focus();
+    await page.keyboard.press('Enter');
+    await waitForAnimationFrames(page, 2);
+    const recoveredTestId = await page.evaluate(() => document.activeElement?.getAttribute('data-testid'));
+    assert.equal(
+      recoveredTestId,
+      'guard-first-btn',
+      'Focus-loss guard must restore focus to first focusable control when focused node unmounts'
+    );
+
+    // 1b. Disabling a focused button inside the modal recovers focus to first focusable control
+    const disableableBtn = page.locator('[data-testid="guard-disableable-btn"]');
+    await disableableBtn.focus();
+    await page.keyboard.press('Enter');
+    await waitForAnimationFrames(page, 2);
+    const disabledRecoveredTestId = await page.evaluate(() =>
+      document.activeElement?.getAttribute('data-testid')
+    );
+    assert.equal(
+      disabledRecoveredTestId,
+      'guard-first-btn',
+      'Focus-loss guard must restore focus to first focusable control when focused button becomes disabled'
+    );
+
+    // 2. Clipboard helper input outside the modal is ignored during modal DOM mutations
+    await page.evaluate(() => {
+      const helper = document.createElement('input');
+      helper.dataset.clipboardHelper = 'true';
+      helper.setAttribute('data-testid', 'clipboard-helper-input');
+      document.body.appendChild(helper);
+      helper.focus();
+      window.__mutateGuardModal();
+    });
+    await waitForAnimationFrames(page, 2);
+    const helperFocused = await page.evaluate(
+      () => document.activeElement?.getAttribute('data-testid') === 'clipboard-helper-input'
+    );
+    assert.equal(helperFocused, true, 'Focus-loss guard must ignore data-clipboard-helper="true" inputs');
+    await page.evaluate(() => {
+      document.querySelector('[data-testid="clipboard-helper-input"]')?.remove();
+    });
+
+    // 3. Nested child modal retains focus when parent modal mutates
+    await page.evaluate(() => window.__setChildGuardModal(true));
+    const childBtn = page.locator('[data-testid="child-modal-btn"]');
+    await childBtn.waitFor({ state: 'visible', timeout: 5000 });
+    await waitForAnimationFrames(page, 2);
+    assert.equal(
+      await page.evaluate(() => document.activeElement?.getAttribute('data-testid')),
+      'child-modal-btn'
+    );
+    await page.evaluate(() => window.__mutateGuardModal());
+    await waitForAnimationFrames(page, 2);
+    assert.equal(
+      await page.evaluate(() => document.activeElement?.getAttribute('data-testid')),
+      'child-modal-btn',
+      'Parent modal guard must not steal focus from a nested child modal'
+    );
+  } finally {
+    await context.close();
+  }
+}
+
 async function run() {
   const { server, baseUrl } = await startHarnessServer();
   const executablePath = resolveChromiumExecutable();
@@ -637,6 +1272,9 @@ async function run() {
     await runThemeSuite(browser, baseUrl, 'light');
     await runThemeSuite(browser, baseUrl, 'dark');
     await runSenderMultiFileRelaySuite(browser, baseUrl);
+    await runComposerAndBatchFocusSuite(browser, baseUrl);
+    await runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl);
+    await runModalFocusLossGuardSuite(browser, baseUrl);
     console.log('All DirectDropManager WCAG 2.2 accessibility checks passed!');
   } finally {
     await browser.close();
