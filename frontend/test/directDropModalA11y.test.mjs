@@ -929,7 +929,9 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
             {
               fileId: 'f1',
               name: 'bundle.zip',
-              relativePath: 'release-assets/bundle.zip',
+              // Keep relativePath flat so this single-file batch exercises the native pipe
+              // progress/done event path rather than structured folder/ZIP fetch.
+              relativePath: 'bundle.zip',
               size: 1000,
               mime: 'application/zip',
             },
@@ -1077,7 +1079,7 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
             {
               fileId: 'f_err',
               name: 'broken.bin',
-              relativePath: 'broken-kit/broken.bin',
+              relativePath: 'broken.bin',
               size: 1000,
               mime: 'application/octet-stream',
             },
