@@ -1,5 +1,6 @@
-import React, { useId, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { ExternalLink, Globe, QrCode, Send, WifiOff } from 'lucide-react';
+import { getAsyncActionControlState } from '../utils/aria';
 import type { ConnectedDevice, RingTarget, RoomDirectoryEntry, ServerInfo, ShowToastOptions } from '../hooks/useWebSocket';
 import { deduplicateDevices } from '../hooks/useWebSocket';
 import { buildRingPickerPeers } from '../utils/commandPalette';
@@ -73,7 +74,17 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   const [selectedUrlTargetId, setSelectedUrlTargetId] = useState<string>('');
   const [selectedRingTargetId, setSelectedRingTargetId] = useState<string>('');
   const [isRingingLocal, setIsRingingLocal] = useState(false);
+  const ringTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [fallbackConnectedAt] = useState(() => Date.now());
+
+  useEffect(() => {
+    return () => {
+      if (ringTimeoutRef.current !== null) {
+        clearTimeout(ringTimeoutRef.current);
+        ringTimeoutRef.current = null;
+      }
+    };
+  }, []);
 
   const LOCAL_HOST_TARGET = '__local_host__';
   const hostLabel = getHostLabel(serverInfo);
@@ -184,15 +195,23 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
     onPingMac();
     showToast(t('tools.chimePlayedOnHost', { host: hostLabel }), 'info');
   };
+  const ringButtonState = getAsyncActionControlState(
+    !isConnected || !hasMobilePeers,
+    isRingingLocal
+  );
+
   const triggerRingPhone = () => {
-    if (!isConnected || !hasMobilePeers) return;
+    if (!ringButtonState.isInteractive || ringTimeoutRef.current !== null) return;
     const { target, targetDeviceId, targetLabel } = buildRingDeviceArgs(
       effectiveRingTargetId,
       resolvedMobilePeers
     );
     setIsRingingLocal(true);
     onRingDevice(target, targetDeviceId, targetLabel);
-    setTimeout(() => setIsRingingLocal(false), 5000);
+    ringTimeoutRef.current = setTimeout(() => {
+      ringTimeoutRef.current = null;
+      setIsRingingLocal(false);
+    }, 5000);
   };
   const displayDevices: ConnectedDevice[] =
     cleanDevices.length > 0
@@ -343,7 +362,9 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
               <button
                 type="button"
                 onClick={triggerRingPhone}
-                disabled={!isConnected || !hasMobilePeers || isRingingLocal}
+                disabled={ringButtonState.disabled}
+                aria-disabled={ringButtonState['aria-disabled']}
+                aria-busy={ringButtonState['aria-busy']}
                 title={
                   selectedRingPeer
                     ? t('tools.ringSpecificDevice', { name: selectedRingPeer.displayName })
@@ -351,7 +372,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
                 }
                 className={`shrink-0 ${
                   isRingingLocal
-                    ? 'ab-btn bg-rose-600 text-white h-9 px-4 text-xs'
+                    ? 'ab-btn bg-rose-600 text-white h-9 px-4 text-xs aria-disabled:opacity-60 aria-disabled:cursor-not-allowed'
                     : 'ab-btn ab-btn-primary h-9 px-4 text-xs'
                 }`}
               >

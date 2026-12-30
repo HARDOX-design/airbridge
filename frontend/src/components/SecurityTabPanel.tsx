@@ -405,7 +405,8 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
               description={t('officeSecurity.hostClipboardSyncDesc')}
               icon={<Clipboard className="w-4 h-4 text-[var(--accent)] dark:text-[#38BDF8]" />}
               checked={!hostClipboardPolicy.paused}
-              disabled={!onUpdateHostClipboardPolicy || isUpdatingHostClipboardPolicy}
+              disabled={!onUpdateHostClipboardPolicy}
+              busy={isUpdatingHostClipboardPolicy}
               onChange={() => {
                 if (!onUpdateHostClipboardPolicy || isUpdatingHostClipboardPolicy) return;
                 void onUpdateHostClipboardPolicy({ paused: !hostClipboardPolicy.paused });
@@ -418,7 +419,8 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
               description={t('officeSecurity.hostClipboardExcludePasswordsDesc')}
               icon={<ShieldCheck className="w-4 h-4 text-[var(--accent)] dark:text-[#38BDF8]" />}
               checked={hostClipboardPolicy.excludePasswords}
-              disabled={!onUpdateHostClipboardPolicy || isUpdatingHostClipboardPolicy}
+              disabled={!onUpdateHostClipboardPolicy}
+              busy={isUpdatingHostClipboardPolicy}
               onChange={() => {
                 if (!onUpdateHostClipboardPolicy || isUpdatingHostClipboardPolicy) return;
                 void onUpdateHostClipboardPolicy({

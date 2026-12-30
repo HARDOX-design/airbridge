@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { m } from 'framer-motion';
 import { INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
 import { useTranslation } from '../i18n';
+import { getAsyncActionControlState } from '../utils/aria';
 
 export interface ToggleCardProps {
   title: string;
@@ -10,6 +11,7 @@ export interface ToggleCardProps {
   checked: boolean;
   onChange: () => void;
   disabled?: boolean;
+  busy?: boolean;
   activeColor?: string;
   ariaLabel?: string;
   className?: string;
@@ -26,6 +28,7 @@ export const ToggleCard: React.FC<ToggleCardProps> = ({
   checked,
   onChange,
   disabled = false,
+  busy = false,
   activeColor = 'bg-[#10B981]',
   ariaLabel,
   className = '',
@@ -33,6 +36,8 @@ export const ToggleCard: React.FC<ToggleCardProps> = ({
   const { dir } = useTranslation();
   const [isPressed, setIsPressed] = useState(false);
   const thumbDirection = dir === 'rtl' ? -1 : 1;
+  const controlState = getAsyncActionControlState(disabled, busy);
+  const activePressed = controlState.isInteractive && isPressed;
 
   return (
     <button
@@ -40,16 +45,20 @@ export const ToggleCard: React.FC<ToggleCardProps> = ({
       role="switch"
       aria-checked={checked}
       aria-label={ariaLabel}
-      disabled={disabled}
-      onPointerDown={() => !disabled && setIsPressed(true)}
+      disabled={controlState.disabled}
+      aria-disabled={controlState['aria-disabled']}
+      aria-busy={controlState['aria-busy']}
+      onPointerDown={() => controlState.isInteractive && setIsPressed(true)}
       onPointerUp={() => setIsPressed(false)}
       onPointerCancel={() => setIsPressed(false)}
       onPointerLeave={() => setIsPressed(false)}
       onClick={() => {
-        if (!disabled) onChange();
+        if (controlState.isInteractive) onChange();
       }}
-      className={`ab-card w-full text-start rounded-2xl p-4 flex items-center justify-between gap-3 border border-black/[0.06] dark:border-white/[0.08] hover:border-black/20 dark:hover:border-white/20 select-none active:scale-[0.99] transition-all duration-150 ${INTERACTIVE_FOCUS_RING_CLASS} ${
-        disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+      className={`ab-card w-full text-start rounded-2xl p-4 flex items-center justify-between gap-3 border border-black/[0.06] dark:border-white/[0.08] hover:border-black/20 dark:hover:border-white/20 select-none transition-all duration-150 ${INTERACTIVE_FOCUS_RING_CLASS} ${
+        controlState.isInteractive
+          ? 'cursor-pointer active:scale-[0.99]'
+          : 'opacity-50 cursor-not-allowed'
       } ${className}`.trim()}
     >
       <span className="block min-w-0">
@@ -70,8 +79,8 @@ export const ToggleCard: React.FC<ToggleCardProps> = ({
       >
         <m.span
           animate={{
-            x: checked ? thumbDirection * (isPressed ? 17 : 20) : 0,
-            width: isPressed ? 27 : 24,
+            x: checked ? thumbDirection * (activePressed ? 17 : 20) : 0,
+            width: activePressed ? 27 : 24,
           }}
           transition={{
             type: 'spring',

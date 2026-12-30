@@ -326,4 +326,34 @@ describe('useMenuButton prop getters and navigation', () => {
       dismiss: false,
     });
   });
+
+  it('supports omitAriaLabelledBy combined with closeOnTab and closeOnBlur', () => {
+    const blurReasons: string[] = [];
+    const menuProps = getMenuContainerProps({
+      menuId: 'send-url-menu',
+      triggerId: undefined,
+      onNavigateKeyDown: () => {},
+      onContainerBlur: () => {
+        blurReasons.push('blur');
+      },
+    });
+
+    assert.equal(menuProps.id, 'send-url-menu');
+    assert.equal(menuProps.role, 'menu');
+    assert.equal(menuProps['aria-labelledby'], undefined);
+    assert.equal(typeof menuProps.onBlur, 'function');
+
+    menuProps.onBlur?.(createMockBlurEvent(null));
+    assert.deepEqual(blurReasons, ['blur']);
+
+    const items = [
+      { id: 'peer-1' } as HTMLElement,
+      { id: 'peer-2' } as HTMLElement,
+    ];
+    assert.deepEqual(navigateMenuItems('Tab', items, items[0], { closeOnTab: true }), {
+      handled: false,
+      nextItem: null,
+      dismiss: true,
+    });
+  });
 });

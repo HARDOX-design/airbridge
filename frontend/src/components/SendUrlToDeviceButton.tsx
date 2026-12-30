@@ -1,5 +1,6 @@
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useMemo } from 'react';
 import { ChevronDown, Send } from 'lucide-react';
+import { useMenuButton } from '../hooks/useMenuButton';
 import type { ConnectedDevice } from '../hooks/useWebSocket';
 import { useTranslation } from '../i18n';
 
@@ -23,34 +24,16 @@ export const SendUrlToDeviceButton: React.FC<SendUrlToDeviceButtonProps> = ({
   className = '',
 }) => {
   const { t } = useTranslation();
-  const [isOpen, setIsOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const menuId = useId();
+  const { isOpen, close, getTriggerProps, getMenuProps } = useMenuButton({
+    omitAriaLabelledBy: true,
+    closeOnTab: true,
+    closeOnBlur: true,
+  });
 
   const otherDevices = useMemo(
     () => devices.filter((d) => d?.id && d.id !== myDeviceId),
     [devices, myDeviceId]
   );
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const handlePointerDown = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setIsOpen(false);
-      }
-    };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setIsOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [isOpen]);
 
   if (!onSendUrlToDevice || !isConnected || otherDevices.length === 0) {
     return null;
@@ -83,15 +66,14 @@ export const SendUrlToDeviceButton: React.FC<SendUrlToDeviceButtonProps> = ({
     );
   }
 
+  const triggerProps = getTriggerProps();
+  const menuProps = getMenuProps();
+
   return (
-    <div ref={containerRef} className="relative inline-flex">
+    <div className="relative inline-flex">
       <button
-        type="button"
+        {...triggerProps}
         data-testid="send-url-to-device-btn"
-        aria-haspopup="menu"
-        aria-expanded={isOpen}
-        aria-controls={isOpen ? menuId : undefined}
-        onClick={() => setIsOpen((prev) => !prev)}
         className={
           className ||
           (compact
@@ -106,8 +88,7 @@ export const SendUrlToDeviceButton: React.FC<SendUrlToDeviceButtonProps> = ({
 
       {isOpen && (
         <div
-          id={menuId}
-          role="menu"
+          {...menuProps}
           aria-label={t('tools.sendUrlSelectDevice')}
           data-testid="send-url-device-menu"
           className="absolute end-0 top-full mt-1.5 z-40 min-w-[180px] max-w-[240px] rounded-xl p-1 shadow-lg"
@@ -123,10 +104,11 @@ export const SendUrlToDeviceButton: React.FC<SendUrlToDeviceButtonProps> = ({
                 key={device.id}
                 type="button"
                 role="menuitem"
+                tabIndex={-1}
                 data-testid={`send-url-target-${device.id}`}
                 onClick={() => {
                   onSendUrlToDevice(device.id, url, label);
-                  setIsOpen(false);
+                  close({ restoreFocus: true });
                 }}
                 className="w-full text-start px-2.5 py-2 rounded-lg text-xs flex items-center justify-between gap-2 transition-colors hover:bg-black/5 dark:hover:bg-white/10"
                 style={{ color: 'var(--text-primary)' }}

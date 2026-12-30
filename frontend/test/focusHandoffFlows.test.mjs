@@ -33,6 +33,9 @@ import { NetworkTabPanel } from '/src/components/NetworkTabPanel.tsx';
 import { PeerChat } from '/src/components/PeerChat.tsx';
 import { FileTransfer } from '/src/components/FileTransfer.tsx';
 import { FilePreviewModal } from '/src/components/FilePreviewModal.tsx';
+import { SendUrlToDeviceButton } from '/src/components/SendUrlToDeviceButton.tsx';
+import { OfficeSecuritySettingsModal } from '/src/components/OfficeSecuritySettingsModal.tsx';
+import { DeviceRemoteTools } from '/src/components/DeviceRemoteTools.tsx';
 import { TransferManagerProvider } from '/src/contexts/TransferManagerContext.tsx';
 
 function RoomDirectoryHarness() {
@@ -448,6 +451,164 @@ function FilePreviewHarness() {
     })
   );
 }
+
+function SendUrlHarness() {
+  const [sentLog, setSentLog] = useState([]);
+  const multiDevices = [
+    { id: 'host-self', name: 'MacBook Pro', os: 'macOS', ip: '192.168.1.42', connectedAt: Date.now() },
+    { id: 'peer-1', name: 'iPhone 15', os: 'iOS', ip: '192.168.1.50', connectedAt: Date.now() },
+    { id: 'peer-2', name: 'iPad Pro', roomAlias: 'Studio iPad', os: 'iPadOS', ip: '192.168.1.51', connectedAt: Date.now() },
+    { id: 'peer-3', name: 'Pixel 9', os: 'Android', ip: '192.168.1.52', connectedAt: Date.now() },
+  ];
+  const singleDevices = [
+    { id: 'host-self', name: 'MacBook Pro', os: 'macOS', ip: '192.168.1.42', connectedAt: Date.now() },
+    { id: 'peer-solo', name: 'Solo Phone', os: 'iOS', ip: '192.168.1.60', connectedAt: Date.now() },
+  ];
+
+  return React.createElement(
+    'main',
+    { className: 'min-h-screen p-6 space-y-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+    React.createElement(
+      'div',
+      { className: 'flex items-center gap-3', 'data-testid': 'multi-peer-row' },
+      React.createElement(SendUrlToDeviceButton, {
+        url: 'https://example.com/handoff',
+        devices: multiDevices,
+        myDeviceId: 'host-self',
+        isConnected: true,
+        onSendUrlToDevice: (targetDeviceId, url, targetLabel) => {
+          setSentLog((prev) => [...prev, { targetDeviceId, url, targetLabel }]);
+          return true;
+        },
+      }),
+      React.createElement(
+        'button',
+        { type: 'button', 'data-testid': 'after-send-url-btn', className: 'ab-btn ab-btn-ghost px-3 py-1.5 text-xs' },
+        'After Control'
+      )
+    ),
+    React.createElement(
+      'div',
+      { className: 'flex items-center gap-3', 'data-testid': 'single-peer-row' },
+      React.createElement(SendUrlToDeviceButton, {
+        url: 'https://example.com/direct',
+        devices: singleDevices,
+        myDeviceId: 'host-self',
+        isConnected: true,
+        onSendUrlToDevice: (targetDeviceId, url, targetLabel) => {
+          setSentLog((prev) => [...prev, { targetDeviceId, url, targetLabel }]);
+          return true;
+        },
+      })
+    ),
+    React.createElement('pre', { 'data-testid': 'send-url-log' }, JSON.stringify(sentLog))
+  );
+}
+
+function SecurityModalBusyHarness() {
+  const [policy, setPolicy] = useState({ paused: false, excludePasswords: true });
+  const [isUpdating, setIsUpdating] = useState(false);
+  const [updateCount, setUpdateCount] = useState(0);
+  const pendingResolveRef = useRef(null);
+
+  useEffect(() => {
+    window.__resolveClipboardPolicyPatch = () => {
+      if (pendingResolveRef.current) {
+        const resolve = pendingResolveRef.current;
+        pendingResolveRef.current = null;
+        resolve();
+      }
+    };
+    return () => {
+      delete window.__resolveClipboardPolicyPatch;
+    };
+  }, []);
+
+  const handleUpdatePolicy = async (patch) => {
+    setUpdateCount((c) => c + 1);
+    setIsUpdating(true);
+    await new Promise((resolve) => {
+      pendingResolveRef.current = resolve;
+    });
+    const nextPolicy = {
+      paused: typeof patch.paused === 'boolean' ? patch.paused : policy.paused,
+      excludePasswords:
+        typeof patch.excludePasswords === 'boolean' ? patch.excludePasswords : policy.excludePasswords,
+    };
+    setPolicy(nextPolicy);
+    setIsUpdating(false);
+    return { ok: true, policy: nextPolicy };
+  };
+
+  return React.createElement(
+    'main',
+    { className: 'min-h-screen p-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+    React.createElement('span', { 'data-testid': 'policy-update-count' }, String(updateCount)),
+    React.createElement(OfficeSecuritySettingsModal, {
+      isOpen: true,
+      onClose: () => {},
+      officeSecurityEnabled: false,
+      officePin: '',
+      serverUrl: window.location.origin,
+      serverInfo: {
+        isHost: true,
+        primaryIp: '192.168.1.42',
+        port: 5050,
+        httpsPort: 5443,
+        os: 'macOS',
+        isMac: true,
+        hostClipboardSync: policy,
+      },
+      roomSettings: {
+        roomName: 'AirBridge Room',
+        maxParticipants: 0,
+        allowUploads: true,
+        allowChat: true,
+        allowClipboard: true,
+        collisionPolicy: 'auto_suffix',
+      },
+      onConfigureSecurity: async () => true,
+      hostClipboardPolicy: policy,
+      isUpdatingHostClipboardPolicy: isUpdating,
+      onUpdateHostClipboardPolicy: handleUpdatePolicy,
+      showToast: () => {},
+    })
+  );
+}
+
+function RemoteToolsRingHarness() {
+  const [ringCount, setRingCount] = useState(0);
+  const devices = [
+    { id: 'host-self', name: 'MacBook Pro', os: 'macOS', ip: '192.168.1.42', connectedAt: Date.now() },
+    { id: 'mobile-1', name: 'iPhone 15', os: 'iOS', ip: '192.168.1.50', connectedAt: Date.now() },
+    { id: 'mobile-2', name: 'Pixel 9', os: 'Android', ip: '192.168.1.51', connectedAt: Date.now() },
+  ];
+
+  return React.createElement(
+    'main',
+    { className: 'min-h-screen p-6 space-y-4', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+    React.createElement('span', { 'data-testid': 'ring-call-count' }, String(ringCount)),
+    React.createElement(DeviceRemoteTools, {
+      isConnected: true,
+      devices,
+      myDeviceId: 'host-self',
+      serverInfo: {
+        isHost: true,
+        primaryIp: '192.168.1.42',
+        port: 5050,
+        httpsPort: 5443,
+        os: 'macOS',
+        isMac: true,
+      },
+      onRingDevice: () => {
+        setRingCount((c) => c + 1);
+      },
+      onPingMac: () => {},
+      showToast: () => {},
+    })
+  );
+}
+
 const params = new URLSearchParams(window.location.search);
 const view = params.get('view') || 'directory';
 
@@ -459,6 +620,9 @@ function App() {
   else if (view === 'chat') content = React.createElement(PeerChatHarness);
   else if (view === 'vault') content = React.createElement(SharedVaultHarness);
   else if (view === 'preview') content = React.createElement(FilePreviewHarness);
+  else if (view === 'send-url') content = React.createElement(SendUrlHarness);
+  else if (view === 'security-modal') content = React.createElement(SecurityModalBusyHarness);
+  else if (view === 'remote-tools') content = React.createElement(RemoteToolsRingHarness);
 
   return React.createElement(
     I18nProvider,
@@ -510,6 +674,11 @@ async function getActiveSummary(page) {
       tag: el.tagName,
       role: el.getAttribute('role'),
       ariaLabel: el.getAttribute('aria-label'),
+      ariaDisabled: el.getAttribute('aria-disabled'),
+      ariaBusy: el.getAttribute('aria-busy'),
+      ariaChecked: el.getAttribute('aria-checked'),
+      disabled: 'disabled' in el ? Boolean(el.disabled) : false,
+      tabIndex: el.getAttribute('tabindex'),
       text: (el.textContent || '').trim(),
       testId: el.getAttribute('data-testid'),
       isBody: el === document.body,
@@ -1040,6 +1209,460 @@ async function testSharedVaultCollisionPolicyFocus(browser, baseUrl, screenshotD
   console.log('  [PASS] FileTransfer: Shared Vault collision policy select focus indicator (light & dark)');
 }
 
+async function testSendUrlToDeviceMenu(browser, baseUrl, screenshotDir) {
+  const viewports = [
+    { name: 'desktop', width: 1024, height: 768 },
+    { name: 'mobile', width: 390, height: 844 },
+  ];
+  for (const vp of viewports) {
+    const context = await browser.newContext({
+      viewport: { width: vp.width, height: vp.height },
+      reducedMotion: 'reduce',
+    });
+    try {
+      const page = await context.newPage();
+      await page.goto(`${baseUrl}/__focus-handoff-harness?view=send-url`, { waitUntil: 'networkidle' });
+
+      const trigger = page.locator('[data-testid="multi-peer-row"] [data-testid="send-url-to-device-btn"]');
+      await trigger.waitFor({ state: 'visible', timeout: 10000 });
+      await trigger.focus();
+
+      // Enter opens menu and focuses first menuitem
+      await page.keyboard.press('Enter');
+      const menu = page.locator('[data-testid="send-url-device-menu"]');
+      await menu.waitFor({ state: 'visible', timeout: 3000 });
+      await waitForRafs(page, 3);
+
+      assert.equal(await menu.getAttribute('role'), 'menu');
+      assert.equal(await menu.getAttribute('aria-labelledby'), null, `[${vp.name}] omitAriaLabelledBy must omit aria-labelledby`);
+      assert.ok(await menu.getAttribute('aria-label'), `[${vp.name}] menu must keep aria-label`);
+
+      let active = await getActiveSummary(page);
+      assert.equal(active?.role, 'menuitem', `[${vp.name}] Enter must focus first menuitem`);
+      assert.equal(active?.testId, 'send-url-target-peer-1');
+      assert.equal(active?.tabIndex, '-1', `[${vp.name}] menuitem must set tabIndex=-1`);
+
+      // ArrowDown, End, Home, ArrowUp cycle across peer devices
+      await page.keyboard.press('ArrowDown');
+      active = await getActiveSummary(page);
+      assert.equal(active?.testId, 'send-url-target-peer-2', `[${vp.name}] ArrowDown must move to second peer`);
+
+      await page.keyboard.press('End');
+      active = await getActiveSummary(page);
+      assert.equal(active?.testId, 'send-url-target-peer-3', `[${vp.name}] End must move to last peer`);
+
+      await page.keyboard.press('Home');
+      active = await getActiveSummary(page);
+      assert.equal(active?.testId, 'send-url-target-peer-1', `[${vp.name}] Home must move to first peer`);
+
+      await page.keyboard.press('ArrowUp');
+      active = await getActiveSummary(page);
+      assert.equal(active?.testId, 'send-url-target-peer-3', `[${vp.name}] ArrowUp from first must wrap to last peer`);
+
+      if (screenshotDir && vp.name === 'desktop') {
+        fs.mkdirSync(screenshotDir, { recursive: true });
+        await page.screenshot({ path: path.join(screenshotDir, 'focus-handoff-send-url-menu.png') });
+      }
+
+      // Escape closes menu and restores focus to trigger
+      await page.keyboard.press('Escape');
+      await waitForRafs(page, 3);
+      assert.equal(await menu.count(), 0, `[${vp.name}] Escape must close menu`);
+      active = await getActiveSummary(page);
+      assert.equal(active?.testId, 'send-url-to-device-btn', `[${vp.name}] Escape must restore focus to trigger`);
+
+      // Space opens menu and focuses first menuitem
+      await page.keyboard.press('Space');
+      await menu.waitFor({ state: 'visible', timeout: 3000 });
+      await waitForRafs(page, 3);
+      active = await getActiveSummary(page);
+      assert.equal(active?.testId, 'send-url-target-peer-1', `[${vp.name}] Space must focus first menuitem`);
+      await page.keyboard.press('Escape');
+      await waitForRafs(page, 3);
+
+      // ArrowDown on trigger opens menu and focuses first menuitem
+      await page.keyboard.press('ArrowDown');
+      await menu.waitFor({ state: 'visible', timeout: 3000 });
+      await waitForRafs(page, 3);
+      active = await getActiveSummary(page);
+      assert.equal(active?.testId, 'send-url-target-peer-1', `[${vp.name}] ArrowDown on trigger must focus first menuitem`);
+      await page.keyboard.press('Escape');
+      await waitForRafs(page, 3);
+
+      // ArrowUp on trigger opens menu and focuses last menuitem; selecting restores focus to trigger
+      await page.keyboard.press('ArrowUp');
+      await menu.waitFor({ state: 'visible', timeout: 3000 });
+      await waitForRafs(page, 3);
+      active = await getActiveSummary(page);
+      assert.equal(active?.testId, 'send-url-target-peer-3', `[${vp.name}] ArrowUp on trigger must focus last menuitem`);
+
+      await page.keyboard.press('Enter');
+      await waitForRafs(page, 3);
+      assert.equal(await menu.count(), 0, `[${vp.name}] Selecting device must close menu`);
+      active = await getActiveSummary(page);
+      assert.equal(active?.testId, 'send-url-to-device-btn', `[${vp.name}] Selecting device must restore focus to trigger`);
+
+      // Tab closes menu without trapping natural tab order
+      await page.keyboard.press('ArrowDown');
+      await menu.waitFor({ state: 'visible', timeout: 3000 });
+      await waitForRafs(page, 3);
+      await page.keyboard.press('Tab');
+      await waitForRafs(page, 3);
+      assert.equal(await menu.count(), 0, `[${vp.name}] Tab must close menu`);
+
+      // Single-peer direct button path remains unchanged
+      const singleTrigger = page.locator('[data-testid="single-peer-row"] [data-testid="send-url-to-device-btn"]');
+      assert.equal(await singleTrigger.getAttribute('aria-haspopup'), null);
+      await singleTrigger.click();
+      const log = JSON.parse((await page.locator('[data-testid="send-url-log"]').textContent()) || '[]');
+      assert.equal(log.length, 2);
+      assert.equal(log[0].targetDeviceId, 'peer-3');
+      assert.equal(log[1].targetDeviceId, 'peer-solo');
+    } finally {
+      await context.close();
+    }
+  }
+  console.log('  [PASS] SendUrlToDeviceButton: useMenuButton keyboard nav & focus restoration (desktop & mobile)');
+}
+
+async function testSecurityModalClipboardPrivacyBusyFocus(browser, baseUrl, screenshotDir) {
+  const viewports = [
+    { name: 'desktop', width: 1024, height: 768 },
+    { name: 'mobile', width: 390, height: 844 },
+  ];
+  for (const vp of viewports) {
+    const context = await browser.newContext({
+      viewport: { width: vp.width, height: vp.height },
+      reducedMotion: 'reduce',
+    });
+    try {
+      const page = await context.newPage();
+      await page.route('**/api/**', async (route) => {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+      });
+
+      await page.goto(`${baseUrl}/__focus-handoff-harness?view=security-modal`, { waitUntil: 'networkidle' });
+      const section = page.locator('[data-testid="host-clipboard-privacy-section"]');
+      await section.waitFor({ state: 'visible', timeout: 10000 });
+
+      const switches = section.locator('button[role="switch"]');
+      assert.equal(await switches.count(), 2, `[${vp.name}] Expected 2 Host Clipboard Privacy switches`);
+
+      for (const idx of [0, 1]) {
+        const sw = switches.nth(idx);
+        const expectedAriaLabel = await sw.getAttribute('aria-label');
+        const initialChecked = await sw.getAttribute('aria-checked');
+        await sw.focus();
+        await page.keyboard.press('Space');
+        await waitForRafs(page, 4);
+
+        const active = await getActiveSummary(page);
+        assert.equal(active?.isBody, false, `[${vp.name}] switch[${idx}] must not drop focus to body`);
+        assert.equal(
+          active?.ariaLabel,
+          expectedAriaLabel,
+          `[${vp.name}] switch[${idx}] must retain focus inside modal instead of jumping to modal top`
+        );
+        assert.equal(active?.disabled, false, `[${vp.name}] switch[${idx}] must omit native disabled while busy`);
+        assert.equal(active?.ariaDisabled, 'true', `[${vp.name}] switch[${idx}] must set aria-disabled="true" while busy`);
+        assert.equal(active?.ariaBusy, 'true', `[${vp.name}] switch[${idx}] must set aria-busy="true" while busy`);
+
+        if (screenshotDir && vp.name === 'desktop' && idx === 0) {
+          fs.mkdirSync(screenshotDir, { recursive: true });
+          await sw.scrollIntoViewIfNeeded();
+          await page.screenshot({ path: path.join(screenshotDir, 'focus-handoff-security-modal-busy.png') });
+        }
+
+        // Duplicate keyboard activations while in-flight must be ignored
+        const countBefore = Number(await page.locator('[data-testid="policy-update-count"]').textContent());
+        await page.keyboard.press('Enter');
+        await page.keyboard.press('Space');
+        await waitForRafs(page, 2);
+        const countAfter = Number(await page.locator('[data-testid="policy-update-count"]').textContent());
+        assert.equal(countAfter, countBefore, `[${vp.name}] switch[${idx}] must ignore duplicate activations while busy`);
+
+        // Resolve PATCH and verify state updates while keeping focus
+        await page.evaluate(() => window.__resolveClipboardPolicyPatch());
+        await waitForRafs(page, 4);
+        const afterResolve = await getActiveSummary(page);
+        assert.equal(afterResolve?.ariaLabel, expectedAriaLabel, `[${vp.name}] switch[${idx}] must keep focus after PATCH completes`);
+        assert.equal(afterResolve?.ariaDisabled, null);
+        assert.equal(afterResolve?.ariaBusy, null);
+        assert.notEqual(afterResolve?.ariaChecked, initialChecked);
+      }
+    } finally {
+      await context.close();
+    }
+  }
+  console.log('  [PASS] SecurityTabPanel: Host Clipboard Privacy ToggleCards keep modal focus while busy (desktop & mobile)');
+}
+
+async function testDeviceRemoteToolsRingBusyFocus(browser, baseUrl, screenshotDir) {
+  const viewports = [
+    { name: 'desktop', width: 1024, height: 768 },
+    { name: 'mobile', width: 390, height: 844 },
+  ];
+  for (const vp of viewports) {
+    const context = await browser.newContext({
+      viewport: { width: vp.width, height: vp.height },
+      reducedMotion: 'reduce',
+    });
+    try {
+      const page = await context.newPage();
+      await page.clock.install();
+      await page.goto(`${baseUrl}/__focus-handoff-harness?view=remote-tools`, { waitUntil: 'networkidle' });
+
+      const ringBtn = page.getByRole('button', { name: 'Ring Device', exact: true });
+      await ringBtn.waitFor({ state: 'visible', timeout: 10000 });
+      await page.clock.pauseAt(Date.now());
+      await ringBtn.focus();
+      await page.keyboard.press('Enter');
+      await page.clock.runFor(50);
+
+      const active = await getActiveSummary(page);
+      assert.equal(active?.isBody, false, `[${vp.name}] Ring Device must not drop focus to document.body`);
+      assert.equal(active?.text, 'Ring Device', `[${vp.name}] Ring Device must retain focus during cooldown`);
+      assert.equal(active?.disabled, false, `[${vp.name}] Ring Device must omit native disabled during cooldown`);
+      assert.equal(active?.ariaDisabled, 'true', `[${vp.name}] Ring Device must set aria-disabled="true" during cooldown`);
+      assert.equal(active?.ariaBusy, 'true', `[${vp.name}] Ring Device must set aria-busy="true" during cooldown`);
+      assert.equal(await page.locator('[data-testid="ring-call-count"]').textContent(), '1');
+
+      if (screenshotDir && vp.name === 'desktop') {
+        fs.mkdirSync(screenshotDir, { recursive: true });
+        await page.screenshot({ path: path.join(screenshotDir, 'focus-handoff-ring-device-busy.png') });
+      }
+
+      // Duplicate keyboard and pointer activations during cooldown must be ignored
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Space');
+      await ringBtn.click({ force: true });
+      await page.clock.runFor(50);
+      assert.equal(
+        await page.locator('[data-testid="ring-call-count"]').textContent(),
+        '1',
+        `[${vp.name}] Ring Device must ignore duplicate activations during cooldown`
+      );
+
+      // After 5000ms cooldown, aria-busy/aria-disabled clear and focus remains on button
+      await page.clock.runFor(5000);
+      const afterCooldown = await getActiveSummary(page);
+      assert.equal(afterCooldown?.text, 'Ring Device');
+      assert.equal(afterCooldown?.ariaDisabled, null);
+      assert.equal(afterCooldown?.ariaBusy, null);
+    } finally {
+      await context.close();
+    }
+  }
+  console.log('  [PASS] DeviceRemoteTools: Ring Device keeps focus and guards re-entry during 5s cooldown (desktop & mobile)');
+}
+
+async function testHostLiveClipboardSyncBusyFocus(browser, baseUrl, screenshotDir) {
+  const viewports = [
+    { name: 'desktop', width: 1024, height: 768 },
+    { name: 'mobile', width: 390, height: 844 },
+  ];
+  for (const vp of viewports) {
+    const context = await browser.newContext({
+      viewport: { width: vp.width, height: vp.height },
+      reducedMotion: 'reduce',
+      serviceWorkers: 'block',
+    });
+    try {
+      await context.addInitScript(() => {
+        const hostServerInfo = {
+          primaryIp: '192.168.1.42',
+          port: 5050,
+          httpsPort: 5443,
+          mdnsActive: true,
+          localHostname: 'airbridge.local',
+          os: 'macOS',
+          isMac: true,
+          isWindows: false,
+          isLinux: false,
+          isHost: true,
+          allIps: [{ address: '192.168.1.42', interface: 'en0', isWifi: true }],
+          officeSecurity: { enabled: false },
+          hostClipboardSync: { paused: false, excludePasswords: true },
+        };
+
+        class MockWebSocket {
+          static CONNECTING = 0;
+          static OPEN = 1;
+          static CLOSING = 2;
+          static CLOSED = 3;
+
+          constructor(url) {
+            this.url = url;
+            this.readyState = MockWebSocket.CONNECTING;
+            this.onopen = null;
+            this.onmessage = null;
+            this.onclose = null;
+            this.onerror = null;
+            queueMicrotask(() => {
+              if (this.readyState !== MockWebSocket.CONNECTING) return;
+              this.readyState = MockWebSocket.OPEN;
+              if (typeof this.onopen === 'function') {
+                this.onopen({ type: 'open' });
+              }
+              queueMicrotask(() => {
+                if (typeof this.onmessage === 'function') {
+                  this.onmessage({
+                    data: JSON.stringify({
+                      type: 'init',
+                      deviceId: 'host-self',
+                      serverInfo: hostServerInfo,
+                      devices: [
+                        {
+                          id: 'host-self',
+                          name: 'MacBook Pro',
+                          os: 'macOS',
+                          ip: '192.168.1.42',
+                          connectedAt: Date.now(),
+                        },
+                      ],
+                      roomSettings: {
+                        roomName: 'AirBridge Room',
+                        maxParticipants: 0,
+                        allowUploads: true,
+                        allowChat: true,
+                        allowClipboard: true,
+                        collisionPolicy: 'auto_suffix',
+                      },
+                    }),
+                  });
+                }
+              });
+            });
+          }
+
+          send() {}
+          close() {
+            this.readyState = MockWebSocket.CLOSED;
+          }
+        }
+
+        window.WebSocket = MockWebSocket;
+      });
+
+      const page = await context.newPage();
+      let patchCount = 0;
+      let releasePatch = null;
+
+      await page.route('**/api/**', async (route) => {
+        const reqUrl = new URL(route.request().url());
+        const pathname = reqUrl.pathname;
+        const method = route.request().method();
+
+        if (pathname === '/api/info') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              primaryIp: '192.168.1.42',
+              port: 5050,
+              httpsPort: 5443,
+              mdnsActive: true,
+              localHostname: 'airbridge.local',
+              os: 'macOS',
+              isMac: true,
+              isWindows: false,
+              isLinux: false,
+              isHost: true,
+              allIps: [{ address: '192.168.1.42', interface: 'en0', isWifi: true }],
+              officeSecurity: { enabled: false },
+              hostClipboardSync: { paused: false, excludePasswords: true },
+            }),
+          });
+          return;
+        }
+
+        if (pathname === '/api/files') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ files: [] }),
+          });
+          return;
+        }
+
+        if (pathname === '/api/clipboard/host-sync' && method === 'PATCH') {
+          patchCount += 1;
+          await new Promise((resolve) => {
+            releasePatch = resolve;
+          });
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ paused: true, excludePasswords: true }),
+          });
+          return;
+        }
+
+        if (pathname === '/api/clipboard/host-sync' && method === 'GET') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ paused: false, excludePasswords: true }),
+          });
+          return;
+        }
+
+        await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+      });
+
+      await page.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded' });
+      const liveClipSwitch = page.locator('button[role="switch"][title="Toggle automatic clipboard sync"]');
+      await liveClipSwitch.waitFor({ state: 'visible', timeout: 15000 });
+      await waitForRafs(page, 4);
+
+      await liveClipSwitch.focus();
+      await page.keyboard.press('Enter');
+
+      await page.waitForFunction(() => {
+        const btn = document.querySelector('button[role="switch"][title="Toggle automatic clipboard sync"]');
+        return Boolean(btn && btn.getAttribute('aria-busy') === 'true');
+      }, { timeout: 5000 });
+      await waitForRafs(page, 3);
+
+      const active = await getActiveSummary(page);
+      assert.equal(active?.isBody, false, `[${vp.name}] Live Clipboard Sync switch must not drop focus to body`);
+      assert.equal(active?.role, 'switch', `[${vp.name}] Focus must remain on Live Clipboard Sync switch`);
+      assert.equal(active?.disabled, false, `[${vp.name}] Live Clipboard Sync switch must omit native disabled while busy`);
+      assert.equal(active?.ariaDisabled, 'true', `[${vp.name}] Live Clipboard Sync switch must set aria-disabled="true"`);
+      assert.equal(active?.ariaBusy, 'true', `[${vp.name}] Live Clipboard Sync switch must set aria-busy="true"`);
+      assert.equal(patchCount, 1);
+
+      if (screenshotDir && vp.name === 'desktop') {
+        fs.mkdirSync(screenshotDir, { recursive: true });
+        await page.screenshot({ path: path.join(screenshotDir, 'focus-handoff-live-clip-busy.png') });
+      }
+
+      // Duplicate Enter/Space while PATCH is in flight must be ignored
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Space');
+      await waitForRafs(page, 2);
+      assert.equal(patchCount, 1, `[${vp.name}] Duplicate activations must be ignored while PATCH is in flight`);
+
+      // Release PATCH and verify busy/disabled clear while focus remains on switch
+      releasePatch?.();
+      await page.waitForFunction(() => {
+        const btn = document.querySelector('button[role="switch"][title="Toggle automatic clipboard sync"]');
+        return Boolean(btn && btn.getAttribute('aria-busy') === null && btn.getAttribute('aria-checked') === 'false');
+      }, { timeout: 5000 });
+      await waitForRafs(page, 3);
+
+      const afterResolve = await getActiveSummary(page);
+      assert.equal(afterResolve?.role, 'switch');
+      assert.equal(afterResolve?.ariaDisabled, null);
+      assert.equal(afterResolve?.ariaBusy, null);
+      assert.equal(afterResolve?.ariaChecked, 'false');
+    } finally {
+      await context.close();
+    }
+  }
+  console.log('  [PASS] RoomDashboardApp: Host Live Clipboard Sync switch keeps focus while PATCH is in flight (desktop & mobile)');
+}
+
 async function main() {
   const server = await createServer({
     root: frontendRoot,
@@ -1100,6 +1723,10 @@ async function main() {
     await testFilePreviewBoundaryChevrons(browser, baseUrl);
     await testSharedVaultCollisionPolicyFocus(browser, baseUrl, screenshotDir);
     await testJoinRoomNetworkError(browser, baseUrl);
+    await testSendUrlToDeviceMenu(browser, baseUrl, screenshotDir);
+    await testSecurityModalClipboardPrivacyBusyFocus(browser, baseUrl, screenshotDir);
+    await testDeviceRemoteToolsRingBusyFocus(browser, baseUrl, screenshotDir);
+    await testHostLiveClipboardSyncBusyFocus(browser, baseUrl, screenshotDir);
     console.log('\nAll focus handoff and menu button flow tests passed.');
   } finally {
     await browser.close();
