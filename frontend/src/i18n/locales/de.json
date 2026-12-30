@@ -1620,5 +1620,9 @@
   "ws.urlErrorTooLong": "Die URL ist zum Senden zu lang",
   "ws.urlErrorRateLimited": "Zu viele Links gesendet. Bitte warte einen Moment.",
   "ws.urlErrorInvalidTarget": "Wähle zuerst ein Zielgerät aus",
-  "ws.urlOpenFailed": "Link konnte nicht geöffnet werden"
+  "ws.urlOpenFailed": "Link konnte nicht geöffnet werden",
+  "tlsFingerprint.visualGridAriaLabel": "Visuelles 4-mal-4-Muster des TLS-Zertifikatsfingerabdrucks",
+  "tlsFingerprint.compareHint": "Vergleiche dieses 4×4-Symbolmuster auf beiden Geräten, um deine HTTPS-Verbindung zu prüfen.",
+  "tlsFingerprint.showHex": "SHA-256 anzeigen",
+  "tlsFingerprint.hideHex": "SHA-256 ausblenden"
 }

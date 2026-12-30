@@ -9,7 +9,6 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
-  Download,
   RefreshCw,
   Shield,
 } from 'lucide-react';
@@ -31,6 +30,7 @@ import {
 import { useTranslation } from '../i18n';
 import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
 import { LiveStatusRegion } from './LiveStatusRegion';
+import { TlsFingerprintCard } from './TlsFingerprintCard';
 
 type PairingMethodTab = 'qr' | 'code';
 const PAIRING_METHOD_TABS: readonly PairingMethodTab[] = ['qr', 'code'];
@@ -435,33 +435,12 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
 
           {/* TLS SHA-256 Fingerprint & Cert Download when HTTPS is selected */}
           {useHttps && serverInfo?.tlsFingerprint && (
-            <div
-              className="p-2.5 rounded-xl border flex items-center justify-between gap-2 text-[11px]"
-              style={{
-                background: 'var(--surface-alt)',
-                borderColor: 'var(--border)',
-              }}
-            >
-              <div className="min-w-0">
-                <span className="font-semibold block" style={{ color: 'var(--text-primary)' }}>
-                  {t('pairing.tlsFingerprint')}
-                </span>
-                <span
-                  dir="ltr"
-                  className="font-mono text-[10px] text-ab-textSecondary truncate block text-start"
-                >
-                  {serverInfo.tlsFingerprint}
-                </span>
-              </div>
-              <a
-                href={serverUrl('/api/office/tls-cert')}
-                download="airbridge-local-cert.pem"
-                className="ab-btn ab-btn-ghost ab-target-min px-2.5 py-1 rounded-lg text-[11px] shrink-0 inline-flex items-center gap-1"
-              >
-                <Download className="w-3 h-3" aria-hidden="true" />
-                <span>{t('pairing.certDownload')}</span>
-              </a>
-            </div>
+            <TlsFingerprintCard
+              fingerprint={serverInfo.tlsFingerprint}
+              label={t('pairing.tlsFingerprint')}
+              certDownloadHref={serverUrl('/api/office/tls-cert')}
+              onCopied={() => showToast?.(t('officeSecurity.tlsFingerprintCopied'), 'success')}
+            />
           )}
 
           {serverInfo && (

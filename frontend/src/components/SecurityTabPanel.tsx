@@ -28,6 +28,7 @@ import {
 import { ToggleCard } from './ToggleCard';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { ScrollableRegion } from './ScrollableRegion';
+import { TlsFingerprintCard } from './TlsFingerprintCard';
 import { translateSecurityAuditEventType, useTranslation } from '../i18n';
 import type { SecurityAuditState, AuditLogViewState } from '../utils/securityAuditHelpers';
 import {
@@ -690,34 +691,27 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
         )}
       </AnimatePresence>
 
-      {/* TLS Fingerprint & Live Security Audit Log (Host-only) */}
+      {/* TLS Fingerprint (visible to both host and paired remote clients) */}
+      {serverInfo?.tlsFingerprint && (
+        <div className="mt-4 pt-4 border-t border-black/[0.06] dark:border-white/[0.06]">
+          <TlsFingerprintCard
+            fingerprint={serverInfo.tlsFingerprint}
+            label={t('officeSecurity.tlsFingerprintLabel')}
+            onCopy={onCopyFingerprint}
+            copied={copiedFingerprint}
+          />
+        </div>
+      )}
+
+      {/* Live Security Audit Log (Host-only) */}
       {isHost && (
-        <div className="mt-4 pt-4 border-t border-black/[0.06] dark:border-white/[0.06] space-y-2.5">
-          {serverInfo?.tlsFingerprint && (
-            <div className="p-2.5 rounded-xl bg-[#F8FAFC] dark:bg-white/[0.04] border border-black/[0.05] dark:border-white/[0.06] text-[11px] space-y-1">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-[#0F1115] dark:text-white">
-                  {t('officeSecurity.tlsFingerprintLabel')}
-                </span>
-                <button
-                  type="button"
-                  onClick={onCopyFingerprint}
-                  aria-label={t('officeSecurity.copyTlsFingerprint')}
-                  className="apple-press inline-flex items-center gap-1 px-2 py-1 min-h-[24px] rounded-lg bg-white dark:bg-white/[0.08] border border-black/[0.1] dark:border-white/[0.12] hover:bg-black/[0.04] dark:hover:bg-white/[0.14] text-[10px] font-semibold text-[#0F1115] dark:text-white shrink-0 transition-colors cursor-pointer"
-                >
-                  {copiedFingerprint ? (
-                    <Check className="w-3 h-3 text-[#059669] dark:text-emerald-400" aria-hidden="true" />
-                  ) : (
-                    <Copy className="w-3 h-3 text-[#475569] dark:text-[#CBD5E1]" aria-hidden="true" />
-                  )}
-                  <span>{copiedFingerprint ? t('common.copied') : t('common.copy')}</span>
-                </button>
-              </div>
-              <span dir="ltr" className="font-mono text-[10px] text-[#475569] dark:text-[#94A3B8] break-all block text-start">
-                {serverInfo.tlsFingerprint}
-              </span>
-            </div>
-          )}
+        <div
+          className={
+            serverInfo?.tlsFingerprint
+              ? 'mt-3 space-y-2.5'
+              : 'mt-4 pt-4 border-t border-black/[0.06] dark:border-white/[0.06] space-y-2.5'
+          }
+        >
 
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-tertiary)] dark:text-[#94A3B8] flex items-center gap-1.5">
