@@ -9,7 +9,9 @@
   "display": "standalone",
   "background_color": "#020617",
   "theme_color": "#0f172a",
-  "orientation": "portrait-primary",
+  "launch_handler": {
+    "client_mode": "focus-existing"
+  },
   "icons": [
     {
       "src": "/icon-192.png",
