@@ -887,14 +887,55 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
     acceptDownloads: false,
   });
 
+  let releasePendingPipe = null;
+  const releasePipe = () => {
+    if (releasePendingPipe) {
+      const fn = releasePendingPipe;
+      releasePendingPipe = null;
+      fn();
+    }
+  };
+
   try {
     const page = await context.newPage();
     await page.route('**/api/direct-pipe/**', async (route) => {
-      await route.fulfill({ status: 200, contentType: 'application/octet-stream', body: '' });
+      await new Promise((resolve) => {
+        releasePendingPipe = resolve;
+      });
+      try {
+        await route.fulfill({ status: 200, contentType: 'application/octet-stream', body: '' });
+      } catch {
+        // Context may have closed before the deferred route fulfilled.
+      }
     });
 
     await page.goto(`${baseUrl}/direct-drop-a11y.html`, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => typeof window.__dispatchDirectEvent === 'function');
+
+    // Mock showDirectoryPicker so accepting incoming folder batches succeeds in headless Chromium
+    // (unmocked showDirectoryPicker rejects with AbortError in headless browsers).
+    await page.evaluate(() => {
+      const makeDir = (name) => ({
+        name,
+        getDirectoryHandle: async (child) => makeDir(child),
+        getFileHandle: async (fname, fopts) => {
+          if (!fopts?.create) {
+            const err = new Error('Not found');
+            err.name = 'NotFoundError';
+            throw err;
+          }
+          return {
+            name: fname,
+            createWritable: async () => ({
+              write: async () => {},
+              close: async () => {},
+              abort: async () => {},
+            }),
+          };
+        },
+      });
+      window.showDirectoryPicker = async () => makeDir('PickedFolder');
+    });
 
     // Observe all non-empty live-announcer-polite and live-announcer-assertive mutations
     await page.evaluate(() => {
@@ -1024,7 +1065,8 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
       }
     }
 
-    // Complete transfer
+    // Complete transfer (release the mocked pipe stream so structured fetch finishes cleanly)
+    releasePipe();
     await page.evaluate(() => {
       window.__dispatchDirectEvent({
         type: 'direct_pipe_done',
@@ -1174,6 +1216,7 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
     assert.equal(failLogs.assertive.length, 1, 'Failure must emit one assertive announcement');
     assert.match(failLogs.assertive[0], /Download failed: Peer disconnected/);
   } finally {
+    releasePipe();
     await context.close();
   }
 }
