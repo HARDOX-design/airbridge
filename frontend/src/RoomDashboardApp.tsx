@@ -2216,9 +2216,10 @@ const RoomDashboardContent: React.FC = () => {
                     type="button"
                     role="switch"
                     aria-checked={autoClipSync}
-                    disabled={Boolean(serverInfo?.isHost && isUpdatingHostClipboardPolicy)}
+                    aria-disabled={Boolean(serverInfo?.isHost && isUpdatingHostClipboardPolicy) || undefined}
+                    aria-busy={Boolean(serverInfo?.isHost && isUpdatingHostClipboardPolicy) || undefined}
                     onClick={toggleAutoClipSync}
-                    className="apple-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors disabled:opacity-60"
+                    className="apple-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors aria-disabled:opacity-60 aria-disabled:cursor-not-allowed"
                     style={{
                       background: autoClipSync ? 'rgba(16, 185, 129, 0.12)' : 'var(--surface-alt)',
                       borderColor: autoClipSync ? 'rgba(16, 185, 129, 0.3)' : 'var(--border)',
