@@ -32,6 +32,7 @@ import '/src/index.css';
 import { I18nProvider } from '/src/i18n/index.ts';
 import { FirstRunPairingStage } from '/src/components/FirstRunPairingStage.tsx';
 import { DevicePairingQR } from '/src/components/DevicePairingQR.tsx';
+import { SecurityTabPanel } from '/src/components/SecurityTabPanel.tsx';
 
 const params = new URLSearchParams(window.location.search);
 const mode = params.get('mode') || 'stage';
@@ -68,6 +69,64 @@ const serverInfo = {
 window.__pairingEvents = [];
 
 function Harness() {
+  const [copiedFp, setCopiedFp] = React.useState(false);
+
+  if (mode === 'security-remote') {
+    const remoteServerInfo = { ...serverInfo, isHost: false };
+    return React.createElement(
+      I18nProvider,
+      null,
+      React.createElement(
+        'main',
+        { className: 'min-h-screen p-6 max-w-2xl mx-auto', style: { background: 'var(--bg-canvas)', color: 'var(--text-primary)' } },
+        React.createElement(SecurityTabPanel, {
+          shouldReduceMotion: true,
+          isHost: false,
+          serverInfo: remoteServerInfo,
+          officePin: '1234',
+          customPin: '',
+          localEnabled: true,
+          localRequireApproval: false,
+          localRequireReceiveReview: false,
+          defaultFolderInput: '',
+          isSavingDefaultFolder: false,
+          defaultFolderError: '',
+          customLimit: '0',
+          approvingId: null,
+          isGeneratingPin: false,
+          copiedPin: false,
+          copiedLink: false,
+          copiedFingerprint: copiedFp,
+          auditState: { loading: false, error: null, events: [] },
+          auditViewState: 'empty',
+          expandedAuditIds: new Set(),
+          installedVersionTag: 'v1.2.0',
+          hasUpdateVaultDestination: false,
+          hasUpdateRoomSettings: false,
+          hasApproveDevice: false,
+          onToggleProtection: () => {},
+          onDefaultFolderInputChange: () => {},
+          onSaveDefaultFolder: (e) => e.preventDefault(),
+          onToggleReceiveReview: () => {},
+          onCustomLimitChange: () => {},
+          onCustomLimitBlur: () => {},
+          onSelectRoomLimitPreset: () => {},
+          onToggleRequireApproval: () => {},
+          onApproveDeviceDecision: async () => {},
+          onGenerateNewPin: () => {},
+          onCopyPin: () => {},
+          onCopyLink: () => {},
+          onCopyFingerprint: () => {
+            setCopiedFp(true);
+            window.__pairingEvents.push('remote-copy-fingerprint');
+          },
+          onRefreshAuditEvents: () => {},
+          onToggleExpandedAuditId: () => {},
+        })
+      )
+    );
+  }
+
   if (mode === 'modal') {
     return React.createElement(
       I18nProvider,
@@ -228,15 +287,56 @@ try {
   assert.equal((await page.getByTestId('first-run-pairing-code').textContent())?.trim(), '482 917');
   await assertRefreshLabelInName(page.getByTestId('first-run-code-refresh'), /^Expires in \d+:\d{2}$/);
 
-  // Switch protocol to HTTPS (PWA) and verify TLS SHA-256 fingerprint + cert download
+  // Switch protocol to HTTPS (PWA) and verify 4x4 visual TLS fingerprint grid, hex toggle, copy action, and cert download
   await page.getByRole('button', { name: /HTTPS \(PWA\)/i }).click();
-  await page.getByText('AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99').waitFor({ state: 'visible' });
+  const fpGrid = page.getByTestId('tls-fingerprint-grid');
+  await fpGrid.waitFor({ state: 'visible' });
+  assert.equal(await fpGrid.locator('[data-testid="tls-fingerprint-cell"]').count(), 16, 'Expected 4x4 (16-cell) visual TLS fingerprint grid');
+  assert.equal(await fpGrid.getAttribute('dir'), 'ltr', 'Expected 4x4 visual grid to force LTR spatial order');
+
+  const fpToggle = page.getByTestId('tls-fingerprint-toggle');
+  assert.equal(await fpToggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(await fpToggle.getAttribute('aria-controls'), null);
+  assert.equal(await page.getByTestId('tls-fingerprint-hex').count(), 0);
+
+  await fpToggle.click();
+  const fpHex = page.getByTestId('tls-fingerprint-hex');
+  await fpHex.waitFor({ state: 'visible' });
+  assert.equal(await fpToggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(await fpToggle.getAttribute('aria-controls'), await fpHex.getAttribute('id'));
+  assert.equal((await fpHex.textContent())?.trim(), 'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99');
+
+  await page.evaluate(() => {
+    window.__copiedTexts = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async (text) => {
+          window.__copiedTexts.push(text);
+        },
+      },
+    });
+  });
+  const fpCopy = page.getByTestId('tls-fingerprint-copy');
+  await fpCopy.click();
+  await page.waitForFunction(() => {
+    const btn = document.querySelector('[data-testid="tls-fingerprint-copy"]');
+    return btn && btn.textContent?.includes('Copied');
+  });
+  const copiedTexts = await page.evaluate(() => window.__copiedTexts);
+  assert.deepEqual(copiedTexts, ['AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99']);
+
   const certLinks = await page.locator('a[href*="/api/office/tls-cert"]').count();
   assert.ok(certLinks >= 2, 'Expected TLS cert download link in both fingerprint card and recovery drawer');
 
   if (SCREENSHOT_DIR) {
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'first-run-pairing-6digit-dark.png') });
   }
+
+  // Collapse hex panel back
+  await fpToggle.click();
+  assert.equal(await fpToggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(await page.getByTestId('tls-fingerprint-hex').count(), 0);
 
   // Click refresh code -> rotates to 903 154
   await page.getByTestId('first-run-code-refresh').click();
@@ -355,12 +455,16 @@ try {
     }
   }
 
-  // 2. Capture Light Mode screenshot of FirstRunPairingStage
+  // 2. Capture Light Mode screenshot of FirstRunPairingStage (with HTTPS visual TLS fingerprint expanded)
   if (SCREENSHOT_DIR) {
     currentCode = '482917';
     await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=stage&theme=light`, { waitUntil: 'networkidle' });
     await page.getByRole('tab', { name: '6-Digit Code' }).click();
     await page.getByTestId('first-run-pairing-code').waitFor({ state: 'visible' });
+    await page.getByRole('button', { name: /HTTPS \(PWA\)/i }).click();
+    await page.getByTestId('tls-fingerprint-grid').waitFor({ state: 'visible' });
+    await page.getByTestId('tls-fingerprint-toggle').click();
+    await page.getByTestId('tls-fingerprint-hex').waitFor({ state: 'visible' });
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'first-run-pairing-6digit-light.png') });
   }
 
@@ -422,6 +526,14 @@ try {
   await page.getByRole('button', { name: /Connection trouble\? Run diagnostics/i }).click();
   const modalEvents = await page.evaluate(() => window.__pairingEvents);
   assert.deepEqual(modalEvents, ['modal-diagnostics']);
+
+  // Verify DevicePairingQR HTTPS mode renders the 4x4 visual TLS fingerprint card & hex toggle
+  await page.getByRole('button', { name: /HTTPS \(PWA\)/i }).click();
+  await page.getByTestId('tls-fingerprint-grid').waitFor({ state: 'visible' });
+  assert.equal(await page.getByTestId('tls-fingerprint-grid').locator('[data-testid="tls-fingerprint-cell"]').count(), 16);
+  await page.getByTestId('tls-fingerprint-toggle').click();
+  await page.getByTestId('tls-fingerprint-hex').waitFor({ state: 'visible' });
+  assert.equal((await page.getByTestId('tls-fingerprint-hex').textContent())?.trim(), 'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99');
 
   if (SCREENSHOT_DIR) {
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'device-pairing-modal-dark.png') });
@@ -508,6 +620,25 @@ try {
     return el && el.textContent.trim() === '903 154';
   });
   assert.ok(ticketCounter >= 3, 'Expected ticket to rotate upon credential_consumed SSE event');
+
+  // 6. Test SecurityTabPanel exposes 4x4 visual TLS fingerprint card to non-host remote clients while keeping audit log host-only
+  await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=security-remote&theme=dark`, { waitUntil: 'domcontentloaded' });
+  await page.getByTestId('tls-fingerprint-grid').waitFor({ state: 'visible' });
+  assert.equal(await page.getByTestId('tls-fingerprint-grid').locator('[data-testid="tls-fingerprint-cell"]').count(), 16);
+  await page.getByTestId('tls-fingerprint-toggle').click();
+  await page.getByTestId('tls-fingerprint-hex').waitFor({ state: 'visible' });
+  assert.equal((await page.getByTestId('tls-fingerprint-hex').textContent())?.trim(), 'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99');
+  await page.getByTestId('tls-fingerprint-copy').click();
+  await page.waitForFunction(() => {
+    const btn = document.querySelector('[data-testid="tls-fingerprint-copy"]');
+    return btn && btn.textContent?.includes('Copied');
+  });
+  const remoteEvents = await page.evaluate(() => window.__pairingEvents);
+  assert.deepEqual(remoteEvents, ['remote-copy-fingerprint']);
+  assert.equal(await page.getByText('Live Security Audit Log').count(), 0, 'Host-only Live Security Audit Log must remain hidden for remote clients');
+  if (SCREENSHOT_DIR) {
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'security-tab-remote-dark.png') });
+  }
 
   await context.close();
   console.log('[PASS] FirstRunPairingStage & DevicePairingQR 6-digit code and guided recovery drawer tests');

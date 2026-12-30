@@ -1615,5 +1615,9 @@
   "ws.urlErrorTooLong": "الرابط طويل جدًا للإرسال",
   "ws.urlErrorRateLimited": "تم إرسال روابط كثيرة جدًا. يرجى الانتظار قليلاً.",
   "ws.urlErrorInvalidTarget": "اختر جهازًا مستهدفًا أولاً",
-  "ws.urlOpenFailed": "تعذر فتح الرابط"
+  "ws.urlOpenFailed": "تعذر فتح الرابط",
+  "tlsFingerprint.visualGridAriaLabel": "نمط بصري 4 في 4 لبصمة شهادة TLS",
+  "tlsFingerprint.compareHint": "قارن نمط الأيقونات 4×4 على كلا الجهازين للتحقق من اتصال HTTPS.",
+  "tlsFingerprint.showHex": "إظهار SHA-256",
+  "tlsFingerprint.hideHex": "إخفاء SHA-256"
 }

@@ -1615,5 +1615,9 @@
   "ws.urlErrorTooLong": "URL भेजने के लिए बहुत लंबा है",
   "ws.urlErrorRateLimited": "बहुत अधिक लिंक भेजे गए। कृपया थोड़ी देर प्रतीक्षा करें।",
   "ws.urlErrorInvalidTarget": "पहले एक लक्ष्य डिवाइस चुनें",
-  "ws.urlOpenFailed": "लिंक खोला नहीं जा सका"
+  "ws.urlOpenFailed": "लिंक खोला नहीं जा सका",
+  "tlsFingerprint.visualGridAriaLabel": "TLS प्रमाणपत्र फ़िंगरप्रिंट का 4×4 विज़ुअल पैटर्न",
+  "tlsFingerprint.compareHint": "अपने HTTPS कनेक्शन की पुष्टि के लिए दोनों डिवाइस पर इस 4×4 आइकन पैटर्न की तुलना करें।",
+  "tlsFingerprint.showHex": "SHA-256 दिखाएं",
+  "tlsFingerprint.hideHex": "SHA-256 छिपाएं"
 }
