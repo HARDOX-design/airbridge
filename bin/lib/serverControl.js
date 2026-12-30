@@ -813,6 +813,7 @@ async function recoverStaleHostProfile({
   stderr,
   json = false,
   probeImpl = probeAirBridge,
+  httpsAgent = null,
   discoverHostsImpl = null,
   promptLineImpl = null,
   recoveryTimeoutMs = DEFAULT_MDNS_RECOVERY_TIMEOUT_MS,
@@ -837,12 +838,14 @@ async function recoverStaleHostProfile({
     return { recovered: false, note: '' };
   }
 
+  const probeOptions = httpsAgent ? { agent: httpsAgent } : undefined;
   let discovery;
   try {
     discovery = await discoverFn({
       timeoutMs: recoveryTimeoutMs,
       probe: true,
       probeImpl,
+      probeOptions,
     });
   } catch (err) {
     return {
@@ -905,7 +908,7 @@ async function recoverStaleHostProfile({
     );
   }
 
-  const retryProbe = await probeImpl(matched.baseUrl, 1200);
+  const retryProbe = await probeImpl(matched.baseUrl, 1200, probeOptions);
   if (!retryProbe || retryProbe.status !== 'ready') {
     return {
       recovered: false,
@@ -984,6 +987,7 @@ async function ensureServerRunning(options) {
       stderr,
       json,
       probeImpl,
+      httpsAgent,
       discoverHostsImpl,
       promptLineImpl,
       recoveryTimeoutMs,

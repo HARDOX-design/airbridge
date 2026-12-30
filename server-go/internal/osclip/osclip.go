@@ -39,6 +39,12 @@ const (
 // (e.g., Linux without wl-copy or xclip, or xsel-only X11 sessions).
 var ErrImageClipboardUnsupported = errors.New("host clipboard image write is unsupported")
 
+// ErrClipboardUnavailable is returned when the host OS clipboard cannot be read.
+var ErrClipboardUnavailable = errors.New("host clipboard read is unavailable")
+
+// ErrClipboardExcluded is returned when password-exclusion policy blocks reading the current clipboard entry.
+var ErrClipboardExcluded = errors.New("host clipboard entry excluded by password protection")
+
 // Capabilities describes host OS clipboard capabilities using the shared Node/Go schema.
 type Capabilities struct {
 	Platform      string `json:"platform"`
@@ -270,13 +276,14 @@ type Config struct {
 type Watcher struct {
 	cfg Config
 
-	linuxHasWayland bool
-	linuxHasX11     bool
-	linuxCopyTool   string
-	linuxCopyPath   string
-	linuxReadTool   string
-	linuxReadPath   string
-	linuxWatchSeq   atomic.Uint64
+	linuxHasWayland   bool
+	linuxHasX11       bool
+	linuxCopyTool     string
+	linuxCopyPath     string
+	linuxReadTool     string
+	linuxReadPath     string
+	linuxWatchSeq     atomic.Uint64
+	hasCustomReadText bool
 
 	activityCh chan struct{}
 	recoveryCh chan struct{}
@@ -448,6 +455,8 @@ func New(cfg Config) *Watcher {
 	}
 	if w.cfg.readText == nil {
 		w.cfg.readText = w.defaultReadText
+	} else {
+		w.hasCustomReadText = true
 	}
 	if w.cfg.readImageSig == nil {
 		w.cfg.readImageSig = w.defaultReadImageSig
@@ -1324,7 +1333,29 @@ func (w *Watcher) readLinuxImageBytes(ctx context.Context, cancel context.Cancel
 	return data, ext, true
 }
 
+// ReadText reads the current host OS clipboard text while honoring ExcludePasswords.
+func (w *Watcher) ReadText() (string, error) {
+	if w == nil {
+		return "", ErrClipboardUnavailable
+	}
+	if w.hasCustomReadText {
+		return w.cfg.readText(), nil
+	}
+	if !w.Capabilities().CanRead {
+		return "", ErrClipboardUnavailable
+	}
+	return w.defaultReadTextChecked()
+}
+
 func (w *Watcher) defaultReadText() string {
+	txt, err := w.defaultReadTextChecked()
+	if err != nil {
+		return ""
+	}
+	return txt
+}
+
+func (w *Watcher) defaultReadTextChecked() (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 	defer cancel()
 	excludePasswords := w.excludePasswords()
@@ -1332,22 +1363,25 @@ func (w *Watcher) defaultReadText() string {
 		env := macUTF8Env()
 		if excludePasswords {
 			checkOut, err := w.runExec(ctx, cancel, "osascript", []string{"-l", "JavaScript", "-e", BuildMacConcealedCheckScript()}, env, maxTargetsBytes)
-			if err != nil || isMacConcealedOutput(string(checkOut)) {
-				return ""
+			if err != nil {
+				return "", err
+			}
+			if isMacConcealedOutput(string(checkOut)) {
+				return "", ErrClipboardExcluded
 			}
 		}
 		out, err := w.runExec(ctx, cancel, "pbpaste", nil, env, MaxTextBytes)
 		if err != nil {
-			return ""
+			return "", err
 		}
-		return string(out)
+		return string(out), nil
 	}
 	if w.cfg.Platform == "windows" {
 		out, err := w.runExec(ctx, cancel, "powershell", []string{"-NoProfile", "-Command", BuildWinReadTextCommand(excludePasswords)}, nil, MaxTextBytes)
 		if err != nil {
-			return ""
+			return "", err
 		}
-		return string(out)
+		return string(out), nil
 	}
 	if w.cfg.Platform == "linux" {
 		var cmd *exec.Cmd
@@ -1359,15 +1393,15 @@ func (w *Watcher) defaultReadText() string {
 		case "xsel":
 			cmd = exec.CommandContext(ctx, w.linuxReadPath, "--clipboard", "--output")
 		default:
-			return ""
+			return "", ErrClipboardUnavailable
 		}
 		data, ok := runBoundedStdout(ctx, cancel, cmd, MaxTextBytes)
 		if !ok {
-			return ""
+			return "", nil
 		}
-		return string(data)
+		return string(data), nil
 	}
-	return ""
+	return "", ErrClipboardUnavailable
 }
 
 func (w *Watcher) defaultReadImageSig() string {

@@ -3,6 +3,8 @@ package tray
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,12 +16,31 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 const (
 	defaultPollInterval     = 5 * time.Second
 	defaultFeedbackDuration = 6 * time.Second
+
+	// MaxVisiblePeers bounds how many connected peers are rendered as flat rows
+	// in the tray menu before collapsing the remainder into an overflow entry.
+	MaxVisiblePeers = 3
+	// MaxActionIDBytes matches MAX_ID_LEN - 1 in tools/tray-helper/common/tray_protocol.h
+	// so every emitted action ID fits inside char id[64] including its NUL terminator.
+	MaxActionIDBytes = 63
+
+	PeerRingActionPrefix       = "peer:ring:"
+	ActionSendClipboardToPeers = "send_clipboard_to_peers"
 )
+
+// Peer represents a connected device shown as a flat row in the tray menu.
+type Peer struct {
+	ID         string
+	Name       string
+	OS         string
+	DeviceType string
+}
 
 // MenuItem mirrors tools/tray-helper/common/tray_protocol.h.
 type MenuItem struct {
@@ -48,6 +69,7 @@ type Snapshot struct {
 	LANURL              string
 	HTTPSURL            string
 	ConnectedPeers      int
+	Peers               []Peer
 	OfficePINEnabled    bool
 	OfficePIN           string
 	HostClipboardPaused bool
@@ -166,13 +188,91 @@ func FindHelper(goos string, getenv func(string) string, exePath string) string 
 	return ""
 }
 
+// IsMobileOS reports whether an OS string represents a mobile peer that supports ringing.
+func IsMobileOS(osName string) bool {
+	switch strings.ToLower(strings.TrimSpace(osName)) {
+	case "android", "ios":
+		return true
+	default:
+		return false
+	}
+}
+
+// PeerRingActionID returns a deterministic action ID for ringing deviceID that
+// always fits within MaxActionIDBytes (63 bytes) for tools/tray-helper/common/tray_protocol.h.
+func PeerRingActionID(deviceID string) string {
+	id := strings.TrimSpace(deviceID)
+	if id == "" {
+		return ""
+	}
+	direct := PeerRingActionPrefix + id
+	if len(direct) <= MaxActionIDBytes {
+		return direct
+	}
+	sum := sha256.Sum256([]byte(id))
+	return PeerRingActionPrefix + "sha:" + hex.EncodeToString(sum[:8])
+}
+
+// IsPeerRingAction reports whether actionID is a targeted peer ring action.
+func IsPeerRingAction(actionID string) bool {
+	return strings.HasPrefix(actionID, PeerRingActionPrefix) && len(actionID) > len(PeerRingActionPrefix)
+}
+
+func sanitizeMenuLabel(raw string, maxRunes int) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	lastSpace := false
+	for _, r := range strings.TrimSpace(raw) {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			if !lastSpace {
+				b.WriteByte(' ')
+				lastSpace = true
+			}
+			continue
+		}
+		b.WriteRune(r)
+		lastSpace = false
+	}
+	cleaned := strings.TrimSpace(b.String())
+	if maxRunes <= 0 {
+		return cleaned
+	}
+	runes := []rune(cleaned)
+	if len(runes) <= maxRunes {
+		return cleaned
+	}
+	if maxRunes <= 3 {
+		return string(runes[:maxRunes])
+	}
+	return strings.TrimSpace(string(runes[:maxRunes-3])) + "..."
+}
+
+func redactPIN(s, pin string) string {
+	if s == "" || pin == "" {
+		return s
+	}
+	out := strings.ReplaceAll(s, pin, "[redacted]")
+	if trimmedPIN := strings.TrimSpace(pin); trimmedPIN != "" && trimmedPIN != pin {
+		out = strings.ReplaceAll(out, trimmedPIN, "[redacted]")
+	}
+	return out
+}
+
 // BuildMenu creates the NDJSON update payload consumed by airbridge-tray.
 func BuildMenu(s Snapshot) UpdateCommand {
+	totalPeers := s.ConnectedPeers
+	if len(s.Peers) > totalPeers {
+		totalPeers = len(s.Peers)
+	}
+	if totalPeers < 0 {
+		totalPeers = 0
+	}
+
 	peerLabel := "peer"
-	if s.ConnectedPeers != 1 {
+	if totalPeers != 1 {
 		peerLabel = "peers"
 	}
-	tooltip := fmt.Sprintf("AirBridge (%d %s)", s.ConnectedPeers, peerLabel)
+	tooltip := fmt.Sprintf("AirBridge (%d %s)", totalPeers, peerLabel)
 	if s.Restarting {
 		tooltip = "AirBridge - Restarting..."
 	} else if s.HostClipboardPaused {
@@ -186,26 +286,64 @@ func BuildMenu(s Snapshot) UpdateCommand {
 		header = "AirBridge - " + strings.TrimSpace(s.LANURL)
 	}
 
-	fb := strings.TrimSpace(s.Feedback)
-	if fb != "" && s.OfficePIN != "" {
-		fb = strings.ReplaceAll(fb, s.OfficePIN, "[redacted]")
-		if trimmedPIN := strings.TrimSpace(s.OfficePIN); trimmedPIN != "" && trimmedPIN != s.OfficePIN {
-			fb = strings.ReplaceAll(fb, trimmedPIN, "[redacted]")
-		}
-	}
+	fb := redactPIN(strings.TrimSpace(s.Feedback), s.OfficePIN)
 
-	items := make([]MenuItem, 0, 16)
+	items := make([]MenuItem, 0, 24)
 	items = append(items,
 		MenuItem{Type: "item", ID: "status_header", Label: header, Enabled: false},
 	)
 	if httpsURL := strings.TrimSpace(s.HTTPSURL); httpsURL != "" {
 		items = append(items, MenuItem{Type: "item", ID: "https_url_info", Label: "HTTPS: " + httpsURL, Enabled: false})
 	}
-	items = append(items,
-		MenuItem{Type: "item", ID: "peers_info", Label: fmt.Sprintf("Connected Peers: %d", s.ConnectedPeers), Enabled: false},
-	)
 	if fb != "" {
 		items = append(items, MenuItem{Type: "item", ID: "feedback_info", Label: fb, Enabled: false})
+	}
+
+	items = append(items,
+		MenuItem{Type: "separator"},
+		MenuItem{Type: "item", ID: "peers_info", Label: fmt.Sprintf("Connected Peers (%d)", totalPeers), Enabled: false},
+	)
+
+	visiblePeers := s.Peers
+	if len(visiblePeers) > MaxVisiblePeers {
+		visiblePeers = visiblePeers[:MaxVisiblePeers]
+	}
+	for _, p := range visiblePeers {
+		displayName := sanitizeMenuLabel(p.Name, 48)
+		if displayName == "" {
+			displayName = sanitizeMenuLabel(p.ID, 32)
+		}
+		if displayName == "" {
+			displayName = "LAN Device"
+		}
+		displayName = redactPIN(displayName, s.OfficePIN)
+
+		if IsMobileOS(p.OS) {
+			if actionID := PeerRingActionID(p.ID); actionID != "" {
+				items = append(items, MenuItem{
+					Type:    "item",
+					ID:      actionID,
+					Label:   "Ring " + displayName,
+					Enabled: true,
+				})
+				continue
+			}
+		}
+		items = append(items, MenuItem{
+			Type:    "item",
+			ID:      "open_dashboard",
+			Label:   displayName + " (Open Dashboard)",
+			Enabled: true,
+		})
+	}
+	if totalPeers > MaxVisiblePeers && len(visiblePeers) > 0 {
+		remaining := totalPeers - len(visiblePeers)
+		items = append(items, MenuItem{
+			Type:    "item",
+			ID:      "open_dashboard",
+			Label:   fmt.Sprintf("+%d more in AirBridge...", remaining),
+			Enabled: true,
+		})
 	}
 
 	items = append(items,
@@ -220,6 +358,12 @@ func BuildMenu(s Snapshot) UpdateCommand {
 	items = append(items,
 		MenuItem{Type: "separator"},
 		MenuItem{Type: "item", ID: "clipboard_header", Label: "Clipboard Settings", Enabled: false},
+		MenuItem{
+			Type:    "item",
+			ID:      ActionSendClipboardToPeers,
+			Label:   "Send Clipboard to Peers",
+			Enabled: totalPeers > 0 && s.AllowClipboard,
+		},
 		MenuItem{
 			Type:    "checkbox",
 			ID:      "toggle_host_clipboard_sync",

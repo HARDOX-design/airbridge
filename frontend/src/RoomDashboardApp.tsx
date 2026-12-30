@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo, Suspense } from 'react';
 import { LazyMotion, m, AnimatePresence, MotionConfig } from 'framer-motion';
-import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check, Activity, WifiOff, Link2, Power, ExternalLink, FileText, ShieldCheck } from 'lucide-react';
+import { Users, UserCheck, UserX, RefreshCw, Copy, Check, Activity, WifiOff, Link2, Power, ExternalLink, FileText, ShieldCheck } from 'lucide-react';
 import { Header } from './components/Header';
 import { isCapabilitySupported } from './utils/serverCapabilities';
 import { SlidingIndicator } from './components/SlidingIndicator';
@@ -57,6 +57,7 @@ import {
   LazyOfficeLockModal,
   LazyOfficeSecuritySettingsModal,
   LazyPeerChat,
+  LazyPwaInstallBanner,
   LazyRingingModal,
   LazyStageTextModal,
   LazyTransferTray,
@@ -75,6 +76,7 @@ const UniversalClipboard = unwrapLazy(LazyUniversalClipboard);
 const DeviceRemoteTools = unwrapLazy(LazyDeviceRemoteTools);
 const DirectDropManager = unwrapLazy(LazyDirectDropManager);
 const PeerChat = unwrapLazy(LazyPeerChat);
+const PwaInstallBanner = unwrapLazy(LazyPwaInstallBanner);
 const CameraRapidSnap = unwrapLazy(LazyCameraRapidSnap);
 const RingingModal = unwrapLazy(LazyRingingModal);
 const NetworkTroubleshooterModal = unwrapLazy(LazyNetworkTroubleshooterModal);
@@ -109,6 +111,16 @@ import { useTheme } from './hooks/useTheme';
 import { useAnnouncer } from './hooks/useAnnouncer';
 import { useStatusAnnouncement } from './hooks/useStatusAnnouncement';
 import { useTranslation, normalizeLanguagePreference, translatePreflightError, getFallbackLang } from './i18n/index.ts';
+import { isIosDevice, isMobileDevice } from './utils/downloadCapabilities';
+import {
+  getPwaInstallHintKey,
+  isIosSafariBrowser,
+  isStandaloneDisplayMode,
+  persistPwaInstallDismissed,
+  readPwaInstallDismissed,
+  resolvePwaInstallBannerMode,
+  type BeforeInstallPromptEvent,
+} from './utils/pwaInstall';
 
 const TAB_PANEL_MOTION = {
   initial: { opacity: 0 },
@@ -518,7 +530,9 @@ const RoomDashboardContent: React.FC = () => {
   const [isCommandOpen, setIsCommandOpen] = useState(false);
   const [isApprovingReq, setIsApprovingReq] = useState(false);
   const [shareQueueNowMs, setShareQueueNowMs] = useState(() => Date.now());
-  const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
+  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [isPwaStandalone, setIsPwaStandalone] = useState<boolean>(() => isStandaloneDisplayMode());
+  const [isPwaBannerDismissed, setIsPwaBannerDismissed] = useState<boolean>(() => readPwaInstallDismissed());
 
   const {
     links: shareLinks,
@@ -1477,31 +1491,65 @@ const RoomDashboardContent: React.FC = () => {
   useEffect(() => {
     const handler = (e: Event) => {
       e.preventDefault();
-      setDeferredPrompt(e);
+      setDeferredPrompt(e as BeforeInstallPromptEvent);
     };
     const handleInstalled = () => {
       setDeferredPrompt(null);
+      setIsPwaStandalone(true);
     };
     window.addEventListener('beforeinstallprompt', handler);
     window.addEventListener('appinstalled', handleInstalled);
+
+    const standaloneMedia =
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia('(display-mode: standalone)')
+        : null;
+    const handleDisplayModeChange = (event: MediaQueryListEvent) => {
+      if (event.matches) {
+        setIsPwaStandalone(true);
+        setDeferredPrompt(null);
+      } else {
+        setIsPwaStandalone(isStandaloneDisplayMode());
+      }
+    };
+    if (standaloneMedia && typeof standaloneMedia.addEventListener === 'function') {
+      standaloneMedia.addEventListener('change', handleDisplayModeChange);
+    }
+
     return () => {
       window.removeEventListener('beforeinstallprompt', handler);
       window.removeEventListener('appinstalled', handleInstalled);
+      if (standaloneMedia && typeof standaloneMedia.removeEventListener === 'function') {
+        standaloneMedia.removeEventListener('change', handleDisplayModeChange);
+      }
     };
   }, []);
 
   const handleInstallPwa = async () => {
     if (!deferredPrompt) {
-      showToast(t('app.installPwaHint'), 'info');
+      const hintKey = getPwaInstallHintKey({ isAndroid, isIos: isIosDevice() });
+      showToast(t(hintKey), 'info');
       return;
     }
-    deferredPrompt.prompt();
+    await deferredPrompt.prompt();
     const { outcome } = await deferredPrompt.userChoice;
     if (outcome === 'accepted') {
       showToast(t('app.airbridgeInstalled'), 'success');
       setDeferredPrompt(null);
     }
   };
+
+  const handleDismissPwaBanner = () => {
+    persistPwaInstallDismissed();
+    setIsPwaBannerDismissed(true);
+  };
+
+  const pwaInstallMode = resolvePwaInstallBannerMode({
+    hasDeferredPrompt: Boolean(deferredPrompt),
+    isStandalone: isPwaStandalone,
+    isDismissed: isPwaBannerDismissed,
+    isIosSafari: isIosSafariBrowser(),
+  });
 
   const cleanDevices = deduplicateDevices(devices);
   const {
@@ -2072,22 +2120,16 @@ const RoomDashboardContent: React.FC = () => {
           </AnimatePresence>
         ))}
 
-        {/* Android PWA Install Banner */}
-        {isAndroid && deferredPrompt && (
-          <div className="ab-card p-3.5 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-emerald-500/10 text-emerald-500 flex items-center justify-center shrink-0">
-                <Download className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <h2 className="font-display text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>{t('app.installBannerTitle')}</h2>
-                <p className="text-[11px] truncate" style={{ color: 'var(--text-tertiary)' }}>{t('app.installBannerSubtitle')}</p>
-              </div>
-            </div>
-            <button onClick={handleInstallPwa} className="ab-btn ab-btn-success text-xs h-8 px-3 shrink-0">
-              {t('app.installAction')}
-            </button>
-          </div>
+        {/* PWA Install Banner (Desktop Chromium, Android, and iOS Safari) */}
+        {pwaInstallMode !== 'hidden' && (
+          <Suspense fallback={<InlineLoadingShell title={t('app.installBannerTitle')} />}>
+            <PwaInstallBanner
+              mode={pwaInstallMode}
+              isMobile={isAndroid || isMobileDevice()}
+              onInstall={handleInstallPwa}
+              onDismiss={handleDismissPwaBanner}
+            />
+          </Suspense>
         )}
 
         {/* Tab Views: immediate mount with crisp fade (no blank wait frame) */}
@@ -2469,6 +2511,7 @@ const RoomDashboardContent: React.FC = () => {
                 isOfficeLocked={isOfficeLocked}
                 isConnected={isConnected}
                 onRingDevice={ringDevice}
+                onPingMac={pingHost}
                 onSendUrlToDevice={sendUrlToDevice}
                 onOpenPairing={handleReopenPairingStage}
                 onClearChat={serverInfo?.isHost ? clearChat : undefined}

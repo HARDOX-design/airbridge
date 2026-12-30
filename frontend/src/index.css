@@ -35,6 +35,9 @@
   --btn-accent-bg: #1D4ED8;
   --btn-accent-hover: #1E40AF;
   --btn-on-solid: #FFFFFF;
+  --switch-track-off: #6B7280;
+  --switch-track-on-success: #047857;
+  --switch-track-on-accent: #1D4ED8;
   --preview-backdrop: rgba(244, 245, 248, 0.94);
   --preview-surface: #FFFFFF;
   --preview-stage: #F4F5F8;
@@ -150,6 +153,9 @@ html[data-layout-width="wide"] .ab-main-container {
   --btn-accent-bg: #60A5FA;
   --btn-accent-hover: #93C5FD;
   --btn-on-solid: #FFFFFF;
+  --switch-track-off: #71717A;
+  --switch-track-on-success: #059669;
+  --switch-track-on-accent: #2563EB;
   --preview-backdrop: rgba(0, 0, 0, 0.92);
   --preview-surface: rgba(20, 20, 22, 0.95);
   --preview-stage: #0C0C0E;
