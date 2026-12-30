@@ -16,6 +16,7 @@
     "test:scrollable": "node test/scrollable-region.audit.mjs",
     "test:target-size": "node test/target-size.audit.mjs",
     "test:a11y-flows": "node test/run-a11y-flows.mjs",
+    "test:live-regions": "node test/colocatedLiveRegions.test.mjs",
     "test:incoming-modal": "node test/incomingTransferModal.test.mjs",
     "test:command-palette": "node test/commandPaletteFlows.test.mjs",
     "test:pairing-stage": "node test/pairingStage.test.mjs",

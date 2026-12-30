@@ -272,7 +272,7 @@ process.kill(process.pid, 'SIGTERM');
   it('preserves backward-compatible exports in run-a11y-flows.mjs', async () => {
     assert.equal(DEFAULT_CONCURRENCY, 2);
     assert.equal(A11Y_DEFAULT_CONCURRENCY, 2);
-    assert.equal(A11Y_FLOW_SUITES.length, 15);
+    assert.equal(A11Y_FLOW_SUITES.length, 14);
     assert.equal(typeof a11yParseConcurrency, 'function');
     assert.equal(typeof a11yFormatDuration, 'function');
     assert.equal(typeof a11yRunSuite, 'function');

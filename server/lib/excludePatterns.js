@@ -288,8 +288,205 @@ async function loadExcludePatternsFromFile(filePath) {
   return patterns;
 }
 
+function stripUnescapedTrailingSpaces(line) {
+  let end = line.length;
+  while (end > 0 && (line[end - 1] === ' ' || line[end - 1] === '\t')) {
+    let slashCount = 0;
+    let idx = end - 2;
+    while (idx >= 0 && line[idx] === '\\') {
+      slashCount += 1;
+      idx -= 1;
+    }
+    if (slashCount % 2 === 1) {
+      break;
+    }
+    end -= 1;
+  }
+  return line.slice(0, end);
+}
+
+function unescapeGitignoreLine(str) {
+  let out = '';
+  for (let i = 0; i < str.length; i += 1) {
+    if (str[i] === '\\' && i + 1 < str.length) {
+      const next = str[i + 1];
+      if (next === '#' || next === '!' || next === ' ' || next === '\t') {
+        out += next;
+        i += 1;
+        continue;
+      }
+    }
+    out += str[i];
+  }
+  return out;
+}
+
+function normalizeBaseRelPosix(baseRelPosix) {
+  const clean = String(baseRelPosix || '')
+    .replace(/\\/g, '/')
+    .replace(/^\/+/, '')
+    .replace(/\/+$/, '');
+  return {
+    baseRelPosix: clean,
+    baseSegments: clean ? clean.split('/') : [],
+  };
+}
+
+function parseGitignoreRules(content) {
+  const rules = [];
+  if (typeof content !== 'string' || content.length === 0) {
+    return rules;
+  }
+
+  for (const rawLine of content.split(/\r?\n/)) {
+    const trimmedRight = stripUnescapedTrailingSpaces(rawLine);
+    if (!trimmedRight || trimmedRight.startsWith('#')) {
+      continue;
+    }
+
+    let negated = false;
+    let body = trimmedRight;
+    if (body.startsWith('!')) {
+      negated = true;
+      body = body.slice(1);
+    }
+
+    body = unescapeGitignoreLine(body);
+    if (!body || hasControlChars(body)) {
+      continue;
+    }
+
+    const dirOnly = body.endsWith('/');
+    if (dirOnly) {
+      body = body.replace(/\/+$/, '');
+    }
+
+    const hasLeadingSlash = body.startsWith('/');
+    if (hasLeadingSlash) {
+      body = body.replace(/^\/+/, '');
+    }
+
+    // Collapse redundant slashes and runs of 3+ asterisks to **
+    body = body.replace(/\/{2,}/g, '/').replace(/\*{3,}/g, '**');
+    if (!body || body === '.' || body === '..') {
+      continue;
+    }
+
+    const segments = body.split('/');
+    if (segments.some((seg) => seg === '..')) {
+      continue;
+    }
+
+    const anchored = hasLeadingSlash || segments.length > 1;
+    const trailingDoubleStar =
+      segments.length > 1 && segments[segments.length - 1] === '**';
+
+    rules.push({
+      raw: rawLine,
+      negated,
+      dirOnly,
+      anchored,
+      trailingDoubleStar,
+      segments,
+    });
+  }
+
+  return rules;
+}
+
+function compileGitignoreLayer(content, baseRelPosix = '') {
+  const { baseRelPosix: cleanBase, baseSegments } =
+    normalizeBaseRelPosix(baseRelPosix);
+  const rules = parseGitignoreRules(content);
+  return {
+    baseRelPosix: cleanBase,
+    baseSegments,
+    rules,
+  };
+}
+
+function matchAnchoredGitignoreSegments(rule, relSegments) {
+  if (rule.trailingDoubleStar) {
+    // e.g. "foo/**" matches descendants inside "foo", not "foo" itself
+    const prefixSegments = rule.segments.slice(0, -1);
+    for (let len = 1; len < relSegments.length; len += 1) {
+      if (matchPathSegments(prefixSegments, relSegments.slice(0, len))) {
+        return true;
+      }
+    }
+    return false;
+  }
+  return matchPathSegments(rule.segments, relSegments);
+}
+
+function matchGitignoreRule(rule, relSegments, isDirectory) {
+  if (relSegments.length === 0) return false;
+  if (rule.dirOnly && !isDirectory) {
+    return false;
+  }
+  if (!rule.anchored) {
+    const baseName = relSegments[relSegments.length - 1];
+    return matchSegmentGlob(rule.segments[0], baseName);
+  }
+  return matchAnchoredGitignoreSegments(rule, relSegments);
+}
+
+function isGitignored(layers, relWithinRoot, isDirectory = false) {
+  if (!Array.isArray(layers) || layers.length === 0) {
+    return false;
+  }
+
+  const cleanRel = String(relWithinRoot || '')
+    .replace(/\\/g, '/')
+    .replace(/^\/+/, '')
+    .replace(/\/+$/, '');
+  if (!cleanRel) return false;
+  const fullSegments = cleanRel.split('/');
+
+  let ignored = false;
+  for (const layer of layers) {
+    if (!layer || !Array.isArray(layer.rules) || layer.rules.length === 0) {
+      continue;
+    }
+    const baseSegments = Array.isArray(layer.baseSegments)
+      ? layer.baseSegments
+      : [];
+    if (baseSegments.length > 0) {
+      if (fullSegments.length <= baseSegments.length) {
+        continue;
+      }
+      let withinScope = true;
+      for (let i = 0; i < baseSegments.length; i += 1) {
+        if (fullSegments[i] !== baseSegments[i]) {
+          withinScope = false;
+          break;
+        }
+      }
+      if (!withinScope) {
+        continue;
+      }
+    }
+
+    const relSegments =
+      baseSegments.length > 0
+        ? fullSegments.slice(baseSegments.length)
+        : fullSegments;
+
+    for (const rule of layer.rules) {
+      if (matchGitignoreRule(rule, relSegments, isDirectory)) {
+        ignored = !rule.negated;
+      }
+    }
+  }
+
+  return ignored;
+}
+
 module.exports = {
   validateExcludePatterns,
   compileExcludeMatcher,
   loadExcludePatternsFromFile,
+  parseGitignoreRules,
+  compileGitignoreLayer,
+  isGitignored,
 };

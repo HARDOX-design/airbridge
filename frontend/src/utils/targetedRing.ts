@@ -59,6 +59,13 @@ export interface PeerChatRingAction {
   args: RingDeviceCallArgs | null;
 }
 
+export interface PeerChatHeaderActions {
+  showRing: boolean;
+  ring: PeerChatRingAction;
+  showPingHost: boolean;
+  pingHostDisabled: boolean;
+}
+
 export function resolvePeerChatRingAction(params: {
   isBroadcastChannel: boolean;
   hasMobilePeer: boolean;
@@ -88,5 +95,40 @@ export function resolvePeerChatRingAction(params: {
     disabled: true,
     isTargeted: false,
     args: null,
+  };
+}
+
+export function resolvePeerChatHeaderActions(params: {
+  isHost: boolean;
+  isConnected: boolean;
+  isBroadcastChannel: boolean;
+  hasMobilePeer: boolean;
+  selectedChannel?: { id: string; os?: string; isOnline: boolean } | null;
+  selectedPeerName: string;
+}): PeerChatHeaderActions {
+  const {
+    isHost,
+    isConnected,
+    isBroadcastChannel,
+    hasMobilePeer,
+    selectedChannel,
+    selectedPeerName,
+  } = params;
+  const baseRing = resolvePeerChatRingAction({
+    isBroadcastChannel,
+    hasMobilePeer,
+    selectedChannel,
+    selectedPeerName,
+  });
+  const ring: PeerChatRingAction = {
+    ...baseRing,
+    disabled: !isConnected || baseRing.disabled,
+    args: isConnected ? baseRing.args : null,
+  };
+  return {
+    showRing: isHost || hasMobilePeer,
+    ring,
+    showPingHost: !isHost,
+    pingHostDisabled: !isConnected,
   };
 }

@@ -1249,6 +1249,33 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     return activeLocale;
   }, []);
 
+  const scheduleReconnect = useCallback(() => {
+    const attempt = reconnectAttemptRef.current;
+    const delayMs = RECONNECT_BACKOFF_MS[Math.min(attempt, RECONNECT_BACKOFF_MS.length - 1)];
+    reconnectAttemptRef.current = attempt + 1;
+    setReconnectAttempt(attempt + 1);
+    if (!reconnectTimeoutRef.current) {
+      reconnectTimeoutRef.current = setTimeout(() => {
+        reconnectTimeoutRef.current = null;
+        connectRef.current();
+      }, delayMs);
+    }
+  }, []);
+
+  const applyClipboardClear = useCallback((preservedPinned?: boolean) => {
+    clipboardClearEpochRef.current += 1;
+    if (preservedPinned !== false) {
+      const remaining = clipboardItemsRef.current.filter((item) => item.pinned === true);
+      clipboardItemsRef.current = remaining;
+      setClipboardItems(remaining);
+      void replaceCachedClipboard(remaining);
+    } else {
+      clipboardItemsRef.current = [];
+      setClipboardItems([]);
+      void clearClipboardHistory();
+    }
+  }, []);
+
   const connect = useCallback(() => {
     if (reconnectTimeoutRef.current) {
       clearTimeout(reconnectTimeoutRef.current);
@@ -2333,18 +2360,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             }
 
             case 'clipboard_cleared': {
-              clipboardClearEpochRef.current += 1;
-              const preservedPinned = data.preservedPinned !== false;
-              if (preservedPinned) {
-                const remaining = clipboardItemsRef.current.filter((item) => item.pinned === true);
-                clipboardItemsRef.current = remaining;
-                setClipboardItems(remaining);
-                void replaceCachedClipboard(remaining);
-              } else {
-                clipboardItemsRef.current = [];
-                setClipboardItems([]);
-                void clearClipboardHistory();
-              }
+              applyClipboardClear(data.preservedPinned);
               showToast(
                 translate(getActiveLocale(), 'clipboard.cleared'),
                 'info'
@@ -2417,16 +2433,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             }
             return;
           }
-          const attempt = reconnectAttemptRef.current;
-          const delayMs = RECONNECT_BACKOFF_MS[Math.min(attempt, RECONNECT_BACKOFF_MS.length - 1)];
-          reconnectAttemptRef.current = attempt + 1;
-          setReconnectAttempt(attempt + 1);
-          if (!reconnectTimeoutRef.current) {
-            reconnectTimeoutRef.current = setTimeout(() => {
-              reconnectTimeoutRef.current = null;
-              connectRef.current();
-            }, delayMs);
-          }
+          scheduleReconnect();
           return;
         }
         if (ev?.code === 4003 || lockoutStateRef.current === 'room_full') {
@@ -2458,46 +2465,28 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         if (!opened && (!hasLoadedInfoRef.current || attempt === 0)) {
           void refreshInfo();
         }
-        const delayMs = RECONNECT_BACKOFF_MS[Math.min(attempt, RECONNECT_BACKOFF_MS.length - 1)];
-        reconnectAttemptRef.current = attempt + 1;
-        setReconnectAttempt(attempt + 1);
         setConnectionState('reconnecting');
         setLastCloseEvent({
           code: ev?.code ?? null,
           reason: ev?.reason || (ev?.code === 1006 ? 'Server unreachable or connection dropped' : 'Connection closed'),
           timestamp: Date.now(),
         });
-
-        if (!reconnectTimeoutRef.current) {
-          reconnectTimeoutRef.current = setTimeout(() => {
-            reconnectTimeoutRef.current = null;
-            connectRef.current();
-          }, delayMs);
-        }
+        scheduleReconnect();
       };
 
       ws.onerror = () => {
         ws.close();
       };
     } catch {
-      const attempt = reconnectAttemptRef.current;
-      const delayMs = RECONNECT_BACKOFF_MS[Math.min(attempt, RECONNECT_BACKOFF_MS.length - 1)];
-      reconnectAttemptRef.current = attempt + 1;
-      setReconnectAttempt(attempt + 1);
       setConnectionState(typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'reconnecting');
       setLastCloseEvent({
         code: null,
         reason: 'WebSocket connection failed to initialize',
         timestamp: Date.now(),
       });
-      if (!reconnectTimeoutRef.current) {
-        reconnectTimeoutRef.current = setTimeout(() => {
-          reconnectTimeoutRef.current = null;
-          connectRef.current();
-        }, delayMs);
-      }
+      scheduleReconnect();
     }
-  }, [isAndroid, isIOS, isMac, myOs, showToast, refreshInfo, applyServerInfo, applyRoomDirectory, applyDevicesSnapshot, markDirectoryOffline, flushOutboxForDevices, resetForServerStopping]);
+  }, [isAndroid, isIOS, isMac, myOs, showToast, refreshInfo, applyServerInfo, applyRoomDirectory, applyDevicesSnapshot, markDirectoryOffline, flushOutboxForDevices, resetForServerStopping, scheduleReconnect, applyClipboardClear]);
 
   useEffect(() => {
     connectRef.current = connect;
@@ -3103,18 +3092,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       const res = await fetch(serverUrl('/api/clipboard/clear'), { method: 'POST', headers });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        clipboardClearEpochRef.current += 1;
-        const preservedPinned = data.preservedPinned !== false;
-        if (preservedPinned) {
-          const remaining = clipboardItemsRef.current.filter((item) => item.pinned === true);
-          clipboardItemsRef.current = remaining;
-          setClipboardItems(remaining);
-          void replaceCachedClipboard(remaining);
-        } else {
-          clipboardItemsRef.current = [];
-          setClipboardItems([]);
-          void clearClipboardHistory();
-        }
+        applyClipboardClear(data.preservedPinned);
         return true;
       }
       const toast = buildServerErrorToast({
@@ -3129,7 +3107,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     } finally {
       isClearingClipboardRef.current = false;
     }
-  }, [showToast]);
+  }, [showToast, applyClipboardClear]);
 
   const sendDirectSignal = useCallback((targetId: string, signal: Record<string, unknown>): boolean => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {

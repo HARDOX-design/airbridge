@@ -1,7 +1,9 @@
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
 import { m } from 'framer-motion';
 import { INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
 import { useTranslation } from '../i18n';
+
+export type ToggleCardTone = 'success' | 'accent';
 
 export interface ToggleCardProps {
   title: string;
@@ -10,14 +12,20 @@ export interface ToggleCardProps {
   checked: boolean;
   onChange: () => void;
   disabled?: boolean;
-  activeColor?: string;
-  ariaLabel?: string;
+  tone?: ToggleCardTone;
   className?: string;
 }
+
+const CHECKED_TRACK_CLASS_BY_TONE: Record<ToggleCardTone, string> = {
+  success: 'bg-[var(--switch-track-on-success)]',
+  accent: 'bg-[var(--switch-track-on-accent)]',
+};
 
 /**
  * Single-control toggle card that renders a native `<button type="button" role="switch">`
  * with a decorative switch track (`aria-hidden="true"`), avoiding nested interactive controls.
+ * Accessible name is bound directly to the visible title (`aria-labelledby`) and context to
+ * the visible description (`aria-describedby`) per WCAG 2.2 SC 2.5.3 (G211).
  */
 export const ToggleCard: React.FC<ToggleCardProps> = ({
   title,
@@ -26,12 +34,13 @@ export const ToggleCard: React.FC<ToggleCardProps> = ({
   checked,
   onChange,
   disabled = false,
-  activeColor = 'bg-[#10B981]',
-  ariaLabel,
+  tone = 'success',
   className = '',
 }) => {
   const { dir } = useTranslation();
   const [isPressed, setIsPressed] = useState(false);
+  const titleId = useId();
+  const descriptionId = useId();
   const thumbDirection = dir === 'rtl' ? -1 : 1;
 
   return (
@@ -39,7 +48,8 @@ export const ToggleCard: React.FC<ToggleCardProps> = ({
       type="button"
       role="switch"
       aria-checked={checked}
-      aria-label={ariaLabel}
+      aria-labelledby={titleId}
+      aria-describedby={descriptionId}
       disabled={disabled}
       onPointerDown={() => !disabled && setIsPressed(true)}
       onPointerUp={() => setIsPressed(false)}
@@ -55,9 +65,12 @@ export const ToggleCard: React.FC<ToggleCardProps> = ({
       <span className="block min-w-0">
         <span className="font-display text-sm font-bold text-[#0F1115] dark:text-white flex items-center gap-1.5">
           {icon}
-          <span>{title}</span>
+          <span id={titleId}>{title}</span>
         </span>
-        <span className="block text-xs text-[#64748B] dark:text-[#94A3B8] mt-0.5">
+        <span
+          id={descriptionId}
+          className="block text-xs text-[var(--text-tertiary)] dark:text-[#94A3B8] mt-0.5"
+        >
           {description}
         </span>
       </span>
@@ -65,7 +78,7 @@ export const ToggleCard: React.FC<ToggleCardProps> = ({
       <span
         aria-hidden="true"
         className={`relative inline-flex h-[30px] w-[50px] shrink-0 items-center rounded-full p-[3px] transition-colors duration-250 ease-out ${
-          checked ? activeColor : 'bg-[#E5E7EB] dark:bg-[#2C303E]'
+          checked ? CHECKED_TRACK_CLASS_BY_TONE[tone] : 'bg-[var(--switch-track-off)]'
         }`}
       >
         <m.span

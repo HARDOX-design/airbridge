@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -211,6 +212,9 @@ func main() {
 			log.Printf("warning: host clipboard image sync unavailable on Linux (%s, using %s): %s", clipCaps.DisplayServer, clipCaps.ReadTool, clipCaps.Hint)
 		}
 	}
+	var autostartEnabled atomic.Bool
+	var trayMgrPtr atomic.Pointer[tray.Manager]
+
 	mediaCtrl := osmedia.New(osmedia.Config{})
 	mediaPoller := osmedia.NewPoller(osmedia.PollerConfig{
 		Controller: mediaCtrl,
@@ -232,6 +236,9 @@ func main() {
 		func() {
 			clipWatcher.NotifyStateChanged()
 			mediaPoller.NotifyStateChanged()
+			if tm := trayMgrPtr.Load(); tm != nil {
+				go tm.Refresh()
+			}
 		},
 		func(text string) {
 			if st.HostClipboardSync().Paused {
@@ -275,9 +282,6 @@ func main() {
 			}
 		}
 	}
-
-	var autostartEnabled atomic.Bool
-	var trayMgrPtr atomic.Pointer[tray.Manager]
 
 	opts := httpapi.Options{
 		State:           st,
@@ -439,10 +443,12 @@ func main() {
 					off := sec.OfficeStatus()
 					hc := st.HostClipboardSync()
 					rs := st.RoomSettings()
+					devs := hb.Devices()
 					return tray.Snapshot{
 						LANURL:              lanURL,
 						HTTPSURL:            httpsURL,
-						ConnectedPeers:      hb.ConnectedCount(),
+						ConnectedPeers:      len(devs),
+						Peers:               buildTrayPeers(devs),
 						OfficePINEnabled:    off.Enabled,
 						OfficePIN:           off.PIN,
 						HostClipboardPaused: hc.Paused,
@@ -464,6 +470,24 @@ func main() {
 						officeStatus: func() (bool, string) {
 							off := sec.OfficeStatus()
 							return off.Enabled, off.PIN
+						},
+						devices:        hb.Devices,
+						connectedCount: hb.ConnectedCount,
+						sendToDevice:   hb.SendToDevice,
+						hostName:       info.Hostname,
+						roomAllowClipboard: func() bool {
+							return st.RoomSettings().AllowClipboard
+						},
+						readHostClipboard: clipWatcher.ReadText,
+						shareClipboardText: func(text string) {
+							clipWatcher.SetLastText(text)
+							item := st.NewTextClip(text, info.Hostname, "", 0)
+							st.AddClipboard(item)
+							historyWriter.MarkDirty()
+							hb.Broadcast(map[string]any{
+								"type":    "clipboard_sync",
+								"payload": item,
+							})
 						},
 						toggleHostClip: func() {
 							cur := st.HostClipboardSync()
@@ -655,23 +679,47 @@ func resolveTrayURLs(liveNet netinfo.Info, fallbackIP string, rt netinfo.Runtime
 	return lanURL, httpsURL, httpPort
 }
 
+func buildTrayPeers(devs []state.DeviceInfo) []tray.Peer {
+	if len(devs) == 0 {
+		return nil
+	}
+	limit := min(len(devs), tray.MaxVisiblePeers)
+	peers := make([]tray.Peer, 0, limit)
+	for _, d := range devs[:limit] {
+		peers = append(peers, tray.Peer{
+			ID:         d.ID,
+			Name:       d.Name,
+			OS:         d.OS,
+			DeviceType: d.DeviceType,
+		})
+	}
+	return peers
+}
+
 type trayActionDeps struct {
-	resolveURLs      func() (lanURL string, httpsURL string, httpPort int)
-	openBrowser      func(url string) error
-	writeClipboard   func(text string) error
-	officeStatus     func() (enabled bool, pin string)
-	toggleHostClip   func()
-	toggleExcludePwd func()
-	toggleRoomClip   func()
-	toggleAutostart  func() error
-	isRebinding      func() bool
-	isStopping       func() bool
-	rebind           func() lifecycle.RebindResult
-	stop             func() error
-	restarting       *atomic.Bool
-	setFeedback      func(msg string)
-	clearFeedback    func()
-	refresh          func()
+	resolveURLs        func() (lanURL string, httpsURL string, httpPort int)
+	openBrowser        func(url string) error
+	writeClipboard     func(text string) error
+	officeStatus       func() (enabled bool, pin string)
+	devices            func() []state.DeviceInfo
+	connectedCount     func() int
+	sendToDevice       func(targetID string, msg any) bool
+	hostName           string
+	roomAllowClipboard func() bool
+	readHostClipboard  func() (string, error)
+	shareClipboardText func(text string)
+	toggleHostClip     func()
+	toggleExcludePwd   func()
+	toggleRoomClip     func()
+	toggleAutostart    func() error
+	isRebinding        func() bool
+	isStopping         func() bool
+	rebind             func() lifecycle.RebindResult
+	stop               func() error
+	restarting         *atomic.Bool
+	setFeedback        func(msg string)
+	clearFeedback      func()
+	refresh            func()
 }
 
 func handleTrayAction(actionID string, deps trayActionDeps) {
@@ -721,6 +769,43 @@ func handleTrayAction(actionID string, deps trayActionDeps) {
 			return
 		}
 		clearFeedback()
+	case tray.ActionSendClipboardToPeers:
+		if deps.roomAllowClipboard != nil && !deps.roomAllowClipboard() {
+			setFeedback("Room clipboard sync is disabled")
+			return
+		}
+		if deps.connectedCount != nil && deps.connectedCount() <= 0 {
+			setFeedback("No connected peers")
+			return
+		}
+		if deps.readHostClipboard == nil || deps.shareClipboardText == nil {
+			setFeedback("Host clipboard unavailable")
+			return
+		}
+		text, err := deps.readHostClipboard()
+		if err != nil {
+			if errors.Is(err, osclip.ErrClipboardExcluded) {
+				setFeedback("Clipboard excluded (password protection)")
+				return
+			}
+			if errors.Is(err, osclip.ErrClipboardUnavailable) {
+				setFeedback("Host clipboard unavailable")
+				return
+			}
+			log.Printf("warning: failed to read host clipboard: %v", err)
+			setFeedback("Failed to read host clipboard")
+			return
+		}
+		if strings.TrimSpace(text) == "" {
+			setFeedback("Host clipboard is empty")
+			return
+		}
+		if len(text) > state.MaxClipboardBytes {
+			setFeedback("Host clipboard text is too large")
+			return
+		}
+		deps.shareClipboardText(text)
+		setFeedback("Sent clipboard to peers")
 	case "toggle_host_clipboard_sync":
 		deps.toggleHostClip()
 		clearFeedback()
@@ -769,5 +854,62 @@ func handleTrayAction(actionID string, deps trayActionDeps) {
 				setFeedback("Failed to quit AirBridge")
 			}
 		}()
+	default:
+		if tray.IsPeerRingAction(actionID) {
+			handleTrayRingPeer(actionID, deps, setFeedback, refresh)
+		}
 	}
+}
+
+func handleTrayRingPeer(actionID string, deps trayActionDeps, setFeedback func(string), refresh func()) {
+	if deps.devices == nil || deps.sendToDevice == nil {
+		setFeedback("Peer is offline")
+		refresh()
+		return
+	}
+	var target *state.DeviceInfo
+	for _, dev := range deps.devices() {
+		if tray.PeerRingActionID(dev.ID) == actionID {
+			d := dev
+			target = &d
+			break
+		}
+	}
+	if target == nil {
+		setFeedback("Peer is offline")
+		refresh()
+		return
+	}
+
+	displayName := strings.TrimSpace(target.Name)
+	if displayName == "" {
+		displayName = target.ID
+	}
+	ringTarget := "mobile"
+	switch strings.ToLower(strings.TrimSpace(target.OS)) {
+	case "ios":
+		ringTarget = "ios"
+	case "android":
+		ringTarget = "android"
+	}
+	hostName := strings.TrimSpace(deps.hostName)
+	if hostName == "" {
+		hostName = "Host"
+	}
+
+	sent := deps.sendToDevice(target.ID, map[string]any{
+		"type":           "ring_device",
+		"target":         ringTarget,
+		"targetDeviceId": target.ID,
+		"deviceId":       target.ID,
+		"from":           hostName,
+		"fromId":         "host",
+		"fromName":       hostName,
+	})
+	if !sent {
+		setFeedback(fmt.Sprintf("%s is offline", displayName))
+		refresh()
+		return
+	}
+	setFeedback(fmt.Sprintf("Ringing %s...", displayName))
 }

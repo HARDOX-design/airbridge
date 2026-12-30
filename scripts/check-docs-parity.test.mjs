@@ -60,6 +60,91 @@ function createFixture() {
     'frontend/src/utils/networkDiagnostics.ts',
     'export const hint = "Run the offline firewall commands below, or connect both devices over a mobile hotspot or USB tethering.";\n',
   );
+  writeFile(
+    tmpDir,
+    'package.json',
+    JSON.stringify(
+      {
+        name: 'airbridge-fixture',
+        scripts: {
+          'lint:non-frontend':
+            'oxlint --deny-warnings bin server scripts tools/tray-helper docs',
+          'format:check':
+            'prettier --check "bin/**/*.{js,cjs,mjs}" "server/**/*.{js,cjs,mjs}" "scripts/**/*.{js,cjs,mjs}" "tools/tray-helper/**/*.{js,cjs,mjs}" "docs/**/*.{js,cjs,mjs}"',
+        },
+      },
+      null,
+      2,
+    ),
+  );
+  writeFile(
+    tmpDir,
+    '.github/workflows/ci.yml',
+    [
+      'name: CI',
+      'jobs:',
+      '  workflow-lint:',
+      '    steps:',
+      '      - name: Run zizmor',
+      '        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2',
+      '        with:',
+      '          collect: all',
+      '          strict-collection: true',
+      '  cli:',
+      '    steps:',
+      '      - name: Check CLI and script syntax',
+      '        run: node scripts/check-syntax.mjs bin scripts tools/tray-helper',
+      '      - name: Check docs and Go parity',
+      '        run: node scripts/check-docs-parity.mjs',
+      '      - name: Run syntax checker tests',
+      '        run: node --test scripts/check-syntax.test.mjs',
+      '      - name: Run docs parity checker tests',
+      '        run: node --test scripts/check-docs-parity.test.mjs',
+    ].join('\n'),
+  );
+  writeFile(
+    tmpDir,
+    '.github/workflows/release-go.yml',
+    [
+      'name: Release Go Engine',
+      'jobs:',
+      '  build:',
+      '    steps:',
+      '      - name: Compile Go binary',
+      '        run: |',
+      '          ./server-go/scripts/build-target.sh compile --target linux-x64',
+    ].join('\n'),
+  );
+  writeFile(
+    tmpDir,
+    'AGENTS.md',
+    [
+      '# Repository Guidelines',
+      '```bash',
+      'bash -n server-go/scripts/build.sh',
+      'bash -n server-go/scripts/build-target.sh',
+      'shellcheck server-go/scripts/build.sh server-go/scripts/build-target.sh',
+      '```',
+      '```bash',
+      'node scripts/check-syntax.mjs bin scripts tools/tray-helper',
+      'node scripts/check-docs-parity.mjs',
+      'node --test scripts/check-syntax.test.mjs',
+      'node --test scripts/check-docs-parity.test.mjs',
+      '```',
+    ].join('\n'),
+  );
+  writeFile(
+    tmpDir,
+    'CONTRIBUTING.md',
+    [
+      '# Contributing',
+      'Verify syntax, lint, and formatting across `bin/`, `server/`, `scripts/`, `tools/tray-helper/`, and `docs/`.',
+      '```bash',
+      'actionlint',
+      'zizmor --strict-collection --collect=all .',
+      '```',
+    ].join('\n'),
+  );
   return tmpDir;
 }
 
@@ -186,4 +271,148 @@ test('fails when tray launching is listed in Not Ported Yet while tray.go exists
       error.status === 1 &&
       error.stderr.includes('server-go/internal/tray/tray.go'),
   );
+});
+
+test('fails when AGENTS.md omits a cli job script check or test from ci.yml', (t) => {
+  const tmpDir = createFixture();
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  writeFile(
+    tmpDir,
+    'AGENTS.md',
+    [
+      '# Repository Guidelines',
+      'bash -n server-go/scripts/build-target.sh',
+      'node scripts/check-syntax.mjs bin scripts tools/tray-helper',
+      'node --test scripts/check-syntax.test.mjs',
+    ].join('\n'),
+  );
+
+  assert.throws(
+    () => runCheck(tmpDir),
+    (error) =>
+      error.status === 1 &&
+      error.stderr.includes('node scripts/check-docs-parity.mjs') &&
+      error.stderr.includes('node --test scripts/check-docs-parity.test.mjs'),
+  );
+});
+
+test('fails when AGENTS.md omits a server-go/scripts/*.sh script invoked by release-go.yml', (t) => {
+  const tmpDir = createFixture();
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  writeFile(
+    tmpDir,
+    'AGENTS.md',
+    [
+      '# Repository Guidelines',
+      'bash -n server-go/scripts/build.sh',
+      'shellcheck server-go/scripts/build.sh',
+      'node scripts/check-syntax.mjs bin scripts tools/tray-helper',
+      'node scripts/check-docs-parity.mjs',
+      'node --test scripts/check-syntax.test.mjs',
+      'node --test scripts/check-docs-parity.test.mjs',
+    ].join('\n'),
+  );
+
+  assert.throws(
+    () => runCheck(tmpDir),
+    (error) =>
+      error.status === 1 &&
+      error.stderr.includes('server-go/scripts/build-target.sh'),
+  );
+});
+
+test('fails when CONTRIBUTING.md uses outdated zizmor flags', (t) => {
+  const tmpDir = createFixture();
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  writeFile(
+    tmpDir,
+    'CONTRIBUTING.md',
+    [
+      '# Contributing',
+      'Verify across `bin/`, `server/`, `scripts/`, `tools/tray-helper/`, and `docs/`.',
+      'zizmor --strict-collection --collect=workflows .',
+    ].join('\n'),
+  );
+
+  assert.throws(
+    () => runCheck(tmpDir),
+    (error) =>
+      error.status === 1 &&
+      error.stderr.includes('zizmor --strict-collection --collect=all .'),
+  );
+});
+
+test('fails when CONTRIBUTING.md omits a non-frontend lint/format directory from package.json', (t) => {
+  const tmpDir = createFixture();
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  writeFile(
+    tmpDir,
+    'CONTRIBUTING.md',
+    [
+      '# Contributing',
+      'Verify across `bin/`, `server/`, and `scripts/`.',
+      'zizmor --strict-collection --collect=all .',
+    ].join('\n'),
+  );
+
+  assert.throws(
+    () => runCheck(tmpDir),
+    (error) =>
+      error.status === 1 &&
+      error.stderr.includes('tools/tray-helper/') &&
+      error.stderr.includes('docs/'),
+  );
+});
+
+test('ignores commented-out workflow commands in ci.yml and release-go.yml', (t) => {
+  const tmpDir = createFixture();
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  writeFile(
+    tmpDir,
+    '.github/workflows/ci.yml',
+    [
+      'name: CI',
+      'jobs:',
+      '  workflow-lint:',
+      '    steps:',
+      '      - name: Run zizmor',
+      '        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2',
+      '        with:',
+      '          collect: all',
+      '          strict-collection: true',
+      '  cli:',
+      '    steps:',
+      '      # - run: node --test scripts/commented-out.test.mjs',
+      '      - name: Check CLI and script syntax',
+      '        run: node scripts/check-syntax.mjs bin scripts tools/tray-helper',
+      '      - name: Check docs and Go parity',
+      '        run: node scripts/check-docs-parity.mjs',
+      '      - name: Run syntax checker tests',
+      '        run: node --test scripts/check-syntax.test.mjs',
+      '      - name: Run docs parity checker tests',
+      '        run: node --test scripts/check-docs-parity.test.mjs',
+    ].join('\n'),
+  );
+  writeFile(
+    tmpDir,
+    '.github/workflows/release-go.yml',
+    [
+      'name: Release Go Engine',
+      'jobs:',
+      '  build:',
+      '    steps:',
+      '      - name: Compile Go binary',
+      '        run: |',
+      '          # ./server-go/scripts/commented-out.sh',
+      '          ./server-go/scripts/build-target.sh compile --target linux-x64',
+    ].join('\n'),
+  );
+
+  const output = runCheck(tmpDir);
+  assert.match(output, /Docs parity check passed\./);
 });

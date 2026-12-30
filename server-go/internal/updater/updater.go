@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -38,6 +39,12 @@ var allowedHosts = map[string]struct{}{
 	"release-assets.githubusercontent.com": {},
 }
 
+var windowsSwapRetryDelays = []time.Duration{
+	50 * time.Millisecond,
+	100 * time.Millisecond,
+	200 * time.Millisecond,
+}
+
 type Status struct {
 	Status            string `json:"status"`
 	Enabled           bool   `json:"enabled"`
@@ -45,6 +52,8 @@ type Status struct {
 	CurrentVersion    string `json:"currentVersion"`
 	LatestVersion     string `json:"latestVersion,omitempty"`
 	DownloadedVersion string `json:"downloadedVersion,omitempty"`
+	CheckedAt         string `json:"checkedAt,omitempty"`
+	ReleaseURL        string `json:"releaseUrl,omitempty"`
 	Error             string `json:"error,omitempty"`
 }
 
@@ -83,6 +92,65 @@ func IsAllowedURL(raw string) bool {
 	}
 	_, ok := allowedHosts[strings.ToLower(u.Hostname())]
 	return ok
+}
+
+func sanitizeRepo(repo string) string {
+	parts := strings.Split(strings.TrimSpace(repo), "/")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return DefaultRepo
+	}
+	for _, part := range parts {
+		if part == "." || part == ".." {
+			return DefaultRepo
+		}
+		for _, r := range part {
+			isAlphaNum := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
+			if !isAlphaNum && r != '_' && r != '.' && r != '-' {
+				return DefaultRepo
+			}
+		}
+	}
+	return parts[0] + "/" + parts[1]
+}
+
+func isSafeSemverTag(cleanVer string) bool {
+	if cleanVer == "" {
+		return false
+	}
+	for _, r := range cleanVer {
+		isAlphaNum := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
+		if !isAlphaNum && r != '.' && r != '-' && r != '+' {
+			return false
+		}
+	}
+	return true
+}
+
+func IsAllowedReleaseNotesURL(raw, repo string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Scheme != "https" || u.User != nil || !strings.EqualFold(u.Host, "github.com") {
+		return false
+	}
+	safeRepo := sanitizeRepo(repo)
+	expectedBase := "/" + safeRepo + "/releases"
+	cleanedPath := path.Clean(u.Path)
+	return cleanedPath == expectedBase || strings.HasPrefix(cleanedPath, expectedBase+"/")
+}
+
+func ResolveReleaseNotesURL(raw, version, repo string) string {
+	if IsAllowedReleaseNotesURL(raw, repo) {
+		return strings.TrimSpace(raw)
+	}
+	baseURL := "https://github.com/" + sanitizeRepo(repo) + "/releases"
+	cleanVer := strings.TrimPrefix(strings.TrimSpace(version), "v")
+	if _, ok := parseSemver(cleanVer); ok && isSafeSemverTag(cleanVer) {
+		return baseURL + "/tag/v" + cleanVer
+	}
+	return baseURL
 }
 
 func CompareSemver(a, b string) int {
@@ -164,6 +232,16 @@ func ExtractZipBinary(archive []byte, binName string) ([]byte, error) {
 	return nil, errors.New("binary not found inside zip archive")
 }
 
+type swapOps struct {
+	rename      func(oldpath, newpath string) error
+	lstat       func(name string) (os.FileInfo, error)
+	remove      func(name string) error
+	sleep       func(time.Duration)
+	retryDelays []time.Duration
+	nowUnixMs   func() int64
+	pid         func() int
+}
+
 type Updater struct {
 	repo       string
 	enabled    bool
@@ -171,6 +249,8 @@ type Updater struct {
 	execPath   string
 	target     Target
 	client     *http.Client
+	goos       string
+	swap       *swapOps
 
 	mu     sync.Mutex
 	status Status
@@ -216,6 +296,13 @@ func (u *Updater) Status() Status {
 	return u.status
 }
 
+func (u *Updater) isWindows() bool {
+	if u.goos != "" {
+		return u.goos == "windows"
+	}
+	return runtime.GOOS == "windows"
+}
+
 func (u *Updater) CheckAndUpdate() Status {
 	u.mu.Lock()
 	if !u.enabled || u.status.Status == "checking" || u.status.Status == "downloading" {
@@ -223,6 +310,8 @@ func (u *Updater) CheckAndUpdate() Status {
 		u.mu.Unlock()
 		return st
 	}
+	previousStatus := u.status.Status
+	downloadedVersion := u.status.DownloadedVersion
 	u.status.Status = "checking"
 	u.status.Error = ""
 	u.mu.Unlock()
@@ -230,26 +319,42 @@ func (u *Updater) CheckAndUpdate() Status {
 	latestURL := fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", u.repo)
 	metaBytes, err := u.fetchBounded(latestURL, MaxMetadataBytes, MetadataTimeout)
 	if err != nil {
-		return u.fail(err)
+		return u.fail(err, previousStatus)
 	}
 	var release struct {
 		TagName string `json:"tag_name"`
+		HTMLURL string `json:"html_url"`
 		Assets  []struct {
 			Name               string `json:"name"`
 			BrowserDownloadURL string `json:"browser_download_url"`
 		} `json:"assets"`
 	}
 	if err := json.Unmarshal(metaBytes, &release); err != nil {
-		return u.fail(err)
+		return u.fail(err, previousStatus)
 	}
 	latestVer := strings.TrimPrefix(strings.TrimSpace(release.TagName), "v")
+	if _, ok := parseSemver(latestVer); !ok {
+		return u.fail(errors.New("invalid release version"), previousStatus)
+	}
+	checkedAt := time.Now().UTC().Format(time.RFC3339)
+	releaseURL := ResolveReleaseNotesURL(release.HTMLURL, latestVer, u.repo)
 	u.mu.Lock()
+	u.status.CheckedAt = checkedAt
 	u.status.LatestVersion = latestVer
+	u.status.ReleaseURL = releaseURL
 	u.mu.Unlock()
 
 	if CompareSemver(latestVer, u.currentVer) <= 0 {
 		u.mu.Lock()
 		u.status.Status = "up_to_date"
+		st := u.status
+		u.mu.Unlock()
+		return st
+	}
+
+	if downloadedVersion != "" && CompareSemver(latestVer, downloadedVersion) <= 0 {
+		u.mu.Lock()
+		u.status.Status = "ready"
 		st := u.status
 		u.mu.Unlock()
 		return st
@@ -278,20 +383,20 @@ func (u *Updater) CheckAndUpdate() Status {
 
 	sumsRaw, err := u.fetchBounded(sumsURL, MaxMetadataBytes, MetadataTimeout)
 	if err != nil {
-		return u.fail(err)
+		return u.fail(err, previousStatus)
 	}
 	expected := ParseSHA256Sums(string(sumsRaw))[wantAsset]
 	if expected == "" {
-		return u.fail(errors.New("missing SHA-256 entry for platform archive"))
+		return u.fail(errors.New("missing SHA-256 entry for platform archive"), previousStatus)
 	}
 
 	archiveBytes, err := u.fetchBounded(archiveURL, MaxDownloadBytes, DownloadTimeout)
 	if err != nil {
-		return u.fail(err)
+		return u.fail(err, previousStatus)
 	}
 	sum := sha256.Sum256(archiveBytes)
 	if hex.EncodeToString(sum[:]) != expected {
-		return u.fail(errors.New("SHA-256 verification failed"))
+		return u.fail(errors.New("SHA-256 verification failed"), previousStatus)
 	}
 
 	var binBytes []byte
@@ -301,24 +406,23 @@ func (u *Updater) CheckAndUpdate() Status {
 		binBytes, err = extractTarXZBinary(archiveBytes, wantAsset, u.target.BinName)
 	}
 	if err != nil {
-		return u.fail(err)
+		return u.fail(err, previousStatus)
 	}
 
 	staged := u.execPath + ".new"
 	if err := os.WriteFile(staged, binBytes, 0o755); err != nil {
-		return u.fail(err)
+		return u.fail(err, previousStatus)
 	}
-	if runtime.GOOS == "windows" {
-		old := u.execPath + ".old"
-		_ = os.Remove(old)
-		if err := os.Rename(u.execPath, old); err != nil {
+	if u.isWindows() {
+		if err := swapWindowsBinary(u.execPath, staged, u.swap); err != nil {
 			_ = os.Remove(staged)
-			return u.fail(err)
+			return u.fail(err, previousStatus)
 		}
-	}
-	if err := os.Rename(staged, u.execPath); err != nil {
-		_ = os.Remove(staged)
-		return u.fail(err)
+	} else {
+		if err := os.Rename(staged, u.execPath); err != nil {
+			_ = os.Remove(staged)
+			return u.fail(err, previousStatus)
+		}
 	}
 
 	u.mu.Lock()
@@ -329,12 +433,100 @@ func (u *Updater) CheckAndUpdate() Status {
 	return st
 }
 
-func (u *Updater) fail(err error) Status {
+func (u *Updater) fail(err error, previousStatus string) Status {
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	if previousStatus == "ready" {
+		u.status.Status = "ready"
+		u.status.Error = ""
+		return u.status
+	}
 	u.status.Status = "error"
 	u.status.Error = err.Error()
 	return u.status
+}
+
+func isTransientWindowsRenameError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, os.ErrPermission) ||
+		errors.Is(err, syscall.EBUSY) ||
+		errors.Is(err, syscall.EPERM) ||
+		errors.Is(err, syscall.EACCES) {
+		return true
+	}
+	if runtime.GOOS == "windows" {
+		var errno syscall.Errno
+		if errors.As(err, &errno) && (errno == 32 || errno == 33) {
+			return true
+		}
+	}
+	return false
+}
+
+func renameWithRetry(src, dest string, renameFn func(string, string) error, sleepFn func(time.Duration), retryDelays []time.Duration) error {
+	for attempt := 0; ; attempt++ {
+		err := renameFn(src, dest)
+		if err == nil {
+			return nil
+		}
+		if attempt < len(retryDelays) && isTransientWindowsRenameError(err) {
+			sleepFn(retryDelays[attempt])
+			continue
+		}
+		return err
+	}
+}
+
+func swapWindowsBinary(execPath, stagedPath string, ops *swapOps) error {
+	renameFn := os.Rename
+	lstatFn := os.Lstat
+	removeFn := os.Remove
+	sleepFn := time.Sleep
+	retryDelays := windowsSwapRetryDelays
+	nowUnixMsFn := func() int64 { return time.Now().UnixMilli() }
+	pidFn := os.Getpid
+
+	if ops != nil {
+		if ops.rename != nil {
+			renameFn = ops.rename
+		}
+		if ops.lstat != nil {
+			lstatFn = ops.lstat
+		}
+		if ops.remove != nil {
+			removeFn = ops.remove
+		}
+		if ops.sleep != nil {
+			sleepFn = ops.sleep
+		}
+		if ops.retryDelays != nil {
+			retryDelays = ops.retryDelays
+		}
+		if ops.nowUnixMs != nil {
+			nowUnixMsFn = ops.nowUnixMs
+		}
+		if ops.pid != nil {
+			pidFn = ops.pid
+		}
+	}
+
+	cleanupOldBinaryAt(execPath, removeFn)
+
+	backupPath := execPath + ".old"
+	if _, err := lstatFn(backupPath); err == nil {
+		backupPath = fmt.Sprintf("%s.old.%d.%d", execPath, pidFn(), nowUnixMsFn())
+	}
+
+	if err := renameWithRetry(execPath, backupPath, renameFn, sleepFn, retryDelays); err != nil {
+		return err
+	}
+	if err := renameWithRetry(stagedPath, execPath, renameFn, sleepFn, retryDelays); err != nil {
+		_ = renameWithRetry(backupPath, execPath, renameFn, sleepFn, retryDelays)
+		return err
+	}
+	return nil
 }
 
 func (u *Updater) fetchBounded(rawURL string, maxBytes int64, timeout time.Duration) ([]byte, error) {
@@ -423,5 +615,26 @@ func CleanupOldBinary() {
 	if err != nil || exe == "" {
 		return
 	}
-	_ = os.Remove(exe + ".old")
+	cleanupOldBinaryAt(exe, os.Remove)
+}
+
+func cleanupOldBinaryAt(execPath string, removeFn func(string) error) {
+	if execPath == "" {
+		return
+	}
+	if removeFn == nil {
+		removeFn = os.Remove
+	}
+	_ = removeFn(execPath + ".old")
+	dir := filepath.Dir(execPath)
+	prefix := filepath.Base(execPath) + ".old."
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), prefix) {
+			_ = removeFn(filepath.Join(dir, entry.Name()))
+		}
+	}
 }
