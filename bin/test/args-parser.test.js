@@ -4,7 +4,8 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 
 const argsModule = require('../lib/args');
-const { parseArgs } = argsModule;
+const { CLI_SPEC, parseArgs } = argsModule;
+const { runCli } = require('../airbridge');
 
 const VALID_SHA256 = 'a'.repeat(64);
 const EXPECTED_SHA256 = `${'AA:'.repeat(31)}AA`;
@@ -61,14 +62,8 @@ describe('bin/lib/args.js consolidated option parsing and action validation', ()
         '  office  ',
         '--remember-as',
         '  studio  ',
-        '--timeout',
-        '4500',
-        '--hostname',
-        '  my-host.local  ',
         '--sender',
         'Alice',
-        '--platform',
-        'linux',
         '-',
       ],
       {},
@@ -96,10 +91,7 @@ describe('bin/lib/args.js consolidated option parsing and action validation', ()
         `--fingerprint=${VALID_SHA256}`,
         '--host-alias=  office  ',
         '--remember-as=  studio  ',
-        '--timeout=4500',
-        '--hostname=  my-host.local  ',
         '--sender=Alice',
-        '--platform=linux',
         '-',
       ],
       {},
@@ -131,10 +123,48 @@ describe('bin/lib/args.js consolidated option parsing and action validation', ()
     assert.equal(spaceArgs.hostAlias, 'office');
     assert.equal(spaceArgs.hostAliasExplicit, true);
     assert.equal(spaceArgs.remember, 'studio');
-    assert.equal(spaceArgs.timeout, 4500);
-    assert.equal(spaceArgs.hostname, 'my-host.local');
     assert.equal(spaceArgs.sender, 'Alice');
-    assert.equal(spaceArgs.platform, 'linux');
+
+    const timeoutSpace = parseArgs(['discover', '--timeout', '4500'], {});
+    const timeoutEquals = parseArgs(['discover', '--timeout=4500'], {});
+    assert.deepEqual(timeoutEquals, timeoutSpace);
+    assert.equal(timeoutSpace.timeout, 4500);
+
+    const hostnameSpace = parseArgs(
+      [
+        'hosts',
+        'add',
+        'studio',
+        '--url',
+        'http://192.168.1.20:5050',
+        '--hostname',
+        '  my-host.local  ',
+      ],
+      {},
+    );
+    const hostnameEquals = parseArgs(
+      [
+        'hosts',
+        'add',
+        'studio',
+        '--url=http://192.168.1.20:5050',
+        '--hostname=  my-host.local  ',
+      ],
+      {},
+    );
+    assert.deepEqual(hostnameEquals, hostnameSpace);
+    assert.equal(hostnameSpace.hostname, 'my-host.local');
+
+    const platformSpace = parseArgs(
+      ['service', 'port', '--platform', 'linux'],
+      {},
+    );
+    const platformEquals = parseArgs(
+      ['service', 'port', '--platform=linux'],
+      {},
+    );
+    assert.deepEqual(platformEquals, platformSpace);
+    assert.equal(platformSpace.platform, 'linux');
   });
 
   it('parses --passphrase-env, --passphrase-file, --url, and --out in both forms', () => {
@@ -202,24 +232,27 @@ describe('bin/lib/args.js consolidated option parsing and action validation', ()
     });
 
     // Blank values rejected for trimmed and non-blank-raw options
-    const rejectBlankFlags = [
-      '--passphrase-env',
-      '--passphrase-file',
-      '--name',
-      '--exclude-file',
-      '--ca-cert',
-      '--host-alias',
-      '--remember-as',
-      '--hostname',
+    const rejectBlankCases = [
+      { flag: '--passphrase-env', prefix: ['send'], suffix: ['-'] },
+      { flag: '--passphrase-file', prefix: ['send'], suffix: ['-'] },
+      { flag: '--name', prefix: ['send'], suffix: ['-'] },
+      { flag: '--exclude-file', prefix: ['send'], suffix: ['-'] },
+      { flag: '--ca-cert', prefix: ['send'], suffix: ['-'] },
+      { flag: '--host-alias', prefix: ['send'], suffix: ['-'] },
+      { flag: '--remember-as', prefix: ['send'], suffix: ['-'] },
+      { flag: '--hostname', prefix: ['hosts', 'add', 'studio'], suffix: [] },
     ];
-    for (const flag of rejectBlankFlags) {
-      assert.throws(() => parseArgs(['send', flag, '   ', '-'], {}), {
+    for (const { flag, prefix, suffix } of rejectBlankCases) {
+      assert.throws(() => parseArgs([...prefix, flag, '   ', ...suffix], {}), {
         message: `Missing value for ${flag}`,
       });
-      assert.throws(() => parseArgs(['send', `${flag}=   `, '-'], {}), {
-        message: `Missing value for ${flag}`,
-      });
-      assert.throws(() => parseArgs(['send', `${flag}=`, '-'], {}), {
+      assert.throws(
+        () => parseArgs([...prefix, `${flag}=   `, ...suffix], {}),
+        {
+          message: `Missing value for ${flag}`,
+        },
+      );
+      assert.throws(() => parseArgs([...prefix, `${flag}=`, ...suffix], {}), {
         message: `Missing value for ${flag}`,
       });
     }
@@ -321,5 +354,322 @@ describe('bin/lib/args.js consolidated option parsing and action validation', ()
       message:
         'Invalid autostart action "bogus". Expected one of: on, off, status.',
     });
+  });
+
+  it('declares positional bounds and allowed commands for every option and command in CLI_SPEC', () => {
+    const knownCommands = new Set(CLI_SPEC.commands.map((cmd) => cmd.name));
+    for (const cmd of CLI_SPEC.commands) {
+      assert.equal(typeof cmd.minPositionals, 'number');
+      assert.ok(
+        cmd.maxPositionals === null || typeof cmd.maxPositionals === 'number',
+      );
+    }
+
+    for (const opt of CLI_SPEC.options) {
+      assert.equal(typeof opt.group, 'string');
+      assert.ok(opt.group.length > 0);
+      assert.ok(Array.isArray(opt.commands) && opt.commands.length > 0);
+      for (const cmdName of opt.commands) {
+        assert.ok(
+          cmdName === '*' || knownCommands.has(cmdName),
+          `Unknown command "${cmdName}" on option "${opt.flags.join(', ')}"`,
+        );
+      }
+    }
+  });
+
+  it('rejects unexpected positional arguments across all zero-argument commands with recovery hints', () => {
+    for (const cmd of ['status', 'start', 'stop', 'restart']) {
+      assert.throws(
+        () => parseArgs([cmd, 'studio'], {}),
+        (err) => {
+          assert.match(err.message, new RegExp(`"${cmd}"`));
+          assert.match(err.message, /studio/);
+          assert.match(err.message, /--host-alias studio/);
+          assert.match(err.message, /--url/);
+          return true;
+        },
+      );
+    }
+
+    assert.throws(
+      () => parseArgs(['ls', 'subfolder'], {}),
+      /Unexpected positional argument.*ls.*subfolder/i,
+    );
+    assert.throws(
+      () => parseArgs(['peers', 'extra'], {}),
+      /Unexpected positional argument.*peers.*extra/i,
+    );
+    assert.throws(
+      () => parseArgs(['devices', 'extra'], {}),
+      /Unexpected positional argument.*peers.*extra/i,
+    );
+    assert.throws(
+      () => parseArgs(['discover', 'extra'], {}),
+      /Unexpected positional argument.*discover.*--timeout/i,
+    );
+    assert.throws(
+      () => parseArgs(['scan', 'extra'], {}),
+      /Unexpected positional argument.*discover.*--timeout/i,
+    );
+    assert.throws(
+      () => parseArgs(['watch', 'extra'], {}),
+      /Unexpected positional argument.*watch.*--out/i,
+    );
+    assert.throws(
+      () => parseArgs(['paste', 'extra'], {}),
+      /Unexpected positional argument.*paste.*extra/i,
+    );
+    assert.throws(
+      () => parseArgs(['install-context-menu', 'extra'], {}),
+      /Unexpected positional argument.*install-context-menu.*--platform/i,
+    );
+    assert.throws(
+      () => parseArgs(['uninstall-context-menu', 'extra'], {}),
+      /Unexpected positional argument.*uninstall-context-menu.*--platform/i,
+    );
+  });
+
+  it('rejects extra positional arguments on bounded-arity commands including clipboard and hosts', () => {
+    assert.throws(
+      () => parseArgs(['clipboard', 'hello', 'world'], {}),
+      (err) => {
+        assert.match(err.message, /clipboard/);
+        assert.match(err.message, /world/);
+        assert.match(err.message, /quotes/i);
+        assert.match(err.message, /stdin/i);
+        return true;
+      },
+    );
+    assert.throws(
+      () => parseArgs(['-t', 'hello', 'world'], {}),
+      /clipboard.*quotes.*stdin/i,
+    );
+    assert.throws(
+      () => parseArgs(['service', 'install', 'extra'], {}),
+      /Unexpected argument "extra" for service/,
+    );
+    assert.throws(
+      () => parseArgs(['completions', 'bash', 'extra'], {}),
+      /Unexpected argument "extra" for completions/,
+    );
+    assert.throws(
+      () => parseArgs(['autostart', 'on', 'extra'], {}),
+      /Unexpected argument "extra" for autostart/,
+    );
+    assert.throws(
+      () => parseArgs(['context-menu', 'status', 'extra'], {}),
+      /Unexpected argument "extra" for context-menu/,
+    );
+    assert.throws(
+      () => parseArgs(['hosts', 'list', 'extra'], {}),
+      /Unexpected positional argument.*hosts list.*extra/i,
+    );
+    assert.throws(
+      () => parseArgs(['hosts', 'remove', 'studio', 'extra'], {}),
+      /Unexpected positional argument.*hosts remove.*extra/i,
+    );
+    assert.throws(
+      () => parseArgs(['hosts', 'default', 'studio', 'extra'], {}),
+      /Unexpected positional argument.*hosts default.*extra/i,
+    );
+    assert.throws(
+      () =>
+        parseArgs(
+          ['hosts', 'add', 'studio', 'http://192.168.1.20:5050', 'extra'],
+          {},
+        ),
+      /Unexpected positional argument.*hosts add.*extra/i,
+    );
+
+    // Valid hosts add with 2 positionals (alias + url) still works
+    const hostsAdd = parseArgs(
+      ['hosts', 'add', 'studio', 'http://192.168.1.20:5050'],
+      {},
+    );
+    assert.equal(hostsAdd.command, 'hosts');
+    assert.equal(hostsAdd.hostsAction, 'add');
+    assert.deepEqual(hostsAdd.paths, ['studio', 'http://192.168.1.20:5050']);
+  });
+
+  it('rejects unsupported explicit flags and names the active command and supporting commands', () => {
+    assert.throws(
+      () => parseArgs(['get', '--exclude', '*.tmp', '--all'], {}),
+      /Cannot use --exclude with "get".*only supported with "send"/,
+    );
+    assert.throws(
+      () => parseArgs(['get', '--exclude-file', '.ignore', '--all'], {}),
+      /Cannot use --exclude-file with "get".*only supported with "send"/,
+    );
+    assert.throws(
+      () => parseArgs(['send', '--zip', 'file.txt'], {}),
+      /Cannot use --zip with "send".*only supported with "get"/,
+    );
+    assert.throws(
+      () => parseArgs(['--zip', 'file.txt'], {}),
+      /Cannot use --zip with "send".*only supported with "get"/,
+    );
+    assert.throws(
+      () => parseArgs(['ls', '--overwrite'], {}),
+      /Cannot use --overwrite with "ls".*only supported with: get, watch/,
+    );
+    assert.throws(
+      () =>
+        parseArgs(
+          ['completions', 'bash', '--url', 'http://127.0.0.1:5050'],
+          {},
+        ),
+      /Cannot use --url with "completions"/,
+    );
+    assert.throws(
+      () => parseArgs(['completions', 'bash', '--json'], {}),
+      /Cannot use --json with "completions"/,
+    );
+    assert.throws(
+      () => parseArgs(['autostart', 'status', '--port', '5055'], {}),
+      /Cannot use --port with "autostart"/,
+    );
+    assert.throws(
+      () => parseArgs(['status', '--remember', 'studio'], {}),
+      /Cannot use --remember with "status"/,
+    );
+    assert.throws(
+      () => parseArgs(['paste', '--sender', 'Alice'], {}),
+      /Cannot use --sender with "paste"/,
+    );
+    assert.throws(
+      () => parseArgs(['discover', '--url', 'http://127.0.0.1:5050'], {}),
+      /Cannot use --url with "discover"/,
+    );
+    assert.throws(
+      () => parseArgs(['watch', '--stdout'], {}),
+      /Cannot use --stdout with "watch".*only supported with "get"/,
+    );
+    assert.throws(
+      () => parseArgs(['watch', '-o', '-'], {}),
+      /Cannot use -o - \/ --out - \(stdout\) with "watch"/,
+    );
+    assert.throws(
+      () => parseArgs(['watch', '--out', '-'], {}),
+      /Cannot use -o - \/ --out - \(stdout\) with "watch"/,
+    );
+    assert.throws(
+      () => parseArgs(['watch', '--out=-'], {}),
+      /Cannot use -o - \/ --out - \(stdout\) with "watch"/,
+    );
+  });
+
+  it('does not treat environment variables as explicit flags on local-only commands', () => {
+    const env = {
+      AIRBRIDGE_HOST: '192.168.1.20',
+      AIRBRIDGE_PORT: '6060',
+      AIRBRIDGE_URL: 'https://studio.local:5443',
+      AIRBRIDGE_PIN: '1234',
+      AIRBRIDGE_HOST_ALIAS: 'studio',
+      AIRBRIDGE_CA_CERT: '/tmp/ca.pem',
+      AIRBRIDGE_TLS_FINGERPRINT: VALID_SHA256,
+    };
+
+    const comp = parseArgs(['completions', 'bash'], env);
+    assert.equal(comp.command, 'completions');
+    assert.equal(comp.completionShell, 'bash');
+
+    const auto = parseArgs(['autostart', 'status'], env);
+    assert.equal(auto.command, 'autostart');
+    assert.equal(auto.autostartAction, 'status');
+
+    const cm = parseArgs(['context-menu', 'status'], env);
+    assert.equal(cm.command, 'context-menu');
+    assert.equal(cm.contextMenuAction, 'status');
+
+    const discover = parseArgs(['discover'], env);
+    assert.equal(discover.command, 'discover');
+  });
+
+  it('bypasses positional and flag validation when --help or --version is present', () => {
+    const helpStop = parseArgs(['stop', 'studio', '--help'], {});
+    assert.equal(helpStop.command, 'stop');
+    assert.equal(helpStop.help, true);
+
+    const helpGet = parseArgs(['get', '--exclude', '*.tmp', '--help'], {});
+    assert.equal(helpGet.command, 'get');
+    assert.equal(helpGet.help, true);
+
+    const versionSend = parseArgs(['send', '--zip', '--version'], {});
+    assert.equal(versionSend.command, 'send');
+    assert.equal(versionSend.version, true);
+
+    const helpClip = parseArgs(['clipboard', 'hello', 'world', '-h'], {});
+    assert.equal(helpClip.command, 'clipboard');
+    assert.equal(helpClip.help, true);
+  });
+
+  it('preserves implicit default command inference for send and clipboard', () => {
+    const implicitSend = parseArgs(['report.pdf', './slides'], {});
+    assert.equal(implicitSend.command, 'send');
+    assert.deepEqual(implicitSend.paths, ['report.pdf', './slides']);
+
+    const implicitClipboard = parseArgs(['-t', 'hello world'], {});
+    assert.equal(implicitClipboard.command, 'clipboard');
+    assert.equal(implicitClipboard.text, 'hello world');
+  });
+
+  it('rejects invalid commands in runCli before contacting any server', async () => {
+    let networkTouched = false;
+    const failNetwork = () => {
+      networkTouched = true;
+      throw new Error('Network should not be contacted on invalid CLI args');
+    };
+
+    const cases = [
+      { args: ['clipboard', 'hello', 'world'], pattern: /quotes.*stdin/i },
+      { args: ['stop', 'studio'], pattern: /--host-alias studio/ },
+      { args: ['restart', 'studio'], pattern: /--host-alias studio/ },
+      { args: ['status', 'studio'], pattern: /--host-alias studio/ },
+      {
+        args: ['ls', 'subfolder'],
+        pattern: /Unexpected positional argument.*ls/i,
+      },
+      {
+        args: ['get', '--exclude', '*.tmp', '--all'],
+        pattern: /Cannot use --exclude with "get"/,
+      },
+      {
+        args: ['send', '--zip', 'file.txt'],
+        pattern: /Cannot use --zip with "send"/,
+      },
+      {
+        args: ['watch', '-o', '-'],
+        pattern: /Cannot use -o - \/ --out - \(stdout\) with "watch"/,
+      },
+      {
+        args: ['watch', '--out=-'],
+        pattern: /Cannot use -o - \/ --out - \(stdout\) with "watch"/,
+      },
+    ];
+
+    for (const { args, pattern } of cases) {
+      let out = '';
+      let err = '';
+      const code = await runCli(args, {
+        stdout: {
+          write: (s) => {
+            out += String(s);
+          },
+        },
+        stderr: {
+          write: (s) => {
+            err += String(s);
+          },
+        },
+        fetchImpl: failNetwork,
+        probeImpl: failNetwork,
+        env: {},
+      });
+      assert.equal(code, 1, `Expected exit 1 for: airbridge ${args.join(' ')}`);
+      assert.equal(out, '');
+      assert.match(err, pattern);
+      assert.equal(networkTouched, false);
+    }
   });
 });

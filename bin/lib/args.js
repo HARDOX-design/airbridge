@@ -53,6 +53,8 @@ const CLI_SPEC = Object.freeze({
       group: 'Transfer',
       description: 'Send files, folders, or stdin to AirBridge',
       positionalType: 'files',
+      minPositionals: 0,
+      maxPositionals: null,
       usage: Object.freeze([
         'airbridge [send] [options] <file-or-folder...>',
         'airbridge send [options] -',
@@ -72,6 +74,8 @@ const CLI_SPEC = Object.freeze({
       group: 'Transfer',
       description: 'List shared files and folders',
       positionalType: 'none',
+      minPositionals: 0,
+      maxPositionals: 0,
       usage: Object.freeze(['airbridge ls [options]']),
       examples: Object.freeze([
         'airbridge ls',
@@ -84,6 +88,8 @@ const CLI_SPEC = Object.freeze({
       group: 'Transfer',
       description: 'Download shared files or folders',
       positionalType: 'remote',
+      minPositionals: 0,
+      maxPositionals: null,
       usage: Object.freeze([
         'airbridge get|pull [options] <remote-path|share-url...>',
         'airbridge get|pull --all [--zip] [--out <dir>] [options]',
@@ -100,6 +106,8 @@ const CLI_SPEC = Object.freeze({
       group: 'Transfer',
       description: 'Watch for incoming shared files and download them',
       positionalType: 'none',
+      minPositionals: 0,
+      maxPositionals: 0,
       usage: Object.freeze(['airbridge watch|receive [--out <dir>] [options]']),
       examples: Object.freeze([
         'airbridge watch --out ./incoming',
@@ -112,6 +120,8 @@ const CLI_SPEC = Object.freeze({
       group: 'Discovery & Hosts',
       description: 'List connected peer devices',
       positionalType: 'none',
+      minPositionals: 0,
+      maxPositionals: 0,
       usage: Object.freeze(['airbridge peers|devices [options]']),
       examples: Object.freeze([
         'airbridge peers',
@@ -128,6 +138,8 @@ const CLI_SPEC = Object.freeze({
       group: 'Discovery & Hosts',
       description: 'Discover AirBridge servers on the local network',
       positionalType: 'none',
+      minPositionals: 0,
+      maxPositionals: 0,
       usage: Object.freeze([
         'airbridge discover|scan [--timeout <ms>] [--remember] [--remember-as <alias>] [--json]',
       ]),
@@ -143,6 +155,8 @@ const CLI_SPEC = Object.freeze({
       description: 'Manage saved AirBridge host profiles',
       positionalType: 'enum',
       values: Object.freeze(['list', 'add', 'remove', 'default']),
+      minPositionals: 0,
+      maxPositionals: 3,
       usage: Object.freeze([
         'airbridge hosts list [--json]',
         'airbridge hosts add <alias> <url|--url <url>> [--pin <pin>] [--hostname <name>] [--default] [--json]',
@@ -186,6 +200,8 @@ const CLI_SPEC = Object.freeze({
       group: 'Clipboard',
       description: 'Push or read synced clipboard text',
       positionalType: 'string',
+      minPositionals: 0,
+      maxPositionals: 1,
       usage: Object.freeze([
         'airbridge -t <text|-> [options]',
         'airbridge clipboard <text|-> [options]',
@@ -203,6 +219,8 @@ const CLI_SPEC = Object.freeze({
       group: 'Clipboard',
       description: 'Read latest synced clipboard text',
       positionalType: 'none',
+      minPositionals: 0,
+      maxPositionals: 0,
       usage: Object.freeze(['airbridge paste [options]']),
       examples: Object.freeze([
         'airbridge paste',
@@ -215,6 +233,8 @@ const CLI_SPEC = Object.freeze({
       group: 'Server & Service',
       description: 'Start the local AirBridge server',
       positionalType: 'none',
+      minPositionals: 0,
+      maxPositionals: 0,
       usage: Object.freeze(['airbridge start [options]']),
       examples: Object.freeze([
         'airbridge start',
@@ -227,6 +247,8 @@ const CLI_SPEC = Object.freeze({
       group: 'Server & Service',
       description: 'Stop the local AirBridge server',
       positionalType: 'none',
+      minPositionals: 0,
+      maxPositionals: 0,
       usage: Object.freeze(['airbridge stop [options]']),
       examples: Object.freeze(['airbridge stop', 'airbridge stop --port 6060']),
     }),
@@ -236,6 +258,8 @@ const CLI_SPEC = Object.freeze({
       group: 'Server & Service',
       description: 'Restart the local AirBridge server',
       positionalType: 'none',
+      minPositionals: 0,
+      maxPositionals: 0,
       usage: Object.freeze(['airbridge restart [options]']),
       examples: Object.freeze([
         'airbridge restart',
@@ -249,6 +273,8 @@ const CLI_SPEC = Object.freeze({
       description:
         'Show local or remote AirBridge server status (--host-alias, --url, --host)',
       positionalType: 'none',
+      minPositionals: 0,
+      maxPositionals: 0,
       usage: Object.freeze(['airbridge status [options]']),
       examples: Object.freeze([
         'airbridge status',
@@ -263,6 +289,8 @@ const CLI_SPEC = Object.freeze({
       description: 'Install, uninstall, or inspect the background service',
       positionalType: 'enum',
       values: Object.freeze(['install', 'uninstall', 'port']),
+      minPositionals: 1,
+      maxPositionals: 1,
       usage: Object.freeze([
         'airbridge service <install|uninstall|port> [--no-context-menu] [--platform <darwin|win32|linux>] [--json]',
       ]),
@@ -300,6 +328,8 @@ const CLI_SPEC = Object.freeze({
       description: 'Manage launch at startup',
       positionalType: 'enum',
       values: Object.freeze(['on', 'off', 'status']),
+      minPositionals: 0,
+      maxPositionals: 1,
       usage: Object.freeze([
         'airbridge autostart <on|off|status> [--platform <darwin|win32|linux>]',
       ]),
@@ -332,6 +362,8 @@ const CLI_SPEC = Object.freeze({
       description: 'Manage OS file manager context menu integration',
       positionalType: 'enum',
       values: Object.freeze(['on', 'off', 'status']),
+      minPositionals: 0,
+      maxPositionals: 1,
       usage: Object.freeze([
         'airbridge context-menu <on|off|status> [--platform <darwin|win32|linux>]',
       ]),
@@ -363,6 +395,8 @@ const CLI_SPEC = Object.freeze({
       group: 'System & Shell',
       description: 'Install OS file manager context menu integration',
       positionalType: 'none',
+      minPositionals: 0,
+      maxPositionals: 0,
       usage: Object.freeze([
         'airbridge install-context-menu [--platform <darwin|win32|linux>]',
       ]),
@@ -374,6 +408,8 @@ const CLI_SPEC = Object.freeze({
       group: 'System & Shell',
       description: 'Remove OS file manager context menu integration',
       positionalType: 'none',
+      minPositionals: 0,
+      maxPositionals: 0,
       usage: Object.freeze([
         'airbridge uninstall-context-menu [--platform <darwin|win32|linux>]',
       ]),
@@ -386,6 +422,8 @@ const CLI_SPEC = Object.freeze({
       description: 'Generate shell completion script (bash, zsh, fish)',
       positionalType: 'enum',
       values: SUPPORTED_COMPLETION_SHELLS,
+      minPositionals: 1,
+      maxPositionals: 1,
       usage: Object.freeze(['airbridge completions <bash|zsh|fish>']),
       subactions: Object.freeze([
         Object.freeze({
@@ -684,6 +722,9 @@ const CLI_SPEC = Object.freeze({
         'peers',
         'clipboard',
         'paste',
+        'start',
+        'stop',
+        'restart',
         'status',
       ]),
       description: 'Target a saved host profile from hosts.json',
@@ -812,6 +853,9 @@ const CLI_SPEC = Object.freeze({
         'hosts',
         'clipboard',
         'paste',
+        'start',
+        'stop',
+        'restart',
         'status',
       ]),
       description: 'Full AirBridge server base URL (overrides --host/--port)',
@@ -828,6 +872,7 @@ const CLI_SPEC = Object.freeze({
         'get',
         'watch',
         'peers',
+        'discover',
         'hosts',
         'clipboard',
         'paste',
@@ -850,6 +895,9 @@ const CLI_SPEC = Object.freeze({
         'hosts',
         'clipboard',
         'paste',
+        'start',
+        'stop',
+        'restart',
         'status',
       ]),
       description: 'Custom CA or server PEM certificate file for HTTPS hosts',
@@ -869,6 +917,9 @@ const CLI_SPEC = Object.freeze({
         'hosts',
         'clipboard',
         'paste',
+        'start',
+        'stop',
+        'restart',
         'status',
       ]),
       description:
@@ -888,6 +939,9 @@ const CLI_SPEC = Object.freeze({
         'hosts',
         'clipboard',
         'paste',
+        'start',
+        'stop',
+        'restart',
         'status',
       ]),
       description: 'Skip TLS certificate verification for HTTPS hosts (unsafe)',
@@ -1119,15 +1173,19 @@ const CLI_SPEC = Object.freeze({
 });
 
 const COMMAND_BY_NAME = new Map();
-for (const cmd of CLI_SPEC.commands) {
-  COMMAND_BY_NAME.set(cmd.name, cmd);
-}
-
 const COMMAND_ALIASES = new Map();
 for (const cmd of CLI_SPEC.commands) {
+  COMMAND_BY_NAME.set(cmd.name, cmd);
   COMMAND_ALIASES.set(cmd.name, cmd.name);
   for (const alias of cmd.aliases) {
     COMMAND_ALIASES.set(alias, cmd.name);
+  }
+}
+
+const FLAG_TO_OPTION = new Map();
+for (const opt of CLI_SPEC.options) {
+  for (const flag of opt.flags) {
+    FLAG_TO_OPTION.set(flag, opt);
   }
 }
 
@@ -1138,6 +1196,283 @@ const NO_POSITIONAL_REMEMBER_COMMANDS = new Set(
     .map((cmd) => cmd.name),
 );
 NO_POSITIONAL_REMEMBER_COMMANDS.add('discover');
+
+const SERVER_LIFECYCLE_COMMANDS = new Set([
+  'status',
+  'start',
+  'stop',
+  'restart',
+]);
+
+function formatUnexpectedPositionalsError(commandName, extras) {
+  const joined = extras.join(', ');
+  if (SERVER_LIFECYCLE_COMMANDS.has(commandName)) {
+    return `Unexpected positional argument(s) for "${commandName}": ${joined}. To target a remote host, use --host-alias ${extras[0]} or --url <url>.`;
+  }
+  if (commandName === 'clipboard') {
+    return `Unexpected positional argument(s) for "clipboard": ${joined}. Wrap multi-word text in quotes (e.g. airbridge clipboard "hello world") or pipe stdin with "-".`;
+  }
+  if (commandName === 'watch') {
+    return `Unexpected positional argument(s) for "watch": ${joined}. Use --out <dir> to set the download directory.`;
+  }
+  if (commandName === 'ls') {
+    return `Unexpected positional argument(s) for "ls": ${joined}. "ls" lists the root shared vault and does not accept path arguments.`;
+  }
+  if (commandName === 'peers') {
+    return `Unexpected positional argument(s) for "peers": ${joined}. "peers" does not accept positional arguments.`;
+  }
+  if (commandName === 'discover') {
+    return `Unexpected positional argument(s) for "discover": ${joined}. Use --timeout <ms> or --remember [alias] instead.`;
+  }
+  if (commandName === 'paste') {
+    return `Unexpected positional argument(s) for "paste": ${joined}. "paste" reads the latest synced clipboard text and does not accept positional arguments.`;
+  }
+  if (
+    commandName === 'install-context-menu' ||
+    commandName === 'uninstall-context-menu'
+  ) {
+    return `Unexpected positional argument(s) for "${commandName}": ${joined}. Use --platform <darwin|win32|linux> to override the target platform.`;
+  }
+  if (commandName === 'service') {
+    return `Unexpected argument "${extras[0]}" for service. Usage: airbridge service <install|uninstall|port>.`;
+  }
+  if (commandName === 'completions') {
+    return `Unexpected argument "${extras[0]}" for completions. Usage: airbridge completions <bash|zsh|fish>.`;
+  }
+  if (commandName === 'autostart') {
+    return `Unexpected argument "${extras[0]}" for autostart. Usage: airbridge autostart <on|off|status>.`;
+  }
+  if (commandName === 'context-menu') {
+    return `Unexpected argument "${extras[0]}" for context-menu. Usage: airbridge context-menu <on|off|status>.`;
+  }
+  return `Unexpected positional argument(s) for "${commandName}": ${joined}.`;
+}
+
+function formatUnsupportedFlagError(flag, commandName, optionSpec) {
+  if (commandName === 'watch' && flag === '--throttle') {
+    return 'Cannot use --throttle with "watch". Use "airbridge get --throttle <rate>" for rate-limited downloads.';
+  }
+  const supported = Array.isArray(optionSpec.commands)
+    ? optionSpec.commands.filter((cmd) => cmd !== '*')
+    : [];
+  if (supported.length === 1) {
+    return `Cannot use ${flag} with "${commandName}". ${flag} is only supported with "${supported[0]}".`;
+  }
+  if (supported.length > 1) {
+    return `Cannot use ${flag} with "${commandName}". ${flag} is only supported with: ${supported.join(', ')}.`;
+  }
+  return `Cannot use ${flag} with "${commandName}".`;
+}
+
+function validateCommandPositionals(parsed, activeCommand) {
+  if (activeCommand === 'service') {
+    if (!parsed.serviceAction) {
+      throw new Error(
+        'Missing action for service. Expected one of: install, uninstall, port.',
+      );
+    }
+    if (parsed.paths.length > 0) {
+      throw new Error(
+        formatUnexpectedPositionalsError('service', parsed.paths),
+      );
+    }
+    return;
+  }
+
+  if (activeCommand === 'completions') {
+    if (!parsed.completionShell) {
+      throw new Error(
+        `Missing shell name for completions. Expected one of: ${SUPPORTED_COMPLETION_SHELLS.join(', ')}.`,
+      );
+    }
+    if (parsed.paths.length > 0) {
+      throw new Error(
+        formatUnexpectedPositionalsError('completions', parsed.paths),
+      );
+    }
+    return;
+  }
+
+  if (activeCommand === 'autostart' || activeCommand === 'context-menu') {
+    if (parsed.paths.length > 0) {
+      throw new Error(
+        formatUnexpectedPositionalsError(activeCommand, parsed.paths),
+      );
+    }
+    return;
+  }
+
+  if (activeCommand === 'hosts') {
+    const action = parsed.hostsAction || 'list';
+    if (action === 'list' && parsed.paths.length > 0) {
+      throw new Error(
+        `Unexpected positional argument(s) for "hosts list": ${parsed.paths.join(', ')}. Usage: airbridge hosts list.`,
+      );
+    }
+    if (action === 'add' && parsed.paths.length > 2) {
+      throw new Error(
+        `Unexpected positional argument(s) for "hosts add": ${parsed.paths.slice(2).join(', ')}. Usage: airbridge hosts add <alias> --url <url>.`,
+      );
+    }
+    if (action === 'remove' && parsed.paths.length > 1) {
+      throw new Error(
+        `Unexpected positional argument(s) for "hosts remove": ${parsed.paths.slice(1).join(', ')}. Usage: airbridge hosts remove <alias>.`,
+      );
+    }
+    if (action === 'default' && parsed.paths.length > 1) {
+      throw new Error(
+        `Unexpected positional argument(s) for "hosts default": ${parsed.paths.slice(1).join(', ')}. Usage: airbridge hosts default [alias|none].`,
+      );
+    }
+    return;
+  }
+
+  if (activeCommand === 'clipboard') {
+    if (parsed.paths.length > 0) {
+      throw new Error(
+        formatUnexpectedPositionalsError('clipboard', parsed.paths),
+      );
+    }
+    return;
+  }
+
+  const commandSpec = COMMAND_BY_NAME.get(activeCommand);
+  if (
+    commandSpec &&
+    commandSpec.maxPositionals === 0 &&
+    parsed.paths.length > 0
+  ) {
+    throw new Error(
+      formatUnexpectedPositionalsError(activeCommand, parsed.paths),
+    );
+  }
+}
+
+function validateParsedCommand(parsed, { invokedCommand, explicitFlags }) {
+  const activeCommand = invokedCommand === 'paste' ? 'paste' : parsed.command;
+
+  if (
+    parsed.command === 'clipboard' &&
+    parsed.get &&
+    (parsed.text !== null ||
+      parsed.readStdin ||
+      (activeCommand !== 'paste' && parsed.paths.length > 0))
+  ) {
+    throw new Error(
+      'Cannot combine clipboard read mode (--get/paste) with clipboard text input.',
+    );
+  }
+
+  validateCommandPositionals(parsed, activeCommand);
+
+  const commandSpec = COMMAND_BY_NAME.get(activeCommand);
+  if (commandSpec) {
+    const seenFlags = new Set();
+    for (const flag of explicitFlags) {
+      if (seenFlags.has(flag)) continue;
+      seenFlags.add(flag);
+      const optionSpec = FLAG_TO_OPTION.get(flag);
+      if (!optionSpec) continue;
+      const allowedCommands = Array.isArray(optionSpec.commands)
+        ? optionSpec.commands
+        : [];
+      if (
+        !allowedCommands.includes('*') &&
+        !allowedCommands.includes(activeCommand)
+      ) {
+        throw new Error(
+          formatUnsupportedFlagError(flag, activeCommand, optionSpec),
+        );
+      }
+    }
+  }
+
+  if (parsed.command === 'watch' && parsed.stdout) {
+    throw new Error(
+      'Cannot use -o - / --out - (stdout) with "watch". Use --out <dir> to set the download directory, or "airbridge get --stdout <file>" to stream a file to stdout.',
+    );
+  }
+
+  if (
+    parsed.command === 'send' &&
+    parsed.name !== null &&
+    parsed.paths.some((targetPath) => targetPath !== '-')
+  ) {
+    throw new Error(
+      '--name is only valid for stdin uploads (use "airbridge send --name <filename> -" or pipe stdin without file paths).',
+    );
+  }
+
+  if (
+    parsed.qrSingleUse &&
+    parsed.qrMaxDownloads !== null &&
+    parsed.qrMaxDownloads !== 1
+  ) {
+    throw new Error(
+      `Cannot combine --qr-single-use with --qr-max-downloads ${parsed.qrMaxDownloads} (use --qr-single-use alone or --qr-max-downloads 1).`,
+    );
+  }
+
+  if (parsed.decrypt && parsed.keepEncrypted) {
+    throw new Error('Cannot combine --decrypt with --keep-encrypted.');
+  }
+
+  const passphraseSourceCount =
+    (parsed.passphrase !== null ? 1 : 0) +
+    (parsed.passphraseEnv !== null ? 1 : 0) +
+    (parsed.passphraseFile !== null ? 1 : 0);
+  if (passphraseSourceCount > 1) {
+    throw new Error(
+      'Specify at most one of --passphrase, --passphrase-env, or --passphrase-file.',
+    );
+  }
+
+  if (parsed.command === 'get' && parsed.stdout && parsed.json) {
+    throw new Error('Cannot combine --stdout with --json.');
+  }
+
+  if (parsed.rename && parsed.overwrite) {
+    throw new Error('Cannot combine --rename with --overwrite.');
+  }
+
+  if (parsed.rename && parsed.resume) {
+    throw new Error('Cannot combine --rename with --resume.');
+  }
+
+  if (
+    parsed.command === 'send' &&
+    parsed.resume &&
+    Array.isArray(parsed.paths) &&
+    parsed.paths.includes('-')
+  ) {
+    throw new Error(
+      'Cannot use --resume with piped stdin uploads (stdin has no stable file identity or seekable byte offsets). Save stdin to a regular file first, or omit --resume.',
+    );
+  }
+
+  if (parsed.command === 'send' && parsed.resume && parsed.encrypt) {
+    throw new Error(
+      'Cannot combine --resume with --encrypt (each ABENC2 encryption session uses a fresh random salt and nonce prefix). Omit --resume to upload a fresh encrypted payload.',
+    );
+  }
+
+  if (parsed.command === 'get' && parsed.resume && parsed.zip) {
+    throw new Error(
+      'Cannot combine --resume with --zip (ZIP archives are streamed dynamically and do not support byte-range resumption). Omit --zip to resume individual files, or pass --overwrite without --resume to replace an existing archive.',
+    );
+  }
+
+  if (
+    parsed.command === 'get' &&
+    parsed.resume &&
+    !parsed.keepEncrypted &&
+    (parsed.decrypt || passphraseSourceCount > 0)
+  ) {
+    throw new Error(
+      'Cannot combine --resume with decryption (resumable decryption of encrypted payloads is not currently supported). Omit --resume, or pass --keep-encrypted to resume raw ciphertext.',
+    );
+  }
+}
 
 function parsePort(value, flagName) {
   const num = Number(value);
@@ -1849,7 +2184,8 @@ function parseArgs(argv, env = process.env) {
 
   let positionalOnly = false;
   let allowSpaceRememberAlias = false;
-  let throttleExplicit = false;
+  let invokedCommand = null;
+  const explicitFlags = [];
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -1866,123 +2202,147 @@ function parseArgs(argv, env = process.env) {
 
     if (arg === '-h' || arg === '--help') {
       parsed.help = true;
+      explicitFlags.push(arg);
       continue;
     }
 
     if (arg === '-v' || arg === '--version') {
       parsed.version = true;
+      explicitFlags.push(arg);
       continue;
     }
 
     if (arg === '--notify') {
       parsed.notify = true;
+      explicitFlags.push(arg);
       continue;
     }
 
     if (arg === '--no-autostart') {
       parsed.autoStart = false;
+      explicitFlags.push(arg);
       continue;
     }
 
     if (arg === '--no-context-menu') {
       parsed.contextMenu = false;
+      explicitFlags.push(arg);
       continue;
     }
 
     if (arg === '--json') {
       parsed.json = true;
+      explicitFlags.push(arg);
       continue;
     }
 
     if (arg === '--get') {
       parsed.get = true;
+      explicitFlags.push(arg);
       continue;
     }
 
     if (arg === '--stdout') {
       parsed.stdout = true;
       parsed.out = null;
+      explicitFlags.push(arg);
       continue;
     }
 
     if (arg === '--zip') {
       parsed.zip = true;
+      explicitFlags.push(arg);
       continue;
     }
 
     if (arg === '--all') {
       parsed.all = true;
+      explicitFlags.push(arg);
       continue;
     }
 
     if (arg === '--overwrite') {
       parsed.overwrite = true;
+      explicitFlags.push(arg);
       continue;
     }
 
     if (arg === '--rename') {
       parsed.rename = true;
+      explicitFlags.push(arg);
       continue;
     }
 
     if (arg === '--resume') {
       parsed.resume = true;
+      explicitFlags.push(arg);
       continue;
     }
 
     if (arg === '--no-archive-stream') {
       parsed.archiveStream = false;
+      explicitFlags.push(arg);
       continue;
     }
 
     if (arg === '--encrypt') {
       parsed.encrypt = true;
+      explicitFlags.push(arg);
       continue;
     }
 
     if (arg === '--decrypt') {
       parsed.decrypt = true;
+      explicitFlags.push(arg);
       continue;
     }
 
     if (arg === '--keep-encrypted') {
       parsed.keepEncrypted = true;
+      explicitFlags.push(arg);
       continue;
     }
 
     if (arg === '--no-progress') {
       parsed.progress = false;
+      explicitFlags.push(arg);
       continue;
     }
 
     if (arg === '--qr') {
       parsed.qr = true;
+      explicitFlags.push(arg);
       continue;
     }
 
     if (arg === '--qr-single-use') {
       parsed.qrSingleUse = true;
       parsed.qr = true;
+      explicitFlags.push(arg);
       continue;
     }
 
     if (arg === '--insecure') {
       cliFlags.insecure = true;
       parsed.insecure = true;
+      explicitFlags.push(arg);
       continue;
     }
 
     if (arg === '--default') {
       parsed.setDefault = true;
+      explicitFlags.push(arg);
       continue;
     }
 
     if (arg === '--clear') {
       parsed.clearDefault = true;
+      explicitFlags.push(arg);
       continue;
     }
 
     if (arg === '-t' || arg === '--text') {
+      explicitFlags.push(arg);
       const next = argv[i + 1];
       if (next === undefined) {
         parsed.readStdin = true;
@@ -2000,6 +2360,7 @@ function parseArgs(argv, env = process.env) {
     }
 
     if (arg.startsWith('--text=')) {
+      explicitFlags.push('--text');
       const val = arg.slice('--text='.length);
       if (val === '-') {
         parsed.readStdin = true;
@@ -2011,6 +2372,7 @@ function parseArgs(argv, env = process.env) {
     }
 
     if (arg === '--remember') {
+      explicitFlags.push('--remember');
       const next = argv[i + 1];
       if (
         allowSpaceRememberAlias &&
@@ -2028,6 +2390,7 @@ function parseArgs(argv, env = process.env) {
     }
 
     if (arg.startsWith('--remember=')) {
+      explicitFlags.push('--remember');
       const aliasVal = arg.slice('--remember='.length).trim();
       if (!aliasVal) {
         throw new Error('Missing value for --remember');
@@ -2038,9 +2401,7 @@ function parseArgs(argv, env = process.env) {
 
     const valueOption = tryParseValueOption(argv, i, parsed, cliFlags);
     if (valueOption.matched) {
-      if (valueOption.flagName === '--throttle') {
-        throttleExplicit = true;
-      }
+      explicitFlags.push(valueOption.flagName);
       i = valueOption.nextIndex;
       continue;
     }
@@ -2051,6 +2412,7 @@ function parseArgs(argv, env = process.env) {
 
     if (!parsed.command && parsed.paths.length === 0 && COMMANDS.has(arg)) {
       const normalizedCommand = COMMAND_ALIASES.get(arg);
+      invokedCommand = normalizedCommand;
       allowSpaceRememberAlias =
         NO_POSITIONAL_REMEMBER_COMMANDS.has(normalizedCommand);
       parsed.invokedCommand = normalizedCommand;
@@ -2145,147 +2507,18 @@ function parseArgs(argv, env = process.env) {
     }
   }
 
-  if (parsed.command === 'service' && !parsed.help && !parsed.version) {
-    if (!parsed.serviceAction) {
-      throw new Error(
-        'Missing action for service. Expected one of: install, uninstall, port.',
-      );
-    }
-    if (parsed.paths.length > 0) {
-      throw new Error(`Unexpected argument "${parsed.paths[0]}" for service.`);
-    }
-  }
-
-  if (parsed.command === 'completions' && !parsed.help && !parsed.version) {
-    if (!parsed.completionShell) {
-      throw new Error(
-        `Missing shell name for completions. Expected one of: ${SUPPORTED_COMPLETION_SHELLS.join(', ')}.`,
-      );
-    }
-    if (parsed.paths.length > 0) {
-      throw new Error(
-        `Unexpected argument "${parsed.paths[0]}" for completions.`,
-      );
-    }
-  }
-
-  if (parsed.command === 'clipboard') {
-    if (
-      !parsed.get &&
-      parsed.text === null &&
-      !parsed.readStdin &&
-      parsed.paths.length === 0
-    ) {
-      parsed.get = true;
-    }
-    if (
-      parsed.get &&
-      (parsed.text !== null || parsed.readStdin || parsed.paths.length > 0)
-    ) {
-      throw new Error(
-        'Cannot combine clipboard read mode (--get/paste) with clipboard text input.',
-      );
-    }
-  }
-
   if (
-    parsed.command === 'send' &&
-    parsed.name !== null &&
-    parsed.paths.some((targetPath) => targetPath !== '-')
+    parsed.command === 'clipboard' &&
+    !parsed.get &&
+    parsed.text === null &&
+    !parsed.readStdin &&
+    parsed.paths.length === 0
   ) {
-    throw new Error(
-      '--name is only valid for stdin uploads (use "airbridge send --name <filename> -" or pipe stdin without file paths).',
-    );
+    parsed.get = true;
   }
 
-  if (
-    parsed.qrSingleUse &&
-    parsed.qrMaxDownloads !== null &&
-    parsed.qrMaxDownloads !== 1
-  ) {
-    throw new Error(
-      `Cannot combine --qr-single-use with --qr-max-downloads ${parsed.qrMaxDownloads} (use --qr-single-use alone or --qr-max-downloads 1).`,
-    );
-  }
-
-  if (parsed.encrypt && parsed.command && parsed.command !== 'send') {
-    throw new Error('--encrypt is only supported with "send".');
-  }
-
-  if (parsed.decrypt && parsed.keepEncrypted) {
-    throw new Error('Cannot combine --decrypt with --keep-encrypted.');
-  }
-
-  const passphraseSourceCount =
-    (parsed.passphrase !== null ? 1 : 0) +
-    (parsed.passphraseEnv !== null ? 1 : 0) +
-    (parsed.passphraseFile !== null ? 1 : 0);
-  if (passphraseSourceCount > 1) {
-    throw new Error(
-      'Specify at most one of --passphrase, --passphrase-env, or --passphrase-file.',
-    );
-  }
-
-  if (parsed.command === 'get' && parsed.stdout && parsed.json) {
-    throw new Error('Cannot combine --stdout with --json.');
-  }
-
-  if (parsed.rename && parsed.overwrite) {
-    throw new Error('Cannot combine --rename with --overwrite.');
-  }
-
-  if (parsed.rename && parsed.resume) {
-    throw new Error('Cannot combine --rename with --resume.');
-  }
-
-  if (
-    parsed.command === 'send' &&
-    parsed.resume &&
-    Array.isArray(parsed.paths) &&
-    parsed.paths.includes('-')
-  ) {
-    throw new Error(
-      'Cannot use --resume with piped stdin uploads (stdin has no stable file identity or seekable byte offsets). Save stdin to a regular file first, or omit --resume.',
-    );
-  }
-
-  if (parsed.command === 'send' && parsed.resume && parsed.encrypt) {
-    throw new Error(
-      'Cannot combine --resume with --encrypt (each ABENC2 encryption session uses a fresh random salt and nonce prefix). Omit --resume to upload a fresh encrypted payload.',
-    );
-  }
-
-  if (parsed.command === 'watch' && parsed.stdout) {
-    throw new Error('Cannot use --stdout with "watch".');
-  }
-
-  if (parsed.command === 'watch' && throttleExplicit) {
-    throw new Error(
-      'Cannot use --throttle with "watch". Use "airbridge get --throttle <rate>" for rate-limited downloads.',
-    );
-  }
-
-  if (parsed.command === 'watch' && parsed.paths.length > 0) {
-    throw new Error(
-      `Unexpected positional argument(s) for "watch": ${parsed.paths.join(', ')}. Use --out <dir> to set the download directory.`,
-    );
-  }
-
-  if (parsed.command === 'get' && parsed.resume && parsed.zip) {
-    throw new Error(
-      'Cannot combine --resume with --zip (ZIP archives are streamed dynamically and do not support byte-range resumption). Omit --zip to resume individual files, or pass --overwrite without --resume to replace an existing archive.',
-    );
-  }
-
-  if (
-    parsed.command === 'get' &&
-    parsed.resume &&
-    !parsed.keepEncrypted &&
-    (parsed.decrypt || passphraseSourceCount > 0)
-  ) {
-    throw new Error(
-      'Cannot combine --resume with decryption (resumable decryption of encrypted payloads is not currently supported). Omit --resume, or pass --keep-encrypted to resume raw ciphertext.',
-    );
+  if (parsed.command && !parsed.help && !parsed.version) {
+    validateParsedCommand(parsed, { invokedCommand, explicitFlags });
   }
 
   // Explicit CLI --host or --port overrides AIRBRIDGE_URL from env unless --url was also passed on CLI.
