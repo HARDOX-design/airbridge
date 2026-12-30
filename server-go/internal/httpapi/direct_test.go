@@ -328,7 +328,7 @@ func TestDirectPipeUploadAbortCancelsImmediatelyAndNotifiesTarget(t *testing.T) 
 	upCtx, cancelUpload := context.WithCancel(context.Background())
 	upDone := make(chan int, 1)
 	go func() {
-		uReq := httptest.NewRequest(http.MethodPost, "/api/direct-pipe/"+pipeID+"/upload", bytes.NewReader(make([]byte, 4096))).WithContext(upCtx)
+		uReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5050/api/direct-pipe/"+pipeID+"/upload", bytes.NewReader(make([]byte, 4096))).WithContext(upCtx)
 		for _, c := range alice.cookies {
 			uReq.AddCookie(c)
 		}
