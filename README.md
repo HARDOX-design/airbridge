@@ -8,15 +8,17 @@
 
 *Open-source AirDrop, LocalSend, and PairDrop alternative • Zero client app installs • 10GB+ folder beaming • Text & image clipboard sync • AES-256-GCM E2EE • 8 languages (incl. RTL)*
 
-[![CI](https://github.com/ursishant/airbridge/actions/workflows/ci.yml/badge.svg)](https://github.com/ursishant/airbridge/actions/workflows/ci.yml)
+[![CI](https://github.com/ursishant/airbridge/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ursishant/airbridge/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/ursishant/airbridge?label=Release)](https://github.com/ursishant/airbridge/releases/latest)
+[![Go Beta](https://img.shields.io/badge/Go_Beta-v2.0.0--beta.1_(2.9--4.4_MB)-00ADD8.svg?logo=go&logoColor=white)](https://github.com/ursishant/airbridge/releases/tag/go-beta-1)
 [![Standalone](https://img.shields.io/badge/Standalone-%3C30_MB_(No_Node.js)-0A84FF.svg)](downloads/README.md)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A520-339933.svg?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![Go](https://img.shields.io/badge/Go-1.25-00ADD8.svg?logo=go&logoColor=white)](server-go/README.md)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Android%20%7C%20iOS%20%7C%20Linux-black.svg)](#getting-started)
 [![TypeScript](https://img.shields.io/badge/TypeScript-7-3178C6.svg?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![React](https://img.shields.io/badge/React-19-61DAFB.svg?logo=react&logoColor=black)](https://react.dev/)
-[![TailwindCSS](https://img.shields.io/badge/Tailwind-CSS-38B2AC.svg?logo=tailwind-css&logoColor=white)](https://tailwindcss.com/)
+[![TailwindCSS](https://img.shields.io/badge/Tailwind_CSS-3-38B2AC.svg?logo=tailwind-css&logoColor=white)](https://tailwindcss.com/)
 
 <br />
 

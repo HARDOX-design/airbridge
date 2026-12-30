@@ -7,7 +7,6 @@ import {
   Battery,
   BatteryCharging,
   ShieldCheck,
-  Download,
   RefreshCw,
   Activity,
 } from 'lucide-react';
@@ -34,6 +33,7 @@ import {
 import { AccessibleModal } from './AccessibleModal';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { ScrollableRegion } from './ScrollableRegion';
+import { TlsFingerprintCard } from './TlsFingerprintCard';
 import { useTranslation } from '../i18n';
 
 interface DevicePairingQRProps {
@@ -346,24 +346,12 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
             </div>
 
             {useHttps && serverInfo?.tlsFingerprint && (
-              <div className="mt-2.5 p-2.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0E1117] border border-[#E2E8F0] dark:border-white/[0.08] flex items-center justify-between gap-2 text-[11px]">
-                <div className="min-w-0">
-                  <span className="font-semibold text-[#0F172A] dark:text-[#E2E8F0] block">
-                    {t('pairing.tlsFingerprint')}
-                  </span>
-                  <span dir="ltr" className="font-mono text-[10px] text-[#64748B] dark:text-[#94A3B8] truncate block text-start">
-                    {serverInfo.tlsFingerprint}
-                  </span>
-                </div>
-                <a
-                  href={serverUrl('/api/office/tls-cert')}
-                  download="airbridge-local-cert.pem"
-                  className="ab-btn ab-btn-ghost px-2.5 py-1 rounded-lg text-[11px] shrink-0 inline-flex items-center gap-1"
-                >
-                  <Download className="w-3 h-3" />
-                  <span>{t('pairing.certDownload')}</span>
-                </a>
-              </div>
+              <TlsFingerprintCard
+                fingerprint={serverInfo.tlsFingerprint}
+                label={t('pairing.tlsFingerprint')}
+                certDownloadHref={serverUrl('/api/office/tls-cert')}
+                className="mt-2.5"
+              />
             )}
 
             {/* Wi-Fi IP Dropdown if multiple */}

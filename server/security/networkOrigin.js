@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const net = require('net');
 const os = require('os');
 const { BOOT_HOST_SECRET } = require('./session');
 const { sanitizeMdnsLabel } = require('../lib/mdnsResponder');
@@ -268,7 +269,249 @@ function getAllowedOriginPorts() {
   return { ...allowedOriginPorts };
 }
 
+function hasDisallowedHostChars(rawHost) {
+  for (let i = 0; i < rawHost.length; i += 1) {
+    const code = rawHost.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) {
+      return true;
+    }
+    const ch = rawHost[i];
+    if (
+      ch === '/' ||
+      ch === '\\' ||
+      ch === '?' ||
+      ch === '#' ||
+      ch === '@' ||
+      ch === ','
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasDuplicateHostHeader(req) {
+  if (!req) return false;
+  if (req.headers && Array.isArray(req.headers.host)) {
+    return true;
+  }
+  if (Array.isArray(req.rawHeaders)) {
+    let hostCount = 0;
+    for (let i = 0; i < req.rawHeaders.length; i += 2) {
+      if (String(req.rawHeaders[i] || '').toLowerCase() === 'host') {
+        hostCount += 1;
+        if (hostCount > 1) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function parseRequestHostHeader(rawHost) {
+  if (typeof rawHost !== 'string' || rawHost.length === 0) {
+    return null;
+  }
+  if (hasDisallowedHostChars(rawHost)) {
+    return null;
+  }
+
+  if (rawHost.startsWith('[')) {
+    const closeIdx = rawHost.indexOf(']');
+    if (closeIdx <= 1) return null;
+    const rawIpv6 = rawHost.slice(1, closeIdx);
+    const rest = rawHost.slice(closeIdx + 1);
+    let port = null;
+    if (rest.length > 0) {
+      if (!rest.startsWith(':')) return null;
+      const portStr = rest.slice(1);
+      if (!/^\d{1,5}$/.test(portStr)) return null;
+      const normalizedPort = normalizePort(portStr);
+      if (!normalizedPort || normalizedPort !== portStr) return null;
+      port = normalizedPort;
+    }
+    if (!net.isIPv6(rawIpv6)) return null;
+    let canonicalBracketed;
+    try {
+      canonicalBracketed = new URL(
+        `http://[${rawIpv6}]/`,
+      ).hostname.toLowerCase();
+    } catch {
+      return null;
+    }
+    const canonicalIpv6 = canonicalBracketed.slice(1, -1);
+    return {
+      host: canonicalIpv6,
+      bracketedHost: canonicalBracketed,
+      port,
+      isIpv6: true,
+    };
+  }
+
+  if (rawHost.includes('[') || rawHost.includes(']')) {
+    return null;
+  }
+
+  const colonIdx = rawHost.indexOf(':');
+  let hostPart = rawHost;
+  let port = null;
+  if (colonIdx !== -1) {
+    if (rawHost.indexOf(':', colonIdx + 1) !== -1) {
+      return null;
+    }
+    hostPart = rawHost.slice(0, colonIdx);
+    const portStr = rawHost.slice(colonIdx + 1);
+    if (!hostPart || !/^\d{1,5}$/.test(portStr)) {
+      return null;
+    }
+    const normalizedPort = normalizePort(portStr);
+    if (!normalizedPort || normalizedPort !== portStr) {
+      return null;
+    }
+    port = normalizedPort;
+  }
+
+  let normalizedHost = hostPart.toLowerCase();
+  let hadTrailingDot = false;
+  if (normalizedHost.endsWith('.')) {
+    hadTrailingDot = true;
+    normalizedHost = normalizedHost.slice(0, -1);
+  }
+  if (
+    !normalizedHost ||
+    normalizedHost.length > 253 ||
+    normalizedHost.startsWith('.') ||
+    normalizedHost.endsWith('.') ||
+    normalizedHost.includes('..')
+  ) {
+    return null;
+  }
+
+  if (net.isIPv4(normalizedHost)) {
+    if (hadTrailingDot) return null;
+    return {
+      host: normalizedHost,
+      bracketedHost: normalizedHost,
+      port,
+      isIpv6: false,
+    };
+  }
+
+  const labels = normalizedHost.split('.');
+  const validDns = labels.every(
+    (label) =>
+      label.length > 0 &&
+      label.length <= 63 &&
+      /^[a-z0-9](?:[a-z0-9_-]{0,61}[a-z0-9])?$/.test(label),
+  );
+  if (!validDns) {
+    return null;
+  }
+
+  return {
+    host: normalizedHost,
+    bracketedHost: normalizedHost,
+    port,
+    isIpv6: false,
+  };
+}
+
+function isAllowedLocalHostname(host, isIpv6 = false) {
+  const hostAddresses = getHostAddresses();
+  if (isIpv6) {
+    return hostAddresses.has(host) || hostAddresses.has(`[${host}]`);
+  }
+  if (hostAddresses.has(host)) {
+    return true;
+  }
+  const osHostname = os.hostname().toLowerCase().replace(/\.$/, '');
+  const cleanOsHost = osHostname.replace(/\.local$/, '');
+  const sanitizedLocalHost = `${sanitizeMdnsLabel(osHostname)}.local`;
+  return (
+    host === osHostname ||
+    host === `${cleanOsHost}.local` ||
+    host === sanitizedLocalHost
+  );
+}
+
+function isAllowedRequestHost(req, ports = null) {
+  if (!req || !req.headers || hasDuplicateHostHeader(req)) {
+    return false;
+  }
+
+  const parsed = parseRequestHostHeader(req.headers.host);
+  if (!parsed) {
+    return false;
+  }
+
+  const isEncrypted = Boolean(req.socket && req.socket.encrypted === true);
+  const hasPlainHttpSocket = Boolean(
+    req.socket && req.socket.localPort && !isEncrypted,
+  );
+
+  for (const allowed of configuredOrigins.entries) {
+    const allowedHost = allowed.hostname.toLowerCase().replace(/\.$/, '');
+    const hostMatches = parsed.isIpv6
+      ? allowedHost === parsed.bracketedHost || allowedHost === parsed.host
+      : allowedHost === parsed.host;
+    if (!hostMatches) continue;
+
+    if (parsed.port !== null) {
+      if (parsed.port === allowed.port) {
+        return true;
+      }
+      continue;
+    }
+
+    const allowedDefaultPort = allowed.protocol === 'https:' ? '443' : '80';
+    if (isEncrypted) {
+      if (allowed.protocol === 'https:' && allowed.port === '443') {
+        return true;
+      }
+    } else if (allowed.port === allowedDefaultPort) {
+      return true;
+    }
+  }
+
+  const httpPort = normalizePort(
+    ports && ports.httpPort !== undefined
+      ? ports.httpPort
+      : allowedOriginPorts.httpPort,
+  );
+  const httpsPort = normalizePort(
+    ports && ports.httpsPort !== undefined
+      ? ports.httpsPort
+      : allowedOriginPorts.httpsPort,
+  );
+
+  let portMatches = false;
+  if (isEncrypted) {
+    const effectivePort = parsed.port || '443';
+    portMatches = Boolean(httpsPort && effectivePort === httpsPort);
+  } else if (hasPlainHttpSocket) {
+    const effectivePort = parsed.port || '80';
+    portMatches = Boolean(httpPort && effectivePort === httpPort);
+  } else {
+    const matchesHttp = Boolean(httpPort && (parsed.port || '80') === httpPort);
+    const matchesHttps = Boolean(
+      httpsPort && (parsed.port || '443') === httpsPort,
+    );
+    portMatches = matchesHttp || matchesHttps;
+  }
+
+  if (!portMatches) {
+    return false;
+  }
+
+  return isAllowedLocalHostname(parsed.host, parsed.isIpv6);
+}
+
 function isAllowedBrowserOrigin(req, ports = null) {
+  if (req && req.headers && req.headers.host !== undefined) {
+    if (!isAllowedRequestHost(req, ports)) {
+      return false;
+    }
+  }
+
   const origin = req && req.headers ? req.headers.origin : null;
   if (!origin) return true;
 
@@ -306,14 +549,12 @@ function isAllowedBrowserOrigin(req, ports = null) {
       return false;
     }
 
-    const osHostname = os.hostname().toLowerCase();
-    const cleanOsHost = osHostname.replace(/\.local$/, '');
-    const sanitizedLocalHost = `${sanitizeMdnsLabel(osHostname)}.local`;
-    return (
-      getHostAddresses().has(host) ||
-      host === osHostname ||
-      host === `${cleanOsHost}.local` ||
-      host === sanitizedLocalHost
+    const normalizedHost = host.replace(/\.$/, '');
+    const isIpv6 =
+      normalizedHost.startsWith('[') && normalizedHost.endsWith(']');
+    return isAllowedLocalHostname(
+      isIpv6 ? normalizedHost.slice(1, -1) : normalizedHost,
+      isIpv6,
     );
   } catch {
     return false;
@@ -335,5 +576,6 @@ module.exports = {
   getConfiguredOriginHosts,
   setAllowedOriginPorts,
   getAllowedOriginPorts,
+  isAllowedRequestHost,
   isAllowedBrowserOrigin,
 };

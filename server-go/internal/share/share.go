@@ -71,60 +71,67 @@ type LinkItem struct {
 }
 
 type Link struct {
-	ID            string `json:"id"`
-	Token         string `json:"token"`
-	SharePath     string `json:"sharePath"`
-	Mode          string `json:"mode"`
-	Path          string `json:"path"`
-	items         []LinkItem
-	IsBundle      bool   `json:"isBundle"`
-	DropFolder    string `json:"dropFolder,omitempty"`
-	Name          string `json:"name"`
-	IsDirectory   bool   `json:"isDirectory"`
-	Size          int64  `json:"size"`
-	FileCount     *int   `json:"fileCount"`
-	RequiresPIN   bool   `json:"requiresPin"`
-	RequirePIN    bool   `json:"requirePin"`
-	pin           string
-	PINVersion    int    `json:"pinVersion,omitempty"`
-	MaxDownloads  int    `json:"maxDownloads"`
-	DownloadCount int    `json:"downloadCount"`
-	UploadCount   int    `json:"uploadCount"`
-	SingleUse     bool   `json:"singleUse"`
-	AutoAccept    bool   `json:"autoAccept"`
-	ExpiresIn     string `json:"expiresIn"`
-	ExpiresAt     int64  `json:"expiresAt"`
-	Revoked       bool   `json:"revoked"`
-	CreatedAt     int64  `json:"createdAt"`
+	ID                 string `json:"id"`
+	Token              string `json:"token"`
+	SharePath          string `json:"sharePath"`
+	Mode               string `json:"mode"`
+	Path               string `json:"path"`
+	items              []LinkItem
+	IsBundle           bool   `json:"isBundle"`
+	DropFolder         string `json:"dropFolder,omitempty"`
+	Name               string `json:"name"`
+	IsDirectory        bool   `json:"isDirectory"`
+	Size               int64  `json:"size"`
+	FileCount          *int   `json:"fileCount"`
+	RequiresPIN        bool   `json:"requiresPin"`
+	RequirePIN         bool   `json:"requirePin"`
+	pin                string
+	PINVersion         int    `json:"pinVersion,omitempty"`
+	MaxDownloads       int    `json:"maxDownloads"`
+	DownloadCount      int    `json:"downloadCount"`
+	CompletedDownloads int    `json:"completedDownloads"`
+	ActiveDownloads    int    `json:"activeDownloads"`
+	UploadCount        int    `json:"uploadCount"`
+	SingleUse          bool   `json:"singleUse"`
+	Ephemeral          bool   `json:"ephemeral"`
+	AutoAccept         bool   `json:"autoAccept"`
+	ExpiresIn          string `json:"expiresIn"`
+	ExpiresAt          int64  `json:"expiresAt"`
+	Revoked            bool   `json:"revoked"`
+	CreatedAt          int64  `json:"createdAt"`
+	purgeRequested     bool
+	purged             bool
 }
 
 // PersistedLink is the JSON representation written to state.json (with 0600 permissions)
 // so PINs, items, drop folders, and counters survive server restarts.
 type PersistedLink struct {
-	ID            string     `json:"id"`
-	Token         string     `json:"token"`
-	SharePath     string     `json:"sharePath"`
-	Mode          string     `json:"mode"`
-	Path          string     `json:"path"`
-	Items         []LinkItem `json:"items,omitempty"`
-	IsBundle      bool       `json:"isBundle"`
-	DropFolder    string     `json:"dropFolder,omitempty"`
-	Name          string     `json:"name"`
-	IsDirectory   bool       `json:"isDirectory"`
-	Size          int64      `json:"size"`
-	FileCount     *int       `json:"fileCount,omitempty"`
-	RequiresPIN   bool       `json:"requiresPin"`
-	PIN           string     `json:"pin,omitempty"`
-	PINVersion    int        `json:"pinVersion,omitempty"`
-	MaxDownloads  int        `json:"maxDownloads"`
-	DownloadCount int        `json:"downloadCount"`
-	UploadCount   int        `json:"uploadCount"`
-	SingleUse     bool       `json:"singleUse"`
-	AutoAccept    bool       `json:"autoAccept"`
-	ExpiresIn     string     `json:"expiresIn"`
-	ExpiresAt     int64      `json:"expiresAt"`
-	Revoked       bool       `json:"revoked"`
-	CreatedAt     int64      `json:"createdAt"`
+	ID                 string     `json:"id"`
+	Token              string     `json:"token"`
+	SharePath          string     `json:"sharePath"`
+	Mode               string     `json:"mode"`
+	Path               string     `json:"path"`
+	Items              []LinkItem `json:"items,omitempty"`
+	IsBundle           bool       `json:"isBundle"`
+	DropFolder         string     `json:"dropFolder,omitempty"`
+	Name               string     `json:"name"`
+	IsDirectory        bool       `json:"isDirectory"`
+	Size               int64      `json:"size"`
+	FileCount          *int       `json:"fileCount,omitempty"`
+	RequiresPIN        bool       `json:"requiresPin"`
+	PIN                string     `json:"pin,omitempty"`
+	PINVersion         int        `json:"pinVersion,omitempty"`
+	MaxDownloads       int        `json:"maxDownloads"`
+	DownloadCount      int        `json:"downloadCount"`
+	CompletedDownloads int        `json:"completedDownloads,omitempty"`
+	UploadCount        int        `json:"uploadCount"`
+	SingleUse          bool       `json:"singleUse"`
+	Ephemeral          bool       `json:"ephemeral,omitempty"`
+	AutoAccept         bool       `json:"autoAccept"`
+	ExpiresIn          string     `json:"expiresIn"`
+	ExpiresAt          int64      `json:"expiresAt"`
+	Revoked            bool       `json:"revoked"`
+	CreatedAt          int64      `json:"createdAt"`
 }
 
 func (l Link) HostPIN() *string {
@@ -222,6 +229,7 @@ type CreateOptions struct {
 	RequirePIN     bool
 	MaxDownloads   int
 	SingleUse      bool
+	Ephemeral      bool
 	AutoAccept     bool
 	ExpiresIn      string
 	ExpiresMinutes int
@@ -470,6 +478,7 @@ func (s *Store) CreateFromOptions(opts CreateOptions) (*Link, error) {
 		PINVersion:   1,
 		MaxDownloads: maxDownloads,
 		SingleUse:    singleUse,
+		Ephemeral:    mode == "send" && opts.Ephemeral,
 		AutoAccept:   opts.AutoAccept,
 		ExpiresIn:    expLabel,
 		ExpiresAt:    exp,
@@ -645,6 +654,14 @@ func (s *Store) Delete(id string) (Link, bool) {
 		s.mu.Unlock()
 		return Link{}, false
 	}
+	if l.Ephemeral && l.Mode == "send" && l.ActiveDownloads > 0 {
+		l.Revoked = true
+		l.purgeRequested = true
+		cp := l.clone()
+		s.mu.Unlock()
+		s.NotifySSE(id, map[string]any{"status": "revoked", "mode": cp.Mode}, true)
+		return cp, true
+	}
 	cp := l.clone()
 	delete(s.byID, id)
 	delete(s.byToken, l.Token)
@@ -652,6 +669,131 @@ func (s *Store) Delete(id string) (Link, bool) {
 	s.mu.Unlock()
 	s.NotifySSE(id, map[string]any{"status": "revoked", "mode": cp.Mode}, true)
 	return cp, true
+}
+
+// BeginDownload increments the active download stream count for linkID.
+func (s *Store) BeginDownload(id string) (Link, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l, ok := s.byID[id]
+	if !ok {
+		return Link{}, false
+	}
+	l.ActiveDownloads++
+	return l.clone(), true
+}
+
+// FinishDownload decrements the active download stream count for linkID and
+// increments CompletedDownloads when completed is true.
+func (s *Store) FinishDownload(id string, completed bool) (Link, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l, ok := s.byID[id]
+	if !ok {
+		return Link{}, false
+	}
+	if l.ActiveDownloads > 0 {
+		l.ActiveDownloads--
+	}
+	if completed {
+		if l.DownloadCount > l.CompletedDownloads || l.DownloadCount == 0 {
+			l.CompletedDownloads++
+		}
+	}
+	return l.clone(), true
+}
+
+// RequestPurge marks an ephemeral send link as pending purge.
+func (s *Store) RequestPurge(id string) (Link, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l, ok := s.byID[id]
+	if !ok || !l.Ephemeral || l.Mode != "send" || l.purged {
+		return Link{}, false
+	}
+	l.purgeRequested = true
+	return l.clone(), true
+}
+
+// TryClaimPurge atomically claims ephemeral purge once active download streams reach zero.
+// If the link was revoked while a download was active, it is also removed from the store.
+func (s *Store) TryClaimPurge(id string) (Link, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l, ok := s.byID[id]
+	if !ok || !l.Ephemeral || l.Mode != "send" || l.purged || l.ActiveDownloads > 0 {
+		return Link{}, false
+	}
+	l.purged = true
+	l.purgeRequested = false
+	cp := l.clone()
+	if l.Revoked {
+		delete(s.byID, id)
+		delete(s.byToken, l.Token)
+		delete(s.requestsByLink, id)
+	}
+	return cp, true
+}
+
+// ShouldPurgeOnFinish reports whether an ephemeral link is ready to purge after a download finishes.
+func (s *Store) ShouldPurgeOnFinish(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l, ok := s.byID[id]
+	if !ok || !l.Ephemeral || l.Mode != "send" || l.purged || l.ActiveDownloads > 0 {
+		return false
+	}
+	expired := l.ExpiresAt > 0 && time.Now().UnixMilli() >= l.ExpiresAt
+	return l.purgeRequested || l.Revoked || l.IsExhausted() || expired
+}
+
+// ListEphemeralLinks returns all unpurged ephemeral send links currently in the store.
+func (s *Store) ListEphemeralLinks() []Link {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Link, 0)
+	for _, l := range s.byID {
+		if l.Ephemeral && l.Mode == "send" && !l.purged {
+			out = append(out, l.clone())
+		}
+	}
+	return out
+}
+
+func sharePathsOverlap(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	return a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
+}
+
+// IsPathReferencedByOtherActiveLink reports whether any other active send share link
+// references relPath (or an ancestor/descendant of relPath).
+func (s *Store) IsPathReferencedByOtherActiveLink(excludeLinkID, relPath string) bool {
+	target := NormalizeCanonicalRelPath(relPath)
+	if target == "" {
+		return false
+	}
+	now := time.Now().UnixMilli()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, other := range s.byID {
+		if other.ID == excludeLinkID || other.Mode == "receive" || other.Revoked {
+			continue
+		}
+		if other.ExpiresAt > 0 && now > other.ExpiresAt {
+			continue
+		}
+		if other.IsExhausted() && other.ActiveDownloads == 0 {
+			continue
+		}
+		for _, item := range other.Items() {
+			if sharePathsOverlap(target, NormalizeCanonicalRelPath(item.RelPath)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *Store) Meta(token string) (PublicMeta, error) {
@@ -789,30 +931,32 @@ func (s *Store) Snapshot() []PersistedLink {
 	out := make([]PersistedLink, 0, len(s.byID))
 	for _, l := range s.byID {
 		out = append(out, PersistedLink{
-			ID:            l.ID,
-			Token:         l.Token,
-			SharePath:     l.SharePath,
-			Mode:          l.Mode,
-			Path:          l.Path,
-			Items:         l.Items(),
-			IsBundle:      l.IsBundle,
-			DropFolder:    l.DropFolder,
-			Name:          l.Name,
-			IsDirectory:   l.IsDirectory,
-			Size:          l.Size,
-			FileCount:     copyIntPtr(l.FileCount),
-			RequiresPIN:   l.RequiresPIN,
-			PIN:           l.pin,
-			PINVersion:    l.PINVersion,
-			MaxDownloads:  l.MaxDownloads,
-			DownloadCount: l.DownloadCount,
-			UploadCount:   l.UploadCount,
-			SingleUse:     l.SingleUse,
-			AutoAccept:    l.AutoAccept,
-			ExpiresIn:     l.ExpiresIn,
-			ExpiresAt:     l.ExpiresAt,
-			Revoked:       l.Revoked,
-			CreatedAt:     l.CreatedAt,
+			ID:                 l.ID,
+			Token:              l.Token,
+			SharePath:          l.SharePath,
+			Mode:               l.Mode,
+			Path:               l.Path,
+			Items:              l.Items(),
+			IsBundle:           l.IsBundle,
+			DropFolder:         l.DropFolder,
+			Name:               l.Name,
+			IsDirectory:        l.IsDirectory,
+			Size:               l.Size,
+			FileCount:          copyIntPtr(l.FileCount),
+			RequiresPIN:        l.RequiresPIN,
+			PIN:                l.pin,
+			PINVersion:         l.PINVersion,
+			MaxDownloads:       l.MaxDownloads,
+			DownloadCount:      l.DownloadCount,
+			CompletedDownloads: l.CompletedDownloads,
+			UploadCount:        l.UploadCount,
+			SingleUse:          l.SingleUse,
+			Ephemeral:          l.Ephemeral,
+			AutoAccept:         l.AutoAccept,
+			ExpiresIn:          l.ExpiresIn,
+			ExpiresAt:          l.ExpiresAt,
+			Revoked:            l.Revoked,
+			CreatedAt:          l.CreatedAt,
 		})
 	}
 	slices.SortFunc(out, func(a, b PersistedLink) int {
@@ -860,31 +1004,33 @@ func (s *Store) Restore(links []PersistedLink) {
 			}}
 		}
 		l := &Link{
-			ID:            pl.ID,
-			Token:         pl.Token,
-			SharePath:     sharePath,
-			Mode:          mode,
-			Path:          pl.Path,
-			items:         items,
-			IsBundle:      pl.IsBundle || (mode == "send" && len(items) > 1),
-			DropFolder:    pl.DropFolder,
-			Name:          pl.Name,
-			IsDirectory:   pl.IsDirectory,
-			Size:          pl.Size,
-			FileCount:     copyIntPtr(pl.FileCount),
-			RequiresPIN:   pl.RequiresPIN,
-			RequirePIN:    pl.RequiresPIN,
-			pin:           pl.PIN,
-			PINVersion:    pinVer,
-			MaxDownloads:  pl.MaxDownloads,
-			DownloadCount: pl.DownloadCount,
-			UploadCount:   pl.UploadCount,
-			SingleUse:     pl.SingleUse,
-			AutoAccept:    pl.AutoAccept,
-			ExpiresIn:     pl.ExpiresIn,
-			ExpiresAt:     pl.ExpiresAt,
-			Revoked:       pl.Revoked,
-			CreatedAt:     pl.CreatedAt,
+			ID:                 pl.ID,
+			Token:              pl.Token,
+			SharePath:          sharePath,
+			Mode:               mode,
+			Path:               pl.Path,
+			items:              items,
+			IsBundle:           pl.IsBundle || (mode == "send" && len(items) > 1),
+			DropFolder:         pl.DropFolder,
+			Name:               pl.Name,
+			IsDirectory:        pl.IsDirectory,
+			Size:               pl.Size,
+			FileCount:          copyIntPtr(pl.FileCount),
+			RequiresPIN:        pl.RequiresPIN,
+			RequirePIN:         pl.RequiresPIN,
+			pin:                pl.PIN,
+			PINVersion:         pinVer,
+			MaxDownloads:       pl.MaxDownloads,
+			DownloadCount:      pl.DownloadCount,
+			CompletedDownloads: pl.CompletedDownloads,
+			UploadCount:        pl.UploadCount,
+			SingleUse:          pl.SingleUse,
+			Ephemeral:          mode == "send" && pl.Ephemeral,
+			AutoAccept:         pl.AutoAccept,
+			ExpiresIn:          pl.ExpiresIn,
+			ExpiresAt:          pl.ExpiresAt,
+			Revoked:            pl.Revoked,
+			CreatedAt:          pl.CreatedAt,
 		}
 		s.byID[l.ID] = l
 		s.byToken[l.Token] = l

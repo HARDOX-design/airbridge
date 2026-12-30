@@ -159,7 +159,7 @@ const CLI_SPEC = Object.freeze({
       maxPositionals: 3,
       usage: Object.freeze([
         'airbridge hosts list [--json]',
-        'airbridge hosts add <alias> <url|--url <url>> [--pin <pin>] [--hostname <name>] [--default] [--json]',
+        'airbridge hosts add <alias> <url|--url <url>> [--pin <pin>] [--hostname <name>] [--fingerprint <sha256>] [--ca-cert <path>] [--clear-fingerprint] [--clear-ca-cert] [--default] [--json]',
         'airbridge hosts remove <alias> [--json]',
         'airbridge hosts default [<alias>|--clear] [--json]',
       ]),
@@ -172,7 +172,7 @@ const CLI_SPEC = Object.freeze({
         Object.freeze({
           name: 'add',
           usage:
-            'airbridge hosts add <alias> <url|--url <url>> [--pin <pin>] [--hostname <name>] [--default] [--json]',
+            'airbridge hosts add <alias> <url|--url <url>> [--pin <pin>] [--hostname <name>] [--fingerprint <sha256>] [--ca-cert <path>] [--clear-fingerprint] [--clear-ca-cert] [--default] [--json]',
           description: 'Save or update a host profile',
         }),
         Object.freeze({
@@ -189,7 +189,9 @@ const CLI_SPEC = Object.freeze({
       examples: Object.freeze([
         'airbridge hosts list',
         'airbridge hosts add studio http://192.168.1.20:5050 --default',
-        'airbridge hosts add office --url https://192.168.1.30:5443 --pin 1234',
+        'airbridge hosts add office --url https://192.168.1.30:5443 --fingerprint <sha256> --pin 1234',
+        'airbridge hosts add office --url https://192.168.1.30:5443 --ca-cert ./airbridge-ca.pem --clear-fingerprint',
+        'airbridge hosts add office --url https://192.168.1.30:5443 --clear-ca-cert',
         'airbridge hosts remove studio',
         'airbridge hosts default --clear',
       ]),
@@ -648,6 +650,23 @@ const CLI_SPEC = Object.freeze({
       description: 'Read exclude glob patterns from file (repeatable)',
     }),
     Object.freeze({
+      flags: Object.freeze(['--git']),
+      valueType: 'boolean',
+      repeatable: false,
+      group: 'Upload & QR Share',
+      commands: Object.freeze(['send']),
+      description: 'Apply nested .gitignore rules when sending folders',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--follow-symlinks']),
+      valueType: 'boolean',
+      repeatable: false,
+      group: 'Upload & QR Share',
+      commands: Object.freeze(['send']),
+      description:
+        'Follow symlinks whose targets stay within the sent root folder',
+    }),
+    Object.freeze({
       flags: Object.freeze(['--qr']),
       valueType: 'boolean',
       repeatable: false,
@@ -690,6 +709,32 @@ const CLI_SPEC = Object.freeze({
       group: 'Upload & QR Share',
       commands: Object.freeze(['send']),
       description: 'Limit the --qr share link to a single download',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--wait']),
+      valueType: 'boolean',
+      repeatable: false,
+      group: 'Upload & QR Share',
+      commands: Object.freeze(['send']),
+      description: 'Wait for --qr recipient download completion before exiting',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--wait-timeout']),
+      valueType: 'string',
+      valueHint: '<duration>',
+      repeatable: false,
+      group: 'Upload & QR Share',
+      commands: Object.freeze(['send']),
+      description: 'Maximum wait duration for --wait (e.g., 30s, 5m, 1h)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--ephemeral']),
+      valueType: 'boolean',
+      repeatable: false,
+      group: 'Upload & QR Share',
+      commands: Object.freeze(['send']),
+      description:
+        'Auto-delete uploaded vault files after --qr link exhaustion, expiry, or revocation',
     }),
     Object.freeze({
       flags: Object.freeze(['--no-progress']),
@@ -924,6 +969,24 @@ const CLI_SPEC = Object.freeze({
       ]),
       description:
         'Expected SHA-256 TLS certificate fingerprint for HTTPS hosts',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--clear-fingerprint']),
+      valueType: 'boolean',
+      repeatable: false,
+      group: 'Connection & TLS',
+      commands: Object.freeze(['hosts']),
+      description:
+        'Clear a saved TLS certificate fingerprint (with "hosts add")',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--clear-ca-cert']),
+      valueType: 'boolean',
+      repeatable: false,
+      group: 'Connection & TLS',
+      commands: Object.freeze(['hosts']),
+      description:
+        'Clear a saved custom CA certificate path (with "hosts add")',
     }),
     Object.freeze({
       flags: Object.freeze(['--insecure']),
@@ -1413,6 +1476,30 @@ function validateParsedCommand(parsed, { invokedCommand, explicitFlags }) {
     );
   }
 
+  if (parsed.wait && !parsed.qr) {
+    throw new Error('--wait requires --qr.');
+  }
+
+  if (parsed.waitTimeoutMs !== null && !parsed.qr) {
+    throw new Error('--wait-timeout requires --qr.');
+  }
+
+  if (parsed.waitTimeoutMs !== null && !parsed.wait) {
+    throw new Error('--wait-timeout requires --wait.');
+  }
+
+  if (parsed.ephemeral && !parsed.qr) {
+    throw new Error('--ephemeral requires --qr.');
+  }
+
+  if (
+    parsed.ephemeral &&
+    !parsed.qrSingleUse &&
+    parsed.qrMaxDownloads === null
+  ) {
+    parsed.qrSingleUse = true;
+  }
+
   if (parsed.decrypt && parsed.keepEncrypted) {
     throw new Error('Cannot combine --decrypt with --keep-encrypted.');
   }
@@ -1471,6 +1558,25 @@ function validateParsedCommand(parsed, { invokedCommand, explicitFlags }) {
     throw new Error(
       'Cannot combine --resume with decryption (resumable decryption of encrypted payloads is not currently supported). Omit --resume, or pass --keep-encrypted to resume raw ciphertext.',
     );
+  }
+
+  if (parsed.cliFlags.fingerprint !== null && parsed.clearFingerprint) {
+    throw new Error('Cannot combine --fingerprint with --clear-fingerprint.');
+  }
+
+  if (parsed.cliFlags.caCert !== null && parsed.clearCaCert) {
+    throw new Error('Cannot combine --ca-cert with --clear-ca-cert.');
+  }
+
+  if (
+    parsed.command === 'hosts' &&
+    (parsed.hostsAction || 'list') !== 'add' &&
+    (parsed.clearFingerprint || parsed.clearCaCert)
+  ) {
+    const flag = parsed.clearFingerprint
+      ? '--clear-fingerprint'
+      : '--clear-ca-cert';
+    throw new Error(`${flag} is only supported with "hosts add".`);
   }
 }
 
@@ -1544,6 +1650,32 @@ function parseQrMaxDownloads(value, flagName) {
     );
   }
   return num;
+}
+
+function parseWaitTimeoutDuration(value, flagName) {
+  const trimmed = String(value).trim();
+  const match = /^(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)$/i.exec(trimmed);
+  if (!match) {
+    throw new Error(
+      `Invalid duration for ${flagName}: ${value} (expected e.g. 500ms, 5s, 2m, 1h)`,
+    );
+  }
+  const amount = Number(match[1]);
+  const unit = match[2].toLowerCase();
+  const multipliers = {
+    ms: 1,
+    s: 1000,
+    m: 60 * 1000,
+    h: 60 * 60 * 1000,
+    d: 24 * 60 * 60 * 1000,
+  };
+  const ms = Math.round(amount * multipliers[unit]);
+  if (!Number.isFinite(ms) || ms <= 0) {
+    throw new Error(
+      `Invalid duration for ${flagName}: ${value} (must be greater than 0)`,
+    );
+  }
+  return { raw: trimmed, ms };
 }
 
 function parseTimeoutMs(value, flagName) {
@@ -1671,6 +1803,16 @@ const VALUE_OPTION_HANDLERS = new Map([
       apply(value, { parsed, flagName }) {
         parsed.qrMaxDownloads = parseQrMaxDownloads(value, flagName);
         parsed.qr = true;
+      },
+    },
+  ],
+  [
+    '--wait-timeout',
+    {
+      apply(value, { parsed, flagName }) {
+        const duration = parseWaitTimeoutDuration(value, flagName);
+        parsed.waitTimeout = duration.raw;
+        parsed.waitTimeoutMs = duration.ms;
       },
     },
   ],
@@ -2112,6 +2254,8 @@ function parseArgs(argv, env = process.env) {
     hostAlias: null,
     caCert: null,
     fingerprint: null,
+    clearFingerprint: false,
+    clearCaCert: false,
     insecure: false,
   };
 
@@ -2149,11 +2293,17 @@ function parseArgs(argv, env = process.env) {
     name: null,
     exclude: [],
     excludeFiles: [],
+    git: false,
+    followSymlinks: false,
     qr: false,
     qrPin: null,
     qrExpire: '1h',
     qrMaxDownloads: null,
     qrSingleUse: false,
+    wait: false,
+    waitTimeout: null,
+    waitTimeoutMs: null,
+    ephemeral: false,
     recipients: [],
     host: envHost || DEFAULT_HOST,
     port: defaultPort,
@@ -2162,6 +2312,8 @@ function parseArgs(argv, env = process.env) {
     pin: envPin,
     caCert: envCaCert,
     fingerprint: envFingerprint,
+    clearFingerprint: false,
+    clearCaCert: false,
     insecure: false,
     hostAlias: envHostAlias,
     hostAliasExplicit: false,
@@ -2309,6 +2461,18 @@ function parseArgs(argv, env = process.env) {
       continue;
     }
 
+    if (arg === '--git') {
+      parsed.git = true;
+      explicitFlags.push(arg);
+      continue;
+    }
+
+    if (arg === '--follow-symlinks') {
+      parsed.followSymlinks = true;
+      explicitFlags.push(arg);
+      continue;
+    }
+
     if (arg === '--qr') {
       parsed.qr = true;
       explicitFlags.push(arg);
@@ -2322,9 +2486,35 @@ function parseArgs(argv, env = process.env) {
       continue;
     }
 
+    if (arg === '--wait') {
+      parsed.wait = true;
+      explicitFlags.push(arg);
+      continue;
+    }
+
+    if (arg === '--ephemeral') {
+      parsed.ephemeral = true;
+      explicitFlags.push(arg);
+      continue;
+    }
+
     if (arg === '--insecure') {
       cliFlags.insecure = true;
       parsed.insecure = true;
+      explicitFlags.push(arg);
+      continue;
+    }
+
+    if (arg === '--clear-fingerprint') {
+      cliFlags.clearFingerprint = true;
+      parsed.clearFingerprint = true;
+      explicitFlags.push(arg);
+      continue;
+    }
+
+    if (arg === '--clear-ca-cert') {
+      cliFlags.clearCaCert = true;
+      parsed.clearCaCert = true;
       explicitFlags.push(arg);
       continue;
     }

@@ -29,6 +29,7 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { LazyMotion, domAnimation } from 'framer-motion';
 import '/src/index.css';
+import { I18nProvider } from '/src/i18n/index.ts';
 import { loadLocaleCatalog } from '/src/i18n/locale.ts';
 import { LiveAnnouncerProvider } from '/src/components/LiveAnnouncer.tsx';
 import { AccessibleModal } from '/src/components/AccessibleModal.tsx';
@@ -39,6 +40,13 @@ window.__setAutoAcceptPeer = setAutoAcceptPeer;
 window.__dispatchDirectEvent = (detail) => {
   window.dispatchEvent(new CustomEvent('airbridge_direct_event', { detail }));
 };
+try {
+  Object.defineProperty(window, 'showDirectoryPicker', {
+    value: undefined,
+    configurable: true,
+    writable: true,
+  });
+} catch {}
 
 function DirectDropA11yHarness() {
   const [pendingSend, setPendingSend] = React.useState(null);
@@ -171,9 +179,20 @@ function DirectDropA11yHarness() {
   );
 }
 
-loadLocaleCatalog('en').then(() => {
+const requestedLocale = new URLSearchParams(window.location.search).get('locale') || 'en';
+if (requestedLocale !== 'en') {
+  try {
+    localStorage.setItem('airbridge_ui_prefs', JSON.stringify({ language: requestedLocale }));
+  } catch {}
+}
+
+loadLocaleCatalog(requestedLocale).then(() => {
   createRoot(document.getElementById('root')).render(
-    React.createElement(DirectDropA11yHarness)
+    React.createElement(
+      I18nProvider,
+      null,
+      React.createElement(DirectDropA11yHarness)
+    )
   );
 });
 `;
@@ -866,10 +885,12 @@ async function runComposerAndBatchFocusSuite(browser, baseUrl) {
       tag: el.tagName,
       role: el.getAttribute('role'),
       ariaLive: el.getAttribute('aria-live'),
+      ariaAtomic: el.getAttribute('aria-atomic'),
     }));
-    assert.equal(batchStatusMeta.tag, 'P', 'Batch status subtitle must render inside a plain <p>');
-    assert.equal(batchStatusMeta.role, null, 'Batch status subtitle must not set role="status"');
-    assert.equal(batchStatusMeta.ariaLive, null, 'Batch status subtitle must not set aria-live');
+    assert.equal(batchStatusMeta.tag, 'P', 'Batch status subtitle must render inside a <p>');
+    assert.equal(batchStatusMeta.role, 'status', 'Batch status subtitle must expose role="status"');
+    assert.equal(batchStatusMeta.ariaLive, 'polite', 'Batch status subtitle must expose aria-live="polite"');
+    assert.equal(batchStatusMeta.ariaAtomic, 'true', 'Batch status subtitle must expose aria-atomic="true"');
 
     await assertZeroAxeViolations(page, 'batch-session-sending');
     await maybeScreenshot(page, 'direct-drop-batch-session-a11y.png');
@@ -887,51 +908,36 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
     acceptDownloads: false,
   });
 
-  const pendingPipeRoutes = new Map();
-  let closingContext = false;
+  let releaseMilestonePipe = () => {};
+  const milestonePipeGate = new Promise((resolve) => {
+    releaseMilestonePipe = resolve;
+  });
+  let releaseFailPipe = () => {};
+  const failPipeGate = new Promise((resolve) => {
+    releaseFailPipe = resolve;
+  });
+
   try {
     const page = await context.newPage();
     await page.route('**/api/direct-pipe/**', async (route) => {
-      const url = route.request().url();
-      const match = url.match(/\/api\/direct-pipe\/([^/?#]+)\//);
-      const pipeId = match ? decodeURIComponent(match[1]) : url;
-      await new Promise((resolve) => {
-        pendingPipeRoutes.set(pipeId, () => {
-          pendingPipeRoutes.delete(pipeId);
-          resolve();
-        });
-      });
-      if (closingContext) {
-        await route.abort().catch(() => {});
-        return;
+      const { pathname } = new URL(route.request().url());
+      if (pathname.startsWith('/api/direct-pipe/pipe_milestone_f1/')) {
+        await milestonePipeGate;
+      } else if (pathname.startsWith('/api/direct-pipe/pipe_fail_f1/')) {
+        await failPipeGate;
       }
-      await route.fulfill({ status: 200, contentType: 'application/octet-stream', body: '' }).catch(() => {});
+      try {
+        await route.fulfill({ status: 200, contentType: 'application/octet-stream', body: '' });
+      } catch {
+        // Ignore if context already closed during teardown
+      }
     });
 
     await page.goto(`${baseUrl}/direct-drop-a11y.html`, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => typeof window.__dispatchDirectEvent === 'function');
 
     // Observe all non-empty live-announcer-polite and live-announcer-assertive mutations
-    // and stub showDirectoryPicker so accepting incoming folder batches does not stall on
-    // Chromium's native directory picker in headless mode.
     await page.evaluate(() => {
-      const makeDir = (name) => ({
-        name,
-        getDirectoryHandle: async (child) => makeDir(child),
-        getFileHandle: async (fname, fopts) => {
-          if (!fopts?.create) {
-            const e = new Error('Not found');
-            e.name = 'NotFoundError';
-            throw e;
-          }
-          return {
-            name: fname,
-            createWritable: async () => ({ write: async () => {}, close: async () => {} }),
-          };
-        },
-      });
-      window.showDirectoryPicker = async () => makeDir('PickedFolder');
-
       window.__politeAnnouncements = [];
       window.__assertiveAnnouncements = [];
       const attach = (testId, targetArr) => {
@@ -949,6 +955,11 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
 
     // 1. Incoming batch offer
     await page.evaluate(() => {
+      Object.defineProperty(window, 'showDirectoryPicker', {
+        value: undefined,
+        configurable: true,
+        writable: true,
+      });
       window.__dispatchDirectEvent({
         type: 'direct_signal',
         fromId: 'peer-macbook',
@@ -963,7 +974,7 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
             {
               fileId: 'f1',
               name: 'bundle.zip',
-              relativePath: 'release-assets/bundle.zip',
+              relativePath: 'bundle.zip',
               size: 1000,
               mime: 'application/zip',
             },
@@ -974,13 +985,28 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
 
     const dialog = page.locator('[role="dialog"]');
     await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    await page.waitForFunction(
+      () => {
+        const dialogEl = document.querySelector('[role="dialog"]');
+        return Boolean(dialogEl && document.activeElement && dialogEl.contains(document.activeElement));
+      },
+      undefined,
+      { timeout: 5000 }
+    );
+    await waitForAnimationFrames(page, 2);
     await page.evaluate(() => {
       window.__incomingPortalRef = document.querySelector('[data-accessible-modal-portal]');
     });
 
     // Accept via keyboard -> Incoming -> Receiving
     const acceptBtn = dialog.locator('[data-testid="batch-accept-btn"]');
+    await acceptBtn.waitFor({ state: 'visible', timeout: 5000 });
     await acceptBtn.focus();
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute('data-testid') === 'batch-accept-btn',
+      undefined,
+      { timeout: 5000 }
+    );
     await page.keyboard.press('Enter');
     await acceptBtn.waitFor({ state: 'detached', timeout: 5000 });
     await waitForAnimationFrames(page, 2);
@@ -1058,8 +1084,8 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
       }
     }
 
-    // Complete transfer (resolve in-flight structured fetch stream and emit direct_pipe_done)
-    pendingPipeRoutes.get('pipe_milestone_f1')?.();
+    // Complete transfer
+    releaseMilestonePipe();
     await page.evaluate(() => {
       window.__dispatchDirectEvent({
         type: 'direct_pipe_done',
@@ -1112,7 +1138,7 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
             {
               fileId: 'f_err',
               name: 'broken.bin',
-              relativePath: 'broken-kit/broken.bin',
+              relativePath: 'broken.bin',
               size: 1000,
               mime: 'application/octet-stream',
             },
@@ -1209,10 +1235,8 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
     assert.equal(failLogs.assertive.length, 1, 'Failure must emit one assertive announcement');
     assert.match(failLogs.assertive[0], /Download failed: Peer disconnected/);
   } finally {
-    closingContext = true;
-    for (const release of pendingPipeRoutes.values()) {
-      release();
-    }
+    releaseMilestonePipe();
+    releaseFailPipe();
     await context.close();
   }
 }
@@ -1298,6 +1322,426 @@ async function runModalFocusLossGuardSuite(browser, baseUrl) {
   }
 }
 
+async function runIncomingOfferKeyboardShortcutsSuite(browser, baseUrl) {
+  console.log('Testing DirectDropManager incoming single and batch offer Enter/Escape keyboard shortcuts...');
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    serviceWorkers: 'block',
+    reducedMotion: 'reduce',
+    acceptDownloads: false,
+  });
+
+  try {
+    const page = await context.newPage();
+    await page.route('**/api/direct-pipe/**', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/octet-stream', body: '' });
+    });
+
+    await page.goto(`${baseUrl}/direct-drop-a11y.html`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => typeof window.__dispatchDirectEvent === 'function');
+    await page.evaluate(() => localStorage.clear());
+
+    const dialog = page.locator('[role="dialog"]');
+
+    // 1. Single incoming offer: initialFocusRef on Accept, aria-keyshortcuts, kbd hints, Enter accepts
+    await page.evaluate(() => {
+      window.__sentSignals = [];
+      window.__dispatchDirectEvent({
+        type: 'direct_pipe_offer',
+        offer: {
+          pipeId: 'pipe-kb-accept-1',
+          senderId: 'peer-kb-single',
+          senderName: 'Casey Laptop',
+          targetId: 'peer-local',
+          filename: 'slides.pdf',
+          size: 4096,
+          contentType: 'application/pdf',
+          expiresAt: Date.now() + 60000,
+        },
+      });
+    });
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    await waitForAnimationFrames(page, 2);
+
+    const singleAcceptBtn = dialog.getByRole('button', { name: 'Accept', exact: true });
+    const singleDeclineBtn = dialog.getByRole('button', { name: 'Decline', exact: true });
+    assert.equal(await singleAcceptBtn.getAttribute('aria-keyshortcuts'), 'Enter');
+    assert.equal(await singleDeclineBtn.getAttribute('aria-keyshortcuts'), 'Escape');
+    assert.equal((await singleAcceptBtn.locator('kbd[aria-hidden="true"]').textContent()).trim(), 'Enter');
+    assert.equal((await singleDeclineBtn.locator('kbd[aria-hidden="true"]').textContent()).trim(), 'Esc');
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute('aria-keyshortcuts') === 'Enter'
+    );
+
+    await page.keyboard.press('Enter');
+    await waitForActiveLiveRegion(dialog.locator('[data-testid="direct-drop-status"]'), {
+      expectedText: 'Live Relay (native speed)',
+    });
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await dialog.waitFor({ state: 'detached' });
+
+    // 2. Single incoming offer: Escape declines and closes modal
+    await page.evaluate(() => {
+      window.__dispatchDirectEvent({
+        type: 'direct_pipe_offer',
+        offer: {
+          pipeId: 'pipe-kb-esc-1',
+          senderId: 'peer-kb-single',
+          senderName: 'Casey Laptop',
+          targetId: 'peer-local',
+          filename: 'notes.txt',
+          size: 1024,
+          contentType: 'text/plain',
+          expiresAt: Date.now() + 60000,
+        },
+      });
+    });
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+
+    // 3. Single incoming offer: focusing Decline and pressing Enter declines instead of accepting
+    await page.evaluate(() => {
+      window.__dispatchDirectEvent({
+        type: 'direct_pipe_offer',
+        offer: {
+          pipeId: 'pipe-kb-decline-focus-1',
+          senderId: 'peer-kb-single',
+          senderName: 'Casey Laptop',
+          targetId: 'peer-local',
+          filename: 'photo.png',
+          size: 2048,
+          contentType: 'image/png',
+          expiresAt: Date.now() + 60000,
+        },
+      });
+    });
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    await dialog.getByRole('button', { name: 'Decline', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    await dialog.waitFor({ state: 'detached' });
+
+    // 4. Batch incoming offer: initialFocusRef on primary Accept, zero-selected guard, Save as ZIP focus preservation, Escape decline, Enter accept
+    await page.evaluate(() => {
+      window.__directoryPickerCalls = 0;
+      window.showDirectoryPicker = async () => {
+        window.__directoryPickerCalls += 1;
+        return {
+          name: 'PickedFolder',
+          getDirectoryHandle: async () => {
+            throw new Error('not needed');
+          },
+          getFileHandle: async () => {
+            throw new Error('not needed');
+          },
+        };
+      };
+      window.__sentSignals = [];
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-kb-batch',
+        fromName: 'Studio Desktop',
+        signal: {
+          kind: 'batch_offer',
+          batchId: 'batch_kb_1',
+          sessionId: 'sess_kb_1',
+          folderName: 'design-kit',
+          totalSize: 6144,
+          files: [
+            {
+              fileId: 'bf1',
+              name: 'logo.svg',
+              relativePath: 'design-kit/logo.svg',
+              size: 2048,
+              mime: 'image/svg+xml',
+            },
+            {
+              fileId: 'bf2',
+              name: 'spec.pdf',
+              relativePath: 'design-kit/spec.pdf',
+              size: 4096,
+              mime: 'application/pdf',
+            },
+          ],
+        },
+      });
+    });
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    await waitForAnimationFrames(page, 2);
+
+    const batchAcceptBtn = dialog.locator('[data-testid="batch-accept-btn"]');
+    const batchDeclineBtn = dialog.getByRole('button', { name: 'Decline', exact: true });
+    assert.equal(await batchAcceptBtn.getAttribute('aria-keyshortcuts'), 'Enter');
+    assert.equal(await batchDeclineBtn.getAttribute('aria-keyshortcuts'), 'Escape');
+    assert.equal((await batchAcceptBtn.locator('kbd[aria-hidden="true"]').textContent()).trim(), 'Enter');
+    assert.equal((await batchDeclineBtn.locator('kbd[aria-hidden="true"]').textContent()).trim(), 'Esc');
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute('data-testid') === 'batch-accept-btn'
+    );
+    await maybeScreenshot(page, 'direct-drop-batch-incoming-shortcuts.png');
+
+    // Deselect all via Enter on focused Deselect all button (focused-button preservation)
+    const toggleAllBtn = dialog.locator('[data-testid="batch-toggle-all"]');
+    await toggleAllBtn.focus();
+    await page.keyboard.press('Enter');
+    assert.equal(await batchAcceptBtn.isDisabled(), true, 'Batch Accept must disable when 0 files are selected');
+    assert.equal(
+      await page.evaluate(() => window.__sentSignals.filter((s) => s.signal.kind === 'batch_accept').length),
+      0
+    );
+
+    // Pressing Enter when 0 files are selected must NOT accept
+    await dialog.locator('[data-testid="direct-batch-list"]').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(80);
+    assert.equal(
+      await page.evaluate(() => window.__sentSignals.filter((s) => s.signal.kind === 'batch_accept').length),
+      0,
+      'Enter must not accept when 0 batch files selected'
+    );
+
+    // Re-select all via Enter on Select all button, then focus Save as ZIP and press Enter (must NOT trigger folder picker)
+    await toggleAllBtn.focus();
+    await page.keyboard.press('Enter');
+    const saveAsZipBtn = dialog.locator('[data-testid="batch-accept-zip-btn"]');
+    await saveAsZipBtn.waitFor({ state: 'visible', timeout: 5000 });
+    await saveAsZipBtn.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => window.__sentSignals.some((s) => s.signal.kind === 'batch_accept'));
+    assert.equal(
+      await page.evaluate(() => window.__directoryPickerCalls),
+      0,
+      'Enter on focused Save as ZIP must activate ZIP save instead of folder picker'
+    );
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await dialog.waitFor({ state: 'detached' });
+
+    // 5. Batch incoming offer: Enter on open accepts via folder path
+    await page.evaluate(() => {
+      window.__directoryPickerCalls = 0;
+      window.__sentSignals = [];
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-kb-batch',
+        fromName: 'Studio Desktop',
+        signal: {
+          kind: 'batch_offer',
+          batchId: 'batch_kb_2',
+          sessionId: 'sess_kb_2',
+          folderName: 'release-kit',
+          totalSize: 2048,
+          files: [
+            {
+              fileId: 'bf3',
+              name: 'a.txt',
+              relativePath: 'release-kit/a.txt',
+              size: 1024,
+              mime: 'text/plain',
+            },
+            {
+              fileId: 'bf4',
+              name: 'b.txt',
+              relativePath: 'release-kit/b.txt',
+              size: 1024,
+              mime: 'text/plain',
+            },
+          ],
+        },
+      });
+    });
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute('data-testid') === 'batch-accept-btn'
+    );
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => window.__sentSignals.some((s) => s.signal.kind === 'batch_accept'));
+    assert.equal(
+      await page.evaluate(() => window.__directoryPickerCalls),
+      1,
+      'Enter on batch incoming offer must invoke primary folder accept'
+    );
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await dialog.waitFor({ state: 'detached' });
+
+    // 6. Batch incoming offer: Escape declines
+    await page.evaluate(() => {
+      window.__sentSignals = [];
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-kb-batch',
+        fromName: 'Studio Desktop',
+        signal: {
+          kind: 'batch_offer',
+          batchId: 'batch_kb_3',
+          sessionId: 'sess_kb_3',
+          folderName: 'decline-kit',
+          totalSize: 1024,
+          files: [
+            {
+              fileId: 'bf5',
+              name: 'c.txt',
+              relativePath: 'decline-kit/c.txt',
+              size: 1024,
+              mime: 'text/plain',
+            },
+          ],
+        },
+      });
+    });
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+    assert.equal(
+      await page.evaluate(() => window.__sentSignals.some((s) => s.signal.kind === 'batch_decline')),
+      true,
+      'Escape on batch incoming offer must send batch_decline'
+    );
+  } finally {
+    await context.close();
+  }
+}
+
+async function runBatchRowErrorLangSuite(browser, baseUrl) {
+  console.log('Testing DirectDropManager failed batch row lang="en" in non-English locales...');
+  const cases = [
+    { locale: 'es', expectedLang: 'en', screenshot: 'direct-drop-batch-row-error-es.png' },
+    { locale: 'en', expectedLang: null, screenshot: null },
+  ];
+
+  for (const testCase of cases) {
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+      serviceWorkers: 'block',
+      reducedMotion: 'reduce',
+      acceptDownloads: false,
+    });
+
+    try {
+      const page = await context.newPage();
+      let releaseLangDownloads = [];
+      await page.route('**/api/direct-pipe/**', async (route) => {
+        await new Promise((resolve) => {
+          releaseLangDownloads.push(resolve);
+        });
+        await route.fulfill({ status: 200, contentType: 'application/octet-stream', body: '' }).catch(() => {});
+      });
+      const flushLangDownloads = () => {
+        const pending = releaseLangDownloads;
+        releaseLangDownloads = [];
+        for (const resolve of pending) resolve();
+      };
+
+      const url =
+        testCase.locale === 'en'
+          ? `${baseUrl}/direct-drop-a11y.html`
+          : `${baseUrl}/direct-drop-a11y.html?locale=${testCase.locale}`;
+      await page.goto(url, { waitUntil: 'domcontentloaded' });
+      await page.waitForFunction(() => typeof window.__dispatchDirectEvent === 'function');
+      await page.waitForFunction(
+        (expectedDocLang) => document.documentElement.lang === expectedDocLang,
+        testCase.locale,
+        { timeout: 5000 }
+      );
+
+      const batchId = `batch_lang_${testCase.locale}`;
+      const pipeId = `pipe_lang_${testCase.locale}`;
+      const fileId = `f_lang_${testCase.locale}`;
+
+      await page.evaluate(
+        ({ bId, fId }) => {
+          window.__dispatchDirectEvent({
+            type: 'direct_signal',
+            fromId: 'peer-macbook',
+            fromName: 'MacBook Pro',
+            signal: {
+              kind: 'batch_offer',
+              batchId: bId,
+              sessionId: `sess_${bId}`,
+              folderName: 'release-kit',
+              totalSize: 1000,
+              files: [
+                {
+                  fileId: fId,
+                  name: 'broken.bin',
+                  relativePath: 'release-kit/broken.bin',
+                  size: 1000,
+                  mime: 'application/octet-stream',
+                },
+              ],
+            },
+          });
+        },
+        { bId: batchId, fId: fileId }
+      );
+
+      const dialog = page.locator('[role="dialog"]');
+      await dialog.waitFor({ state: 'visible', timeout: 5000 });
+      await dialog.locator('[data-testid="batch-accept-btn"]').click();
+
+      const statusRegion = dialog.locator('[data-testid="direct-drop-status"]');
+      assert.equal(await statusRegion.getAttribute('role'), 'status');
+      assert.equal(await statusRegion.getAttribute('aria-live'), 'polite');
+      assert.equal(await statusRegion.getAttribute('aria-atomic'), 'true');
+
+      await page.evaluate(
+        ({ bId, pId, fId }) => {
+          window.__dispatchDirectEvent({
+            type: 'direct_pipe_offer',
+            offer: {
+              pipeId: pId,
+              senderId: 'peer-macbook',
+              senderName: 'MacBook Pro',
+              targetId: 'peer-local',
+              filename: 'broken.bin',
+              size: 1000,
+              contentType: 'application/octet-stream',
+              batchId: bId,
+              fileId: fId,
+              expiresAt: Date.now() + 60000,
+            },
+          });
+        },
+        { bId: batchId, pId: pipeId, fId: fileId }
+      );
+
+      await page.waitForFunction(
+        (fId) => {
+          const row = document.querySelector(`[data-testid="batch-row-${fId}"]`);
+          return Boolean(row && row.querySelector('[role="progressbar"]'));
+        },
+        fileId,
+        { timeout: 5000 }
+      );
+
+      await page.evaluate((pId) => {
+        window.__dispatchDirectEvent({
+          type: 'direct_pipe_error',
+          pipeId: pId,
+          error: 'Peer disconnected',
+        });
+      }, pipeId);
+
+      const rowErrorParagraph = dialog
+        .locator(`[data-testid="batch-row-${fileId}"] p`)
+        .filter({ hasText: 'Peer disconnected' });
+      await rowErrorParagraph.waitFor({ state: 'visible', timeout: 5000 });
+      assert.equal(
+        await rowErrorParagraph.getAttribute('lang'),
+        testCase.expectedLang,
+        `Expected failed batch row error <p> lang=${JSON.stringify(testCase.expectedLang)} in locale "${testCase.locale}"`
+      );
+
+      await assertZeroAxeViolations(page, `batch-row-error-lang-${testCase.locale}`);
+      if (testCase.screenshot) {
+        await maybeScreenshot(page, testCase.screenshot);
+      }
+      flushLangDownloads();
+    } finally {
+      await context.close();
+    }
+  }
+}
+
 async function run() {
   const { server, baseUrl } = await startHarnessServer();
   const executablePath = resolveChromiumExecutable();
@@ -1313,6 +1757,8 @@ async function run() {
     await runSenderMultiFileRelaySuite(browser, baseUrl);
     await runComposerAndBatchFocusSuite(browser, baseUrl);
     await runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl);
+    await runIncomingOfferKeyboardShortcutsSuite(browser, baseUrl);
+    await runBatchRowErrorLangSuite(browser, baseUrl);
     await runModalFocusLossGuardSuite(browser, baseUrl);
     console.log('All DirectDropManager WCAG 2.2 accessibility checks passed!');
   } finally {

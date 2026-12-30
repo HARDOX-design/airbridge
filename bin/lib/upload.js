@@ -5,7 +5,11 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { Readable, Transform, pipeline } = require('node:stream');
-const { compileExcludeMatcher } = require('../../server/lib/excludePatterns');
+const {
+  compileExcludeMatcher,
+  compileGitignoreLayer,
+  isGitignored,
+} = require('../../server/lib/excludePatterns');
 const { createBandwidthLimiter } = require('../../server/lib/bandwidthLimiter');
 const {
   createConcurrencyLimiter,
@@ -143,9 +147,17 @@ async function resolveInputTarget(rawInput, cwd, runLimited) {
   throw new Error(`Unsupported file type: ${rawInput}`);
 }
 
+function isPathWithinRoot(targetPath, rootPath) {
+  const rel = path.relative(rootPath, targetPath);
+  return (
+    rel === '' ||
+    (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
+  );
+}
+
 /**
  * Bounded-concurrency async generator that yields discovered file records while
- * tracking `skippedHidden` and `excludedCount`.
+ * tracking `skippedHidden`, `skippedSymlinks`, and `excludedCount`.
  *
  * Uses `createConcurrencyLimiter(fsConcurrency)` (default 16) for all
  * `readdir` and `stat` calls and applies backpressure via `highWaterMark`
@@ -158,6 +170,8 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
 
   const {
     excludePatterns = [],
+    git = false,
+    followSymlinks = false,
     signal = null,
     fsConcurrency = DEFAULT_FS_CONCURRENCY,
     highWaterMark = DEFAULT_STREAM_HIGH_WATER_MARK,
@@ -178,11 +192,13 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
       ? state
       : {
           skippedHidden: [],
+          skippedSymlinks: [],
           excludedCount: 0,
           discoveredFiles: 0,
           discoveredBytes: 0,
         };
   if (!Array.isArray(walkState.skippedHidden)) walkState.skippedHidden = [];
+  if (!Array.isArray(walkState.skippedSymlinks)) walkState.skippedSymlinks = [];
   if (!Number.isFinite(walkState.excludedCount)) walkState.excludedCount = 0;
   if (!Number.isFinite(walkState.discoveredFiles)) {
     walkState.discoveredFiles = 0;
@@ -291,6 +307,7 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
               discoveredFiles: walkState.discoveredFiles,
               discoveredBytes: walkState.discoveredBytes,
               skippedHidden: walkState.skippedHidden,
+              skippedSymlinks: walkState.skippedSymlinks,
               excludedCount: walkState.excludedCount,
             });
           } catch {
@@ -384,15 +401,49 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
 
     entries.sort((a, b) => a.name.localeCompare(b.name));
 
+    let activeGitignoreLayers = task.gitignoreLayers || [];
+    if (git) {
+      const gitignoreEntry = entries.find((e) => e.name === '.gitignore');
+      if (gitignoreEntry && gitignoreEntry.isFile()) {
+        const gitignorePath = path.join(task.dirPath, '.gitignore');
+        let gitignoreContent = null;
+        try {
+          gitignoreContent = await runLimited(() => {
+            if (stopped) return null;
+            return fs.promises.readFile(gitignorePath, 'utf8');
+          });
+        } catch (err) {
+          if (
+            !err ||
+            (err.code !== 'ENOENT' &&
+              err.code !== 'EISDIR' &&
+              err.code !== 'ENOTDIR')
+          ) {
+            throw err;
+          }
+        }
+        if (stopped) return;
+        if (
+          typeof gitignoreContent === 'string' &&
+          gitignoreContent.length > 0
+        ) {
+          const layer = compileGitignoreLayer(
+            gitignoreContent,
+            task.withinRootPrefix,
+          );
+          if (layer.rules.length > 0) {
+            activeGitignoreLayers = [...activeGitignoreLayers, layer];
+          }
+        }
+      }
+    }
+
     const subdirs = [];
     for (const entry of entries) {
       if (stopped) return;
 
       if (entry.name.startsWith('.')) {
         walkState.skippedHidden.push(`${task.prefixPosix}/${entry.name}`);
-        continue;
-      }
-      if (entry.isSymbolicLink()) {
         continue;
       }
 
@@ -402,25 +453,138 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
         ? `${task.withinRootPrefix}/${entry.name}`
         : entry.name;
 
+      if (entry.isSymbolicLink()) {
+        if (!followSymlinks) {
+          walkState.skippedSymlinks.push(relPosix);
+          continue;
+        }
+
+        let realTarget = null;
+        try {
+          realTarget = await runLimited(() => {
+            if (stopped) return null;
+            return fs.promises.realpath(fullPath);
+          });
+        } catch {
+          realTarget = null;
+        }
+        if (stopped) return;
+        if (
+          !realTarget ||
+          !task.rootRealPath ||
+          !isPathWithinRoot(realTarget, task.rootRealPath)
+        ) {
+          walkState.skippedSymlinks.push(relPosix);
+          continue;
+        }
+
+        let targetStat = null;
+        try {
+          targetStat = await runLimited(() => {
+            if (stopped) return null;
+            return fs.promises.stat(realTarget);
+          });
+        } catch {
+          targetStat = null;
+        }
+        if (stopped) return;
+        if (
+          !targetStat ||
+          (!targetStat.isDirectory() && !targetStat.isFile())
+        ) {
+          walkState.skippedSymlinks.push(relPosix);
+          continue;
+        }
+
+        const isDir = targetStat.isDirectory();
+        if (
+          isDir &&
+          task.visitedRealDirs &&
+          task.visitedRealDirs.has(realTarget)
+        ) {
+          walkState.skippedSymlinks.push(relPosix);
+          continue;
+        }
+
+        if (
+          (excludeMatcher &&
+            !excludeMatcher.isEmpty &&
+            excludeMatcher.isExcluded(
+              relPosix,
+              entry.name,
+              isDir,
+              relWithinRoot,
+            )) ||
+          (git &&
+            activeGitignoreLayers.length > 0 &&
+            isGitignored(activeGitignoreLayers, relWithinRoot, isDir))
+        ) {
+          walkState.excludedCount += 1;
+          continue;
+        }
+
+        if (isDir) {
+          const nextVisited = new Set(task.visitedRealDirs);
+          nextVisited.add(realTarget);
+          subdirs.push({
+            dirPath: realTarget,
+            currentRealDir: realTarget,
+            prefixPosix: relPosix,
+            withinRootPrefix: relWithinRoot,
+            rootRealPath: task.rootRealPath,
+            visitedRealDirs: nextVisited,
+            gitignoreLayers: activeGitignoreLayers,
+          });
+        } else {
+          await waitForCapacity();
+          if (stopped) return;
+          pushItem({
+            fullPath: realTarget,
+            relativePath: relPosix,
+            filename: entry.name,
+            size: targetStat.size,
+            mtimeMs: targetStat.mtimeMs,
+          });
+        }
+        continue;
+      }
+
+      const isDir = entry.isDirectory();
       if (
-        excludeMatcher &&
-        !excludeMatcher.isEmpty &&
-        excludeMatcher.isExcluded(
-          relPosix,
-          entry.name,
-          entry.isDirectory(),
-          relWithinRoot,
-        )
+        (excludeMatcher &&
+          !excludeMatcher.isEmpty &&
+          excludeMatcher.isExcluded(
+            relPosix,
+            entry.name,
+            isDir,
+            relWithinRoot,
+          )) ||
+        (git &&
+          activeGitignoreLayers.length > 0 &&
+          isGitignored(activeGitignoreLayers, relWithinRoot, isDir))
       ) {
         walkState.excludedCount += 1;
         continue;
       }
 
-      if (entry.isDirectory()) {
+      if (isDir) {
+        const childRealDir = task.currentRealDir
+          ? path.join(task.currentRealDir, entry.name)
+          : fullPath;
+        const nextVisited = followSymlinks
+          ? new Set(task.visitedRealDirs)
+          : null;
+        if (nextVisited) {
+          nextVisited.add(childRealDir);
+        }
         subdirs.push({
           dirPath: fullPath,
+          currentRealDir: childRealDir,
           prefixPosix: relPosix,
           withinRootPrefix: relWithinRoot,
+          rootRealPath: task.rootRealPath,
+          visitedRealDirs: nextVisited,
+          gitignoreLayers: activeGitignoreLayers,
         });
       } else if (entry.isFile()) {
         await waitForCapacity();
@@ -494,10 +658,21 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
             walkState.excludedCount += 1;
             continue;
           }
+          const rootRealPath = followSymlinks
+            ? await runLimited(() => {
+                if (stopped) return null;
+                return fs.promises.realpath(target.resolved);
+              })
+            : null;
+          if (stopped) return;
           dirQueue.push({
             dirPath: target.resolved,
+            currentRealDir: rootRealPath || target.resolved,
             prefixPosix: target.baseName,
             withinRootPrefix: '',
+            rootRealPath,
+            visitedRealDirs: rootRealPath ? new Set([rootRealPath]) : null,
+            gitignoreLayers: [],
           });
           wakeDirWaiters();
         } else if (target.type === 'file') {
@@ -919,6 +1094,7 @@ async function uploadFileParallel(options) {
       const st = await fh.stat();
       resolvedMtimeMs = st.mtimeMs;
     }
+    const normalizedMtimeMs = normalizeValidMtimeMs(resolvedMtimeMs);
 
     if (resume) {
       fileId = generateTransferFileId({
@@ -1081,6 +1257,9 @@ async function uploadFileParallel(options) {
           form.append('relativePath', uploadRelativePath);
           form.append('fileSize', String(totalSize));
           form.append('sender', senderName);
+          if (normalizedMtimeMs !== null) {
+            form.append('mtimeMs', String(normalizedMtimeMs));
+          }
           if (recipientsJson) {
             form.append('recipients', recipientsJson);
           }
@@ -1211,6 +1390,32 @@ async function uploadFileParallel(options) {
   }
 }
 
+function normalizeValidMtimeMs(value) {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value === 'boolean') return null;
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0 || num > 8640000000000000) {
+    return null;
+  }
+  return Math.floor(num);
+}
+
+async function resolveItemMtimeMs(item) {
+  const direct = normalizeValidMtimeMs(item && item.mtimeMs);
+  if (direct !== null) {
+    return direct;
+  }
+  if (item && typeof item.fullPath === 'string' && item.fullPath) {
+    try {
+      const st = await fs.promises.stat(item.fullPath);
+      return normalizeValidMtimeMs(st.mtimeMs);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 async function uploadSmallBatch(options) {
   const {
     baseUrl,
@@ -1246,6 +1451,7 @@ async function uploadSmallBatch(options) {
       if (signal && signal.aborted) {
         throw createAbortError('Upload cancelled.');
       }
+      const resolvedMtimeMs = await resolveItemMtimeMs(item);
       const shouldEncrypt = Boolean(
         encrypt &&
         !item.alreadyEncrypted &&
@@ -1263,6 +1469,7 @@ async function uploadSmallBatch(options) {
             filename: enc.encryptedName,
             relativePath: appendEncryptedExtension(item.relativePath),
             size: enc.bytes.length,
+            mtimeMs: resolvedMtimeMs,
           };
         }
         const encFile = await encryptFileToBlob(item.fullPath, {
@@ -1277,6 +1484,7 @@ async function uploadSmallBatch(options) {
           filename: encFile.filename,
           relativePath: appendEncryptedExtension(item.relativePath),
           size: encFile.size,
+          mtimeMs: resolvedMtimeMs,
         };
       }
       return {
@@ -1287,6 +1495,7 @@ async function uploadSmallBatch(options) {
         filename: item.filename,
         relativePath: item.relativePath,
         size: Number(item.size) || 0,
+        mtimeMs: resolvedMtimeMs,
       };
     },
     { abortOnError: true },
@@ -1301,6 +1510,10 @@ async function uploadSmallBatch(options) {
     'paths',
     JSON.stringify(preparedItems.map((item) => item.relativePath)),
   );
+  const mtimes = preparedItems.map((item) => item.mtimeMs);
+  if (mtimes.some((value) => value !== null)) {
+    form.append('mtimes', JSON.stringify(mtimes));
+  }
   form.append('sender', sender || os.hostname());
 
   if (Array.isArray(recipients) && recipients.length > 0) {
@@ -1427,6 +1640,70 @@ async function uploadSmallBatch(options) {
   return payload;
 }
 
+async function dispatchParallelUploadItem({
+  baseUrl,
+  item,
+  recipients,
+  sender,
+  pin,
+  chunkSizeBytes,
+  concurrency,
+  fetchImpl,
+  signal,
+  bandwidthLimiter,
+  encrypt,
+  passphrase,
+  abencChunkSize,
+  resume,
+  maxChunkRetries,
+  retryBaseDelayMs,
+  retryMaxDelayMs,
+  progress,
+  uploadedFiles,
+}) {
+  if (progress) {
+    progress.update({ label: item.relativePath }, false);
+  }
+
+  try {
+    const fileInfo = await uploadFileParallel({
+      baseUrl,
+      item,
+      recipients,
+      sender,
+      pin,
+      ...(chunkSizeBytes !== undefined ? { chunkSizeBytes } : {}),
+      concurrency,
+      fetchImpl,
+      signal,
+      bandwidthLimiter,
+      encrypt,
+      passphrase,
+      abencChunkSize,
+      resume,
+      ...(maxChunkRetries !== undefined ? { maxChunkRetries } : {}),
+      ...(retryBaseDelayMs !== undefined ? { retryBaseDelayMs } : {}),
+      ...(retryMaxDelayMs !== undefined ? { retryMaxDelayMs } : {}),
+      onChunkBytes: progress
+        ? (delta, label) => progress.addBytes(delta, label)
+        : null,
+      onResumedBytes: progress
+        ? (delta, label) => progress.addPreexistingBytes(delta, label)
+        : null,
+    });
+    uploadedFiles.push(fileInfo);
+    if (progress) {
+      progress.incrementFiles(item.relativePath);
+    }
+    return true;
+  } catch (err) {
+    if (err && err.parallelUnsupported) {
+      return false;
+    }
+    throw err;
+  }
+}
+
 async function uploadItems(options) {
   const {
     baseUrl,
@@ -1493,47 +1770,31 @@ async function uploadItems(options) {
         continue;
       }
 
-      if (progress) {
-        progress.update({ label: item.relativePath }, false);
-      }
-
-      try {
-        const fileInfo = await uploadFileParallel({
-          baseUrl,
-          item,
-          recipients,
-          sender,
-          pin,
-          ...(options.chunkSizeBytes !== undefined ? { chunkSizeBytes } : {}),
-          concurrency,
-          fetchImpl,
-          signal,
-          bandwidthLimiter: limiter,
-          encrypt,
-          passphrase,
-          abencChunkSize,
-          resume,
-          ...(maxChunkRetries !== undefined ? { maxChunkRetries } : {}),
-          ...(retryBaseDelayMs !== undefined ? { retryBaseDelayMs } : {}),
-          ...(retryMaxDelayMs !== undefined ? { retryMaxDelayMs } : {}),
-          onChunkBytes: progress
-            ? (delta, label) => progress.addBytes(delta, label)
-            : null,
-          onResumedBytes: progress
-            ? (delta, label) => progress.addPreexistingBytes(delta, label)
-            : null,
-        });
-        uploadedFiles.push(fileInfo);
-        if (progress) {
-          progress.incrementFiles(item.relativePath);
-        }
-      } catch (err) {
-        if (err && err.parallelUnsupported) {
-          parallelSupported = false;
-          smallItems.push(item);
-          continue;
-        }
-        throw err;
+      const uploaded = await dispatchParallelUploadItem({
+        baseUrl,
+        item,
+        recipients,
+        sender,
+        pin,
+        ...(options.chunkSizeBytes !== undefined ? { chunkSizeBytes } : {}),
+        concurrency,
+        fetchImpl,
+        signal,
+        bandwidthLimiter: limiter,
+        encrypt,
+        passphrase,
+        abencChunkSize,
+        resume,
+        maxChunkRetries,
+        retryBaseDelayMs,
+        retryMaxDelayMs,
+        progress,
+        uploadedFiles,
+      });
+      if (!uploaded) {
+        parallelSupported = false;
+        smallItems.push(item);
+        continue;
       }
     }
 
@@ -1830,6 +2091,8 @@ async function uploadPathsStreaming(options) {
     inputPaths,
     cwd = process.cwd(),
     excludePatterns = [],
+    git = false,
+    followSymlinks = false,
     recipients = [],
     sender = os.hostname(),
     pin = null,
@@ -1898,6 +2161,7 @@ async function uploadPathsStreaming(options) {
 
   const walkState = {
     skippedHidden: [],
+    skippedSymlinks: [],
     excludedCount: 0,
     discoveredFiles: 0,
     discoveredBytes: 0,
@@ -2011,6 +2275,8 @@ async function uploadPathsStreaming(options) {
 
     const walker = walkUploadItems(inputPaths, cwd, {
       excludePatterns,
+      git,
+      followSymlinks,
       signal: coordinatorAbort.signal,
       fsConcurrency: fsLimit,
       highWaterMark,
@@ -2050,47 +2316,31 @@ async function uploadPathsStreaming(options) {
           continue;
         }
 
-        if (progress) {
-          progress.update({ label: item.relativePath }, false);
-        }
-
-        try {
-          const fileInfo = await uploadFileParallel({
-            baseUrl,
-            item,
-            recipients,
-            sender,
-            pin,
-            ...(options.chunkSizeBytes !== undefined ? { chunkSizeBytes } : {}),
-            concurrency,
-            bandwidthLimiter: limiter,
-            fetchImpl,
-            signal: coordinatorAbort.signal,
-            encrypt,
-            passphrase,
-            abencChunkSize,
-            resume,
-            ...(maxChunkRetries !== undefined ? { maxChunkRetries } : {}),
-            ...(retryBaseDelayMs !== undefined ? { retryBaseDelayMs } : {}),
-            ...(retryMaxDelayMs !== undefined ? { retryMaxDelayMs } : {}),
-            onChunkBytes: progress
-              ? (delta, label) => progress.addBytes(delta, label)
-              : null,
-            onResumedBytes: progress
-              ? (delta, label) => progress.addPreexistingBytes(delta, label)
-              : null,
-          });
-          uploadedFiles.push(fileInfo);
-          if (progress) {
-            progress.incrementFiles(item.relativePath);
-          }
-        } catch (err) {
-          if (err && err.parallelUnsupported) {
-            parallelSupported = false;
-            await enqueueSmallItem(item);
-            continue;
-          }
-          throw err;
+        const uploaded = await dispatchParallelUploadItem({
+          baseUrl,
+          item,
+          recipients,
+          sender,
+          pin,
+          ...(options.chunkSizeBytes !== undefined ? { chunkSizeBytes } : {}),
+          concurrency,
+          fetchImpl,
+          signal: coordinatorAbort.signal,
+          bandwidthLimiter: limiter,
+          encrypt,
+          passphrase,
+          abencChunkSize,
+          resume,
+          maxChunkRetries,
+          retryBaseDelayMs,
+          retryMaxDelayMs,
+          progress,
+          uploadedFiles,
+        });
+        if (!uploaded) {
+          parallelSupported = false;
+          await enqueueSmallItem(item);
+          continue;
         }
       } else {
         await enqueueSmallItem(item);
@@ -2149,6 +2399,7 @@ async function uploadPathsStreaming(options) {
       success: true,
       files: uploadedFiles,
       skippedHidden: walkState.skippedHidden,
+      skippedSymlinks: walkState.skippedSymlinks,
       excludedCount: walkState.excludedCount,
     };
   } catch (err) {

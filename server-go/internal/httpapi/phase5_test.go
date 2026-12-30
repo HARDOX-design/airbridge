@@ -147,7 +147,7 @@ func TestTLSCertAccessibleBeforeOfficePIN(t *testing.T) {
 	})
 	api.sec.ConfigureOffice(true, false, "123456")
 
-	req := httptest.NewRequest(http.MethodGet, "/api/office/tls-cert", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:5050/api/office/tls-cert", nil)
 	req.Header.Set("X-Airbridge-Simulated-Peer", "1")
 	req.RemoteAddr = "192.168.1.25:5555"
 	rec := httptest.NewRecorder()
@@ -156,7 +156,7 @@ func TestTLSCertAccessibleBeforeOfficePIN(t *testing.T) {
 		t.Fatalf("expected tls-cert accessible before PIN auth, got %d", rec.Code)
 	}
 
-	updReq := httptest.NewRequest(http.MethodPost, "/api/update/check", nil)
+	updReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5050/api/update/check", nil)
 	updReq.Header.Set("X-Airbridge-Simulated-Peer", "1")
 	updReq.RemoteAddr = "192.168.1.25:5555"
 	updRec := httptest.NewRecorder()
@@ -310,7 +310,7 @@ func TestUploadPreflightNestedPathsSnapAndUnmatchedAPI404(t *testing.T) {
 	api := New(config.Config{Version: "1.2.0", Port: 5050, DataDir: t.TempDir()}, store, netinfo.Info{PrimaryIP: "127.0.0.1"})
 
 	// 1. Unmatched POST /api/... returns 501 FEATURE_UNAVAILABLE (not 405 from GET / fallback).
-	missReq := httptest.NewRequest(http.MethodPost, "/api/does-not-exist", nil)
+	missReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5050/api/does-not-exist", nil)
 	missRec := httptest.NewRecorder()
 	api.Handler().ServeHTTP(missRec, missReq)
 	if missRec.Code != http.StatusNotImplemented {
@@ -325,7 +325,7 @@ func TestUploadPreflightNestedPathsSnapAndUnmatchedAPI404(t *testing.T) {
 	}
 
 	// 2. Upload preflight returns approved + collisionCount.
-	pfReq := httptest.NewRequest(http.MethodPost, "/api/upload-preflight", strings.NewReader(`{"sender":"Mac","files":[{"relativePath":"100 Days challenge/Day 89/notes.txt","name":"notes.txt","size":12}]}`))
+	pfReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5050/api/upload-preflight", strings.NewReader(`{"sender":"Mac","files":[{"relativePath":"100 Days challenge/Day 89/notes.txt","name":"notes.txt","size":12}]}`))
 	pfReq.Header.Set("Content-Type", "application/json")
 	pfRec := httptest.NewRecorder()
 	api.Handler().ServeHTTP(pfRec, pfReq)
@@ -353,7 +353,7 @@ func TestUploadPreflightNestedPathsSnapAndUnmatchedAPI404(t *testing.T) {
 		"Content-Type: text/plain\r\n\r\n" +
 		"nested-hello\r\n" +
 		"--" + boundary + "--\r\n"
-	upReq := httptest.NewRequest(http.MethodPost, "/api/upload", strings.NewReader(mpBody))
+	upReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5050/api/upload", strings.NewReader(mpBody))
 	upReq.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
 	upRec := httptest.NewRecorder()
 	api.Handler().ServeHTTP(upRec, upReq)
@@ -366,7 +366,7 @@ func TestUploadPreflightNestedPathsSnapAndUnmatchedAPI404(t *testing.T) {
 	}
 
 	// 4. Preflight now detects the collision.
-	pfReq2 := httptest.NewRequest(http.MethodPost, "/api/upload-preflight", strings.NewReader(`{"sender":"Mac","files":[{"relativePath":"100 Days challenge/Day 89/notes.txt","name":"notes.txt","size":12}]}`))
+	pfReq2 := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5050/api/upload-preflight", strings.NewReader(`{"sender":"Mac","files":[{"relativePath":"100 Days challenge/Day 89/notes.txt","name":"notes.txt","size":12}]}`))
 	pfReq2.Header.Set("Content-Type", "application/json")
 	pfRec2 := httptest.NewRecorder()
 	api.Handler().ServeHTTP(pfRec2, pfReq2)
@@ -384,7 +384,7 @@ func TestUploadPreflightNestedPathsSnapAndUnmatchedAPI404(t *testing.T) {
 		"Content-Type: image/jpeg\r\n\r\n" +
 		"SNAPDATA\r\n" +
 		"--" + boundary + "--\r\n"
-	snapReq := httptest.NewRequest(http.MethodPost, "/api/upload-snap", strings.NewReader(snapBody))
+	snapReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5050/api/upload-snap", strings.NewReader(snapBody))
 	snapReq.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
 	snapRec := httptest.NewRecorder()
 	api.Handler().ServeHTTP(snapRec, snapReq)

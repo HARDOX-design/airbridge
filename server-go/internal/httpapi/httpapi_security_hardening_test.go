@@ -148,7 +148,7 @@ func TestShareUploadManifestStreamingCap(t *testing.T) {
 		}{{name: "tiny.bin", data: oversized}})
 
 		crReader := &countingReader{r: bytes.NewReader(bodyBytes)}
-		req := httptest.NewRequest(http.MethodPost, "/api/share/"+shareTok+"/upload?approval="+approvalTok, crReader)
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5050/api/share/"+shareTok+"/upload?approval="+approvalTok, crReader)
 		req.RemoteAddr = "127.0.0.1:43210"
 		req.Header.Set("Content-Type", ct)
 		rec := httptest.NewRecorder()
@@ -170,7 +170,7 @@ func TestShareUploadManifestStreamingCap(t *testing.T) {
 			name string
 			data []byte
 		}{{name: "tiny.bin", data: bytes.Repeat([]byte("B"), 16)}})
-		replayReq := httptest.NewRequest(http.MethodPost, "/api/share/"+shareTok+"/upload?approval="+approvalTok, bytes.NewReader(validBody))
+		replayReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5050/api/share/"+shareTok+"/upload?approval="+approvalTok, bytes.NewReader(validBody))
 		replayReq.RemoteAddr = "127.0.0.1:43210"
 		replayReq.Header.Set("Content-Type", validCT)
 		replayRec := httptest.NewRecorder()
@@ -190,7 +190,7 @@ func TestShareUploadManifestStreamingCap(t *testing.T) {
 			{name: "one.bin", data: bytes.Repeat([]byte("1"), 10)},
 			{name: "two.bin", data: bytes.Repeat([]byte("2"), 64*1024)},
 		})
-		req := httptest.NewRequest(http.MethodPost, "/api/share/"+shareTok+"/upload?approval="+approvalTok, bytes.NewReader(bodyBytes))
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5050/api/share/"+shareTok+"/upload?approval="+approvalTok, bytes.NewReader(bodyBytes))
 		req.RemoteAddr = "127.0.0.1:43211"
 		req.Header.Set("Content-Type", ct)
 		rec := httptest.NewRecorder()
@@ -214,7 +214,7 @@ func TestShareUploadManifestStreamingCap(t *testing.T) {
 			{name: "only.bin", data: []byte("12345678")},
 			{name: "extra.bin", data: []byte("x")},
 		})
-		req := httptest.NewRequest(http.MethodPost, "/api/share/"+shareTok+"/upload?approval="+approvalTok, bytes.NewReader(bodyBytes))
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5050/api/share/"+shareTok+"/upload?approval="+approvalTok, bytes.NewReader(bodyBytes))
 		req.RemoteAddr = "127.0.0.1:43212"
 		req.Header.Set("Content-Type", ct)
 		rec := httptest.NewRecorder()
@@ -235,7 +235,7 @@ func TestShareUploadManifestStreamingCap(t *testing.T) {
 			name string
 			data []byte
 		}{{name: "exact.bin", data: bytes.Repeat([]byte("Z"), 16)}})
-		req := httptest.NewRequest(http.MethodPost, "/api/share/"+shareTok+"/upload?approval="+approvalTok, bytes.NewReader(bodyBytes))
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5050/api/share/"+shareTok+"/upload?approval="+approvalTok, bytes.NewReader(bodyBytes))
 		req.RemoteAddr = "127.0.0.1:43213"
 		req.Header.Set("Content-Type", ct)
 		rec := httptest.NewRecorder()

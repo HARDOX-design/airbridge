@@ -232,7 +232,7 @@ async function readFocusMetrics(locator) {
   });
 }
 
-async function verifyVariantFocusCycle(page, { variant, beforeTestId, inputTestId, saveTestId, label, expectedFocusRing, expectedBorder }) {
+async function verifyVariantFocusCycle(page, { variant, beforeTestId, inputTestId, saveTestId, label, expectedFocusRing, expectedInputBorder }) {
   const beforeBtn = page.getByTestId(beforeTestId);
   const input = page.getByTestId(inputTestId);
   const saveBtn = page.getByTestId(saveTestId);
@@ -242,7 +242,7 @@ async function verifyVariantFocusCycle(page, { variant, beforeTestId, inputTestI
   const blurred = await readFocusMetrics(input);
   assert.equal(blurred.isFocusVisible, false, `[${label}/${variant}] blurred input must not match :focus-visible`);
   assert.equal(blurred.outlineStyle, 'none', `[${label}/${variant}] blurred input must have outlineStyle none`);
-  assert.equal(blurred.borderTopColor, expectedBorder, `[${label}/${variant}] blurred input must use resting --border`);
+  assert.equal(blurred.borderTopColor, expectedInputBorder, `[${label}/${variant}] blurred input must use resting --input-border`);
   assert.equal(blurred.boxShadow, 'none', `[${label}/${variant}] blurred input must not have static boxShadow`);
 
   // Keyboard Tab into input -> :focus-visible active
@@ -296,7 +296,7 @@ async function testVaultInlineRenameFocusRings(browser, baseUrl) {
       }
 
       const expectedFocusRing = await resolveCssColor(page, '--focus-ring');
-      const expectedBorder = await resolveCssColor(page, '--border');
+      const expectedInputBorder = await resolveCssColor(page, '--input-border');
 
       await verifyVariantFocusCycle(page, {
         variant: 'list',
@@ -305,7 +305,7 @@ async function testVaultInlineRenameFocusRings(browser, baseUrl) {
         saveTestId: 'vault-list-rename-save',
         label: cfg.label,
         expectedFocusRing,
-        expectedBorder,
+        expectedInputBorder,
       });
 
       await verifyVariantFocusCycle(page, {
@@ -315,7 +315,7 @@ async function testVaultInlineRenameFocusRings(browser, baseUrl) {
         saveTestId: 'vault-grid-rename-save',
         label: cfg.label,
         expectedFocusRing,
-        expectedBorder,
+        expectedInputBorder,
       });
 
       // Leave grid input keyboard-focused for visual screenshot inspection

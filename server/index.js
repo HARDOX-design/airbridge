@@ -85,6 +85,7 @@ const {
   isHostRequest,
   resolveWsRequestAuth,
   setAllowedOriginPorts,
+  isAllowedRequestHost,
   isAllowedBrowserOrigin,
   getPublicUrl,
   createRequireOfficeAuth,
@@ -110,6 +111,7 @@ const {
   ensureSelfSignedCertAsync,
   getLocalCertInfo,
   getTlsStatus,
+  enforceAllowedHost,
   createCorsMiddleware,
   enforceSameSiteFetch,
   applySecurityHeaders,
@@ -307,6 +309,7 @@ if (process.env.AIRBRIDGE_TRUST_PROXY === '1') {
   app.set('trust proxy', 1);
 }
 
+app.use(enforceAllowedHost(getActiveOriginPorts));
 app.use(createCorsMiddleware(getActiveOriginPorts));
 
 // Security: Harden browser response headers (clickjacking, MIME sniffing, referrer leakage)
@@ -1713,9 +1716,22 @@ function kickDeviceById(deviceId) {
   trayController?.scheduleRefresh();
 }
 
-// Enforce Origin, Session Validation & Rate Limiting on WebSocket Upgrade Requests
+// Enforce Host, Origin, Session Validation & Rate Limiting on WebSocket Upgrade Requests
 function handleUpgradeRequest(req, socket, head) {
-  if (!isAllowedBrowserOrigin(req, getActiveOriginPorts(req, socket))) {
+  const activePorts = getActiveOriginPorts(req, socket);
+  if (!isAllowedRequestHost(req, activePorts)) {
+    const rawHost = Array.isArray(req?.headers?.host)
+      ? req.headers.host.join(', ')
+      : String(req?.headers?.host || 'missing');
+    recordSecurityEvent('host_rejected', {
+      ip: getNormalizedRemoteAddress(req),
+      detail: `Blocked WebSocket Host header: ${rawHost.slice(0, 120)}`,
+    });
+    socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+  if (!isAllowedBrowserOrigin(req, activePorts)) {
     socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
     socket.destroy();
     return;
@@ -2008,6 +2024,19 @@ wss.on('connection', (ws, req, wsAuthContext) => {
   };
 
   connectedClients.set(ws, initialDeviceInfo);
+
+  function getCurrentDeviceName() {
+    const currentDevice = connectedClients.get(ws);
+    if (
+      currentDevice &&
+      typeof currentDevice.name === 'string' &&
+      currentDevice.name.trim()
+    ) {
+      return currentDevice.name.trim();
+    }
+    return initialDeviceInfo.name;
+  }
+
   osClipboardPoller?.refresh();
   trayController?.scheduleRefresh();
 
@@ -2371,7 +2400,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
             from:
               (typeof msg.payload.from === 'string' &&
                 msg.payload.from.trim().slice(0, 80)) ||
-              initialDeviceInfo.name,
+              getCurrentDeviceName(),
             fromId: clientId,
             timestamp:
               typeof msg.payload.timestamp === 'number' &&
@@ -2408,7 +2437,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           const payload = {
             type: 'ring_device',
             target: msg.target,
-            from: initialDeviceInfo.name,
+            from: getCurrentDeviceName(),
             timestamp: Date.now(),
           };
           if (targetDeviceId) {
@@ -2481,11 +2510,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
               typeof senderInfo.id === 'string' &&
               senderInfo.id.trim()) ||
             clientId;
-          const senderName =
-            (senderInfo &&
-              typeof senderInfo.name === 'string' &&
-              senderInfo.name.trim()) ||
-            initialDeviceInfo.name;
+          const senderName = getCurrentDeviceName();
 
           const delivered = sendToDevice(targetDeviceId, {
             type: 'open_url_request',
@@ -2524,7 +2549,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           playHostAlertSound();
           broadcast({
             type: 'toast',
-            message: `Ping received from ${initialDeviceInfo.name}`,
+            message: `Ping received from ${getCurrentDeviceName()}`,
           });
           break;
         }
@@ -2614,7 +2639,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
             const chatMsg = buildChatMessage({
               payload: msg.payload,
               text: trimmedText,
-              defaultFrom: initialDeviceInfo.name,
+              defaultFrom: getCurrentDeviceName(),
               fromId: clientId,
               attachments,
               targetId: rawTargetId,
@@ -2642,7 +2667,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           const chatMsg = buildChatMessage({
             payload: msg.payload,
             text: trimmedText,
-            defaultFrom: initialDeviceInfo.name,
+            defaultFrom: getCurrentDeviceName(),
             fromId: clientId,
             attachments,
           });
@@ -2737,7 +2762,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           const delivered = sendToDevice(targetId, {
             type: 'direct_signal',
             fromId: senderInfo.id || clientId,
-            fromName: senderInfo.name || initialDeviceInfo.name,
+            fromName: getCurrentDeviceName(),
             signal,
           });
           if (!delivered) {
@@ -3244,6 +3269,8 @@ app.use(
     getUploadsDir,
     stateStore,
     getDirectoryStatsAsync: filesRouter.getDirectoryStatsAsync,
+    invalidateCache: filesRouter.invalidateCache,
+    broadcast,
   }),
 );
 

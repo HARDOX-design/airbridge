@@ -835,6 +835,76 @@ func (s *Server) preflightLifecycleAction(w http.ResponseWriter, r *http.Request
 	return activeRuntime, true
 }
 
+func (s *Server) writeRestartError(
+	w http.ResponseWriter,
+	remoteIP string,
+	statusCode int,
+	code string,
+	errMsg string,
+	auditDetail string,
+	rolledBack bool,
+	activeRuntime netinfo.RuntimePorts,
+) {
+	if code == "" {
+		code = "BIND_FAILED"
+	}
+	if errMsg == "" {
+		errMsg = "Failed to restart server on updated ports"
+	}
+	if statusCode == 0 {
+		if code == "EADDRINUSE" {
+			statusCode = http.StatusConflict
+		} else {
+			statusCode = http.StatusInternalServerError
+		}
+	}
+	if auditDetail == "" {
+		auditDetail = fmt.Sprintf("%s: %s", code, errMsg)
+	}
+	s.sec.LogAudit("server_restart_failed", remoteIP, auditDetail)
+	writeJSON(w, statusCode, map[string]any{
+		"error":         errMsg,
+		"code":          code,
+		"rolledBack":    rolledBack,
+		"activeRuntime": activeRuntime,
+	})
+}
+
+func (s *Server) writeRestartSuccess(
+	w http.ResponseWriter,
+	remoteIP string,
+	primaryIP string,
+	prevHTTPPort int,
+	staged bool,
+	responseActive netinfo.RuntimePorts,
+	targetRuntime netinfo.RuntimePorts,
+	afterDelay func(),
+) {
+	endpoints := formatRestartEndpoints(primaryIP, targetRuntime)
+	actionVerb := "Rebinding"
+	if staged {
+		actionVerb = "Rebound"
+	}
+	s.sec.LogAudit(
+		"server_restarted",
+		remoteIP,
+		fmt.Sprintf("%s from HTTP %d to HTTP %d%s", actionVerb, prevHTTPPort, targetRuntime.HTTPPort, endpoints.httpsLog),
+	)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":          true,
+		"restarting":       true,
+		"staged":           staged,
+		"bound":            staged,
+		"activeRuntime":    responseActive,
+		"targetRuntime":    targetRuntime,
+		"redirectUrl":      endpoints.redirectURL,
+		"primaryUrl":       endpoints.primaryURL,
+		"httpsRedirectUrl": endpoints.httpsRedirectURL,
+	})
+	flushAndRunAfterDelay(w, afterDelay)
+}
+
 func (s *Server) handleNetworkSettingsRestart(w http.ResponseWriter, r *http.Request) {
 	activeRuntime, ok := s.preflightLifecycleAction(w, r, "Only the host machine can restart the server")
 	if !ok {
@@ -848,68 +918,26 @@ func (s *Server) handleNetworkSettingsRestart(w http.ResponseWriter, r *http.Req
 	if s.lifecycle.CanStageRebind(settings) {
 		res := s.lifecycle.Rebind(settings, true)
 		if !res.OK {
-			statusCode := res.StatusCode
-			if statusCode == 0 {
-				if res.Code == "EADDRINUSE" {
-					statusCode = http.StatusConflict
-				} else {
-					statusCode = http.StatusInternalServerError
-				}
-			}
-			code := res.Code
-			if code == "" {
-				code = "BIND_FAILED"
-			}
-			errMsg := res.Error
-			if errMsg == "" {
-				errMsg = "Failed to restart server on updated ports"
-			}
-			s.sec.LogAudit("server_restart_failed", remoteIP, fmt.Sprintf("%s: %s", code, errMsg))
-			writeJSON(w, statusCode, map[string]any{
-				"error":         errMsg,
-				"code":          code,
-				"rolledBack":    res.RolledBack,
-				"activeRuntime": res.ActiveRuntime,
-			})
+			s.writeRestartError(w, remoteIP, res.StatusCode, res.Code, res.Error, "", res.RolledBack, res.ActiveRuntime)
 			return
 		}
 
 		confirmed := res.ActiveRuntime
-		endpoints := formatRestartEndpoints(info.PrimaryIP, confirmed)
-
-		s.sec.LogAudit(
-			"server_restarted",
-			remoteIP,
-			fmt.Sprintf("Rebound from HTTP %d to HTTP %d%s", activeRuntime.HTTPPort, confirmed.HTTPPort, endpoints.httpsLog),
-		)
-
-		writeJSON(w, http.StatusOK, map[string]any{
-			"success":          true,
-			"restarting":       true,
-			"staged":           true,
-			"bound":            true,
-			"activeRuntime":    confirmed,
-			"targetRuntime":    confirmed,
-			"redirectUrl":      endpoints.redirectURL,
-			"primaryUrl":       endpoints.primaryURL,
-			"httpsRedirectUrl": endpoints.httpsRedirectURL,
-		})
-		flushAndRunAfterDelay(w, res.Teardown)
+		s.writeRestartSuccess(w, remoteIP, info.PrimaryIP, activeRuntime.HTTPPort, true, confirmed, confirmed, res.Teardown)
 		return
 	}
 
 	if code, proto, port, errMsg, ok := s.lifecycle.CheckPortsAvailable(settings); !ok {
-		s.sec.LogAudit("server_restart_failed", remoteIP, fmt.Sprintf("%s on %s port %d: %s", code, proto, port, errMsg))
-		statusCode := http.StatusInternalServerError
-		if code == "EADDRINUSE" {
-			statusCode = http.StatusConflict
-		}
-		writeJSON(w, statusCode, map[string]any{
-			"error":         errMsg,
-			"code":          code,
-			"rolledBack":    true,
-			"activeRuntime": activeRuntime,
-		})
+		s.writeRestartError(
+			w,
+			remoteIP,
+			0,
+			code,
+			errMsg,
+			fmt.Sprintf("%s on %s port %d: %s", code, proto, port, errMsg),
+			true,
+			activeRuntime,
+		)
 		return
 	}
 
@@ -923,26 +951,7 @@ func (s *Server) handleNetworkSettingsRestart(w http.ResponseWriter, r *http.Req
 		HTTPSPort:    targetHTTPSPtr,
 		HTTPSEnabled: settings.HTTPSEnabled,
 	}
-	endpoints := formatRestartEndpoints(info.PrimaryIP, targetRuntime)
-
-	s.sec.LogAudit(
-		"server_restarted",
-		remoteIP,
-		fmt.Sprintf("Rebinding from HTTP %d to HTTP %d%s", activeRuntime.HTTPPort, targetRuntime.HTTPPort, endpoints.httpsLog),
-	)
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"success":          true,
-		"restarting":       true,
-		"staged":           false,
-		"bound":            false,
-		"activeRuntime":    activeRuntime,
-		"targetRuntime":    targetRuntime,
-		"redirectUrl":      endpoints.redirectURL,
-		"primaryUrl":       endpoints.primaryURL,
-		"httpsRedirectUrl": endpoints.httpsRedirectURL,
-	})
-	flushAndRunAfterDelay(w, func() {
+	s.writeRestartSuccess(w, remoteIP, info.PrimaryIP, activeRuntime.HTTPPort, false, activeRuntime, targetRuntime, func() {
 		_ = s.lifecycle.Rebind(settings, false)
 	})
 }

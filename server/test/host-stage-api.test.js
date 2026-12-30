@@ -1089,4 +1089,39 @@ describe('POST /api/host/stage security & local staging', () => {
       await new Promise((resolve) => server.close(resolve));
     }
   });
+
+  it('reports skippedSymlinks when staging a directory containing symbolic links', async () => {
+    const dirRoot = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'stage-symlinks-'));
+    const folder = path.join(dirRoot, 'sym-bundle');
+    fs.mkdirSync(path.join(folder, 'nested'), { recursive: true });
+    const regularFile = path.join(folder, 'note.txt');
+    fs.writeFileSync(regularFile, 'hello');
+    fs.symlinkSync(regularFile, path.join(folder, 'root-link.txt'));
+    fs.symlinkSync(regularFile, path.join(folder, 'nested', 'nested-link.txt'));
+
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    const baseUrl = `http://127.0.0.1:${port}`;
+    try {
+      const stageRes = await fetch(`${baseUrl}/api/host/stage`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ paths: [folder] }),
+      });
+      assert.equal(stageRes.status, 200);
+      const stageData = await stageRes.json();
+      assert.equal(stageData.success, true);
+      assert.equal(stageData.files.length, 1);
+      assert.equal(stageData.files[0].relativePath, 'sym-bundle/note.txt');
+      assert.deepEqual(stageData.skippedSymlinks, [
+        'sym-bundle/nested/nested-link.txt',
+        'sym-bundle/root-link.txt',
+      ]);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
 });

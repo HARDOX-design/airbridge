@@ -48,6 +48,9 @@ function hasSendOnlyFlags(parsed) {
     parsed.qrPin !== null ||
     parsed.qrMaxDownloads !== null ||
     parsed.qrSingleUse ||
+    parsed.wait ||
+    parsed.waitTimeoutMs !== null ||
+    parsed.ephemeral ||
     (Array.isArray(parsed.recipients) && parsed.recipients.length > 0) ||
     (Array.isArray(parsed.exclude) && parsed.exclude.length > 0) ||
     (Array.isArray(parsed.excludeFiles) && parsed.excludeFiles.length > 0) ||
@@ -489,6 +492,37 @@ async function runCli(argv, io = {}) {
       };
     };
 
+    const prepareServerControl = () => {
+      const serverControl = require('./lib/serverControl');
+      const target = serverControl.resolveCliConnectionTarget(parsed, {
+        ...profileOptions,
+        allowDefaultHost: false,
+      });
+      const { effectiveFetchImpl, httpsAgent } = configureTlsClient({
+        caCert: target.caCert,
+        fingerprint: target.fingerprint,
+        insecure: parsed.insecure,
+      });
+      return {
+        serverControl,
+        effectiveFetchImpl,
+        options: {
+          baseUrl: target.baseUrl,
+          host: target.host,
+          port: target.port,
+          portExplicit: target.portExplicit,
+          url: target.url,
+          hostAlias: target.hostAlias,
+          targetSource: target.targetSource,
+          env,
+          appDataDir: io.appDataDir || undefined,
+          homeDir: io.homeDir || undefined,
+          probeImpl: io.probeImpl || undefined,
+          httpsAgent,
+        },
+      };
+    };
+
     if (parsed.command === 'autostart') {
       const {
         enableAutostart,
@@ -763,6 +797,7 @@ async function runCli(argv, io = {}) {
 
     if (parsed.command === 'hosts') {
       const {
+        getHostProfile,
         listHostProfiles,
         upsertHostProfile,
         removeHostProfile,
@@ -783,15 +818,24 @@ async function runCli(argv, io = {}) {
           );
           return 0;
         }
+        const formatHostTlsMode = (host) => {
+          const hasFp = Boolean(host && host.fingerprint);
+          const hasCa = Boolean(host && host.caCert);
+          if (hasFp && hasCa) return 'fingerprint+ca';
+          if (hasFp) return 'fingerprint';
+          if (hasCa) return 'ca-cert';
+          return '-';
+        };
         const rows = listed.hosts.map((host) => [
           host.isDefault ? '*' : '',
           host.alias,
           host.baseUrl,
           host.hostname || '-',
           host.hasPin ? '****' : '-',
+          formatHostTlsMode(host),
         ]);
         stdout.write(
-          `${formatTable(['DEFAULT', 'ALIAS', 'URL', 'HOSTNAME', 'PIN'], rows)}\n`,
+          `${formatTable(['DEFAULT', 'ALIAS', 'URL', 'HOSTNAME', 'PIN', 'TLS'], rows)}\n`,
         );
         return 0;
       }
@@ -819,28 +863,89 @@ async function runCli(argv, io = {}) {
           );
         }
 
+        const existingProfile = getHostProfile(alias, profileOptions);
+        let targetProtocol = null;
+        try {
+          targetProtocol = new URL(rawUrl).protocol;
+        } catch {
+          targetProtocol = null;
+        }
+        const isHttpTarget = targetProtocol === 'http:';
+
         const effectivePin =
           parsed.cliFlags.pin !== null
             ? parsed.cliFlags.pin
             : parsed.envConfig.pin !== null
               ? parsed.envConfig.pin
               : undefined;
-        const effectiveFingerprint =
-          parsed.cliFlags.fingerprint !== null
-            ? parsed.cliFlags.fingerprint
-            : parsed.envConfig.fingerprint !== null
-              ? parsed.envConfig.fingerprint
-              : undefined;
-        const effectiveCaCert =
-          parsed.cliFlags.caCert !== null
-            ? parsed.cliFlags.caCert
-            : parsed.envConfig.caCert !== null
-              ? parsed.envConfig.caCert
-              : undefined;
+
+        const hasExplicitFingerprint =
+          parsed.cliFlags.fingerprint !== null ||
+          parsed.envConfig.fingerprint !== null;
+        const hasExplicitCaCert =
+          parsed.cliFlags.caCert !== null || parsed.envConfig.caCert !== null;
+        const hasExplicitTlsFlags = hasExplicitFingerprint || hasExplicitCaCert;
+
+        const autoClearFingerprintForHttp = Boolean(
+          isHttpTarget &&
+          !hasExplicitTlsFlags &&
+          !parsed.clearFingerprint &&
+          existingProfile &&
+          existingProfile.fingerprint,
+        );
+        const autoClearCaCertForHttp = Boolean(
+          isHttpTarget &&
+          !hasExplicitTlsFlags &&
+          !parsed.clearCaCert &&
+          existingProfile &&
+          existingProfile.caCert,
+        );
+        const autoClearedTlsForHttp =
+          autoClearFingerprintForHttp || autoClearCaCertForHttp;
+
+        let upsertFingerprint;
+        let probeFingerprint;
+        if (parsed.clearFingerprint) {
+          upsertFingerprint = null;
+          probeFingerprint = null;
+        } else if (parsed.cliFlags.fingerprint !== null) {
+          upsertFingerprint = parsed.cliFlags.fingerprint;
+          probeFingerprint = parsed.cliFlags.fingerprint;
+        } else if (parsed.envConfig.fingerprint !== null) {
+          upsertFingerprint = parsed.envConfig.fingerprint;
+          probeFingerprint = parsed.envConfig.fingerprint;
+        } else if (autoClearFingerprintForHttp) {
+          upsertFingerprint = null;
+          probeFingerprint = null;
+        } else {
+          upsertFingerprint = undefined;
+          probeFingerprint =
+            (existingProfile && existingProfile.fingerprint) || undefined;
+        }
+
+        let upsertCaCert;
+        let probeCaCert;
+        if (parsed.clearCaCert) {
+          upsertCaCert = null;
+          probeCaCert = null;
+        } else if (parsed.cliFlags.caCert !== null) {
+          upsertCaCert = parsed.cliFlags.caCert;
+          probeCaCert = parsed.cliFlags.caCert;
+        } else if (parsed.envConfig.caCert !== null) {
+          upsertCaCert = parsed.envConfig.caCert;
+          probeCaCert = parsed.envConfig.caCert;
+        } else if (autoClearCaCertForHttp) {
+          upsertCaCert = null;
+          probeCaCert = null;
+        } else {
+          upsertCaCert = undefined;
+          probeCaCert =
+            (existingProfile && existingProfile.caCert) || undefined;
+        }
 
         const { httpsAgent } = configureTlsClient({
-          caCert: effectiveCaCert,
-          fingerprint: effectiveFingerprint,
+          caCert: probeCaCert,
+          fingerprint: probeFingerprint,
           insecure: parsed.insecure,
         });
 
@@ -856,7 +961,8 @@ async function runCli(argv, io = {}) {
         } catch {
           probe = { status: 'unreachable' };
         }
-        const reachable = Boolean(probe && probe.status === 'ready');
+        const probeStatus = (probe && probe.status) || 'unreachable';
+        const reachable = probeStatus === 'ready';
         const probedHostname =
           reachable &&
           probe.info &&
@@ -871,26 +977,54 @@ async function runCli(argv, io = {}) {
             baseUrl: rawUrl,
             hostname: parsed.hostname || probedHostname || undefined,
             pin: effectivePin,
-            fingerprint: effectiveFingerprint,
-            caCert: effectiveCaCert,
+            fingerprint: upsertFingerprint,
+            caCert: upsertCaCert,
             setDefault: parsed.setDefault,
           },
           profileOptions,
         );
 
+        let tlsError = null;
+        if (probeStatus === 'tls_error') {
+          const { formatTlsErrorHint } = require('./lib/tlsClient');
+          const tlsCode =
+            probe.code ||
+            (probe.error && typeof probe.error.code === 'string'
+              ? probe.error.code
+              : null);
+          const tlsMessage =
+            probe.error && typeof probe.error.message === 'string'
+              ? probe.error.message
+              : typeof probe.error === 'string'
+                ? probe.error
+                : 'TLS certificate verification failed.';
+          const tlsHint =
+            (probe.error &&
+              formatTlsErrorHint(probe.error, {
+                hostAlias: saved.redacted.alias,
+                baseUrl: saved.redacted.baseUrl,
+              })) ||
+            probe.hint ||
+            null;
+          tlsError = {
+            code: tlsCode,
+            message: tlsMessage,
+            hint: tlsHint,
+          };
+        }
+
         if (parsed.json) {
-          stdout.write(
-            `${JSON.stringify(
-              {
-                host: saved.redacted,
-                defaultHost: saved.defaultHost,
-                reachable,
-                path: saved.path,
-              },
-              null,
-              2,
-            )}\n`,
-          );
+          const jsonPayload = {
+            host: saved.redacted,
+            defaultHost: saved.defaultHost,
+            reachable,
+            probeStatus,
+            path: saved.path,
+          };
+          if (tlsError) {
+            jsonPayload.tlsError = tlsError;
+          }
+          stdout.write(`${JSON.stringify(jsonPayload, null, 2)}\n`);
         } else {
           stdout.write(
             `Saved host profile "${saved.redacted.alias}" (${saved.redacted.baseUrl})${saved.redacted.isDefault ? ' [default]' : ''}.\n`,
@@ -907,9 +1041,28 @@ async function runCli(argv, io = {}) {
           if (saved.redacted.caCert) {
             stdout.write(`  CA Cert:     ${saved.redacted.caCert}\n`);
           }
-          stdout.write(
-            `  Status:     ${reachable ? 'reachable' : 'not reachable right now (saved anyway)'}\n`,
-          );
+          if (autoClearedTlsForHttp) {
+            stdout.write(
+              '  Notice:     cleared saved TLS settings after switching to http://\n',
+            );
+          }
+          if (reachable) {
+            stdout.write('  Status:     reachable\n');
+          } else if (probeStatus === 'tls_error' && tlsError) {
+            stdout.write(
+              `  Status:     not reachable right now: TLS verification failed${tlsError.code ? ` (${tlsError.code})` : ''} (saved anyway)\n`,
+            );
+            if (tlsError.message) {
+              stdout.write(`  TLS Error:  ${tlsError.message}\n`);
+            }
+            if (tlsError.hint) {
+              stdout.write(`  Hint:       ${tlsError.hint}\n`);
+            }
+          } else {
+            stdout.write(
+              '  Status:     not reachable right now (saved anyway)\n',
+            );
+          }
         }
         return 0;
       }
@@ -996,33 +1149,8 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'status') {
-      const {
-        resolveCliConnectionTarget,
-        getServerStatus,
-      } = require('./lib/serverControl');
-      const target = resolveCliConnectionTarget(parsed, {
-        ...profileOptions,
-        allowDefaultHost: false,
-      });
-      const { httpsAgent } = configureTlsClient({
-        caCert: target.caCert,
-        fingerprint: target.fingerprint,
-        insecure: parsed.insecure,
-      });
-      const status = await getServerStatus({
-        baseUrl: target.baseUrl,
-        host: target.host,
-        port: target.port,
-        portExplicit: target.portExplicit,
-        url: target.url,
-        hostAlias: target.hostAlias,
-        targetSource: target.targetSource,
-        env,
-        appDataDir: io.appDataDir || undefined,
-        homeDir: io.homeDir || undefined,
-        probeImpl: io.probeImpl || undefined,
-        httpsAgent,
-      });
+      const { serverControl, options } = prepareServerControl();
+      const status = await serverControl.getServerStatus(options);
       if (parsed.json) {
         stdout.write(`${JSON.stringify(status, null, 2)}\n`);
       } else if (status.running) {
@@ -1096,33 +1224,10 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'start') {
-      const {
-        resolveCliConnectionTarget,
-        startServer,
-      } = require('./lib/serverControl');
-      const target = resolveCliConnectionTarget(parsed, {
-        ...profileOptions,
-        allowDefaultHost: false,
-      });
-      const { httpsAgent } = configureTlsClient({
-        caCert: target.caCert,
-        fingerprint: target.fingerprint,
-        insecure: parsed.insecure,
-      });
-      const result = await startServer({
-        baseUrl: target.baseUrl,
-        host: target.host,
-        port: target.port,
-        portExplicit: target.portExplicit,
-        url: target.url,
-        hostAlias: target.hostAlias,
-        targetSource: target.targetSource,
+      const { serverControl, options } = prepareServerControl();
+      const result = await serverControl.startServer({
+        ...options,
         projectRoot,
-        env,
-        appDataDir: io.appDataDir || undefined,
-        homeDir: io.homeDir || undefined,
-        probeImpl: io.probeImpl || undefined,
-        httpsAgent,
       });
       if (parsed.json) {
         stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -1143,33 +1248,11 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'stop') {
-      const {
-        resolveCliConnectionTarget,
-        stopServer,
-      } = require('./lib/serverControl');
-      const target = resolveCliConnectionTarget(parsed, {
-        ...profileOptions,
-        allowDefaultHost: false,
-      });
-      const { effectiveFetchImpl, httpsAgent } = configureTlsClient({
-        caCert: target.caCert,
-        fingerprint: target.fingerprint,
-        insecure: parsed.insecure,
-      });
-      const result = await stopServer({
-        baseUrl: target.baseUrl,
-        host: target.host,
-        port: target.port,
-        portExplicit: target.portExplicit,
-        url: target.url,
-        hostAlias: target.hostAlias,
-        targetSource: target.targetSource,
-        env,
-        appDataDir: io.appDataDir || undefined,
-        homeDir: io.homeDir || undefined,
+      const { serverControl, effectiveFetchImpl, options } =
+        prepareServerControl();
+      const result = await serverControl.stopServer({
+        ...options,
         fetchImpl: effectiveFetchImpl,
-        probeImpl: io.probeImpl || undefined,
-        httpsAgent,
       });
       if (parsed.json) {
         stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -1186,34 +1269,12 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'restart') {
-      const {
-        resolveCliConnectionTarget,
-        restartServer,
-      } = require('./lib/serverControl');
-      const target = resolveCliConnectionTarget(parsed, {
-        ...profileOptions,
-        allowDefaultHost: false,
-      });
-      const { effectiveFetchImpl, httpsAgent } = configureTlsClient({
-        caCert: target.caCert,
-        fingerprint: target.fingerprint,
-        insecure: parsed.insecure,
-      });
-      const result = await restartServer({
-        baseUrl: target.baseUrl,
-        host: target.host,
-        port: target.port,
-        portExplicit: target.portExplicit,
-        url: target.url,
-        hostAlias: target.hostAlias,
-        targetSource: target.targetSource,
+      const { serverControl, effectiveFetchImpl, options } =
+        prepareServerControl();
+      const result = await serverControl.restartServer({
+        ...options,
         projectRoot,
-        env,
-        appDataDir: io.appDataDir || undefined,
-        homeDir: io.homeDir || undefined,
         fetchImpl: effectiveFetchImpl,
-        probeImpl: io.probeImpl || undefined,
-        httpsAgent,
       });
       if (parsed.json) {
         stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -2055,6 +2116,7 @@ async function runCli(argv, io = {}) {
 
       let response = null;
       let skippedHidden = [];
+      let skippedSymlinks = [];
 
       try {
         await runWithTransferAbortSignal(io.signal, async (signal) => {
@@ -2088,6 +2150,8 @@ async function runCli(argv, io = {}) {
               !parsed.encrypt &&
               !parsed.throttleBytesPerSec &&
               !parsed.resume &&
+              !parsed.git &&
+              !parsed.followSymlinks &&
               isLoopbackHost(target.host)
                 ? readHostRuntimeToken(target.port, env)
                 : null;
@@ -2107,6 +2171,11 @@ async function runCli(argv, io = {}) {
                   response && response.skippedHidden,
                 )
                   ? response.skippedHidden
+                  : [];
+                skippedSymlinks = Array.isArray(
+                  response && response.skippedSymlinks,
+                )
+                  ? response.skippedSymlinks
                   : [];
               } catch (stageErr) {
                 // Fall back to CLI-filtered HTTP upload if the host token is stale,
@@ -2132,6 +2201,8 @@ async function runCli(argv, io = {}) {
                 inputPaths: parsed.paths,
                 cwd,
                 excludePatterns,
+                git: parsed.git,
+                followSymlinks: parsed.followSymlinks,
                 recipients: parsed.recipients,
                 sender: parsed.sender || undefined,
                 pin: target.pin,
@@ -2164,6 +2235,11 @@ async function runCli(argv, io = {}) {
               });
               skippedHidden = Array.isArray(response && response.skippedHidden)
                 ? response.skippedHidden
+                : [];
+              skippedSymlinks = Array.isArray(
+                response && response.skippedSymlinks,
+              )
+                ? response.skippedSymlinks
                 : [];
             }
           }
@@ -2204,6 +2280,7 @@ async function runCli(argv, io = {}) {
           qrExpire: parsed.qrExpire,
           qrMaxDownloads: parsed.qrMaxDownloads,
           qrSingleUse: parsed.qrSingleUse,
+          ephemeral: parsed.ephemeral,
           fetchImpl: effectiveFetchImpl,
         };
         if (Object.hasOwn(io, 'qrModule')) {
@@ -2219,36 +2296,26 @@ async function runCli(argv, io = {}) {
         profileOptions,
       );
 
-      if (parsed.json) {
-        stdout.write(
-          `${JSON.stringify(
-            {
-              ...response,
-              skippedHidden,
-              serverStarted: serverState.started,
-              ...(rememberedHost ? { rememberedHost } : {}),
-              ...(shareLink
-                ? {
-                    shareLink: {
-                      id: shareLink.id,
-                      token: shareLink.token,
-                      url: shareLink.shareUrl,
-                      sharePath: shareLink.sharePath,
-                      expiresIn: shareLink.expiresIn,
-                      expiresAt: shareLink.expiresAt,
-                      requirePin: shareLink.requirePin,
-                      pin: shareLink.pin,
-                      maxDownloads: shareLink.maxDownloads,
-                      singleUse: shareLink.singleUse,
-                    },
-                  }
-                : {}),
-            },
-            null,
-            2,
-          )}\n`,
-        );
-      } else {
+      const buildShareLinkJson = () =>
+        shareLink
+          ? {
+              shareLink: {
+                id: shareLink.id,
+                token: shareLink.token,
+                url: shareLink.shareUrl,
+                sharePath: shareLink.sharePath,
+                expiresIn: shareLink.expiresIn,
+                expiresAt: shareLink.expiresAt,
+                requirePin: shareLink.requirePin,
+                pin: shareLink.pin,
+                maxDownloads: shareLink.maxDownloads,
+                singleUse: shareLink.singleUse,
+                ephemeral: Boolean(shareLink.ephemeral),
+              },
+            }
+          : {};
+
+      if (!parsed.json) {
         if (serverState.started) {
           stdout.write(`Started local AirBridge server at ${target.baseUrl}\n`);
         }
@@ -2267,6 +2334,17 @@ async function runCli(argv, io = {}) {
             `Skipped ${skippedHidden.length} hidden dot-prefixed item(s).\n`,
           );
         }
+        if (skippedSymlinks.length > 0) {
+          if (parsed.followSymlinks) {
+            stdout.write(
+              `Skipped ${skippedSymlinks.length} unsafe or broken symlink(s).\n`,
+            );
+          } else {
+            stdout.write(
+              `Skipped ${skippedSymlinks.length} symlink(s) (use --follow-symlinks to follow safe symlinks).\n`,
+            );
+          }
+        }
         if (shareLink) {
           stdout.write(`\nShare link: ${shareLink.shareUrl}\n`);
           if (shareLink.expiresIn) {
@@ -2276,6 +2354,9 @@ async function runCli(argv, io = {}) {
             stdout.write('Downloads:  1 (single-use)\n');
           } else if (typeof shareLink.maxDownloads === 'number') {
             stdout.write(`Downloads:  max ${shareLink.maxDownloads}\n`);
+          }
+          if (shareLink.ephemeral) {
+            stdout.write('Ephemeral:  yes (auto-delete after completion)\n');
           }
           if (shareLink.requirePin && shareLink.pin) {
             stdout.write(`Share PIN:  ${shareLink.pin}\n`);
@@ -2291,7 +2372,105 @@ async function runCli(argv, io = {}) {
         }
       }
 
-      if (parsed.notify) {
+      let receipt = null;
+      let exitCode = 0;
+      if (parsed.wait && shareLink) {
+        const { waitForShareReceipts } = require('./lib/shareWait');
+        const targetDownloads =
+          typeof shareLink.maxDownloads === 'number' &&
+          shareLink.maxDownloads > 0
+            ? shareLink.maxDownloads
+            : 1;
+        if (!parsed.json) {
+          const waitSuffix = parsed.waitTimeout
+            ? ` (timeout: ${parsed.waitTimeout})`
+            : '';
+          stdout.write(
+            `Waiting for ${targetDownloads === 1 ? 'recipient download' : `${targetDownloads} recipient downloads`}${waitSuffix}...\n`,
+          );
+        }
+        receipt = await waitForShareReceipts({
+          baseUrl: target.baseUrl,
+          shareLink,
+          pin: target.pin,
+          targetDownloads,
+          waitTimeoutMs: parsed.waitTimeoutMs,
+          ephemeral: Boolean(shareLink.ephemeral || parsed.ephemeral),
+          fetchImpl: effectiveFetchImpl,
+          signalTarget: io.signalTarget || process,
+          pollIntervalMs:
+            typeof io.waitPollIntervalMs === 'number'
+              ? io.waitPollIntervalMs
+              : 500,
+          onProgress: parsed.json
+            ? null
+            : (ev) => {
+                if (ev.event === 'download_started') {
+                  stdout.write(
+                    `Download ${ev.downloadCount}/${ev.targetDownloads} started...\n`,
+                  );
+                } else if (ev.event === 'download_completed') {
+                  stdout.write(
+                    `Download ${ev.completedDownloads}/${ev.targetDownloads} completed.\n`,
+                  );
+                }
+              },
+        });
+
+        if (receipt.status === 'completed') {
+          exitCode = 0;
+          if (!parsed.json) {
+            const purgeNote = receipt.ephemeral
+              ? ' Vault file(s) scheduled for automatic cleanup.'
+              : '';
+            stdout.write(
+              `Transfer confirmed (${receipt.completedDownloads}/${receipt.targetDownloads} completed).${purgeNote}\n`,
+            );
+          }
+        } else if (receipt.status === 'aborted') {
+          exitCode = 130;
+          if (!parsed.json) {
+            const revokeNote = receipt.revoked
+              ? ' Share link revoked and ephemeral file(s) purged.'
+              : '';
+            stderr.write(`Aborted waiting for download.${revokeNote}\n`);
+          }
+        } else if (receipt.status === 'timeout') {
+          exitCode = 124;
+          if (!parsed.json) {
+            stderr.write(
+              `Timed out waiting for recipient download after ${parsed.waitTimeout || `${parsed.waitTimeoutMs}ms`}.\n`,
+            );
+          }
+        } else {
+          exitCode = 1;
+          if (!parsed.json) {
+            stderr.write(
+              `Share link ended with status "${receipt.status}" (${receipt.completedDownloads}/${receipt.targetDownloads} completed).\n`,
+            );
+          }
+        }
+      }
+
+      if (parsed.json) {
+        stdout.write(
+          `${JSON.stringify(
+            {
+              ...response,
+              skippedHidden,
+              skippedSymlinks,
+              serverStarted: serverState.started,
+              ...(rememberedHost ? { rememberedHost } : {}),
+              ...buildShareLinkJson(),
+              ...(receipt ? { receipt } : {}),
+            },
+            null,
+            2,
+          )}\n`,
+        );
+      }
+
+      if (parsed.notify && exitCode === 0) {
         const { sendDesktopNotification } = require('./lib/notify');
         const msg =
           uploaded.length === 1
@@ -2299,7 +2478,7 @@ async function runCli(argv, io = {}) {
             : `Sent ${uploaded.length} files (${formatBytes(totalBytes)})`;
         await sendDesktopNotification('AirBridge', msg);
       }
-      return 0;
+      return exitCode;
     }
 
     throw new Error(`Unsupported command: ${parsed.command}`);
