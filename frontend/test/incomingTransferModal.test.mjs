@@ -276,6 +276,23 @@ async function run() {
       const queueBadgeVisual = queueBadgeSrOnly.locator('..').locator('span[aria-hidden="true"]');
       assert.equal((await queueBadgeVisual.textContent()).trim(), '1 / 3');
 
+      // Initial focus lands on the Accept button with keycap hints and unchanged accessible names
+      const initialAcceptBtn = page.getByRole('button', { name: 'Accept (2)', exact: true });
+      const initialDeclineBtn = page.getByRole('button', { name: 'Decline', exact: true });
+      assert.equal(await initialAcceptBtn.getAttribute('aria-keyshortcuts'), 'Enter');
+      assert.equal(await initialDeclineBtn.getAttribute('aria-keyshortcuts'), 'Escape');
+      assert.equal(
+        (await initialAcceptBtn.locator('kbd[aria-hidden="true"]').textContent()).trim(),
+        'Enter'
+      );
+      assert.equal(
+        (await initialDeclineBtn.locator('kbd[aria-hidden="true"]').textContent()).trim(),
+        'Esc'
+      );
+      await page.waitForFunction(
+        () => document.activeElement?.getAttribute('aria-keyshortcuts') === 'Enter'
+      );
+
       if (captureScreenshots) {
         await page.screenshot({ path: '/tmp/receive-modal-initial.png' });
       }
@@ -284,33 +301,42 @@ async function run() {
       await page.mouse.click(12, 12);
       assert.deepEqual(JSON.parse(await page.getByTestId('responses-json').textContent()), []);
 
-      // Stray Escape at modal level must NOT decline
-      await page.keyboard.press('Escape');
+      // Focused non-Accept button (Override folder) preserves Enter behavior instead of accepting
+      const overrideBtn = page.getByRole('button', { name: 'Override folder' });
+      await overrideBtn.focus();
+      await page.keyboard.press('Enter');
+      const folderInput = page.getByLabel('Session destination folder override');
+      await folderInput.waitFor({ state: 'visible' });
       assert.deepEqual(JSON.parse(await page.getByTestId('responses-json').textContent()), []);
 
-      // Folder override Escape cancels inline edit only
-      await page.getByRole('button', { name: 'Override folder' }).click();
-      const folderInput = page.getByLabel('Session destination folder override');
+      // Folder override Escape cancels inline edit only (must not decline modal)
       await folderInput.fill('/tmp/cancelled-folder');
       await page.keyboard.press('Escape');
       await folderInput.waitFor({ state: 'hidden' });
       assert.deepEqual(JSON.parse(await page.getByTestId('responses-json').textContent()), []);
 
-      // Inline filename rename Escape cancels inline edit only
-      await page.getByRole('button', { name: 'Rename Design_Assets/hero.png' }).click();
+      // Focused non-Accept button (Rename) preserves Enter behavior instead of accepting
+      const renameBtn = page.getByRole('button', { name: 'Rename Design_Assets/hero.png' });
+      await renameBtn.focus();
+      await page.keyboard.press('Enter');
       const renameInput = page.getByLabel('Edit filename for Design_Assets/hero.png');
+      await renameInput.waitFor({ state: 'visible' });
+      assert.deepEqual(JSON.parse(await page.getByTestId('responses-json').textContent()), []);
+
+      // Inline filename rename Escape cancels inline edit only (must not decline modal)
       await renameInput.fill('Design_Assets/cancelled.png');
       await page.keyboard.press('Escape');
       await renameInput.waitFor({ state: 'hidden' });
       assert.deepEqual(JSON.parse(await page.getByTestId('responses-json').textContent()), []);
 
-      // Inline rename commit triggers live collision preview and clears Conflict badge
+      // Inline rename commit triggers live collision preview and clears Conflict badge (must not accept modal)
       await page.getByRole('button', { name: 'Rename Design_Assets/hero.png' }).click();
       const renameInput2 = page.getByLabel('Edit filename for Design_Assets/hero.png');
       await renameInput2.fill('Design_Assets/hero_v2.png');
       await page.keyboard.press('Enter');
       await page.getByText('Conflict', { exact: true }).waitFor({ state: 'hidden' });
       assert.equal(await page.getByText('Conflict', { exact: true }).count(), 0);
+      assert.deepEqual(JSON.parse(await page.getByTestId('responses-json').textContent()), []);
 
       // Folder override to /all-conflicts surfaces 2 collisions
       await page.getByRole('button', { name: 'Override folder' }).click();
@@ -320,14 +346,25 @@ async function run() {
       await page.getByText('2 file name conflict(s) detected').waitFor({ state: 'visible' });
       assert.equal(await page.getByText('Conflict', { exact: true }).count(), 2);
 
-      // Skipping all files disables Accept (0)
+      // Focused Skip buttons preserve Enter behavior and skipping all files disables Accept (0)
       const skipButtons = page.getByRole('button', { name: 'Skip' });
       assert.equal(await skipButtons.count(), 2);
-      await skipButtons.nth(0).click();
-      await skipButtons.nth(1).click();
+      await skipButtons.nth(0).focus();
+      await page.keyboard.press('Enter');
+      await skipButtons.nth(1).focus();
+      await page.keyboard.press('Enter');
 
-      const acceptBtn = page.getByRole('button', { name: 'Accept (0)' });
+      const acceptBtn = page.getByRole('button', { name: 'Accept (0)', exact: true });
       assert.equal(await acceptBtn.isDisabled(), true, 'Accept button must be disabled when acceptedCount === 0');
+
+      // Pressing Enter when acceptedCount === 0 must be ignored
+      await page.locator('[role="region"]').focus();
+      await page.keyboard.press('Enter');
+      assert.deepEqual(
+        JSON.parse(await page.getByTestId('responses-json').textContent()),
+        [],
+        'Enter must not accept when acceptedCount === 0'
+      );
 
       if (captureScreenshots) {
         await page.waitForTimeout(250);
@@ -347,7 +384,7 @@ async function run() {
       await page.waitForTimeout(300);
       assert.equal(await page.getByText('Conflict', { exact: true }).count(), 0);
       assert.equal(await page.getByText('file name conflict(s) detected').count(), 0);
-      const acceptEnabledBtn = page.getByRole('button', { name: 'Accept (2)' });
+      const acceptEnabledBtn = page.getByRole('button', { name: 'Accept (2)', exact: true });
       assert.equal(await acceptEnabledBtn.isDisabled(), false, 'Accept button should re-enable after collisions clear');
 
       // Invalid folder override shows inline alert and keeps modal open
@@ -360,7 +397,53 @@ async function run() {
       assert.deepEqual(JSON.parse(await page.getByTestId('responses-json').textContent()), []);
 
       await page.close();
-      console.log('PASS: IncomingTransferModal Escape, backdrop, collision preview, stale guard, and 0-file disable');
+      console.log('PASS: IncomingTransferModal backdrop, inline edit protection, collision preview, stale guard, and 0-file disable');
+    }
+
+    // 3. Verify IncomingTransferModal modal-level Enter accept, Escape decline, and Decline button Enter preservation
+    {
+      // 3a. Enter on open accepts immediately (initialFocusRef is on Accept, not Close)
+      const acceptPage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await acceptPage.goto(`${baseUrl}/__incoming_modal_harness?mode=incoming`, { waitUntil: 'networkidle' });
+      await acceptPage.waitForFunction(
+        () => document.activeElement?.getAttribute('aria-keyshortcuts') === 'Enter'
+      );
+      await acceptPage.keyboard.press('Enter');
+      await acceptPage.waitForFunction(
+        () => JSON.parse(document.querySelector('[data-testid="responses-json"]')?.textContent || '[]').length === 1
+      );
+      const acceptResponses = JSON.parse(await acceptPage.getByTestId('responses-json').textContent());
+      assert.equal(acceptResponses.length, 1);
+      assert.equal(acceptResponses[0].decision.approved, true, 'Enter on open must accept transfer');
+      await acceptPage.close();
+
+      // 3b. Escape at modal level with no inline edit declines
+      const escPage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await escPage.goto(`${baseUrl}/__incoming_modal_harness?mode=incoming`, { waitUntil: 'networkidle' });
+      await escPage.waitForSelector('[role="dialog"]', { state: 'visible' });
+      await escPage.keyboard.press('Escape');
+      await escPage.waitForFunction(
+        () => JSON.parse(document.querySelector('[data-testid="responses-json"]')?.textContent || '[]').length === 1
+      );
+      const escResponses = JSON.parse(await escPage.getByTestId('responses-json').textContent());
+      assert.equal(escResponses.length, 1);
+      assert.equal(escResponses[0].decision.approved, false, 'Modal-level Escape must decline transfer');
+      await escPage.close();
+
+      // 3c. Enter while focused on Decline activates Decline instead of Accept
+      const declineFocusPage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await declineFocusPage.goto(`${baseUrl}/__incoming_modal_harness?mode=incoming`, { waitUntil: 'networkidle' });
+      await declineFocusPage.getByRole('button', { name: 'Decline', exact: true }).focus();
+      await declineFocusPage.keyboard.press('Enter');
+      await declineFocusPage.waitForFunction(
+        () => JSON.parse(document.querySelector('[data-testid="responses-json"]')?.textContent || '[]').length === 1
+      );
+      const declineResponses = JSON.parse(await declineFocusPage.getByTestId('responses-json').textContent());
+      assert.equal(declineResponses.length, 1);
+      assert.equal(declineResponses[0].decision.approved, false, 'Enter on focused Decline must decline, not accept');
+      await declineFocusPage.close();
+
+      console.log('PASS: IncomingTransferModal Enter accept, Escape decline, and focused Decline preservation');
     }
   } finally {
     await browser.close();
