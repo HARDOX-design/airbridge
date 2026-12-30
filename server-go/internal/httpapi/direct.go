@@ -20,22 +20,74 @@ const (
 	directPipeBatchOfferRateLimit = 300
 )
 
-func sanitizeDirectToken(raw string, maxLen int) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
 		return ""
 	}
-	if len(s) > maxLen {
-		s = s[:maxLen]
+	if len(s) <= maxRunes {
+		return s
 	}
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return s[:i]
+		}
+		count++
+	}
+	return s
+}
+
+func isEncodeURIUnescaped(c byte) bool {
+	return (c >= 'a' && c <= 'z') ||
+		(c >= 'A' && c <= 'Z') ||
+		(c >= '0' && c <= '9') ||
+		c == ';' || c == ',' || c == '/' || c == '?' ||
+		c == ':' || c == '@' || c == '&' || c == '=' ||
+		c == '+' || c == '$' || c == '-' || c == '_' ||
+		c == '.' || c == '!' || c == '~' || c == '*' ||
+		c == '\'' || c == '(' || c == ')' || c == '#'
+}
+
+func formatHeaderSafePath(value string) string {
+	needsEncoding := false
+	for i := 0; i < len(value); i++ {
+		if value[i] < 0x20 || value[i] > 0x7e {
+			needsEncoding = true
+			break
+		}
+	}
+	if !needsEncoding {
+		return value
+	}
+	const hexDigits = "0123456789ABCDEF"
+	var b strings.Builder
+	b.Grow(len(value) * 3)
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if isEncodeURIUnescaped(c) {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('%')
+			b.WriteByte(hexDigits[c>>4])
+			b.WriteByte(hexDigits[c&0x0f])
+		}
+	}
+	return b.String()
+}
+
+func sanitizeDirectToken(raw string, maxLen int) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || maxLen <= 0 {
+		return ""
+	}
+	s = truncateRunes(s, maxLen)
 	var b strings.Builder
 	b.Grow(len(s))
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 0x20 || ch == 0x7f {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
 			continue
 		}
-		b.WriteByte(ch)
+		b.WriteRune(r)
 	}
 	return b.String()
 }
@@ -60,10 +112,7 @@ func sanitizeRelativeDisplayPath(raw string) string {
 		clean = append(clean, seg)
 	}
 	joined := strings.Join(clean, "/")
-	if len(joined) > 512 {
-		joined = joined[:512]
-	}
-	return joined
+	return truncateRunes(joined, 512)
 }
 
 func (s *Server) registerDirectRoutes() {
@@ -257,12 +306,11 @@ func (s *Server) handleDirectPipeDownload(w http.ResponseWriter, r *http.Request
 	})
 	defer stopDownload()
 
-	safeName := strings.ReplaceAll(offer.Filename, `"`, "_")
 	w.Header().Set("Content-Type", offer.ContentType)
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, safeName))
+	w.Header().Set("Content-Disposition", formatContentDisposition("attachment", offer.Filename))
 	w.Header().Set("Cache-Control", "no-store")
 	if offer.RelativePath != "" {
-		w.Header().Set("X-AirBridge-Relative-Path", offer.RelativePath)
+		w.Header().Set("X-AirBridge-Relative-Path", formatHeaderSafePath(offer.RelativePath))
 	}
 	if offer.BatchID != "" {
 		w.Header().Set("X-AirBridge-Batch-Id", offer.BatchID)
