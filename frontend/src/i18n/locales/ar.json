@@ -1581,6 +1581,7 @@
   "fileTransfer.searchMatchesSingle": "ملف واحد ({count}) مطابق في الخزنة المشتركة",
   "fileTransfer.searchMatchesPlural": "{count} ملفات مطابقة في الخزنة المشتركة",
   "fileTransfer.visibleItemsOnly": "العناصر المرئية فقط",
+  "app.hostClipPrivacyPaused": "متوقف مؤقتًا",
   "app.hostClipPrivacyProtected": "تصفية كلمات المرور مفعلة",
   "app.hostClipPrivacyOpen": "تصفية كلمات المرور متوقفة",
   "app.hostClipPrivacyButtonAria": "{status}: إعدادات خصوصية حافظة المضيف",

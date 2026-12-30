@@ -127,6 +127,7 @@ func (s *Server) handleOfficeConfigure(w http.ResponseWriter, r *http.Request) {
 	if cfg.Enabled && cfg.SessionVersion != prevCfg.SessionVersion {
 		s.hub.DisconnectNonHostPeers("office_security_updated")
 	}
+	s.notifyTrayRefresh()
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "officeSecurity": cfg})
 }
 

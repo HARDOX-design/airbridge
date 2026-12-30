@@ -1470,6 +1470,39 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               break;
             }
 
+            case 'host_clipboard_policy_updated': {
+              const rawPolicy =
+                data.hostClipboardSync && typeof data.hostClipboardSync === 'object'
+                  ? (data.hostClipboardSync as Record<string, unknown>)
+                  : (data as Record<string, unknown>);
+              if (
+                typeof rawPolicy.paused === 'boolean' ||
+                typeof rawPolicy.excludePasswords === 'boolean'
+              ) {
+                setServerInfo((prev) => {
+                  if (!prev || !prev.isHost) return prev;
+                  const prevPolicy = prev.hostClipboardSync ?? {
+                    paused: false,
+                    excludePasswords: true,
+                  };
+                  return {
+                    ...prev,
+                    hostClipboardSync: {
+                      paused:
+                        typeof rawPolicy.paused === 'boolean'
+                          ? rawPolicy.paused
+                          : prevPolicy.paused,
+                      excludePasswords:
+                        typeof rawPolicy.excludePasswords === 'boolean'
+                          ? rawPolicy.excludePasswords
+                          : prevPolicy.excludePasswords,
+                    },
+                  };
+                });
+              }
+              break;
+            }
+
             case 'network_settings_updated': {
               setServerInfo((prev) => prev ? {
                 ...prev,

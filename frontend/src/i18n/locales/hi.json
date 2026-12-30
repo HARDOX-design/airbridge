@@ -1581,6 +1581,7 @@
   "fileTransfer.searchMatchesSingle": "साझा वॉल्ट में {count} मिलान फ़ाइल",
   "fileTransfer.searchMatchesPlural": "साझा वॉल्ट में {count} मिलान फ़ाइलें",
   "fileTransfer.visibleItemsOnly": "केवल दृश्यमान आइटम",
+  "app.hostClipPrivacyPaused": "रुका हुआ",
   "app.hostClipPrivacyProtected": "पासवर्ड फ़िल्टर चालू",
   "app.hostClipPrivacyOpen": "पासवर्ड फ़िल्टर बंद",
   "app.hostClipPrivacyButtonAria": "{status}: होस्ट क्लिपबोर्ड गोपनीयता सेटिंग्स",

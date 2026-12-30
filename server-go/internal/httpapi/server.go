@@ -65,6 +65,7 @@ type Server struct {
 	onConfigChange         func()
 	onHistoryChange        func()
 	onAutostartChange      func(enabled bool)
+	onTrayRefresh          func()
 	configWriter           *persist.Writer
 	upd                    *updater.Updater
 	embedFS                fs.FS
@@ -113,6 +114,7 @@ type Options struct {
 	OnConfigChange    func()
 	OnHistoryChange   func()
 	OnAutostartChange func(enabled bool)
+	OnTrayRefresh     func()
 	ConfigWriter      *persist.Writer
 	Updater           *updater.Updater
 	EmbedFS           fs.FS
@@ -157,6 +159,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	var onConfigChange func()
 	var onHistoryChange func()
 	var onAutostartChange func(bool)
+	var onTrayRefresh func()
 	var configWriter *persist.Writer
 	var upd *updater.Updater
 	var embedFS fs.FS
@@ -190,6 +193,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		onConfigChange = opts[0].OnConfigChange
 		onHistoryChange = opts[0].OnHistoryChange
 		onAutostartChange = opts[0].OnAutostartChange
+		onTrayRefresh = opts[0].OnTrayRefresh
 		configWriter = opts[0].ConfigWriter
 		upd = opts[0].Updater
 		embedFS = opts[0].EmbedFS
@@ -249,6 +253,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		onConfigChange:    onConfigChange,
 		onHistoryChange:   onHistoryChange,
 		onAutostartChange: onAutostartChange,
+		onTrayRefresh:     onTrayRefresh,
 		configWriter:      configWriter,
 		upd:               upd,
 		embedFS:           embedFS,
@@ -745,6 +750,12 @@ func (s *Server) persistHistory() {
 	}
 }
 
+func (s *Server) notifyTrayRefresh() {
+	if s.onTrayRefresh != nil {
+		s.onTrayRefresh()
+	}
+}
+
 func (s *Server) isFilePermitted(r *http.Request, relPath string) bool {
 	isHost := isLoopbackRequest(r)
 	devID := s.resolveClientDeviceID(r)
@@ -1145,6 +1156,13 @@ func (s *Server) handleHostClipboardSyncPatch(w http.ResponseWriter, r *http.Req
 		}
 		s.osclip.NotifyStateChanged()
 	}
+	if s.hub != nil {
+		s.hub.BroadcastHostOnly(map[string]any{
+			"type":              "host_clipboard_policy_updated",
+			"hostClipboardSync": next,
+		})
+	}
+	s.notifyTrayRefresh()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":           true,
 		"paused":            next.Paused,

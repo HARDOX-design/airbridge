@@ -3,8 +3,11 @@ package main
 import (
 	"bytes"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -12,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ursishant/airbridge/server-go/internal/config"
+	"github.com/ursishant/airbridge/server-go/internal/hub"
 	"github.com/ursishant/airbridge/server-go/internal/installer"
 	"github.com/ursishant/airbridge/server-go/internal/lifecycle"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
@@ -19,6 +23,7 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/persist"
 	"github.com/ursishant/airbridge/server-go/internal/state"
 	"github.com/ursishant/airbridge/server-go/internal/tray"
+	"github.com/ursishant/airbridge/server-go/internal/ws"
 )
 
 func TestNewHTTPSConfigEnablesTLS13AndSessionResumption(t *testing.T) {
@@ -330,6 +335,216 @@ func TestHandleTrayActionFeedbackAndRestartGuard(t *testing.T) {
 	}
 	if clearCount == 0 || refreshCount == 0 {
 		t.Fatalf("expected clearFeedback and refresh to be invoked")
+	}
+}
+
+func dialMainTestWS(t *testing.T, serverURL, path string) (net.Conn, *bytes.Buffer) {
+	t.Helper()
+	addr := strings.TrimPrefix(serverURL, "http://")
+	conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	req := "GET " + path + " HTTP/1.1\r\n" +
+		"Host: " + addr + "\r\n" +
+		"Upgrade: websocket\r\n" +
+		"Connection: Upgrade\r\n" +
+		"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+		"Sec-WebSocket-Version: 13\r\n\r\n"
+	if _, err := conn.Write([]byte(req)); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 4096)
+	var acc bytes.Buffer
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	for !bytes.Contains(acc.Bytes(), []byte("\r\n\r\n")) {
+		n, err := conn.Read(buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		acc.Write(buf[:n])
+	}
+	headerEnd := bytes.Index(acc.Bytes(), []byte("\r\n\r\n"))
+	if !strings.Contains(string(acc.Bytes()[:headerEnd]), "101 Switching Protocols") {
+		t.Fatalf("expected 101 Switching Protocols, got %q", string(acc.Bytes()[:headerEnd]))
+	}
+	rem := bytes.NewBuffer(append([]byte(nil), acc.Bytes()[headerEnd+4:]...))
+	return conn, rem
+}
+
+func readMainTestWSJSON(t *testing.T, conn net.Conn, rem *bytes.Buffer) map[string]any {
+	t.Helper()
+	readN := func(n int) []byte {
+		out := make([]byte, n)
+		got := 0
+		if rem.Len() > 0 {
+			k, _ := rem.Read(out)
+			got += k
+		}
+		for got < n {
+			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			k, err := conn.Read(out[got:])
+			if err != nil {
+				t.Fatal(err)
+			}
+			got += k
+		}
+		return out
+	}
+	for {
+		hdr := readN(2)
+		opcode := hdr[0] & 0x0F
+		length := int(hdr[1] & 0x7F)
+		switch length {
+		case 126:
+			ext := readN(2)
+			length = int(ext[0])<<8 | int(ext[1])
+		case 127:
+			ext := readN(8)
+			length = int(ext[4])<<24 | int(ext[5])<<16 | int(ext[6])<<8 | int(ext[7])
+		}
+		payload := readN(length)
+		if opcode != 1 {
+			continue
+		}
+		var msg map[string]any
+		if err := json.Unmarshal(payload, &msg); err != nil {
+			t.Fatalf("invalid ws json: %v", err)
+		}
+		return msg
+	}
+}
+
+func waitMainTestWSType(t *testing.T, conn net.Conn, rem *bytes.Buffer, wantType string) map[string]any {
+	t.Helper()
+	for i := 0; i < 12; i++ {
+		msg := readMainTestWSJSON(t, conn, rem)
+		if msg["type"] == wantType {
+			return msg
+		}
+	}
+	t.Fatalf("did not receive ws message type %q", wantType)
+	return nil
+}
+
+func TestToggleHostClipboardBroadcastsHostOnlyAndPeerEventsRefreshTray(t *testing.T) {
+	st := state.New()
+	hb := hub.New(st, nil)
+
+	var clientChangeRefreshes atomic.Int32
+	hb.SetClipboardHooks(
+		func() { clientChangeRefreshes.Add(1) },
+		nil,
+		nil,
+		nil,
+	)
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		isHost := r.URL.Query().Get("host") == "1"
+		id := r.URL.Query().Get("id")
+		conn, err := ws.Upgrade(w, r, ws.DefaultMaxSize)
+		if err != nil {
+			return
+		}
+		hb.ServeConn(conn, state.DeviceInfo{ID: id, Name: id, OS: "macOS"}, isHost, map[string]any{
+			"isHost": isHost,
+		})
+	}))
+	t.Cleanup(ts.Close)
+
+	hostConn, hostRem := dialMainTestWS(t, ts.URL, "/ws?host=1&id=host_1")
+	_ = waitMainTestWSType(t, hostConn, hostRem, "init")
+
+	peerConn, peerRem := dialMainTestWS(t, ts.URL, "/ws?host=0&id=peer_1")
+	_ = waitMainTestWSType(t, peerConn, peerRem, "init")
+
+	// Both connect events should have triggered onClientsChanged (tray refresh callback).
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && clientChangeRefreshes.Load() < 2 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := clientChangeRefreshes.Load(); got < 2 {
+		t.Fatalf("expected at least 2 client-change callbacks on connect, got %d", got)
+	}
+
+	var dirtyCount, reseedCount, notifyCount int
+	// 1. Tray toggles host clipboard paused -> true
+	next := toggleHostClipboardPaused(
+		st,
+		hb,
+		func() { dirtyCount++ },
+		func() { reseedCount++ },
+		func() { notifyCount++ },
+	)
+	if !next.Paused || !next.ExcludePasswords {
+		t.Fatalf("unexpected policy after pause toggle: %+v", next)
+	}
+	msg1 := waitMainTestWSType(t, hostConn, hostRem, "host_clipboard_policy_updated")
+	p1, _ := msg1["hostClipboardSync"].(map[string]any)
+	if p1["paused"] != true || p1["excludePasswords"] != true {
+		t.Fatalf("unexpected host WS pause payload: %#v", msg1)
+	}
+
+	// 2. Tray toggles excludePasswords -> false
+	next2 := toggleHostClipboardExcludePasswords(
+		st,
+		hb,
+		func() { dirtyCount++ },
+		func() { notifyCount++ },
+	)
+	if !next2.Paused || next2.ExcludePasswords {
+		t.Fatalf("unexpected policy after excludePasswords toggle: %+v", next2)
+	}
+	msg2 := waitMainTestWSType(t, hostConn, hostRem, "host_clipboard_policy_updated")
+	p2, _ := msg2["hostClipboardSync"].(map[string]any)
+	if p2["paused"] != true || p2["excludePasswords"] != false {
+		t.Fatalf("unexpected host WS excludePasswords payload: %#v", msg2)
+	}
+
+	// 3. Tray toggles paused -> false (resume triggers reseed)
+	next3 := toggleHostClipboardPaused(
+		st,
+		hb,
+		func() { dirtyCount++ },
+		func() { reseedCount++ },
+		func() { notifyCount++ },
+	)
+	if next3.Paused || reseedCount != 1 || dirtyCount != 3 || notifyCount != 3 {
+		t.Fatalf("unexpected resume state: next=%+v reseed=%d dirty=%d notify=%d", next3, reseedCount, dirtyCount, notifyCount)
+	}
+	msg3 := waitMainTestWSType(t, hostConn, hostRem, "host_clipboard_policy_updated")
+	p3, _ := msg3["hostClipboardSync"].(map[string]any)
+	if p3["paused"] != false || p3["excludePasswords"] != false {
+		t.Fatalf("unexpected host WS resume payload: %#v", msg3)
+	}
+
+	// Verify peer never received any host_clipboard_policy_updated event before a sentinel broadcast.
+	hb.Broadcast(map[string]any{"type": "sentinel_check"})
+	sawSentinel := false
+	for i := 0; i < 12; i++ {
+		pmsg := readMainTestWSJSON(t, peerConn, peerRem)
+		if pmsg["type"] == "host_clipboard_policy_updated" {
+			t.Fatalf("non-host peer unexpectedly received host_clipboard_policy_updated: %#v", pmsg)
+		}
+		if pmsg["type"] == "sentinel_check" {
+			sawSentinel = true
+			break
+		}
+	}
+	if !sawSentinel {
+		t.Fatal("expected peer to receive sentinel_check")
+	}
+
+	// 4. Disconnecting peer triggers onClientsChanged (tray refresh callback) again.
+	beforeDisconnect := clientChangeRefreshes.Load()
+	_ = peerConn.Close()
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && clientChangeRefreshes.Load() <= beforeDisconnect {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := clientChangeRefreshes.Load(); got <= beforeDisconnect {
+		t.Fatalf("expected client-change callback on peer disconnect (before=%d, after=%d)", beforeDisconnect, got)
 	}
 }
 

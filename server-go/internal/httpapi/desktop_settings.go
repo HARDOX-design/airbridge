@@ -168,6 +168,7 @@ func (s *Server) handleOfficeRoomSettings(w http.ResponseWriter, r *http.Request
 		"type":         "room_settings_updated",
 		"roomSettings": updated,
 	})
+	s.notifyTrayRefresh()
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":      true,

@@ -304,6 +304,7 @@ export function createHostClipboardPolicyController(
         const result = await fetchPolicy({ headers: getHeaders() });
         if (disposed || !isHost) return null;
         if (result.ok && seqAtStart === mutationSeq && !snapshot.isUpdating) {
+          lastSeedKey = `${result.policy.paused}:${result.policy.excludePasswords}`;
           setSnapshot({
             ...snapshot,
             policy: result.policy,
@@ -391,6 +392,7 @@ export function createHostClipboardPolicyController(
         });
         return result;
       }
+      lastSeedKey = `${result.policy.paused}:${result.policy.excludePasswords}`;
       setSnapshot({
         ...snapshot,
         policy: result.policy,

@@ -1581,6 +1581,7 @@
   "fileTransfer.searchMatchesSingle": "{count} archivo coincidente en la Bóveda compartida",
   "fileTransfer.searchMatchesPlural": "{count} archivos coincidentes en la Bóveda compartida",
   "fileTransfer.visibleItemsOnly": "Solo elementos visibles",
+  "app.hostClipPrivacyPaused": "En pausa",
   "app.hostClipPrivacyProtected": "Contraseñas filtradas",
   "app.hostClipPrivacyOpen": "Filtro de contraseñas desactivado",
   "app.hostClipPrivacyButtonAria": "{status}: Ajustes de privacidad del portapapeles del anfitrión",

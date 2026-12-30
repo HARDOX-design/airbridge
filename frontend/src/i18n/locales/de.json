@@ -1581,6 +1581,7 @@
   "fileTransfer.searchMatchesSingle": "{count} passende Datei im gemeinsamen Tresor",
   "fileTransfer.searchMatchesPlural": "{count} passende Dateien im gemeinsamen Tresor",
   "fileTransfer.visibleItemsOnly": "Nur sichtbare Elemente",
+  "app.hostClipPrivacyPaused": "Pausiert",
   "app.hostClipPrivacyProtected": "Passwörter gefiltert",
   "app.hostClipPrivacyOpen": "Passwortfilter aus",
   "app.hostClipPrivacyButtonAria": "{status}: Datenschutzeinstellungen der Host-Zwischenablage",

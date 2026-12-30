@@ -27,6 +27,7 @@ test('discoverUnregisteredBrowserSuites selects the unwired suites and excludes 
     'test/directDropBatchSession.test.mjs',
     'test/directDropRelayRace.test.mjs',
     'test/docs-landing-demo.test.mjs',
+    'test/hostClipboardPrivacyPill.test.mjs',
     'test/saveFolderPicker.test.mjs',
     'test/systemAboutManualRestart.test.mjs',
   ]);
