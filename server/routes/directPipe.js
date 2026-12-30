@@ -38,6 +38,46 @@ function sanitizeHeaderValue(value, fallback) {
   return cleaned || fallback;
 }
 
+function sanitizeDirectToken(raw, maxLen = 80) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim().slice(0, maxLen);
+  if (!trimmed) return '';
+  let out = '';
+  for (let i = 0; i < trimmed.length; i++) {
+    const code = trimmed.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) continue;
+    out += trimmed[i];
+  }
+  return out;
+}
+
+function sanitizeRelativeDisplayPath(raw) {
+  if (typeof raw !== 'string') return '';
+  let normalized = raw.trim().replace(/\\/g, '/');
+  if (!normalized) return '';
+  // Strip Windows drive prefixes such as "C:" or "D:/"
+  normalized = normalized.replace(/^[a-zA-Z]:/, '');
+  const parts = normalized.split('/');
+  const clean = [];
+  for (const part of parts) {
+    const seg = sanitizeDirectToken(part, 128);
+    if (!seg || seg === '.' || seg === '..') continue;
+    clean.push(seg);
+  }
+  const joined = clean.join('/');
+  return joined.length > 512 ? joined.slice(0, 512) : joined;
+}
+
+function formatHeaderSafePath(value) {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) {
+      return encodeURI(value);
+    }
+  }
+  return value;
+}
+
 function sanitizeFilename(raw) {
   const normalized =
     typeof raw === 'string' ? raw.trim().replace(/\\/g, '/') : '';
@@ -90,11 +130,18 @@ function createDirectPipeRouter(options) {
   );
 
   function emitParticipants(offer, msg) {
+    const payload = { ...msg };
+    if (offer.batchId) {
+      payload.batchId = offer.batchId;
+    }
+    if (offer.fileId) {
+      payload.fileId = offer.fileId;
+    }
     if (offer.senderId) {
-      sendToDevice(offer.senderId, msg);
+      sendToDevice(offer.senderId, payload);
     }
     if (offer.targetId && offer.targetId !== offer.senderId) {
-      sendToDevice(offer.targetId, msg);
+      sendToDevice(offer.targetId, payload);
     }
   }
 
@@ -136,12 +183,14 @@ function createDirectPipeRouter(options) {
     const size =
       Number.isFinite(rawSize) && rawSize >= 0 ? Math.floor(rawSize) : 0;
 
+    const relativePath = sanitizeRelativeDisplayPath(body.relativePath);
+    const fileId = sanitizeDirectToken(body.fileId, 80);
+
     let batch = null;
-    const rawBatchId =
-      typeof body.batchId === 'string' ? body.batchId.trim() : '';
+    const rawBatchId = sanitizeDirectToken(body.batchId, 80);
     const batchTotal = Number.isInteger(body.batchTotal) ? body.batchTotal : 0;
     const batchIndex = Number.isInteger(body.batchIndex) ? body.batchIndex : 0;
-    if (rawBatchId && rawBatchId.length <= 80 && batchTotal > 1) {
+    if (rawBatchId && batchTotal > 1) {
       batch = {
         id: rawBatchId,
         index: batchIndex,
@@ -154,6 +203,8 @@ function createDirectPipeRouter(options) {
       senderName,
       targetId,
       filename,
+      relativePath,
+      fileId,
       contentType,
       size,
       batch,
@@ -241,6 +292,18 @@ function createDirectPipeRouter(options) {
         `attachment; filename="${safeName}"`,
       );
       res.setHeader('Cache-Control', 'no-store');
+      if (offer.relativePath) {
+        res.setHeader(
+          'X-AirBridge-Relative-Path',
+          formatHeaderSafePath(offer.relativePath),
+        );
+      }
+      if (offer.batchId) {
+        res.setHeader('X-AirBridge-Batch-Id', offer.batchId);
+      }
+      if (offer.fileId) {
+        res.setHeader('X-AirBridge-File-Id', offer.fileId);
+      }
       if (offer.size > 0) {
         res.setHeader('Content-Length', String(offer.size));
       }
@@ -318,13 +381,20 @@ function createDirectPipeRouter(options) {
           speedBps,
         });
         if (offer.targetId) {
-          sendToDevice(offer.targetId, {
+          const doneMsg = {
             type: 'direct_pipe_done',
             pipeId: offer.pipeId,
             transferred,
             total: offer.size,
             speedBps,
-          });
+          };
+          if (offer.batchId) {
+            doneMsg.batchId = offer.batchId;
+          }
+          if (offer.fileId) {
+            doneMsg.fileId = offer.fileId;
+          }
+          sendToDevice(offer.targetId, doneMsg);
         }
       });
     };
@@ -350,10 +420,17 @@ function createDirectPipeRouter(options) {
     try {
       const offer = directPipeManager.decline(pipeId, callerId);
       if (offer.senderId) {
-        sendToDevice(offer.senderId, {
+        const declineMsg = {
           type: 'direct_pipe_declined',
           pipeId: offer.pipeId,
-        });
+        };
+        if (offer.batchId) {
+          declineMsg.batchId = offer.batchId;
+        }
+        if (offer.fileId) {
+          declineMsg.fileId = offer.fileId;
+        }
+        sendToDevice(offer.senderId, declineMsg);
       }
       return res.status(200).json({
         success: true,

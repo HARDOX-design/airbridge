@@ -110,6 +110,8 @@ function createDirectPipeManager(options = {}) {
     senderName = 'LAN Device',
     targetId = '',
     filename = 'transfer.bin',
+    relativePath = '',
+    fileId = '',
     contentType = 'application/octet-stream',
     size = 0,
     batch = null,
@@ -133,6 +135,26 @@ function createDirectPipeManager(options = {}) {
       contentType: safeContentType,
       expiresAt: createdAt + pipeTtlMs,
     };
+
+    const resolvedRelPath =
+      typeof relativePath === 'string' && relativePath
+        ? relativePath
+        : batch && typeof batch.relativePath === 'string' && batch.relativePath
+          ? batch.relativePath
+          : '';
+    if (resolvedRelPath) {
+      offer.relativePath = resolvedRelPath;
+    }
+
+    const resolvedFileId =
+      typeof fileId === 'string' && fileId
+        ? fileId
+        : batch && typeof batch.fileId === 'string' && batch.fileId
+          ? batch.fileId
+          : '';
+    if (resolvedFileId) {
+      offer.fileId = resolvedFileId;
+    }
 
     if (batch && batch.id) {
       offer.batchId = batch.id;

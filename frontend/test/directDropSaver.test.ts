@@ -1,0 +1,212 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  decodeRelativePathHeader,
+  DirectDropBatchSaver,
+  formatArchiveFilename,
+  type DirectoryHandleLike,
+  type FileHandleLike,
+} from '../src/utils/directDropSaver.ts';
+
+class MemoryDirectoryHandle implements DirectoryHandleLike {
+  readonly name: string;
+  readonly dirs = new Map<string, MemoryDirectoryHandle>();
+  readonly files = new Map<string, Uint8Array>();
+
+  constructor(name: string) {
+    this.name = name;
+  }
+
+  async getDirectoryHandle(name: string, options?: { create?: boolean }): Promise<DirectoryHandleLike> {
+    let child = this.dirs.get(name);
+    if (!child) {
+      if (!options?.create) {
+        const err = new Error('Not found');
+        err.name = 'NotFoundError';
+        throw err;
+      }
+      child = new MemoryDirectoryHandle(name);
+      this.dirs.set(name, child);
+    }
+    return child;
+  }
+
+  async getFileHandle(name: string, options?: { create?: boolean }): Promise<FileHandleLike> {
+    if (!this.files.has(name)) {
+      if (!options?.create) {
+        const err = new Error('Not found');
+        err.name = 'NotFoundError';
+        throw err;
+      }
+      this.files.set(name, new Uint8Array(0));
+    }
+    const store = this.files;
+    return {
+      name,
+      createWritable: async () => {
+        const chunks: Uint8Array[] = [];
+        return {
+          write: async (data) => {
+            if (data instanceof Uint8Array) {
+              chunks.push(new Uint8Array(data));
+            } else if (ArrayBuffer.isView(data)) {
+              chunks.push(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+            } else if (data instanceof ArrayBuffer) {
+              chunks.push(new Uint8Array(data));
+            } else if (data instanceof Blob) {
+              chunks.push(new Uint8Array(await data.arrayBuffer()));
+            } else {
+              chunks.push(new TextEncoder().encode(String(data)));
+            }
+          },
+          close: async () => {
+            const total = chunks.reduce((sum, c) => sum + c.byteLength, 0);
+            const merged = new Uint8Array(total);
+            let offset = 0;
+            for (const c of chunks) {
+              merged.set(c, offset);
+              offset += c.byteLength;
+            }
+            store.set(name, merged);
+          },
+          abort: async () => {
+            store.delete(name);
+          },
+        };
+      },
+    };
+  }
+
+  collectPaths(prefix = ''): Record<string, string> {
+    const out: Record<string, string> = {};
+    const dec = new TextDecoder();
+    for (const [fname, bytes] of this.files.entries()) {
+      const full = prefix ? `${prefix}/${fname}` : fname;
+      out[full] = dec.decode(bytes);
+    }
+    for (const [dname, child] of this.dirs.entries()) {
+      Object.assign(out, child.collectPaths(prefix ? `${prefix}/${dname}` : dname));
+    }
+    return out;
+  }
+}
+
+function makeStream(chunks: string[]): ReadableStream<Uint8Array> {
+  const enc = new TextEncoder();
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const c of chunks) {
+        controller.enqueue(enc.encode(c));
+      }
+      controller.close();
+    },
+  });
+}
+
+describe('DirectDropBatchSaver', () => {
+  it('recreates nested directories and auto-numbers collisions in directory mode for both chunks and streams', async () => {
+    const root = new MemoryDirectoryHandle('Downloads');
+    // Pre-existing file on disk that must not be overwritten
+    const preSub = (await root.getDirectoryHandle('project', { create: true })) as MemoryDirectoryHandle;
+    preSub.files.set('readme.md', new TextEncoder().encode('existing-on-disk'));
+
+    const downloads: { filename: string; size: number }[] = [];
+    const saver = new DirectDropBatchSaver({
+      mode: 'directory',
+      rootDir: root,
+      folderName: 'project',
+      expectedFileCount: 4,
+      triggerDownload: (blob, filename) => downloads.push({ filename, size: blob.size }),
+    });
+
+    const r1 = await saver.saveChunks('project/a/index.ts', [new TextEncoder().encode('a-content')]);
+    const r2 = await saver.saveStream('project/b/index.ts', makeStream(['b-', 'content']));
+    const r3 = await saver.saveChunks('project/readme.md', [new TextEncoder().encode('new-readme')]);
+    const r4 = await saver.saveChunks('../project/../../readme.md', [new TextEncoder().encode('second-readme')]);
+
+    assert.equal(r1.savedPath, 'project/a/index.ts');
+    assert.equal(r2.savedPath, 'project/b/index.ts');
+    assert.equal(r3.savedPath, 'project/readme (1).md');
+    assert.equal(r4.savedPath, 'project/readme (2).md');
+
+    const fin = saver.finalize();
+    assert.equal(fin.downloadedZip, false);
+    assert.equal(downloads.length, 0);
+
+    assert.deepEqual(root.collectPaths(), {
+      'project/readme.md': 'existing-on-disk',
+      'project/readme (1).md': 'new-readme',
+      'project/readme (2).md': 'second-readme',
+      'project/a/index.ts': 'a-content',
+      'project/b/index.ts': 'b-content',
+    });
+  });
+
+  it('bundles files into one ZIP archive in zip mode and triggers download on finalize', async () => {
+    const downloads: { filename: string; blob: Blob }[] = [];
+    const saver = new DirectDropBatchSaver({
+      mode: 'zip',
+      folderName: 'design-kit',
+      expectedFileCount: 2,
+      triggerDownload: (blob, filename) => downloads.push({ filename, blob }),
+    });
+
+    await saver.saveChunks('design-kit/a/icon.svg', [new TextEncoder().encode('<svg>a</svg>')]);
+    await saver.saveStream('design-kit/b/icon.svg', makeStream(['<svg>', 'b</svg>']));
+
+    assert.equal(downloads.length, 0);
+    assert.equal(saver.hasPendingZipEntries(), true);
+
+    const fin = saver.finalize();
+    assert.equal(fin.downloadedZip, true);
+    assert.equal(fin.archiveName, 'design-kit.zip');
+    assert.equal(fin.entryCount, 2);
+    assert.equal(downloads.length, 1);
+    assert.equal(downloads[0].filename, 'design-kit.zip');
+    assert.equal(downloads[0].blob.type, 'application/zip');
+    assert.ok(downloads[0].blob.size > 0);
+  });
+
+  it('enforces the ZIP memory safety threshold by flushing and switching to direct downloads', async () => {
+    const downloads: { filename: string; type: string; size: number }[] = [];
+    let fallbackNotified = 0;
+
+    const saver = new DirectDropBatchSaver({
+      mode: 'zip',
+      folderName: 'huge-batch',
+      expectedFileCount: 2,
+      zipMemoryLimitBytes: 16,
+      triggerDownload: (blob, filename) =>
+        downloads.push({ filename, type: blob.type, size: blob.size }),
+      onZipMemoryFallback: () => {
+        fallbackNotified += 1;
+      },
+    });
+
+    await saver.saveChunks('huge-batch/small.txt', [new Uint8Array(10)]);
+    assert.equal(saver.currentMode, 'zip');
+    assert.equal(downloads.length, 0);
+
+    // Exceeds 16-byte threshold -> flushes partial ZIP and saves big.bin directly
+    await saver.saveChunks('huge-batch/big.bin', [new Uint8Array(12)], 'application/octet-stream');
+    assert.equal(saver.currentMode, 'direct');
+    assert.equal(fallbackNotified, 1);
+    assert.equal(downloads.length, 2);
+    assert.equal(downloads[0].filename, 'huge-batch.zip');
+    assert.equal(downloads[0].type, 'application/zip');
+    assert.equal(downloads[1].filename, 'big.bin');
+    assert.equal(downloads[1].size, 12);
+  });
+
+  it('decodes percent-encoded relative path headers and formats archive filenames safely', () => {
+    assert.equal(decodeRelativePathHeader('project/src/index.ts'), 'project/src/index.ts');
+    assert.equal(
+      decodeRelativePathHeader('project/%E6%97%A5%E6%9C%AC%E8%AA%9E.txt'),
+      'project/日本語.txt'
+    );
+    assert.equal(decodeRelativePathHeader('%E0%A4%A'), '%E0%A4%A');
+    assert.equal(formatArchiveFilename('design-kit', 4), 'design-kit.zip');
+    assert.equal(formatArchiveFilename(null, 3), 'AirBridge-3-files.zip');
+    assert.equal(formatArchiveFilename('../evil/folder', 2), 'folder.zip');
+  });
+});
