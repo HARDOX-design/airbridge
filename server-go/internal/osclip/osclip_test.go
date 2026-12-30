@@ -1409,3 +1409,58 @@ func TestFallbackPollingAndRecoveryCleanShutdown(t *testing.T) {
 	cancel2()
 	w2.Stop()
 }
+
+func TestWatcherReadTextHonorsPasswordExclusionAndUnavailable(t *testing.T) {
+	// Custom readText override succeeds.
+	wCustom := New(Config{
+		Platform: "linux",
+		readText: func() string { return "copied text" },
+	})
+	got, err := wCustom.ReadText()
+	if err != nil || got != "copied text" {
+		t.Fatalf("expected custom ReadText to return 'copied text', got %q err=%v", got, err)
+	}
+
+	// Headless Linux without tools returns ErrClipboardUnavailable.
+	wHeadless := New(Config{
+		Platform: "linux",
+		getenv:   func(string) string { return "" },
+		lookPath: func(string) (string, error) { return "", errors.New("not found") },
+	})
+	if _, err := wHeadless.ReadText(); !errors.Is(err, ErrClipboardUnavailable) {
+		t.Fatalf("expected ErrClipboardUnavailable on headless Linux, got %v", err)
+	}
+
+	// macOS concealed clipboard returns ErrClipboardExcluded when ExcludePasswords is true.
+	wMacExcluded := New(Config{
+		Platform:         "darwin",
+		ExcludePasswords: func() bool { return true },
+		runCmd: func(_ context.Context, name string, _ []string, _ []string) ([]byte, error) {
+			if name == "osascript" {
+				return []byte("CONCEALED\n"), nil
+			}
+			return []byte("should-not-be-read"), nil
+		},
+	})
+	if txt, err := wMacExcluded.ReadText(); !errors.Is(err, ErrClipboardExcluded) || txt != "" {
+		t.Fatalf("expected ErrClipboardExcluded on concealed macOS clipboard, got txt=%q err=%v", txt, err)
+	}
+
+	// macOS non-concealed clipboard returns text from pbpaste.
+	wMacOK := New(Config{
+		Platform:         "darwin",
+		ExcludePasswords: func() bool { return true },
+		runCmd: func(_ context.Context, name string, _ []string, _ []string) ([]byte, error) {
+			if name == "osascript" {
+				return []byte("OK\n"), nil
+			}
+			if name == "pbpaste" {
+				return []byte("hello peers"), nil
+			}
+			return nil, errors.New("unexpected command")
+		},
+	})
+	if txt, err := wMacOK.ReadText(); err != nil || txt != "hello peers" {
+		t.Fatalf("expected 'hello peers' from macOS ReadText, got txt=%q err=%v", txt, err)
+	}
+}

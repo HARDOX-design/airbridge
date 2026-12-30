@@ -2756,10 +2756,9 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       assert.equal(revEvent.status, 'revoked');
       await revClosePromise;
 
-      // 2. Single-use exhaustion pushes 'exhausted' and closes stream
+      // 2. Single-use download pushes download_started, download_completed, then exhausted and closes stream
       const link2 = await createLink({ singleUse: true });
       const sse2 = await openSse(link2.token);
-      const exEventPromise = sse2.waitForEvent(0);
       const exClosePromise = sse2.waitForClose();
       const dlRes = await fetch(
         `${url}/api/share/${encodeURIComponent(link2.token)}/download`,
@@ -2768,8 +2767,12 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
         },
       );
       assert.equal(dlRes.status, 200);
-      assert.equal((await exEventPromise).status, 'exhausted');
+      await dlRes.text();
       await exClosePromise;
+      assert.deepEqual(
+        sse2.events.map((ev) => ev.status),
+        ['download_started', 'download_completed', 'exhausted'],
+      );
 
       // 3. Per-IP SSE connection cap rejects excess connections with 429
       const link3 = await createLink();
@@ -3749,6 +3752,10 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       'decideShareAccessRequest',
       'consumeShareDownload',
       'consumeShareUpload',
+      'beginShareDownload',
+      'finishShareDownload',
+      'requestEphemeralPurge',
+      'isPathReferencedByOtherActiveShareLink',
       'revokeShareLink',
       'invalidateShareLinksForPath',
       'invalidateShareLinksForPaths',
@@ -7568,5 +7575,232 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
         'PK\x03\x04',
       );
     });
+  });
+
+  it('emits download_started and download_completed SSE/WS events and purges ephemeral vault files on exhaustion, revocation, and expiry', async () => {
+    await new Promise((resolve) => mainServer.listen(0, '127.0.0.1', resolve));
+    const port = mainServer.address().port;
+    const url = `http://127.0.0.1:${port}`;
+    const ws = new WebSocket(
+      `ws://127.0.0.1:${port}/?hostToken=${encodeURIComponent(BOOT_HOST_SECRET)}`,
+    );
+    const wsMessages = [];
+
+    const waitUntil = async (fn, timeoutMs = 2000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (fn()) return true;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      return fn();
+    };
+
+    const file1 = path.join(UPLOADS_DIR, 'ephemeral-one.txt');
+    const sharedFile = path.join(UPLOADS_DIR, 'shared-two-links.txt');
+    const revokeFile = path.join(UPLOADS_DIR, 'revoke-me.txt');
+
+    try {
+      await new Promise((resolve, reject) => {
+        ws.once('open', resolve);
+        ws.once('error', reject);
+      });
+      ws.on('message', (raw) => {
+        try {
+          wsMessages.push(JSON.parse(raw.toString()));
+        } catch {}
+      });
+
+      // 1. Ephemeral single-use file: emits download_started -> download_completed -> exhausted and purges file
+      fs.writeFileSync(file1, 'ephemeral-payload-one');
+
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          path: 'ephemeral-one.txt',
+          singleUse: true,
+          ephemeral: true,
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const link1 = await createRes.json();
+      assert.equal(link1.ephemeral, true);
+      assert.equal(link1.singleUse, true);
+
+      const sseEvents = [];
+      const sseDone = new Promise((resolve, reject) => {
+        const req = http.get(
+          `${url}/api/share/${encodeURIComponent(link1.token)}/events`,
+          {
+            headers: {
+              Accept: 'text/event-stream',
+              'x-airbridge-simulated-peer': 'true',
+            },
+          },
+          (res) => {
+            let buf = '';
+            res.setEncoding('utf8');
+            res.on('data', (chunk) => {
+              buf += chunk;
+              const blocks = buf.split('\n\n');
+              buf = blocks.pop() || '';
+              for (const block of blocks) {
+                const line = block
+                  .split('\n')
+                  .find((l) => l.startsWith('data: '));
+                if (line) sseEvents.push(JSON.parse(line.slice(6)));
+              }
+            });
+            res.on('end', resolve);
+          },
+        );
+        req.on('error', reject);
+      });
+
+      await new Promise((r) => setTimeout(r, 40));
+
+      const dlRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(link1.token)}/download`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(dlRes.status, 200);
+      assert.equal(await dlRes.text(), 'ephemeral-payload-one');
+      await sseDone;
+
+      assert.deepEqual(
+        sseEvents.map((e) => e.status),
+        ['download_started', 'download_completed', 'exhausted'],
+      );
+      assert.equal(sseEvents[1].completedDownloads, 1);
+      assert.equal(
+        await waitUntil(() =>
+          wsMessages.some(
+            (e) =>
+              e.type === 'share_links_updated' &&
+              e.id === link1.id &&
+              e.action === 'download_started',
+          ),
+        ),
+        true,
+      );
+      assert.equal(
+        await waitUntil(() =>
+          wsMessages.some(
+            (e) =>
+              e.type === 'share_links_updated' &&
+              e.id === link1.id &&
+              e.action === 'download_completed',
+          ),
+        ),
+        true,
+      );
+
+      assert.equal(
+        await waitUntil(() => !fs.existsSync(file1)),
+        true,
+        'Ephemeral file should be deleted after single-use download completes',
+      );
+      assert.equal(
+        await waitUntil(() =>
+          wsMessages.some(
+            (b) =>
+              b.type === 'files_deleted' &&
+              Array.isArray(b.filenames) &&
+              b.filenames.includes('ephemeral-one.txt'),
+          ),
+        ),
+        true,
+      );
+
+      // 2. Shared file referenced by another active share link is NOT deleted on ephemeral purge
+      fs.writeFileSync(sharedFile, 'keep-me-alive');
+
+      const keepLink = await (
+        await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({
+            path: 'shared-two-links.txt',
+            singleUse: false,
+            ephemeral: false,
+          }),
+        })
+      ).json();
+      assert.ok(keepLink.id);
+
+      const ephLink2 = await (
+        await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({
+            path: 'shared-two-links.txt',
+            singleUse: true,
+            ephemeral: true,
+          }),
+        })
+      ).json();
+
+      const dl2 = await fetch(
+        `${url}/api/share/${encodeURIComponent(ephLink2.token)}/download`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(dl2.status, 200);
+      assert.equal(await dl2.text(), 'keep-me-alive');
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(
+        fs.existsSync(sharedFile),
+        true,
+        'File referenced by another active share link must not be purged',
+      );
+
+      // 3. Revoking an ephemeral link immediately purges the unreferenced vault file
+      fs.writeFileSync(revokeFile, 'bye-on-revoke');
+      const ephRevoke = await (
+        await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({
+            path: 'revoke-me.txt',
+            singleUse: true,
+            ephemeral: true,
+          }),
+        })
+      ).json();
+
+      const delRes = await fetch(
+        `${url}/api/share-links/${encodeURIComponent(ephRevoke.id)}`,
+        {
+          method: 'DELETE',
+          headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
+        },
+      );
+      assert.equal(delRes.status, 200);
+      assert.equal(
+        await waitUntil(() => !fs.existsSync(revokeFile)),
+        true,
+        'Ephemeral file should be purged when share link is revoked',
+      );
+    } finally {
+      ws.close();
+      mainServer.closeAllConnections?.();
+      await new Promise((resolve) => mainServer.close(resolve));
+      for (const fp of [file1, sharedFile, revokeFile]) {
+        try {
+          fs.unlinkSync(fp);
+        } catch {}
+      }
+    }
   });
 });

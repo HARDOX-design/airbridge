@@ -35,6 +35,9 @@
   --btn-accent-bg: #1D4ED8;
   --btn-accent-hover: #1E40AF;
   --btn-on-solid: #FFFFFF;
+  --switch-track-off: #6B7280;
+  --switch-track-on-success: #047857;
+  --switch-track-on-accent: #1D4ED8;
   --preview-backdrop: rgba(244, 245, 248, 0.94);
   --preview-surface: #FFFFFF;
   --preview-stage: #F4F5F8;
@@ -150,6 +153,9 @@ html[data-layout-width="wide"] .ab-main-container {
   --btn-accent-bg: #60A5FA;
   --btn-accent-hover: #93C5FD;
   --btn-on-solid: #FFFFFF;
+  --switch-track-off: #71717A;
+  --switch-track-on-success: #059669;
+  --switch-track-on-accent: #2563EB;
   --preview-backdrop: rgba(0, 0, 0, 0.92);
   --preview-surface: rgba(20, 20, 22, 0.95);
   --preview-stage: #0C0C0E;
@@ -356,12 +362,15 @@ button, [role="button"], a {
   .ab-input {
     @apply w-full text-sm transition-colors duration-150 px-3.5 py-2;
     background: var(--surface-alt);
-    border: 1px solid var(--border);
+    border: 1px solid var(--input-border);
     border-radius: var(--ab-radius-input);
     color: var(--text-primary);
   }
   .ab-input::placeholder {
     color: var(--text-tertiary);
+  }
+  .ab-input:hover:not(:disabled):not(:focus) {
+    border-color: var(--text-secondary);
   }
   .ab-input:focus {
     outline: 2px solid transparent;
@@ -374,6 +383,10 @@ button, [role="button"], a {
     outline-offset: 2px;
     border-color: var(--focus-ring);
     box-shadow: 0 0 0 2px var(--focus-ring-offset);
+  }
+  .ab-input:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
   }
 
   .digit-input {

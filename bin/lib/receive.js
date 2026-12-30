@@ -833,6 +833,30 @@ async function downloadUrlToStream(options) {
   return { bytesWritten, contentLength };
 }
 
+function parseLastModifiedHeader(rawValue) {
+  if (typeof rawValue !== 'string') return null;
+  const trimmed = rawValue.trim();
+  if (!trimmed) return null;
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms) || ms < 0) return null;
+  return new Date(ms);
+}
+
+async function applyFileMtimeBestEffort(filePath, mtimeDate) {
+  if (
+    !filePath ||
+    !(mtimeDate instanceof Date) ||
+    Number.isNaN(mtimeDate.getTime())
+  ) {
+    return;
+  }
+  try {
+    await fs.promises.utimes(filePath, mtimeDate, mtimeDate);
+  } catch {
+    // Ignore utimes errors on filesystems that do not support timestamp updates
+  }
+}
+
 async function downloadUrlToFile(options) {
   const {
     url,
@@ -948,6 +972,9 @@ async function downloadUrlToFile(options) {
           : null;
 
       const serverSha256 = normalizeSha256Header(getHeader('x-content-sha256'));
+      const lastModifiedDate = parseLastModifiedHeader(
+        getHeader('last-modified'),
+      );
       const rawResponseResumeToken = getHeader('x-airbridge-resume-token');
       const responseResumeToken =
         typeof rawResponseResumeToken === 'string' &&
@@ -974,6 +1001,7 @@ async function downloadUrlToFile(options) {
               },
             );
             await closeOutputFileStream(fileStream);
+            await applyFileMtimeBestEffort(destPath, lastModifiedDate);
             await removeResumeSidecar(sidecarPath);
             await removeSha256Checkpoint(destPath);
             if (progress) {
@@ -1214,6 +1242,8 @@ async function downloadUrlToFile(options) {
           await removeResumeSidecar(sidecarPath);
           await removeSha256Checkpoint(destPath);
         }
+
+        await applyFileMtimeBestEffort(localPath, lastModifiedDate);
 
         if (progress) {
           progress.incrementFiles(label);

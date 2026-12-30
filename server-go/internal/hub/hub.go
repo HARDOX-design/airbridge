@@ -1022,11 +1022,20 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 			return
 		}
 		h.mu.Lock()
+		changed := false
 		if name := strings.TrimSpace(p.Name); name != "" {
-			c.info.Name = trimStr(name, 80)
+			nextName := trimStr(name, 80)
+			if nextName != c.info.Name {
+				c.info.Name = nextName
+				changed = true
+			}
 		}
 		if osName := strings.TrimSpace(p.OS); osName != "" {
-			c.info.OS = trimStr(osName, 40)
+			nextOS := trimStr(osName, 40)
+			if nextOS != c.info.OS {
+				c.info.OS = nextOS
+				changed = true
+			}
 		}
 		if dt := strings.TrimSpace(p.DeviceType); dt != "" {
 			c.info.DeviceType = trimStr(dt, 40)
@@ -1037,7 +1046,11 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 		c.info.LastSeen = time.Now().UnixMilli()
 		h.recordRoomDirLocked(c.info)
 		h.presenceGen++
+		onClients := h.onClientsChanged
 		h.mu.Unlock()
+		if changed && onClients != nil {
+			onClients()
+		}
 		h.BroadcastDevices()
 
 	case "battery_update":

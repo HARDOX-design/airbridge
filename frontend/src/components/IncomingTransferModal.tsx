@@ -34,6 +34,16 @@ function isImagePath(filePath: string): boolean {
   return /\.(png|jpe?g|gif|webp|avif|bmp|heic|svg)$/i.test(filePath);
 }
 
+const EDITABLE_TARGET_SELECTOR =
+  'input, textarea, select, [contenteditable=""], [contenteditable="true"]';
+const LINK_TARGET_SELECTOR = 'a[href], [role="link"]';
+const BUTTON_TARGET_SELECTOR = 'button, [role="button"]';
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return target.isContentEditable || Boolean(target.closest(EDITABLE_TARGET_SELECTOR));
+}
+
 export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
   session,
   queueCount = 1,
@@ -58,6 +68,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
   const [appliedFolderOverride, setAppliedFolderOverride] = useState<string | null>(null);
   const [previewDestinationDisplay, setPreviewDestinationDisplay] = useState<string | null>(null);
   const overrideFolderButtonRef = useRef<HTMLButtonElement | null>(null);
+  const acceptButtonRef = useRef<HTMLButtonElement | null>(null);
   const restoreFolderFocusRef = useRef(false);
 
   const [renames, setRenames] = useState<Record<string, string>>({});
@@ -308,11 +319,52 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
     }
   };
 
+  const handleDeclineRef = useRef(handleDecline);
+  const handleAcceptRef = useRef(handleAccept);
+
+  useEffect(() => {
+    handleDeclineRef.current = handleDecline;
+    handleAcceptRef.current = handleAccept;
+  });
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.repeat) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      if (isSubmitting || isEditingFolder || editingPath !== null) return;
+      if (isEditableTarget(e.target)) return;
+
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        void handleDeclineRef.current();
+        return;
+      }
+
+      if (e.key === 'Enter') {
+        if (acceptedCount === 0) return;
+        const target = e.target instanceof HTMLElement ? e.target : null;
+        if (target) {
+          if (target.closest(LINK_TARGET_SELECTOR)) return;
+          const button = target.closest(BUTTON_TARGET_SELECTOR);
+          if (button && button !== acceptButtonRef.current) return;
+        }
+        e.preventDefault();
+        void handleAcceptRef.current();
+      }
+    };
+
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [acceptedCount, editingPath, isEditingFolder, isSubmitting]);
+
   return (
     <AccessibleModal
       isOpen={true}
       onClose={handleDecline}
       dismissible={false}
+      initialFocusRef={acceptButtonRef}
       role="dialog"
       ariaLabelledBy={titleId}
       barePanel={true}
@@ -609,19 +661,38 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
           type="button"
           onClick={handleDecline}
           disabled={isSubmitting}
-          className="rounded-lg border border-black/15 dark:border-[#242428] bg-transparent px-4 py-2 text-xs font-medium text-[#334155] dark:text-zinc-300 hover:border-black/25 dark:hover:border-zinc-700 hover:bg-black/[0.04] dark:hover:bg-zinc-800/60 hover:text-[#0F1115] dark:hover:text-white transition-colors disabled:opacity-50 cursor-pointer"
+          aria-keyshortcuts="Escape"
+          className="inline-flex items-center gap-2 rounded-lg border border-black/15 dark:border-[#242428] bg-transparent px-4 py-2 text-xs font-medium text-[#334155] dark:text-zinc-300 hover:border-black/25 dark:hover:border-zinc-700 hover:bg-black/[0.04] dark:hover:bg-zinc-800/60 hover:text-[#0F1115] dark:hover:text-white transition-colors disabled:opacity-50 cursor-pointer"
         >
-          {t('incomingTransfer.decline')}
+          <span>{t('incomingTransfer.decline')}</span>
+          <kbd
+            aria-hidden="true"
+            className="hidden sm:inline-flex items-center rounded border border-black/15 dark:border-white/20 bg-black/[0.04] dark:bg-white/[0.08] px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none"
+          >
+            Esc
+          </kbd>
         </button>
         <button
+          ref={acceptButtonRef}
           type="button"
           onClick={handleAccept}
           disabled={isSubmitting || acceptedCount === 0}
-          className="rounded-lg bg-[#0F1115] dark:bg-white px-4 py-2 text-xs font-semibold text-white dark:text-[#0B0B0C] hover:bg-[#1E293B] dark:hover:bg-zinc-200 transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+          aria-keyshortcuts="Enter"
+          className="inline-flex items-center gap-2 rounded-lg bg-[#0F1115] dark:bg-white px-4 py-2 text-xs font-semibold text-white dark:text-[#0B0B0C] hover:bg-[#1E293B] dark:hover:bg-zinc-200 transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
         >
-          {isSubmitting
-            ? t('incomingTransfer.submitting')
-            : t('incomingTransfer.accept', { count: acceptedCount })}
+          <span>
+            {isSubmitting
+              ? t('incomingTransfer.submitting')
+              : t('incomingTransfer.accept', { count: acceptedCount })}
+          </span>
+          {!isSubmitting && (
+            <kbd
+              aria-hidden="true"
+              className="hidden sm:inline-flex items-center rounded border border-white/25 dark:border-black/20 bg-white/15 dark:bg-black/10 px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none"
+            >
+              Enter
+            </kbd>
+          )}
         </button>
       </div>
     </AccessibleModal>

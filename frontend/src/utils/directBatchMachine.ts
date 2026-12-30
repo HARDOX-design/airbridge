@@ -367,7 +367,7 @@ export function directBatchReducer(
         sessionId: action.sessionId ?? state.sessionId,
         rows: state.rows.map((row) =>
           row.fileId === action.fileId
-            ? { ...row, status: activeStatus, transferred: 0, error: undefined }
+            ? { ...row, status: activeStatus, transferred: 0, error: undefined, errorLang: undefined }
             : row
         ),
         error: undefined,
@@ -393,7 +393,7 @@ export function directBatchReducer(
       }
       const nextRows = state.rows.map((row) =>
         row.fileId === action.fileId
-          ? { ...row, status: 'done' as const, transferred: row.size, error: undefined }
+          ? { ...row, status: 'done' as const, transferred: row.size, error: undefined, errorLang: undefined }
           : row
       );
       const prog = summarizeBatchProgress(nextRows);
@@ -431,7 +431,7 @@ export function directBatchReducer(
       }
       const nextRows = state.rows.map((row) =>
         row.fileId === action.fileId
-          ? { ...row, status: 'failed' as const, error: action.error }
+          ? { ...row, status: 'failed' as const, error: action.error, errorLang: action.errorLang }
           : row
       );
       const prog = summarizeBatchProgress(nextRows);
@@ -509,6 +509,7 @@ export function directBatchReducer(
           status: 'queued' as const,
           transferred: 0,
           error: undefined,
+          errorLang: undefined,
         })),
         error: undefined,
         errorLang: undefined,

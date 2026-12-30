@@ -277,17 +277,11 @@ async function testIncomingTransferModalEscapeAndFocus(browser, baseUrl) {
       'Enter in inline rename input must still commit rename'
     );
 
-    // 6. Stray Escape with no inline input active must NOT decline the incoming transfer (dismissible={false})
+    // 6. Modal-level Escape with no inline input active declines and closes the modal
     await page.keyboard.press('Escape');
-    await page.waitForTimeout(150);
-    assert.equal(await page.locator('[data-testid="modal-closed"]').count(), 0, 'Stray Escape must not auto-decline incoming transfer');
-    assert.deepEqual(await page.evaluate(() => window.__respondCalls), [], 'Stray Escape must not invoke onRespond');
-
-    // Explicit Decline still declines and closes the modal
-    await page.getByRole('button', { name: 'Decline', exact: true }).click();
     await page.waitForSelector('[data-testid="modal-closed"]', { timeout: 5000 });
     const finalCalls = await page.evaluate(() => window.__respondCalls);
-    assert.equal(finalCalls.length, 1, 'Explicit Decline must invoke onRespond once');
+    assert.equal(finalCalls.length, 1, 'Modal-level Escape must invoke onRespond once');
     assert.deepEqual(finalCalls[0], {
       sessionId: 'sess-escape-test',
       decision: { approved: false },
@@ -425,7 +419,7 @@ async function testIncomingTransferModalKeyboardFocusRing(browser, baseUrl) {
       }
 
       const expectedFocusRing = await resolveCssColor(page, '--focus-ring');
-      const expectedBorder = await resolveCssColor(page, '--border');
+      const expectedInputBorder = await resolveCssColor(page, '--input-border');
 
       // 1. Folder override input: compare blurred vs keyboard-focused (:focus-visible)
       const overrideBtn = page.getByRole('button', { name: 'Override folder' });
@@ -439,7 +433,7 @@ async function testIncomingTransferModalKeyboardFocusRing(browser, baseUrl) {
       const folderBlurred = await readFocusMetrics(folderInput);
       assert.equal(folderBlurred.isFocusVisible, false, `[${cfg.label}] folder input should not be :focus-visible when blurred`);
       assert.equal(folderBlurred.outlineStyle, 'none', `[${cfg.label}] blurred folder input should have outlineStyle none`);
-      assert.equal(folderBlurred.borderTopColor, expectedBorder, `[${cfg.label}] blurred folder input should use neutral --border`);
+      assert.equal(folderBlurred.borderTopColor, expectedInputBorder, `[${cfg.label}] blurred folder input should use resting --input-border`);
 
       // Keyboard-focus folder input via Shift+Tab from Apply button
       const applyBtn = page.getByRole('button', { name: 'Apply' });
@@ -475,7 +469,7 @@ async function testIncomingTransferModalKeyboardFocusRing(browser, baseUrl) {
       assert.equal(renameFocused.outlineWidth, '2px', `[${cfg.label}] focused inline rename input must have 2px outlineWidth`);
       assert.equal(renameFocused.outlineColor, expectedFocusRing, `[${cfg.label}] focused inline rename input outlineColor must match --focus-ring`);
       assert.equal(renameFocused.borderTopColor, expectedFocusRing, `[${cfg.label}] focused inline rename input borderColor must match --focus-ring`);
-      assert.notEqual(renameFocused.borderTopColor, expectedBorder, `[${cfg.label}] focused inline rename input borderColor must differ from resting --border`);
+      assert.notEqual(renameFocused.borderTopColor, expectedInputBorder, `[${cfg.label}] focused inline rename input borderColor must differ from resting --input-border`);
       assert.notEqual(renameFocused.boxShadow, 'none', `[${cfg.label}] focused inline rename input must render offset halo boxShadow`);
       assert.equal(renameFocused.clipped, false, `[${cfg.label}] inline rename input focus ring must not be clipped (ancestor: ${renameFocused.clippingAncestor})`);
 

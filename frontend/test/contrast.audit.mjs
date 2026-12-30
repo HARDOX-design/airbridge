@@ -239,6 +239,7 @@ function ContrastHarness() {
         onUpdateVaultDestination: async () => ({ ok: true }),
         onConfigureSecurity: async () => true,
         onApproveDevice: async () => true,
+        onUpdateHostClipboardPolicy: async () => ({ ok: true }),
         showToast: () => {},
       })
     );
@@ -404,6 +405,206 @@ async function runContrastCheck(page, label, failures) {
     console.error(`  [FAIL] ${label}: ${result.violations.reduce((sum, v) => sum + v.nodes.length, 0)} contrast node(s) failed`);
   } else {
     console.log(`  [PASS] ${label}`);
+  }
+}
+
+async function runLabelInNameCheck(page, label, failures) {
+  await page.waitForTimeout(180);
+  const result = await new AxeBuilder({ page })
+    .withRules(['label-content-name-mismatch'])
+    .analyze();
+
+  if (result.violations.length > 0) {
+    for (const violation of result.violations) {
+      for (const node of violation.nodes) {
+        failures.push({
+          label,
+          target: node.target.join(' > '),
+          summary: node.failureSummary || violation.help,
+          html: node.html,
+        });
+      }
+    }
+    console.error(
+      `  [FAIL] ${label}: ${result.violations.reduce((sum, v) => sum + v.nodes.length, 0)} label-content-name-mismatch node(s) failed`
+    );
+  } else {
+    console.log(`  [PASS] ${label}`);
+  }
+}
+
+async function runToggleCardContrastCheck(
+  page,
+  label,
+  failures,
+  { minTrackRatio = 3.0, minDescriptionRatio = 4.5, minCount = 5 } = {}
+) {
+  await page.waitForTimeout(180);
+  const checks = await page.evaluate(() => {
+    function parseRgba(cssColor) {
+      if (!cssColor || cssColor === 'transparent') {
+        return { r: 0, g: 0, b: 0, a: 0 };
+      }
+      const match = cssColor.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+      if (!match) return null;
+      return {
+        r: Number(match[1]),
+        g: Number(match[2]),
+        b: Number(match[3]),
+        a: match[4] !== undefined ? Number(match[4]) : 1,
+      };
+    }
+
+    function compositeOver(fg, bg) {
+      const a = fg.a;
+      return {
+        r: fg.r * a + bg.r * (1 - a),
+        g: fg.g * a + bg.g * (1 - a),
+        b: fg.b * a + bg.b * (1 - a),
+        a: 1,
+      };
+    }
+
+    function resolveEffectiveBackground(element) {
+      const layers = [];
+      let current = element;
+      while (current && current.nodeType === 1) {
+        const parsed = parseRgba(getComputedStyle(current).backgroundColor);
+        if (parsed && parsed.a > 0) {
+          layers.push(parsed);
+          if (parsed.a >= 0.999) break;
+        }
+        current = current.parentElement;
+      }
+      let result = { r: 255, g: 255, b: 255, a: 1 };
+      for (let i = layers.length - 1; i >= 0; i -= 1) {
+        result = compositeOver(layers[i], result);
+      }
+      return result;
+    }
+
+    function toLinear(channel) {
+      const s = channel / 255;
+      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    }
+
+    function relativeLuminance(color) {
+      return 0.2126 * toLinear(color.r) + 0.7152 * toLinear(color.g) + 0.0722 * toLinear(color.b);
+    }
+
+    function contrastRatio(c1, c2) {
+      const l1 = relativeLuminance(c1);
+      const l2 = relativeLuminance(c2);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    }
+
+    function toHex(color) {
+      return (
+        '#' +
+        [color.r, color.g, color.b]
+          .map((v) => Math.round(v).toString(16).padStart(2, '0'))
+          .join('')
+          .toUpperCase()
+      );
+    }
+
+    const switches = Array.from(document.querySelectorAll('button[role="switch"].ab-card'));
+    return switches.map((btn, index) => {
+      const labelledBy = btn.getAttribute('aria-labelledby');
+      const describedBy = btn.getAttribute('aria-describedby');
+      const hasAriaLabel = btn.hasAttribute('aria-label');
+      const titleEl = labelledBy ? document.getElementById(labelledBy) : null;
+      const descEl = describedBy ? document.getElementById(describedBy) : null;
+      const trackEl = btn.querySelector(':scope > span[aria-hidden="true"]');
+      const thumbEl = trackEl ? trackEl.firstElementChild : null;
+
+      const cardBg = resolveEffectiveBackground(btn);
+      const trackBg = trackEl ? resolveEffectiveBackground(trackEl) : null;
+      const thumbBg = thumbEl ? resolveEffectiveBackground(thumbEl) : null;
+      const descColorRaw = descEl ? parseRgba(getComputedStyle(descEl).color) : null;
+      const descColor = descColorRaw ? compositeOver(descColorRaw, cardBg) : null;
+
+      const trackVsCard = trackBg ? contrastRatio(trackBg, cardBg) : 0;
+      const trackVsThumb = trackBg && thumbBg ? contrastRatio(trackBg, thumbBg) : 0;
+      const descVsCard = descColor ? contrastRatio(descColor, cardBg) : 0;
+
+      return {
+        index,
+        checked: btn.getAttribute('aria-checked') === 'true',
+        hasAriaLabel,
+        titleText: (titleEl?.textContent || '').trim(),
+        cardBgHex: toHex(cardBg),
+        trackHex: trackBg ? toHex(trackBg) : 'none',
+        thumbHex: thumbBg ? toHex(thumbBg) : 'none',
+        descHex: descColor ? toHex(descColor) : 'none',
+        trackVsCard: Number(trackVsCard.toFixed(2)),
+        trackVsThumb: Number(trackVsThumb.toFixed(2)),
+        descVsCard: Number(descVsCard.toFixed(2)),
+        html: btn.outerHTML.slice(0, 260),
+      };
+    });
+  });
+
+  if (checks.length < minCount) {
+    failures.push({
+      label,
+      target: 'button[role="switch"].ab-card',
+      summary: `Expected at least ${minCount} ToggleCard switches, found ${checks.length}.`,
+      html: '',
+    });
+    console.error(`  [FAIL] ${label}: expected >= ${minCount} ToggleCard switches, found ${checks.length}`);
+    return;
+  }
+
+  let failedCount = 0;
+  for (const check of checks) {
+    if (check.hasAriaLabel || !check.titleText) {
+      failedCount += 1;
+      failures.push({
+        label,
+        target: `ToggleCard[${check.index}] "${check.titleText}" (SC 2.5.3 title binding)`,
+        summary: `ToggleCard must bind accessible name via aria-labelledby without aria-label override (hasAriaLabel=${check.hasAriaLabel}, titleText="${check.titleText}").`,
+        html: check.html,
+      });
+    }
+    if (check.trackVsCard < minTrackRatio) {
+      failedCount += 1;
+      failures.push({
+        label,
+        target: `ToggleCard[${check.index}] "${check.titleText}" (track vs card)`,
+        summary: `SC 1.4.11 non-text contrast failed: track ${check.trackHex} vs card ${check.cardBgHex} is ${check.trackVsCard}:1 (minimum ${minTrackRatio.toFixed(1)}:1).`,
+        html: check.html,
+      });
+    }
+    if (check.trackVsThumb < minTrackRatio) {
+      failedCount += 1;
+      failures.push({
+        label,
+        target: `ToggleCard[${check.index}] "${check.titleText}" (track vs thumb)`,
+        summary: `SC 1.4.11 non-text contrast failed: track ${check.trackHex} vs thumb ${check.thumbHex} is ${check.trackVsThumb}:1 (minimum ${minTrackRatio.toFixed(1)}:1).`,
+        html: check.html,
+      });
+    }
+    if (check.descVsCard < minDescriptionRatio) {
+      failedCount += 1;
+      failures.push({
+        label,
+        target: `ToggleCard[${check.index}] "${check.titleText}" (description vs card)`,
+        summary: `SC 1.4.3 text contrast failed: description ${check.descHex} vs card ${check.cardBgHex} is ${check.descVsCard}:1 (minimum ${minDescriptionRatio.toFixed(1)}:1).`,
+        html: check.html,
+      });
+    }
+  }
+
+  if (failedCount > 0) {
+    console.error(`  [FAIL] ${label}: ${failedCount} ToggleCard contrast/binding check(s) failed`);
+  } else {
+    const minCard = Math.min(...checks.map((c) => c.trackVsCard)).toFixed(2);
+    const minThumb = Math.min(...checks.map((c) => c.trackVsThumb)).toFixed(2);
+    const minDesc = Math.min(...checks.map((c) => c.descVsCard)).toFixed(2);
+    console.log(
+      `  [PASS] ${label} [${checks.length} switches, min track/card ${minCard}:1, min track/thumb ${minThumb}:1, min desc ${minDesc}:1]`
+    );
   }
 }
 
@@ -998,6 +1199,7 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
     await page.waitForSelector('text=quarterly-report.pdf', { timeout: 10000 });
     await runContrastCheck(page, `${theme}: Files tab (list view)`, failures);
+    await runLabelInNameCheck(page, `${theme}: Files tab (label-content-name-mismatch)`, failures);
 
     // Open Change Host Save Folder modal and trigger vault-folder-error
     await page.locator('[data-testid="vault-folder-pill"]').click();
@@ -1068,6 +1270,7 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await page.getByRole('button', { name: 'Quick QR' }).click();
     await page.waitForSelector('text=Scan to join room', { timeout: 5000 });
     await runContrastCheck(page, `${theme}: Dynamic Island Quick QR`, failures);
+    await runLabelInNameCheck(page, `${theme}: Dynamic Island Quick QR (label-content-name-mismatch)`, failures);
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
       await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `quickqr-${theme}.png`) });
     }
@@ -1120,6 +1323,26 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await page.goto(`${baseUrl}/join`, { waitUntil: 'networkidle' });
     await page.waitForSelector('h1:has-text("Enter 6-digit pairing code")', { timeout: 10000 });
     await runContrastCheck(page, `${theme}: JoinRoomPage (/join default)`, failures);
+
+    for (const surfaceStyle of ['default', 'soft', 'crisp']) {
+      await page.evaluate((style) => {
+        if (style === 'default') {
+          document.documentElement.removeAttribute('data-surface-style');
+        } else {
+          document.documentElement.setAttribute('data-surface-style', style);
+        }
+      }, surfaceStyle);
+      await runControlBorderContrastCheck(
+        page,
+        `${theme} (${surfaceStyle}): JoinRoomPage (.ab-input SC 1.4.11 border contrast)`,
+        '.ab-input',
+        failures,
+        { minRatio: 3.0, minCount: 1 }
+      );
+    }
+    await page.evaluate(() => {
+      document.documentElement.removeAttribute('data-surface-style');
+    });
 
     await page.locator('.digit-input').first().focus();
     await page.keyboard.type('123456');
@@ -1276,6 +1499,43 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await page.waitForSelector('button[title="Approve access"]', { timeout: 5000 });
     await page.waitForSelector('text=1234', { timeout: 5000 });
     await runContrastCheck(page, `${theme}: OfficeSecuritySettingsModal (Security tab)`, failures);
+    await runLabelInNameCheck(
+      page,
+      `${theme}: OfficeSecuritySettingsModal (label-content-name-mismatch)`,
+      failures
+    );
+    for (const surfaceStyle of ['default', 'soft', 'crisp']) {
+      await page.evaluate(async (styleName) => {
+        if (styleName === 'default') {
+          delete document.documentElement.dataset.surfaceStyle;
+        } else {
+          document.documentElement.dataset.surfaceStyle = styleName;
+        }
+        // Flush style recalculation and any reduced-motion 0.01ms transitions
+        void document.documentElement.offsetHeight;
+        for (const el of document.querySelectorAll('button[role="switch"].ab-card')) {
+          void getComputedStyle(el).backgroundColor;
+        }
+        await Promise.all(
+          document.getAnimations({ subtree: true }).map((anim) => anim.finished.catch(() => {}))
+        );
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      }, surfaceStyle);
+      await runToggleCardContrastCheck(
+        page,
+        `${theme}/${surfaceStyle}: OfficeSecuritySettingsModal (ToggleCard track & description contrast)`,
+        failures
+      );
+    }
+    await page.evaluate(() => {
+      delete document.documentElement.dataset.surfaceStyle;
+    });
+    if (process.env.CONTRAST_SCREENSHOT_DIR) {
+      await page.locator('[data-testid="host-clipboard-privacy-section"]').scrollIntoViewIfNeeded();
+      await page.screenshot({
+        path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `host-clipboard-privacy-${theme}.png`),
+      });
+    }
     await runControlBorderContrastCheck(
       page,
       `${theme}: OfficeSecuritySettingsModal (unselected room limit preset borders)`,

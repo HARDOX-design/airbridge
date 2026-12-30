@@ -766,3 +766,161 @@ func TestShareMetaInactiveReturns410AndHTTPSPortParity(t *testing.T) {
 		t.Fatalf("expected 404 status=not_found, got %d %v", mMissing.StatusCode, missingBody)
 	}
 }
+
+func TestShareDownloadCompletedEventsAndEphemeralPurge(t *testing.T) {
+	base := t.TempDir()
+	upDir := filepath.Join(base, "uploads")
+	dataDir := filepath.Join(base, "data")
+	store, err := vault.Open(upDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	cs, err := clipimg.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	mgr, err := uploads.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	st := state.New()
+	sec := security.New()
+	sh := share.New()
+	hb := hub.New(st, cs)
+	cfg := config.Config{Host: "127.0.0.1", Port: 5050, UploadsDir: upDir, DataDir: dataDir, Version: "1.2.0"}
+	info := netinfo.Info{PrimaryIP: "192.168.1.10", AllIPs: []string{"192.168.1.10"}, Hostname: "host-mac", LocalHostname: "host-mac.local", OSDisplay: "macOS", IsMac: true}
+	srv := httptest.NewServer(New(cfg, store, info, Options{State: st, Clips: cs, Hub: hb, Uploads: mgr, Security: sec, Shares: sh}).Handler())
+	t.Cleanup(func() {
+		sh.CloseAllSSE()
+		srv.Close()
+	})
+	hostTok := sec.HostSecret()
+
+	// 1. Ephemeral single-use file: SSE emits download_started -> download_completed -> exhausted and file is purged.
+	file1Path := filepath.Join(upDir, "ephemeral-go.txt")
+	_ = os.WriteFile(file1Path, []byte("go-ephemeral-body"), 0o644)
+
+	cr := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"ephemeral-go.txt","singleUse":true,"ephemeral":true}`)
+	if cr.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 creating ephemeral link, got %d", cr.StatusCode)
+	}
+	var created map[string]any
+	_ = json.NewDecoder(cr.Body).Decode(&created)
+	cr.Body.Close()
+	if created["ephemeral"] != true || created["singleUse"] != true {
+		t.Fatalf("expected ephemeral=true singleUse=true, got %v", created)
+	}
+	tok, _ := created["token"].(string)
+
+	// Verify Snapshot/Restore persists Ephemeral flag.
+	snap := sh.Snapshot()
+	foundEphemeral := false
+	for _, pl := range snap {
+		if pl.Token == tok && pl.Ephemeral {
+			foundEphemeral = true
+			break
+		}
+	}
+	if !foundEphemeral {
+		t.Fatalf("expected ephemeral link in Snapshot()")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	sseReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/share/"+tok+"/events", nil)
+	sseReq.Header.Set("Accept", "text/event-stream")
+	sseRes, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sseRes.Body.Close()
+
+	reader := bufio.NewReader(sseRes.Body)
+	if _, err := reader.ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = reader.ReadString('\n')
+
+	dlRes, err := http.Get(srv.URL + "/api/share/" + tok + "/download")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dlBytes, _ := io.ReadAll(dlRes.Body)
+	dlRes.Body.Close()
+	if dlRes.StatusCode != http.StatusOK || string(dlBytes) != "go-ephemeral-body" {
+		t.Fatalf("unexpected download response: %d %q", dlRes.StatusCode, string(dlBytes))
+	}
+
+	readEventStatus := func() map[string]any {
+		evLine, err1 := reader.ReadString('\n')
+		dataLine, err2 := reader.ReadString('\n')
+		_, _ = reader.ReadString('\n')
+		if err1 != nil || err2 != nil || strings.TrimSpace(evLine) != "event: status" {
+			t.Fatalf("unexpected SSE frame: %q / %q (errs=%v, %v)", evLine, dataLine, err1, err2)
+		}
+		raw := strings.TrimPrefix(strings.TrimSpace(dataLine), "data: ")
+		var payload map[string]any
+		if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+			t.Fatalf("invalid SSE JSON %q: %v", raw, err)
+		}
+		return payload
+	}
+
+	ev1 := readEventStatus()
+	ev2 := readEventStatus()
+	ev3 := readEventStatus()
+	if ev1["status"] != "download_started" || ev2["status"] != "download_completed" || ev3["status"] != "exhausted" {
+		t.Fatalf("expected download_started -> download_completed -> exhausted, got %v -> %v -> %v", ev1["status"], ev2["status"], ev3["status"])
+	}
+	if ev2["completedDownloads"] != float64(1) {
+		t.Fatalf("expected completedDownloads=1, got %v", ev2["completedDownloads"])
+	}
+
+	if _, statErr := os.Stat(file1Path); !os.IsNotExist(statErr) {
+		t.Fatalf("expected ephemeral file to be deleted after single-use download, statErr=%v", statErr)
+	}
+
+	// 2. Shared file referenced by another active link is NOT deleted on ephemeral purge.
+	sharedPath := filepath.Join(upDir, "shared-go.txt")
+	_ = os.WriteFile(sharedPath, []byte("shared-body"), 0o644)
+
+	keepRes := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"shared-go.txt"}`)
+	keepRes.Body.Close()
+
+	ephRes2 := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"shared-go.txt","singleUse":true,"ephemeral":true}`)
+	var eph2 map[string]any
+	_ = json.NewDecoder(ephRes2.Body).Decode(&eph2)
+	ephRes2.Body.Close()
+	tok2, _ := eph2["token"].(string)
+
+	dl2, err := http.Get(srv.URL + "/api/share/" + tok2 + "/download")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(dl2.Body)
+	dl2.Body.Close()
+	if _, statErr := os.Stat(sharedPath); statErr != nil {
+		t.Fatalf("expected shared file referenced by another active link to remain, got %v", statErr)
+	}
+
+	// 3. Revoking an ephemeral link deletes its unreferenced vault file.
+	revPath := filepath.Join(upDir, "revoke-go.txt")
+	_ = os.WriteFile(revPath, []byte("revoke-body"), 0o644)
+	ephRes3 := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"revoke-go.txt","singleUse":true,"ephemeral":true}`)
+	var eph3 map[string]any
+	_ = json.NewDecoder(ephRes3.Body).Decode(&eph3)
+	ephRes3.Body.Close()
+	id3, _ := eph3["id"].(string)
+
+	delRes := doHostJSON(t, http.MethodDelete, srv.URL+"/api/share-links/"+id3, hostTok, "")
+	delRes.Body.Close()
+	if delRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 revoking ephemeral link, got %d", delRes.StatusCode)
+	}
+	if _, statErr := os.Stat(revPath); !os.IsNotExist(statErr) {
+		t.Fatalf("expected ephemeral file to be deleted on revoke, statErr=%v", statErr)
+	}
+}
