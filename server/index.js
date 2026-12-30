@@ -85,6 +85,7 @@ const {
   isHostRequest,
   resolveWsRequestAuth,
   setAllowedOriginPorts,
+  isAllowedRequestHost,
   isAllowedBrowserOrigin,
   getPublicUrl,
   createRequireOfficeAuth,
@@ -110,6 +111,7 @@ const {
   ensureSelfSignedCertAsync,
   getLocalCertInfo,
   getTlsStatus,
+  enforceAllowedHost,
   createCorsMiddleware,
   enforceSameSiteFetch,
   applySecurityHeaders,
@@ -307,6 +309,7 @@ if (process.env.AIRBRIDGE_TRUST_PROXY === '1') {
   app.set('trust proxy', 1);
 }
 
+app.use(enforceAllowedHost(getActiveOriginPorts));
 app.use(createCorsMiddleware(getActiveOriginPorts));
 
 // Security: Harden browser response headers (clickjacking, MIME sniffing, referrer leakage)
@@ -1713,9 +1716,22 @@ function kickDeviceById(deviceId) {
   trayController?.scheduleRefresh();
 }
 
-// Enforce Origin, Session Validation & Rate Limiting on WebSocket Upgrade Requests
+// Enforce Host, Origin, Session Validation & Rate Limiting on WebSocket Upgrade Requests
 function handleUpgradeRequest(req, socket, head) {
-  if (!isAllowedBrowserOrigin(req, getActiveOriginPorts(req, socket))) {
+  const activePorts = getActiveOriginPorts(req, socket);
+  if (!isAllowedRequestHost(req, activePorts)) {
+    const rawHost = Array.isArray(req?.headers?.host)
+      ? req.headers.host.join(', ')
+      : String(req?.headers?.host || 'missing');
+    recordSecurityEvent('host_rejected', {
+      ip: getNormalizedRemoteAddress(req),
+      detail: `Blocked WebSocket Host header: ${rawHost.slice(0, 120)}`,
+    });
+    socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+  if (!isAllowedBrowserOrigin(req, activePorts)) {
     socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
     socket.destroy();
     return;

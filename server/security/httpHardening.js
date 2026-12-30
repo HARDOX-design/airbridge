@@ -4,6 +4,7 @@ const rateLimit = require('express-rate-limit');
 const {
   getNormalizedRemoteAddress,
   isAllowedBrowserOrigin,
+  isAllowedRequestHost,
   isHostRequest,
 } = require('./networkOrigin');
 const { recordSecurityEvent } = require('./auditLog');
@@ -47,6 +48,26 @@ function buildCorsAllowedHeaders(req) {
     }
   }
   return merged;
+}
+
+function enforceAllowedHost(getActiveOriginPorts) {
+  const resolvePorts =
+    typeof getActiveOriginPorts === 'function'
+      ? getActiveOriginPorts
+      : () => null;
+  return function allowedHostMiddleware(req, res, next) {
+    if (!isAllowedRequestHost(req, resolvePorts(req))) {
+      const rawHost = Array.isArray(req?.headers?.host)
+        ? req.headers.host.join(', ')
+        : String(req?.headers?.host || 'missing');
+      recordSecurityEvent('host_rejected', {
+        ip: getNormalizedRemoteAddress(req),
+        detail: `Blocked Host header: ${rawHost.slice(0, 120)}`,
+      });
+      return res.status(403).json({ error: 'Host header is not allowed' });
+    }
+    return next();
+  };
 }
 
 function createCorsMiddleware(getActiveOriginPorts) {
@@ -222,6 +243,7 @@ function createSocketRateLimiter({ maxMessages = 60, windowMs = 10000 } = {}) {
 
 module.exports = {
   APP_CSP,
+  enforceAllowedHost,
   createCorsMiddleware,
   enforceSameSiteFetch,
   applySecurityHeaders,
