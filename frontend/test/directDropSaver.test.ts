@@ -209,4 +209,130 @@ describe('DirectDropBatchSaver', () => {
     assert.equal(formatArchiveFilename(null, 3), 'AirBridge-3-files.zip');
     assert.equal(formatArchiveFilename('../evil/folder', 2), 'folder.zip');
   });
+
+  it('aborts writable and skips savedFileCount when saveChunks fails in directory mode', async () => {
+    let abortCount = 0;
+    let closeCount = 0;
+    const root: DirectoryHandleLike = {
+      name: 'Downloads',
+      getDirectoryHandle: async () => root,
+      getFileHandle: async (name, options) => {
+        if (!options?.create) {
+          const err = new Error('Not found');
+          err.name = 'NotFoundError';
+          throw err;
+        }
+        return {
+          name,
+          createWritable: async () => ({
+            write: async () => {
+              throw new Error('disk full');
+            },
+            close: async () => {
+              closeCount += 1;
+            },
+            abort: async () => {
+              abortCount += 1;
+            },
+          }),
+        };
+      },
+    };
+
+    const saver = new DirectDropBatchSaver({
+      mode: 'directory',
+      rootDir: root,
+      triggerDownload: () => {},
+    });
+
+    await assert.rejects(
+      () => saver.saveChunks('broken.bin', [new Uint8Array([1, 2, 3])]),
+      /disk full/
+    );
+    assert.equal(abortCount, 1);
+    assert.equal(closeCount, 0);
+    assert.equal(saver.savedFileCount, 0);
+  });
+
+  it('preserves onProgress, abort checks, reader.cancel, writable.abort, and reader.releaseLock in directory mode saveStream', async () => {
+    const root = new MemoryDirectoryHandle('Downloads');
+    const progressEvents: number[] = [];
+    const saver = new DirectDropBatchSaver({
+      mode: 'directory',
+      rootDir: root,
+      triggerDownload: () => {},
+    });
+
+    const stream = makeStream(['abc', 'defg']);
+    const result = await saver.saveStream('logs/out.txt', stream, {
+      onProgress: (n) => progressEvents.push(n),
+    });
+
+    assert.equal(result.savedPath, 'logs/out.txt');
+    assert.equal(result.bytes, 7);
+    assert.deepEqual(progressEvents, [3, 7]);
+    assert.equal(saver.savedFileCount, 1);
+    assert.equal(stream.locked, false);
+
+    // Abort mid-stream: must cancel reader, abort writable, release lock, and not increment savedFileCount
+    let streamCanceled = false;
+    let writableAborted = false;
+    const abortController = new AbortController();
+    const failRoot: DirectoryHandleLike = {
+      name: 'Downloads',
+      getDirectoryHandle: async () => failRoot,
+      getFileHandle: async (name, options) => {
+        if (!options?.create) {
+          const err = new Error('Not found');
+          err.name = 'NotFoundError';
+          throw err;
+        }
+        return {
+          name,
+          createWritable: async () => ({
+            write: async () => {
+              abortController.abort();
+            },
+            close: async () => {},
+            abort: async () => {
+              writableAborted = true;
+            },
+          }),
+        };
+      },
+    };
+
+    const abortSaver = new DirectDropBatchSaver({
+      mode: 'directory',
+      rootDir: failRoot,
+      triggerDownload: () => {},
+    });
+
+    const abortingStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2]));
+        controller.enqueue(new Uint8Array([3, 4]));
+        controller.close();
+      },
+      cancel() {
+        streamCanceled = true;
+      },
+    });
+
+    const abortProgress: number[] = [];
+    await assert.rejects(
+      () =>
+        abortSaver.saveStream('partial.bin', abortingStream, {
+          signal: abortController.signal,
+          onProgress: (n) => abortProgress.push(n),
+        }),
+      (err: unknown) => err instanceof Error && err.name === 'AbortError'
+    );
+
+    assert.deepEqual(abortProgress, [2]);
+    assert.equal(streamCanceled, true);
+    assert.equal(writableAborted, true);
+    assert.equal(abortingStream.locked, false);
+    assert.equal(abortSaver.savedFileCount, 0);
+  });
 });

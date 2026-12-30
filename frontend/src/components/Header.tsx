@@ -47,7 +47,6 @@ import {
 import { AirBridgeEmblem } from './AirBridgeLogo';
 import { SlidingIndicator } from './SlidingIndicator';
 import { DeviceOsIcon } from './DeviceOsIcon';
-import { getHostLabel } from '../utils/deviceOs';
 import { type TabType, type UiPreferences } from '../utils/uiPreferences';
 
 import { LazyBoundary } from './LazyBoundary';
@@ -283,7 +282,6 @@ export const Header: React.FC<HeaderProps> = ({
     enabled: shouldFetchIslandTicket,
     resetKey: officePin,
   });
-  const hostLabel = getHostLabel(serverInfo);
   const otherDevices = sortPeersWithFavorites(
     devices.filter((d) => d.id !== myDeviceId),
     peerPreferences
@@ -1028,10 +1026,7 @@ export const Header: React.FC<HeaderProps> = ({
 
                             <button
                               type="button"
-                              onClick={() => {
-                                onPingMac();
-                                onShowToast?.(`${t('tools.pingHost')} (${hostLabel})`, 'info');
-                              }}
+                              onClick={onPingMac}
                               className={`apple-press h-7 px-2.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 ${islandSoftBg} ${islandHoverBg}`}
                               style={{ color: 'var(--accent)' }}
                             >
