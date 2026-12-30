@@ -648,6 +648,23 @@ const CLI_SPEC = Object.freeze({
       description: 'Read exclude glob patterns from file (repeatable)',
     }),
     Object.freeze({
+      flags: Object.freeze(['--git']),
+      valueType: 'boolean',
+      repeatable: false,
+      group: 'Upload & QR Share',
+      commands: Object.freeze(['send']),
+      description: 'Apply nested .gitignore rules when sending folders',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--follow-symlinks']),
+      valueType: 'boolean',
+      repeatable: false,
+      group: 'Upload & QR Share',
+      commands: Object.freeze(['send']),
+      description:
+        'Follow symlinks whose targets stay within the sent root folder',
+    }),
+    Object.freeze({
       flags: Object.freeze(['--qr']),
       valueType: 'boolean',
       repeatable: false,
@@ -2149,6 +2166,8 @@ function parseArgs(argv, env = process.env) {
     name: null,
     exclude: [],
     excludeFiles: [],
+    git: false,
+    followSymlinks: false,
     qr: false,
     qrPin: null,
     qrExpire: '1h',
@@ -2305,6 +2324,18 @@ function parseArgs(argv, env = process.env) {
 
     if (arg === '--no-progress') {
       parsed.progress = false;
+      explicitFlags.push(arg);
+      continue;
+    }
+
+    if (arg === '--git') {
+      parsed.git = true;
+      explicitFlags.push(arg);
+      continue;
+    }
+
+    if (arg === '--follow-symlinks') {
+      parsed.followSymlinks = true;
       explicitFlags.push(arg);
       continue;
     }

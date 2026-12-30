@@ -78,7 +78,7 @@ async function walkSourceDirectory(
   withinRootPrefix = '',
 ) {
   if (walkState.aborted) {
-    return { items: [], skippedHidden: [] };
+    return { items: [], skippedHidden: [], skippedSymlinks: [] };
   }
 
   const entries = await runLimited(() => {
@@ -86,7 +86,7 @@ async function walkSourceDirectory(
     return fs.promises.readdir(dirPath, { withFileTypes: true });
   });
   if (walkState.aborted) {
-    return { items: [], skippedHidden: [] };
+    return { items: [], skippedHidden: [], skippedSymlinks: [] };
   }
 
   entries.sort((a, b) => a.name.localeCompare(b.name));
@@ -99,7 +99,7 @@ async function walkSourceDirectory(
         return { type: 'hidden', path: `${prefixPosix}/${entry.name}` };
       }
       if (entry.isSymbolicLink()) {
-        return null;
+        return { type: 'symlink', path: `${prefixPosix}/${entry.name}` };
       }
 
       const fullPath = path.join(dirPath, entry.name);
@@ -164,7 +164,10 @@ async function walkSourceDirectory(
             return fs.promises.lstat(fullPath);
           });
           if (walkState.aborted || !st) return null;
-          if (st.isSymbolicLink() || !st.isFile()) return null;
+          if (st.isSymbolicLink()) {
+            return { type: 'symlink', path: relPosix };
+          }
+          if (!st.isFile()) return null;
 
           walkState.fileCount += 1;
           if (walkState.fileCount > MAX_STAGE_FILES) {
@@ -204,23 +207,29 @@ async function walkSourceDirectory(
   );
 
   if (walkState.aborted) {
-    return { items: [], skippedHidden: [] };
+    return { items: [], skippedHidden: [], skippedSymlinks: [] };
   }
 
   const items = [];
   const skippedHidden = [];
+  const skippedSymlinks = [];
   for (const res of entryResults) {
     if (!res) continue;
     if (res.type === 'hidden') {
       skippedHidden.push(res.path);
+    } else if (res.type === 'symlink') {
+      skippedSymlinks.push(res.path);
     } else if (res.type === 'file') {
       items.push(res.item);
     } else if (res.type === 'dir') {
       for (const item of res.sub.items) items.push(item);
       for (const hidden of res.sub.skippedHidden) skippedHidden.push(hidden);
+      for (const symlink of res.sub.skippedSymlinks) {
+        skippedSymlinks.push(symlink);
+      }
     }
   }
-  return { items, skippedHidden };
+  return { items, skippedHidden, skippedSymlinks };
 }
 
 function createHostStageRouter(options) {
@@ -276,6 +285,7 @@ function createHostStageRouter(options) {
 
     const collectedItems = [];
     const skippedHidden = [];
+    const skippedSymlinks = [];
     const walkState = {
       fileCount: 0,
       excludedCount: 0,
@@ -487,6 +497,7 @@ function createHostStageRouter(options) {
               ok: true,
               items: walked.items,
               skippedHidden: walked.skippedHidden,
+              skippedSymlinks: walked.skippedSymlinks,
             };
           }
 
@@ -534,6 +545,11 @@ function createHostStageRouter(options) {
         }
         for (const item of result.items) collectedItems.push(item);
         for (const hidden of result.skippedHidden) skippedHidden.push(hidden);
+        if (Array.isArray(result.skippedSymlinks)) {
+          for (const symlink of result.skippedSymlinks) {
+            skippedSymlinks.push(symlink);
+          }
+        }
       }
     } catch (err) {
       if (err && err.httpStatus) {
@@ -900,6 +916,7 @@ function createHostStageRouter(options) {
         : {}),
       ...(skippedFiles.length > 0 ? { skippedFiles } : {}),
       ...(skippedHidden.length > 0 ? { skippedHidden } : {}),
+      ...(skippedSymlinks.length > 0 ? { skippedSymlinks } : {}),
     });
   });
 

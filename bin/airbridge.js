@@ -2055,6 +2055,7 @@ async function runCli(argv, io = {}) {
 
       let response = null;
       let skippedHidden = [];
+      let skippedSymlinks = [];
 
       try {
         await runWithTransferAbortSignal(io.signal, async (signal) => {
@@ -2088,6 +2089,8 @@ async function runCli(argv, io = {}) {
               !parsed.encrypt &&
               !parsed.throttleBytesPerSec &&
               !parsed.resume &&
+              !parsed.git &&
+              !parsed.followSymlinks &&
               isLoopbackHost(target.host)
                 ? readHostRuntimeToken(target.port, env)
                 : null;
@@ -2107,6 +2110,11 @@ async function runCli(argv, io = {}) {
                   response && response.skippedHidden,
                 )
                   ? response.skippedHidden
+                  : [];
+                skippedSymlinks = Array.isArray(
+                  response && response.skippedSymlinks,
+                )
+                  ? response.skippedSymlinks
                   : [];
               } catch (stageErr) {
                 // Fall back to CLI-filtered HTTP upload if the host token is stale,
@@ -2132,6 +2140,8 @@ async function runCli(argv, io = {}) {
                 inputPaths: parsed.paths,
                 cwd,
                 excludePatterns,
+                git: parsed.git,
+                followSymlinks: parsed.followSymlinks,
                 recipients: parsed.recipients,
                 sender: parsed.sender || undefined,
                 pin: target.pin,
@@ -2164,6 +2174,11 @@ async function runCli(argv, io = {}) {
               });
               skippedHidden = Array.isArray(response && response.skippedHidden)
                 ? response.skippedHidden
+                : [];
+              skippedSymlinks = Array.isArray(
+                response && response.skippedSymlinks,
+              )
+                ? response.skippedSymlinks
                 : [];
             }
           }
@@ -2225,6 +2240,7 @@ async function runCli(argv, io = {}) {
             {
               ...response,
               skippedHidden,
+              skippedSymlinks,
               serverStarted: serverState.started,
               ...(rememberedHost ? { rememberedHost } : {}),
               ...(shareLink
@@ -2266,6 +2282,17 @@ async function runCli(argv, io = {}) {
           stdout.write(
             `Skipped ${skippedHidden.length} hidden dot-prefixed item(s).\n`,
           );
+        }
+        if (skippedSymlinks.length > 0) {
+          if (parsed.followSymlinks) {
+            stdout.write(
+              `Skipped ${skippedSymlinks.length} unsafe or broken symlink(s).\n`,
+            );
+          } else {
+            stdout.write(
+              `Skipped ${skippedSymlinks.length} symlink(s) (use --follow-symlinks to follow safe symlinks).\n`,
+            );
+          }
         }
         if (shareLink) {
           stdout.write(`\nShare link: ${shareLink.shareUrl}\n`);
