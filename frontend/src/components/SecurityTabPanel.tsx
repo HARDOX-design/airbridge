@@ -14,9 +14,17 @@ import {
   AlertCircle,
   ChevronDown,
   ChevronUp,
+  Clipboard,
+  ShieldCheck,
 } from 'lucide-react';
 import type { RoomSettings } from '../hooks/useWebSocket';
+import type { HostClipboardStatus } from '../utils/networkDiagnostics';
 import type { TabPanelProps } from '../hooks/useTabList';
+import {
+  DEFAULT_HOST_CLIPBOARD_SYNC_POLICY,
+  type HostClipboardSyncState,
+  type HostClipboardSyncUpdateResult,
+} from '../utils/hostClipboardSync';
 import { ToggleCard } from './ToggleCard';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { ScrollableRegion } from './ScrollableRegion';
@@ -56,6 +64,11 @@ export interface SecurityTabPanelProps {
   hasPickVaultFolder?: boolean;
   hasUpdateRoomSettings: boolean;
   hasApproveDevice: boolean;
+  hostClipboardPolicy?: HostClipboardSyncState;
+  isUpdatingHostClipboardPolicy?: boolean;
+  onUpdateHostClipboardPolicy?: (
+    patch: Partial<HostClipboardSyncState>,
+  ) => Promise<HostClipboardSyncUpdateResult>;
   onToggleProtection: () => void;
   onDefaultFolderInputChange: (value: string) => void;
   onSaveDefaultFolder: (e: React.SubmitEvent<HTMLFormElement>) => void;
@@ -104,6 +117,9 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
   hasPickVaultFolder = false,
   hasUpdateRoomSettings,
   hasApproveDevice,
+  hostClipboardPolicy = DEFAULT_HOST_CLIPBOARD_SYNC_POLICY,
+  isUpdatingHostClipboardPolicy = false,
+  onUpdateHostClipboardPolicy,
   onToggleProtection,
   onDefaultFolderInputChange,
   onSaveDefaultFolder,
@@ -126,6 +142,56 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
   const defaultFolderErrorId = useId();
   const pendingRequests = serverInfo?.pendingApprovalRequests || [];
   const approvedDevices = serverInfo?.approvedDevices || [];
+  const hostClipboard: HostClipboardStatus | null = serverInfo?.hostClipboard ?? null;
+
+  const hostClipboardAvailability = (() => {
+    if (!hostClipboard) return null;
+    const tools = Array.from(
+      new Set(
+        [hostClipboard.readTool, hostClipboard.writeTool].filter((tool): tool is string =>
+          Boolean(tool),
+        ),
+      ),
+    );
+    const detailParts = [
+      hostClipboard.displayServer && hostClipboard.displayServer !== 'native'
+        ? hostClipboard.displayServer
+        : null,
+      tools.length > 0 ? tools.join(', ') : null,
+    ].filter((part): part is string => Boolean(part));
+    const detail = detailParts.length > 0 ? detailParts.join(' · ') : '';
+
+    if (hostClipboard.status === 'ready') {
+      return {
+        tone: 'ready' as const,
+        label: t('officeSecurity.hostClipboardReady'),
+        detail,
+        hint: '',
+      };
+    }
+    if (hostClipboard.status === 'partial') {
+      return {
+        tone: 'warn' as const,
+        label: t('officeSecurity.hostClipboardPartial'),
+        detail,
+        hint: hostClipboard.hint || '',
+      };
+    }
+    if (hostClipboard.displayServer === 'none') {
+      return {
+        tone: 'warn' as const,
+        label: t('officeSecurity.hostClipboardHeadless'),
+        detail,
+        hint: '',
+      };
+    }
+    return {
+      tone: 'warn' as const,
+      label: t('officeSecurity.hostClipboardUnavailable'),
+      detail,
+      hint: hostClipboard.hint || '',
+    };
+  })();
 
   return (
     <m.div
@@ -271,6 +337,99 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
             />
           )}
         </div>
+      )}
+
+      {/* Host Clipboard Privacy Section (Host-Only) */}
+      {isHost && (
+        <section
+          data-testid="host-clipboard-privacy-section"
+          aria-labelledby="host-clipboard-privacy-heading"
+          className="ab-card rounded-2xl p-4 mb-3 border border-black/[0.06] dark:border-white/[0.08] space-y-3"
+        >
+          <div className="flex items-start justify-between gap-2.5 flex-wrap">
+            <div className="flex items-start gap-2 min-w-0">
+              <ShieldCheck
+                aria-hidden="true"
+                className="w-4 h-4 text-[var(--accent)] dark:text-[#38BDF8] shrink-0 mt-0.5"
+              />
+              <div className="min-w-0">
+                <h4
+                  id="host-clipboard-privacy-heading"
+                  className="font-display text-sm font-bold text-[#0F1115] dark:text-white"
+                >
+                  {t('officeSecurity.hostClipboardTitle')}
+                </h4>
+                <p className="text-xs text-[var(--text-tertiary)] dark:text-[#94A3B8]">
+                  {t('officeSecurity.hostClipboardDesc')}
+                </p>
+              </div>
+            </div>
+            {hostClipboardAvailability && (
+              <span
+                data-testid="host-clipboard-availability-badge"
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border shrink-0 ${
+                  hostClipboardAvailability.tone === 'ready'
+                    ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-amber-500/10 border-amber-500/25 text-amber-800 dark:text-amber-300'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    hostClipboardAvailability.tone === 'ready'
+                      ? 'bg-emerald-500'
+                      : 'bg-amber-500'
+                  }`}
+                />
+                <span>
+                  {t('officeSecurity.hostClipboardAvailabilityLabel')}:{' '}
+                  {hostClipboardAvailability.label}
+                </span>
+              </span>
+            )}
+          </div>
+
+          {hostClipboardAvailability &&
+            (hostClipboardAvailability.detail || hostClipboardAvailability.hint) && (
+              <div className="px-3 py-2 rounded-xl bg-black/[0.03] dark:bg-white/[0.04] border border-black/[0.06] dark:border-white/[0.06] text-[11px] text-[#475569] dark:text-[#94A3B8] space-y-0.5">
+                {hostClipboardAvailability.detail && (
+                  <p className="font-mono">{hostClipboardAvailability.detail}</p>
+                )}
+                {hostClipboardAvailability.hint && <p>{hostClipboardAvailability.hint}</p>}
+              </div>
+            )}
+
+          <div className="space-y-2.5">
+            <ToggleCard
+              title={t('officeSecurity.hostClipboardSyncTitle')}
+              description={t('officeSecurity.hostClipboardSyncDesc')}
+              icon={<Clipboard className="w-4 h-4 text-[var(--accent)] dark:text-[#38BDF8]" />}
+              checked={!hostClipboardPolicy.paused}
+              disabled={!onUpdateHostClipboardPolicy || isUpdatingHostClipboardPolicy}
+              onChange={() => {
+                if (!onUpdateHostClipboardPolicy || isUpdatingHostClipboardPolicy) return;
+                void onUpdateHostClipboardPolicy({ paused: !hostClipboardPolicy.paused });
+              }}
+              activeColor="bg-[#10B981]"
+              ariaLabel={t('officeSecurity.hostClipboardSyncAria')}
+            />
+            <ToggleCard
+              title={t('officeSecurity.hostClipboardExcludePasswordsTitle')}
+              description={t('officeSecurity.hostClipboardExcludePasswordsDesc')}
+              icon={<ShieldCheck className="w-4 h-4 text-[var(--accent)] dark:text-[#38BDF8]" />}
+              checked={hostClipboardPolicy.excludePasswords}
+              disabled={!onUpdateHostClipboardPolicy || isUpdatingHostClipboardPolicy}
+              onChange={() => {
+                if (!onUpdateHostClipboardPolicy || isUpdatingHostClipboardPolicy) return;
+                void onUpdateHostClipboardPolicy({
+                  excludePasswords: !hostClipboardPolicy.excludePasswords,
+                });
+              }}
+              activeColor="bg-[#0071E3]"
+              ariaLabel={t('officeSecurity.hostClipboardExcludePasswordsAria')}
+            />
+          </div>
+        </section>
       )}
 
       {/* Room Member Limit Selector */}

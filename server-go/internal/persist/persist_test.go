@@ -80,8 +80,12 @@ func sampleConfigSnapshot() ConfigSnapshot {
 				MaxDownloads: 5,
 			},
 		},
-		RoomSettings:     &rs,
-		NetworkSettings:  &ns,
+		RoomSettings:    &rs,
+		NetworkSettings: &ns,
+		HostClipboardSync: &state.HostClipboardSyncPolicy{
+			Paused:           true,
+			ExcludePasswords: false,
+		},
 		VaultDestination: "/tmp/airbridge-vault",
 	}
 }
@@ -142,6 +146,9 @@ func TestSplitSaveAndLoad(t *testing.T) {
 	}
 	if snap.NetworkSettings == nil || snap.NetworkSettings.TransferRateLimitBytesPerSec != 1024*1024 {
 		t.Fatalf("unexpected NetworkSettings: %+v", snap.NetworkSettings)
+	}
+	if snap.HostClipboardSync == nil || !snap.HostClipboardSync.Paused || snap.HostClipboardSync.ExcludePasswords {
+		t.Fatalf("unexpected HostClipboardSync: %+v", snap.HostClipboardSync)
 	}
 	if snap.VaultDestination != "/tmp/airbridge-vault" {
 		t.Fatalf("unexpected VaultDestination: %q", snap.VaultDestination)
@@ -513,6 +520,7 @@ func TestBuildSnapshotPopulatesAllNineFields(t *testing.T) {
 	})
 	st.SetRoomSettings(*want.RoomSettings)
 	st.SetNetworkSettings(*want.NetworkSettings)
+	st.SetHostClipboardSync(*want.HostClipboardSync)
 	st.SetVaultDestination(want.VaultDestination)
 	sh.Restore(want.ShareLinks)
 
@@ -543,7 +551,53 @@ func TestBuildSnapshotPopulatesAllNineFields(t *testing.T) {
 	if cfg.NetworkSettings == nil || cfg.NetworkSettings.HTTPPort != 5050 || cfg.NetworkSettings.HTTPSPort != 5443 {
 		t.Fatalf("NetworkSettings mismatch: %+v", cfg.NetworkSettings)
 	}
+	if cfg.HostClipboardSync == nil || !cfg.HostClipboardSync.Paused || cfg.HostClipboardSync.ExcludePasswords {
+		t.Fatalf("HostClipboardSync mismatch: %+v", cfg.HostClipboardSync)
+	}
 	if cfg.VaultDestination != want.VaultDestination {
 		t.Fatalf("VaultDestination mismatch: %q", cfg.VaultDestination)
 	}
+}
+
+func TestHostClipboardSyncBackwardCompatibilityAndPartialNormalization(t *testing.T) {
+	t.Run("legacy config without hostClipboardSync preserves store defaults", func(t *testing.T) {
+		dir := t.TempDir()
+		raw := `{"roomSettings":{"roomName":"Legacy Room"}}`
+		if err := os.WriteFile(ConfigPath(dir), []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		snap, ok, err := Load(dir)
+		if err != nil || !ok {
+			t.Fatalf("Load failed: ok=%v err=%v", ok, err)
+		}
+		if snap.HostClipboardSync != nil {
+			t.Fatalf("expected nil HostClipboardSync when omitted, got %+v", snap.HostClipboardSync)
+		}
+		st := state.New()
+		if snap.HostClipboardSync != nil {
+			st.SetHostClipboardSync(*snap.HostClipboardSync)
+		}
+		got := st.HostClipboardSync()
+		if got.Paused || !got.ExcludePasswords {
+			t.Fatalf("expected default policy {paused:false, excludePasswords:true}, got %+v", got)
+		}
+	})
+
+	t.Run("partial hostClipboardSync preserves excludePasswords default", func(t *testing.T) {
+		dir := t.TempDir()
+		raw := `{"hostClipboardSync":{"paused":true}}`
+		if err := os.WriteFile(ConfigPath(dir), []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		snap, ok, err := Load(dir)
+		if err != nil || !ok {
+			t.Fatalf("Load failed: ok=%v err=%v", ok, err)
+		}
+		if snap.HostClipboardSync == nil {
+			t.Fatalf("expected non-nil HostClipboardSync")
+		}
+		if !snap.HostClipboardSync.Paused || !snap.HostClipboardSync.ExcludePasswords {
+			t.Fatalf("expected {paused:true, excludePasswords:true}, got %+v", *snap.HostClipboardSync)
+		}
+	})
 }

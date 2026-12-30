@@ -14,6 +14,7 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/hub"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
 	"github.com/ursishant/airbridge/server-go/internal/osclip"
+	"github.com/ursishant/airbridge/server-go/internal/persist"
 	"github.com/ursishant/airbridge/server-go/internal/security"
 	"github.com/ursishant/airbridge/server-go/internal/state"
 	"github.com/ursishant/airbridge/server-go/internal/vault"
@@ -66,6 +67,11 @@ func newHostSyncTestServer(t *testing.T) (*Server, *state.Store, *security.Manag
 		Hub:      hb,
 		Security: sec,
 		OSClip:   oc,
+	})
+	t.Cleanup(func() {
+		if srv.configWriter != nil {
+			_ = srv.configWriter.Flush()
+		}
 	})
 	return srv, st, sec
 }
@@ -202,5 +208,36 @@ func TestHostClipboardSyncPolicyEndpointAndAuth(t *testing.T) {
 	handler.ServeHTTP(resumeRec, resumeReq)
 	if resumeRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 for host PATCH resume, got %d", resumeRec.Code)
+	}
+}
+
+func TestHostClipboardSyncPatchPersistsConfig(t *testing.T) {
+	srv, st, sec := newHostSyncTestServer(t)
+	handler := srv.Handler()
+
+	req := httptest.NewRequest(
+		http.MethodPatch,
+		"/api/clipboard/host-sync",
+		strings.NewReader(`{"paused":true,"excludePasswords":false}`),
+	)
+	req.RemoteAddr = "127.0.0.1:12345"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Airbridge-Host-Token", sec.HostSecret())
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	got := st.HostClipboardSync()
+	if !got.Paused || got.ExcludePasswords {
+		t.Fatalf("unexpected persisted policy in state: %+v", got)
+	}
+	snap, ok, err := persist.Load(srv.cfg.DataDir)
+	if err != nil || !ok {
+		t.Fatalf("expected persisted config.json to load, ok=%v err=%v", ok, err)
+	}
+	if snap.HostClipboardSync == nil || !snap.HostClipboardSync.Paused || snap.HostClipboardSync.ExcludePasswords {
+		t.Fatalf("unexpected persisted policy on disk: %+v", snap.HostClipboardSync)
 	}
 }

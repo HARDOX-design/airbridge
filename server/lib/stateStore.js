@@ -20,7 +20,37 @@ const MAX_UNPINNED_CLIPS = 100;
 const FORBIDDEN_MAP_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const VALID_COLLISION_POLICIES = new Set(['auto_suffix', 'overwrite', 'skip']);
 const DEFAULT_COLLISION_POLICY = 'auto_suffix';
+const DEFAULT_HOST_CLIPBOARD_SYNC = Object.freeze({
+  paused: false,
+  excludePasswords: true,
+});
 const normalizedRoomDirectoryEntries = new WeakSet();
+
+function normalizeHostClipboardSync(
+  raw,
+  fallback = DEFAULT_HOST_CLIPBOARD_SYNC,
+) {
+  const base =
+    fallback && typeof fallback === 'object'
+      ? fallback
+      : DEFAULT_HOST_CLIPBOARD_SYNC;
+  if (!raw || typeof raw !== 'object') {
+    return {
+      paused: Boolean(base.paused === true),
+      excludePasswords: base.excludePasswords !== false,
+    };
+  }
+  return {
+    paused:
+      typeof raw.paused === 'boolean'
+        ? raw.paused
+        : Boolean(base.paused === true),
+    excludePasswords:
+      typeof raw.excludePasswords === 'boolean'
+        ? raw.excludePasswords
+        : base.excludePasswords !== false,
+  };
+}
 
 function sanitizeRoomAlias(value) {
   if (typeof value !== 'string') return null;
@@ -362,6 +392,9 @@ class StateStore {
       networkSettings: {
         ...DEFAULT_NETWORK_SETTINGS,
         interfacePatterns: [],
+      },
+      hostClipboardSync: {
+        ...DEFAULT_HOST_CLIPBOARD_SYNC,
       },
       vaultDestination: null, // Optional custom absolute save directory persisted by host
       approvedDevices: [], // Array of approved device IDs: ['dev_xxx', ...]
@@ -1047,6 +1080,14 @@ class StateStore {
         );
       }
       if (
+        parsed.hostClipboardSync &&
+        typeof parsed.hostClipboardSync === 'object'
+      ) {
+        this.state.hostClipboardSync = normalizeHostClipboardSync(
+          parsed.hostClipboardSync,
+        );
+      }
+      if (
         typeof parsed.vaultDestination === 'string' &&
         parsed.vaultDestination.trim()
       ) {
@@ -1443,6 +1484,9 @@ class StateStore {
         ),
       },
       networkSettings: normalizeNetworkSettings(this.state.networkSettings),
+      hostClipboardSync: normalizeHostClipboardSync(
+        this.state.hostClipboardSync,
+      ),
       vaultDestination:
         typeof this.state.vaultDestination === 'string' &&
         this.state.vaultDestination.trim()
@@ -1570,6 +1614,20 @@ class StateStore {
     this._compactInFlight = run;
     this.writeQueue = this.writeQueue.catch(() => {}).then(() => run);
     return run;
+  }
+
+  getHostClipboardSync() {
+    return normalizeHostClipboardSync(this.state.hostClipboardSync);
+  }
+
+  async updateHostClipboardSync(patch = {}) {
+    const next = normalizeHostClipboardSync(
+      patch,
+      this.state.hostClipboardSync,
+    );
+    this.state.hostClipboardSync = next;
+    await this.save();
+    return { ...next };
   }
 
   /**
