@@ -81,7 +81,7 @@ func TestHostClipboardSyncPolicyEndpointAndAuth(t *testing.T) {
 	handler := srv.Handler()
 
 	// 1. /api/info includes default hostClipboardSync policy
-	infoReq := httptest.NewRequest(http.MethodGet, "/api/info", nil)
+	infoReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:5050/api/info", nil)
 	infoReq.RemoteAddr = "127.0.0.1:12345"
 	infoRec := httptest.NewRecorder()
 	handler.ServeHTTP(infoRec, infoReq)
@@ -101,7 +101,7 @@ func TestHostClipboardSyncPolicyEndpointAndAuth(t *testing.T) {
 	}
 
 	// 2. Non-host peer receives 403 on GET and PATCH (even with token)
-	peerGet := httptest.NewRequest(http.MethodGet, "/api/clipboard/host-sync", nil)
+	peerGet := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:5050/api/clipboard/host-sync", nil)
 	peerGet.RemoteAddr = "192.168.1.55:54321"
 	peerGet.Header.Set("X-Airbridge-Host-Token", sec.HostSecret())
 	peerGetRec := httptest.NewRecorder()
@@ -110,7 +110,7 @@ func TestHostClipboardSyncPolicyEndpointAndAuth(t *testing.T) {
 		t.Fatalf("expected 403 for non-loopback GET, got %d", peerGetRec.Code)
 	}
 
-	peerPatch := httptest.NewRequest(http.MethodPatch, "/api/clipboard/host-sync", strings.NewReader(`{"paused":true}`))
+	peerPatch := httptest.NewRequest(http.MethodPatch, "http://127.0.0.1:5050/api/clipboard/host-sync", strings.NewReader(`{"paused":true}`))
 	peerPatch.RemoteAddr = "192.168.1.55:54321"
 	peerPatch.Header.Set("Content-Type", "application/json")
 	peerPatch.Header.Set("X-Airbridge-Host-Token", sec.HostSecret())
@@ -121,7 +121,7 @@ func TestHostClipboardSyncPolicyEndpointAndAuth(t *testing.T) {
 	}
 
 	// 3. Loopback without host token receives 403
-	noTokenPatch := httptest.NewRequest(http.MethodPatch, "/api/clipboard/host-sync", strings.NewReader(`{"paused":true}`))
+	noTokenPatch := httptest.NewRequest(http.MethodPatch, "http://127.0.0.1:5050/api/clipboard/host-sync", strings.NewReader(`{"paused":true}`))
 	noTokenPatch.RemoteAddr = "127.0.0.1:12345"
 	noTokenPatch.Header.Set("Content-Type", "application/json")
 	noTokenRec := httptest.NewRecorder()
@@ -131,7 +131,7 @@ func TestHostClipboardSyncPolicyEndpointAndAuth(t *testing.T) {
 	}
 
 	// 4. Loopback with valid host token succeeds on GET and PATCH
-	hostGet := httptest.NewRequest(http.MethodGet, "/api/clipboard/host-sync", nil)
+	hostGet := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:5050/api/clipboard/host-sync", nil)
 	hostGet.RemoteAddr = "127.0.0.1:12345"
 	hostGet.Header.Set("X-Airbridge-Host-Token", sec.HostSecret())
 	hostGetRec := httptest.NewRecorder()
@@ -141,7 +141,7 @@ func TestHostClipboardSyncPolicyEndpointAndAuth(t *testing.T) {
 	}
 
 	// Invalid payload returns 400
-	badPatch := httptest.NewRequest(http.MethodPatch, "/api/clipboard/host-sync", strings.NewReader(`{"paused":"not-a-bool"}`))
+	badPatch := httptest.NewRequest(http.MethodPatch, "http://127.0.0.1:5050/api/clipboard/host-sync", strings.NewReader(`{"paused":"not-a-bool"}`))
 	badPatch.RemoteAddr = "127.0.0.1:12345"
 	badPatch.Header.Set("Content-Type", "application/json")
 	badPatch.Header.Set("X-Airbridge-Host-Token", sec.HostSecret())
@@ -152,7 +152,7 @@ func TestHostClipboardSyncPolicyEndpointAndAuth(t *testing.T) {
 	}
 
 	// Pause host clipboard sync
-	pauseReq := httptest.NewRequest(http.MethodPatch, "/api/clipboard/host-sync", strings.NewReader(`{"paused":true}`))
+	pauseReq := httptest.NewRequest(http.MethodPatch, "http://127.0.0.1:5050/api/clipboard/host-sync", strings.NewReader(`{"paused":true}`))
 	pauseReq.RemoteAddr = "127.0.0.1:12345"
 	pauseReq.Header.Set("Content-Type", "application/json")
 	pauseReq.Header.Set("X-Airbridge-Host-Token", sec.HostSecret())
@@ -170,7 +170,7 @@ func TestHostClipboardSyncPolicyEndpointAndAuth(t *testing.T) {
 	}
 
 	// Peer clipboard text and image still update room clipboard history while paused
-	peerClipReq := httptest.NewRequest(http.MethodPost, "/api/clipboard", strings.NewReader(`{"text":"peer clip while paused","from":"Phone"}`))
+	peerClipReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5050/api/clipboard", strings.NewReader(`{"text":"peer clip while paused","from":"Phone"}`))
 	peerClipReq.RemoteAddr = "192.168.1.55:54321"
 	peerClipReq.Header.Set("Content-Type", "application/json")
 	peerClipRec := httptest.NewRecorder()
@@ -190,7 +190,7 @@ func TestHostClipboardSyncPolicyEndpointAndAuth(t *testing.T) {
 		0x55, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
 		0x44, 0xae, 0x42, 0x60, 0x82,
 	}
-	peerImgReq := httptest.NewRequest(http.MethodPost, "/api/clipboard/image", bytes.NewReader(tinyPNG))
+	peerImgReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5050/api/clipboard/image", bytes.NewReader(tinyPNG))
 	peerImgReq.RemoteAddr = "192.168.1.55:54321"
 	peerImgReq.Header.Set("Content-Type", "image/png")
 	peerImgRec := httptest.NewRecorder()
@@ -200,7 +200,7 @@ func TestHostClipboardSyncPolicyEndpointAndAuth(t *testing.T) {
 	}
 
 	// Resume host clipboard sync
-	resumeReq := httptest.NewRequest(http.MethodPatch, "/api/clipboard/host-sync", strings.NewReader(`{"paused":false}`))
+	resumeReq := httptest.NewRequest(http.MethodPatch, "http://127.0.0.1:5050/api/clipboard/host-sync", strings.NewReader(`{"paused":false}`))
 	resumeReq.RemoteAddr = "127.0.0.1:12345"
 	resumeReq.Header.Set("Content-Type", "application/json")
 	resumeReq.Header.Set("X-Airbridge-Host-Token", sec.HostSecret())
@@ -217,7 +217,7 @@ func TestHostClipboardSyncPatchPersistsConfig(t *testing.T) {
 
 	req := httptest.NewRequest(
 		http.MethodPatch,
-		"/api/clipboard/host-sync",
+		"http://127.0.0.1:5050/api/clipboard/host-sync",
 		strings.NewReader(`{"paused":true,"excludePasswords":false}`),
 	)
 	req.RemoteAddr = "127.0.0.1:12345"

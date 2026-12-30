@@ -48,6 +48,9 @@ function hasSendOnlyFlags(parsed) {
     parsed.qrPin !== null ||
     parsed.qrMaxDownloads !== null ||
     parsed.qrSingleUse ||
+    parsed.wait ||
+    parsed.waitTimeoutMs !== null ||
+    parsed.ephemeral ||
     (Array.isArray(parsed.recipients) && parsed.recipients.length > 0) ||
     (Array.isArray(parsed.exclude) && parsed.exclude.length > 0) ||
     (Array.isArray(parsed.excludeFiles) && parsed.excludeFiles.length > 0) ||
@@ -486,6 +489,37 @@ async function runCli(argv, io = {}) {
           io.fetchImpl || (tlsClient && tlsClient.fetchImpl) || undefined,
         httpsAgent: (tlsClient && tlsClient.httpsAgent) || undefined,
         wsTlsOptions: (tlsClient && tlsClient.wsTlsOptions) || undefined,
+      };
+    };
+
+    const prepareServerControl = () => {
+      const serverControl = require('./lib/serverControl');
+      const target = serverControl.resolveCliConnectionTarget(parsed, {
+        ...profileOptions,
+        allowDefaultHost: false,
+      });
+      const { effectiveFetchImpl, httpsAgent } = configureTlsClient({
+        caCert: target.caCert,
+        fingerprint: target.fingerprint,
+        insecure: parsed.insecure,
+      });
+      return {
+        serverControl,
+        effectiveFetchImpl,
+        options: {
+          baseUrl: target.baseUrl,
+          host: target.host,
+          port: target.port,
+          portExplicit: target.portExplicit,
+          url: target.url,
+          hostAlias: target.hostAlias,
+          targetSource: target.targetSource,
+          env,
+          appDataDir: io.appDataDir || undefined,
+          homeDir: io.homeDir || undefined,
+          probeImpl: io.probeImpl || undefined,
+          httpsAgent,
+        },
       };
     };
 
@@ -1115,33 +1149,8 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'status') {
-      const {
-        resolveCliConnectionTarget,
-        getServerStatus,
-      } = require('./lib/serverControl');
-      const target = resolveCliConnectionTarget(parsed, {
-        ...profileOptions,
-        allowDefaultHost: false,
-      });
-      const { httpsAgent } = configureTlsClient({
-        caCert: target.caCert,
-        fingerprint: target.fingerprint,
-        insecure: parsed.insecure,
-      });
-      const status = await getServerStatus({
-        baseUrl: target.baseUrl,
-        host: target.host,
-        port: target.port,
-        portExplicit: target.portExplicit,
-        url: target.url,
-        hostAlias: target.hostAlias,
-        targetSource: target.targetSource,
-        env,
-        appDataDir: io.appDataDir || undefined,
-        homeDir: io.homeDir || undefined,
-        probeImpl: io.probeImpl || undefined,
-        httpsAgent,
-      });
+      const { serverControl, options } = prepareServerControl();
+      const status = await serverControl.getServerStatus(options);
       if (parsed.json) {
         stdout.write(`${JSON.stringify(status, null, 2)}\n`);
       } else if (status.running) {
@@ -1215,33 +1224,10 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'start') {
-      const {
-        resolveCliConnectionTarget,
-        startServer,
-      } = require('./lib/serverControl');
-      const target = resolveCliConnectionTarget(parsed, {
-        ...profileOptions,
-        allowDefaultHost: false,
-      });
-      const { httpsAgent } = configureTlsClient({
-        caCert: target.caCert,
-        fingerprint: target.fingerprint,
-        insecure: parsed.insecure,
-      });
-      const result = await startServer({
-        baseUrl: target.baseUrl,
-        host: target.host,
-        port: target.port,
-        portExplicit: target.portExplicit,
-        url: target.url,
-        hostAlias: target.hostAlias,
-        targetSource: target.targetSource,
+      const { serverControl, options } = prepareServerControl();
+      const result = await serverControl.startServer({
+        ...options,
         projectRoot,
-        env,
-        appDataDir: io.appDataDir || undefined,
-        homeDir: io.homeDir || undefined,
-        probeImpl: io.probeImpl || undefined,
-        httpsAgent,
       });
       if (parsed.json) {
         stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -1262,33 +1248,11 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'stop') {
-      const {
-        resolveCliConnectionTarget,
-        stopServer,
-      } = require('./lib/serverControl');
-      const target = resolveCliConnectionTarget(parsed, {
-        ...profileOptions,
-        allowDefaultHost: false,
-      });
-      const { effectiveFetchImpl, httpsAgent } = configureTlsClient({
-        caCert: target.caCert,
-        fingerprint: target.fingerprint,
-        insecure: parsed.insecure,
-      });
-      const result = await stopServer({
-        baseUrl: target.baseUrl,
-        host: target.host,
-        port: target.port,
-        portExplicit: target.portExplicit,
-        url: target.url,
-        hostAlias: target.hostAlias,
-        targetSource: target.targetSource,
-        env,
-        appDataDir: io.appDataDir || undefined,
-        homeDir: io.homeDir || undefined,
+      const { serverControl, effectiveFetchImpl, options } =
+        prepareServerControl();
+      const result = await serverControl.stopServer({
+        ...options,
         fetchImpl: effectiveFetchImpl,
-        probeImpl: io.probeImpl || undefined,
-        httpsAgent,
       });
       if (parsed.json) {
         stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -1305,34 +1269,12 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'restart') {
-      const {
-        resolveCliConnectionTarget,
-        restartServer,
-      } = require('./lib/serverControl');
-      const target = resolveCliConnectionTarget(parsed, {
-        ...profileOptions,
-        allowDefaultHost: false,
-      });
-      const { effectiveFetchImpl, httpsAgent } = configureTlsClient({
-        caCert: target.caCert,
-        fingerprint: target.fingerprint,
-        insecure: parsed.insecure,
-      });
-      const result = await restartServer({
-        baseUrl: target.baseUrl,
-        host: target.host,
-        port: target.port,
-        portExplicit: target.portExplicit,
-        url: target.url,
-        hostAlias: target.hostAlias,
-        targetSource: target.targetSource,
+      const { serverControl, effectiveFetchImpl, options } =
+        prepareServerControl();
+      const result = await serverControl.restartServer({
+        ...options,
         projectRoot,
-        env,
-        appDataDir: io.appDataDir || undefined,
-        homeDir: io.homeDir || undefined,
         fetchImpl: effectiveFetchImpl,
-        probeImpl: io.probeImpl || undefined,
-        httpsAgent,
       });
       if (parsed.json) {
         stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -2338,6 +2280,7 @@ async function runCli(argv, io = {}) {
           qrExpire: parsed.qrExpire,
           qrMaxDownloads: parsed.qrMaxDownloads,
           qrSingleUse: parsed.qrSingleUse,
+          ephemeral: parsed.ephemeral,
           fetchImpl: effectiveFetchImpl,
         };
         if (Object.hasOwn(io, 'qrModule')) {
@@ -2353,37 +2296,26 @@ async function runCli(argv, io = {}) {
         profileOptions,
       );
 
-      if (parsed.json) {
-        stdout.write(
-          `${JSON.stringify(
-            {
-              ...response,
-              skippedHidden,
-              skippedSymlinks,
-              serverStarted: serverState.started,
-              ...(rememberedHost ? { rememberedHost } : {}),
-              ...(shareLink
-                ? {
-                    shareLink: {
-                      id: shareLink.id,
-                      token: shareLink.token,
-                      url: shareLink.shareUrl,
-                      sharePath: shareLink.sharePath,
-                      expiresIn: shareLink.expiresIn,
-                      expiresAt: shareLink.expiresAt,
-                      requirePin: shareLink.requirePin,
-                      pin: shareLink.pin,
-                      maxDownloads: shareLink.maxDownloads,
-                      singleUse: shareLink.singleUse,
-                    },
-                  }
-                : {}),
-            },
-            null,
-            2,
-          )}\n`,
-        );
-      } else {
+      const buildShareLinkJson = () =>
+        shareLink
+          ? {
+              shareLink: {
+                id: shareLink.id,
+                token: shareLink.token,
+                url: shareLink.shareUrl,
+                sharePath: shareLink.sharePath,
+                expiresIn: shareLink.expiresIn,
+                expiresAt: shareLink.expiresAt,
+                requirePin: shareLink.requirePin,
+                pin: shareLink.pin,
+                maxDownloads: shareLink.maxDownloads,
+                singleUse: shareLink.singleUse,
+                ephemeral: Boolean(shareLink.ephemeral),
+              },
+            }
+          : {};
+
+      if (!parsed.json) {
         if (serverState.started) {
           stdout.write(`Started local AirBridge server at ${target.baseUrl}\n`);
         }
@@ -2423,6 +2355,9 @@ async function runCli(argv, io = {}) {
           } else if (typeof shareLink.maxDownloads === 'number') {
             stdout.write(`Downloads:  max ${shareLink.maxDownloads}\n`);
           }
+          if (shareLink.ephemeral) {
+            stdout.write('Ephemeral:  yes (auto-delete after completion)\n');
+          }
           if (shareLink.requirePin && shareLink.pin) {
             stdout.write(`Share PIN:  ${shareLink.pin}\n`);
           }
@@ -2437,7 +2372,105 @@ async function runCli(argv, io = {}) {
         }
       }
 
-      if (parsed.notify) {
+      let receipt = null;
+      let exitCode = 0;
+      if (parsed.wait && shareLink) {
+        const { waitForShareReceipts } = require('./lib/shareWait');
+        const targetDownloads =
+          typeof shareLink.maxDownloads === 'number' &&
+          shareLink.maxDownloads > 0
+            ? shareLink.maxDownloads
+            : 1;
+        if (!parsed.json) {
+          const waitSuffix = parsed.waitTimeout
+            ? ` (timeout: ${parsed.waitTimeout})`
+            : '';
+          stdout.write(
+            `Waiting for ${targetDownloads === 1 ? 'recipient download' : `${targetDownloads} recipient downloads`}${waitSuffix}...\n`,
+          );
+        }
+        receipt = await waitForShareReceipts({
+          baseUrl: target.baseUrl,
+          shareLink,
+          pin: target.pin,
+          targetDownloads,
+          waitTimeoutMs: parsed.waitTimeoutMs,
+          ephemeral: Boolean(shareLink.ephemeral || parsed.ephemeral),
+          fetchImpl: effectiveFetchImpl,
+          signalTarget: io.signalTarget || process,
+          pollIntervalMs:
+            typeof io.waitPollIntervalMs === 'number'
+              ? io.waitPollIntervalMs
+              : 500,
+          onProgress: parsed.json
+            ? null
+            : (ev) => {
+                if (ev.event === 'download_started') {
+                  stdout.write(
+                    `Download ${ev.downloadCount}/${ev.targetDownloads} started...\n`,
+                  );
+                } else if (ev.event === 'download_completed') {
+                  stdout.write(
+                    `Download ${ev.completedDownloads}/${ev.targetDownloads} completed.\n`,
+                  );
+                }
+              },
+        });
+
+        if (receipt.status === 'completed') {
+          exitCode = 0;
+          if (!parsed.json) {
+            const purgeNote = receipt.ephemeral
+              ? ' Vault file(s) scheduled for automatic cleanup.'
+              : '';
+            stdout.write(
+              `Transfer confirmed (${receipt.completedDownloads}/${receipt.targetDownloads} completed).${purgeNote}\n`,
+            );
+          }
+        } else if (receipt.status === 'aborted') {
+          exitCode = 130;
+          if (!parsed.json) {
+            const revokeNote = receipt.revoked
+              ? ' Share link revoked and ephemeral file(s) purged.'
+              : '';
+            stderr.write(`Aborted waiting for download.${revokeNote}\n`);
+          }
+        } else if (receipt.status === 'timeout') {
+          exitCode = 124;
+          if (!parsed.json) {
+            stderr.write(
+              `Timed out waiting for recipient download after ${parsed.waitTimeout || `${parsed.waitTimeoutMs}ms`}.\n`,
+            );
+          }
+        } else {
+          exitCode = 1;
+          if (!parsed.json) {
+            stderr.write(
+              `Share link ended with status "${receipt.status}" (${receipt.completedDownloads}/${receipt.targetDownloads} completed).\n`,
+            );
+          }
+        }
+      }
+
+      if (parsed.json) {
+        stdout.write(
+          `${JSON.stringify(
+            {
+              ...response,
+              skippedHidden,
+              skippedSymlinks,
+              serverStarted: serverState.started,
+              ...(rememberedHost ? { rememberedHost } : {}),
+              ...buildShareLinkJson(),
+              ...(receipt ? { receipt } : {}),
+            },
+            null,
+            2,
+          )}\n`,
+        );
+      }
+
+      if (parsed.notify && exitCode === 0) {
         const { sendDesktopNotification } = require('./lib/notify');
         const msg =
           uploaded.length === 1
@@ -2445,7 +2478,7 @@ async function runCli(argv, io = {}) {
             : `Sent ${uploaded.length} files (${formatBytes(totalBytes)})`;
         await sendDesktopNotification('AirBridge', msg);
       }
-      return 0;
+      return exitCode;
     }
 
     throw new Error(`Unsupported command: ${parsed.command}`);

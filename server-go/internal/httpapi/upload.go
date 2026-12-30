@@ -4,18 +4,75 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"mime/multipart"
 	"net/http"
 	"path"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ursishant/airbridge/server-go/internal/preflight"
 	"github.com/ursishant/airbridge/server-go/internal/state"
 	"github.com/ursishant/airbridge/server-go/internal/vault"
 )
 
-const errOverwriteTargetedForbidden = "Forbidden: cannot overwrite another recipient's targeted file"
+const (
+	errOverwriteTargetedForbidden = "Forbidden: cannot overwrite another recipient's targeted file"
+	maxValidMtimeMs               = 8.64e15
+)
+
+type optionalMtime struct {
+	t     time.Time
+	valid bool
+}
+
+func parseValidMtimeFloat(ms float64) (time.Time, bool) {
+	if math.IsNaN(ms) || math.IsInf(ms, 0) || ms < 0 || ms > maxValidMtimeMs {
+		return time.Time{}, false
+	}
+	return time.UnixMilli(int64(ms)).UTC(), true
+}
+
+func parseValidMtimeMs(raw string) (time.Time, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return time.Time{}, false
+	}
+	ms, err := strconv.ParseFloat(trimmed, 64)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return parseValidMtimeFloat(ms)
+}
+
+func parseMtimesJSON(raw []byte) ([]optionalMtime, bool) {
+	var entries []json.RawMessage
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return nil, false
+	}
+	out := make([]optionalMtime, len(entries))
+	for i, item := range entries {
+		trimmed := strings.TrimSpace(string(item))
+		if trimmed == "" || trimmed == "null" || trimmed == "true" || trimmed == "false" {
+			continue
+		}
+		var asNum float64
+		if err := json.Unmarshal(item, &asNum); err == nil {
+			if t, ok := parseValidMtimeFloat(asNum); ok {
+				out[i] = optionalMtime{t: t, valid: true}
+			}
+			continue
+		}
+		var asStr string
+		if err := json.Unmarshal(item, &asStr); err == nil {
+			if t, ok := parseValidMtimeMs(asStr); ok {
+				out[i] = optionalMtime{t: t, valid: true}
+			}
+		}
+	}
+	return out, true
+}
 
 type multipartUploadConfig struct {
 	singleFile        bool
@@ -171,6 +228,7 @@ func (s *Server) executeMultipartUpload(w http.ResponseWriter, r *http.Request, 
 	saved := make([]uploadedItem, 0)
 	skipped := make([]skippedItem, 0)
 	var pathsList []string
+	var mtimesList []optionalMtime
 	var requestedPolicy string
 	if cfg.parseFormFields {
 		requestedPolicy = strings.TrimSpace(r.URL.Query().Get("collisionPolicy"))
@@ -194,6 +252,20 @@ func (s *Server) executeMultipartUpload(w http.ResponseWriter, r *http.Request, 
 				switch part.FormName() {
 				case "paths":
 					_ = json.Unmarshal(val, &pathsList)
+				case "mtimes":
+					if parsed, ok := parseMtimesJSON(val); ok {
+						mtimesList = parsed
+					}
+				case "mtimeMs":
+					trimmed := strings.TrimSpace(string(val))
+					if strings.HasPrefix(trimmed, "[") {
+						if parsed, ok := parseMtimesJSON(val); ok {
+							mtimesList = parsed
+						}
+					} else {
+						t, ok := parseValidMtimeMs(trimmed)
+						mtimesList = append(mtimesList, optionalMtime{t: t, valid: ok})
+					}
 				case "collisionPolicy":
 					if p := strings.TrimSpace(string(val)); p != "" {
 						requestedPolicy = p
@@ -207,6 +279,10 @@ func (s *Server) executeMultipartUpload(w http.ResponseWriter, r *http.Request, 
 		relCandidate := name
 		if cfg.parseFormFields && fileIdx < len(pathsList) && strings.TrimSpace(pathsList[fileIdx]) != "" {
 			relCandidate = pathsList[fileIdx]
+		}
+		var fileMtime optionalMtime
+		if cfg.parseFormFields && fileIdx < len(mtimesList) {
+			fileMtime = mtimesList[fileIdx]
 		}
 		fileIdx++
 		effectivePolicy := s.resolveUploadCollisionPolicy(r, requestedPolicy)
@@ -260,6 +336,9 @@ func (s *Server) executeMultipartUpload(w http.ResponseWriter, r *http.Request, 
 				writePreflightErr(w, pfErr)
 				return
 			}
+		}
+		if !wasSkipped && fileMtime.valid {
+			_ = store.SetMtime(savedRel, fileMtime.t)
 		}
 		if cfg.singleFile {
 			item := uploadedItem{Name: path.Base(savedRel), RelativePath: savedRel, Size: written}

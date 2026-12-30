@@ -492,6 +492,45 @@ describe('i18n core locale resolution & typed catalogs', () => {
     }
   });
 
+  it('ensures app.hostClipPrivacyButtonAria starts verbatim with visible status text across all 8 locales and ToggleCard binds visible titles (WCAG SC 2.5.3)', async () => {
+    await Promise.all(SUPPORTED_LOCALES.map((locale) => loadLocaleCatalog(locale)));
+
+    for (const locale of SUPPORTED_LOCALES) {
+      for (const statusKey of ['app.hostClipPrivacyProtected', 'app.hostClipPrivacyOpen'] as const) {
+        const visibleStatus = translate(locale, statusKey);
+        const buttonAria = translate(locale, 'app.hostClipPrivacyButtonAria', {
+          status: visibleStatus,
+        });
+
+        assert.ok(
+          buttonAria.startsWith(visibleStatus),
+          `${locale}: app.hostClipPrivacyButtonAria "${buttonAria}" must start verbatim with visible status "${visibleStatus}"`
+        );
+        assert.ok(
+          !buttonAria.includes(`(${visibleStatus})`) && !buttonAria.includes(`（${visibleStatus}）`),
+          `${locale}: app.hostClipPrivacyButtonAria "${buttonAria}" must not wrap visible status in parentheses`
+        );
+        assert.ok(
+          buttonAria.length > visibleStatus.length + 2,
+          `${locale}: app.hostClipPrivacyButtonAria "${buttonAria}" must keep descriptive context for mobile when status text is hidden`
+        );
+      }
+    }
+
+    const testDir = path.dirname(fileURLToPath(import.meta.url));
+    const toggleCardSrc = fs.readFileSync(
+      path.resolve(testDir, '../src/components/ToggleCard.tsx'),
+      'utf8'
+    );
+    assert.ok(toggleCardSrc.includes('useId()'), 'ToggleCard must use useId() for title/description binding');
+    assert.ok(toggleCardSrc.includes('aria-labelledby={titleId}'), 'ToggleCard must bind aria-labelledby to visible title');
+    assert.ok(toggleCardSrc.includes('aria-describedby={descriptionId}'), 'ToggleCard must bind aria-describedby to description');
+    assert.ok(!toggleCardSrc.includes('ariaLabel'), 'ToggleCard must not allow ariaLabel overrides');
+    assert.ok(toggleCardSrc.includes('--switch-track-off'), 'ToggleCard must use --switch-track-off token');
+    assert.ok(toggleCardSrc.includes('--switch-track-on-success'), 'ToggleCard must use --switch-track-on-success token');
+    assert.ok(toggleCardSrc.includes('--switch-track-on-accent'), 'ToggleCard must use --switch-track-on-accent token');
+  });
+
   it('ensures every key in en catalog is statically referenced in frontend/src or explicitly allowlisted', async () => {
     // Dynamic key prefixes resolved via template literals or lookup tables:
     // - accent.*: Header.tsx accent color selector (`accent.${key}`)

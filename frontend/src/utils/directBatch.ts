@@ -23,6 +23,7 @@ export interface DirectBatchRow extends DirectBatchManifestItem {
   status: DirectBatchFileStatus;
   transferred: number;
   error?: string;
+  errorLang?: string;
 }
 
 export interface DirectBatchComposerItem {
@@ -309,6 +310,7 @@ export function markRowsForRetry(rows: DirectBatchRow[], targetFileId?: string):
       status: 'queued',
       transferred: 0,
       error: undefined,
+      errorLang: undefined,
     };
   });
 }
