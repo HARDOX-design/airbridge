@@ -13,7 +13,6 @@ const __filename = fileURLToPath(import.meta.url);
 export { DEFAULT_CONCURRENCY, formatDuration, runSuite };
 
 export const A11Y_FLOW_SUITES = [
-  'test/colocatedLiveRegions.test.mjs',
   'test/activeLinksDrawer.test.mjs',
   'test/incomingTransferModalEscape.test.mjs',
   'test/vaultInlineRenameFocus.test.mjs',

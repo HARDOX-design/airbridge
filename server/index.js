@@ -2024,6 +2024,19 @@ wss.on('connection', (ws, req, wsAuthContext) => {
   };
 
   connectedClients.set(ws, initialDeviceInfo);
+
+  function getCurrentDeviceName() {
+    const currentDevice = connectedClients.get(ws);
+    if (
+      currentDevice &&
+      typeof currentDevice.name === 'string' &&
+      currentDevice.name.trim()
+    ) {
+      return currentDevice.name.trim();
+    }
+    return initialDeviceInfo.name;
+  }
+
   osClipboardPoller?.refresh();
   trayController?.scheduleRefresh();
 
@@ -2387,7 +2400,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
             from:
               (typeof msg.payload.from === 'string' &&
                 msg.payload.from.trim().slice(0, 80)) ||
-              initialDeviceInfo.name,
+              getCurrentDeviceName(),
             fromId: clientId,
             timestamp:
               typeof msg.payload.timestamp === 'number' &&
@@ -2424,7 +2437,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           const payload = {
             type: 'ring_device',
             target: msg.target,
-            from: initialDeviceInfo.name,
+            from: getCurrentDeviceName(),
             timestamp: Date.now(),
           };
           if (targetDeviceId) {
@@ -2497,11 +2510,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
               typeof senderInfo.id === 'string' &&
               senderInfo.id.trim()) ||
             clientId;
-          const senderName =
-            (senderInfo &&
-              typeof senderInfo.name === 'string' &&
-              senderInfo.name.trim()) ||
-            initialDeviceInfo.name;
+          const senderName = getCurrentDeviceName();
 
           const delivered = sendToDevice(targetDeviceId, {
             type: 'open_url_request',
@@ -2540,7 +2549,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           playHostAlertSound();
           broadcast({
             type: 'toast',
-            message: `Ping received from ${initialDeviceInfo.name}`,
+            message: `Ping received from ${getCurrentDeviceName()}`,
           });
           break;
         }
@@ -2630,7 +2639,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
             const chatMsg = buildChatMessage({
               payload: msg.payload,
               text: trimmedText,
-              defaultFrom: initialDeviceInfo.name,
+              defaultFrom: getCurrentDeviceName(),
               fromId: clientId,
               attachments,
               targetId: rawTargetId,
@@ -2658,7 +2667,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           const chatMsg = buildChatMessage({
             payload: msg.payload,
             text: trimmedText,
-            defaultFrom: initialDeviceInfo.name,
+            defaultFrom: getCurrentDeviceName(),
             fromId: clientId,
             attachments,
           });
@@ -2753,7 +2762,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           const delivered = sendToDevice(targetId, {
             type: 'direct_signal',
             fromId: senderInfo.id || clientId,
-            fromName: senderInfo.name || initialDeviceInfo.name,
+            fromName: getCurrentDeviceName(),
             signal,
           });
           if (!delivered) {

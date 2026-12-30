@@ -887,18 +887,25 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
     acceptDownloads: false,
   });
 
-  const pendingPipeResolvers = [];
+  let releaseMilestonePipe = () => {};
+  const milestonePipeGate = new Promise((resolve) => {
+    releaseMilestonePipe = resolve;
+  });
+  let releaseFailPipe = () => {};
+  const failPipeGate = new Promise((resolve) => {
+    releaseFailPipe = resolve;
+  });
+
   try {
     const page = await context.newPage();
     await page.route('**/api/direct-pipe/**', async (route) => {
-      await new Promise((resolve) => {
-        pendingPipeResolvers.push(() => {
-          resolve();
-        });
-      });
-      await route
-        .fulfill({ status: 200, contentType: 'application/octet-stream', body: '' })
-        .catch(() => {});
+      const { pathname } = new URL(route.request().url());
+      if (pathname.startsWith('/api/direct-pipe/pipe_milestone_f1/')) {
+        await milestonePipeGate;
+      } else if (pathname.startsWith('/api/direct-pipe/pipe_fail_f1/')) {
+        await failPipeGate;
+      }
+      await route.fulfill({ status: 200, contentType: 'application/octet-stream', body: '' });
     });
 
     await page.goto(`${baseUrl}/direct-drop-a11y.html`, { waitUntil: 'domcontentloaded' });
@@ -906,11 +913,6 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
 
     // Observe all non-empty live-announcer-polite and live-announcer-assertive mutations
     await page.evaluate(() => {
-      Object.defineProperty(window, 'showDirectoryPicker', {
-        value: undefined,
-        configurable: true,
-        writable: true,
-      });
       window.__politeAnnouncements = [];
       window.__assertiveAnnouncements = [];
       const attach = (testId, targetArr) => {
@@ -928,6 +930,11 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
 
     // 1. Incoming batch offer
     await page.evaluate(() => {
+      Object.defineProperty(window, 'showDirectoryPicker', {
+        value: undefined,
+        configurable: true,
+        writable: true,
+      });
       window.__dispatchDirectEvent({
         type: 'direct_signal',
         fromId: 'peer-macbook',
@@ -942,7 +949,7 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
             {
               fileId: 'f1',
               name: 'bundle.zip',
-              relativePath: 'release-assets/bundle.zip',
+              relativePath: 'bundle.zip',
               size: 1000,
               mime: 'application/zip',
             },
@@ -953,13 +960,28 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
 
     const dialog = page.locator('[role="dialog"]');
     await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    await page.waitForFunction(
+      () => {
+        const dialogEl = document.querySelector('[role="dialog"]');
+        return Boolean(dialogEl && document.activeElement && dialogEl.contains(document.activeElement));
+      },
+      undefined,
+      { timeout: 5000 }
+    );
+    await waitForAnimationFrames(page, 2);
     await page.evaluate(() => {
       window.__incomingPortalRef = document.querySelector('[data-accessible-modal-portal]');
     });
 
     // Accept via keyboard -> Incoming -> Receiving
     const acceptBtn = dialog.locator('[data-testid="batch-accept-btn"]');
+    await acceptBtn.waitFor({ state: 'visible', timeout: 5000 });
     await acceptBtn.focus();
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute('data-testid') === 'batch-accept-btn',
+      undefined,
+      { timeout: 5000 }
+    );
     await page.keyboard.press('Enter');
     await acceptBtn.waitFor({ state: 'detached', timeout: 5000 });
     await waitForAnimationFrames(page, 2);
@@ -1037,10 +1059,8 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
       }
     }
 
-    // Complete transfer (release held /api/direct-pipe/** fetch so structured saver finalizes)
-    while (pendingPipeResolvers.length > 0) {
-      pendingPipeResolvers.shift()();
-    }
+    // Complete transfer
+    releaseMilestonePipe();
     await page.evaluate(() => {
       window.__dispatchDirectEvent({
         type: 'direct_pipe_done',
@@ -1093,7 +1113,7 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
             {
               fileId: 'f_err',
               name: 'broken.bin',
-              relativePath: 'broken-kit/broken.bin',
+              relativePath: 'broken.bin',
               size: 1000,
               mime: 'application/octet-stream',
             },
@@ -1190,9 +1210,8 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
     assert.equal(failLogs.assertive.length, 1, 'Failure must emit one assertive announcement');
     assert.match(failLogs.assertive[0], /Download failed: Peer disconnected/);
   } finally {
-    while (pendingPipeResolvers.length > 0) {
-      pendingPipeResolvers.shift()();
-    }
+    releaseMilestonePipe();
+    releaseFailPipe();
     await context.close();
   }
 }

@@ -623,4 +623,178 @@ describe('Streaming directory walker and small-file batch upload pipeline', () =
       process.off('unhandledRejection', onUnhandled);
     }
   });
+
+  it('applies nested .gitignore rules with negation alongside explicit --exclude while keeping .gitignore in skippedHidden', async () => {
+    const dir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'gitignore-walk-'));
+    const project = path.join(dir, 'repo');
+    fs.mkdirSync(path.join(project, 'build'), { recursive: true });
+    fs.mkdirSync(path.join(project, 'src', 'build'), { recursive: true });
+    fs.mkdirSync(path.join(project, 'src', 'nested'), { recursive: true });
+
+    // Root .gitignore: comments, dir-only, leading-slash anchor, wildcard + negation
+    fs.writeFileSync(
+      path.join(project, '.gitignore'),
+      [
+        '# Ignore logs except important.log',
+        '*.log',
+        '!important.log',
+        '/root-only.txt',
+        'build/',
+        '',
+      ].join('\n'),
+    );
+    // Nested .gitignore overrides root *.log inside src/nested
+    fs.writeFileSync(
+      path.join(project, 'src', 'nested', '.gitignore'),
+      ['!debug.log', 'secret.txt'].join('\n'),
+    );
+
+    fs.writeFileSync(path.join(project, 'keep.txt'), 'ok');
+    fs.writeFileSync(path.join(project, 'drop.log'), 'ignored');
+    fs.writeFileSync(path.join(project, 'important.log'), 're-included');
+    fs.writeFileSync(path.join(project, 'root-only.txt'), 'anchored ignored');
+    fs.writeFileSync(path.join(project, 'manual.tmp'), 'excluded by --exclude');
+    fs.writeFileSync(path.join(project, 'build', 'out.js'), 'dir ignored');
+    fs.writeFileSync(
+      path.join(project, 'src', 'root-only.txt'),
+      'not anchored here',
+    );
+    fs.writeFileSync(
+      path.join(project, 'src', 'build', 'out.js'),
+      'dir ignored anywhere',
+    );
+    fs.writeFileSync(
+      path.join(project, 'src', 'nested', 'debug.log'),
+      'negated in nested',
+    );
+    fs.writeFileSync(
+      path.join(project, 'src', 'nested', 'other.log'),
+      'still ignored',
+    );
+    fs.writeFileSync(
+      path.join(project, 'src', 'nested', 'secret.txt'),
+      'ignored in nested',
+    );
+    fs.writeFileSync(path.join(project, 'src', 'nested', 'ok.txt'), 'kept');
+
+    const state = {};
+    const discovered = [];
+    for await (const item of walkUploadItems([project], dir, {
+      git: true,
+      excludePatterns: ['*.tmp'],
+      state,
+    })) {
+      discovered.push(item.relativePath);
+    }
+
+    assert.deepEqual(discovered.sort(), [
+      'repo/important.log',
+      'repo/keep.txt',
+      'repo/src/nested/debug.log',
+      'repo/src/nested/ok.txt',
+      'repo/src/root-only.txt',
+    ]);
+    assert.deepEqual(state.skippedHidden.sort(), [
+      'repo/.gitignore',
+      'repo/src/nested/.gitignore',
+    ]);
+    assert.deepEqual(state.skippedSymlinks, []);
+    assert.ok(state.excludedCount >= 6);
+  });
+
+  it('records skipped symlinks by default and safely follows in-root symlinks with root containment and cycle guards when followSymlinks is enabled', async () => {
+    const dir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'symlink-walk-'));
+    const outsideFile = path.join(dir, 'outside-secret.txt');
+    const outsideDir = path.join(dir, 'outside-dir');
+    fs.mkdirSync(outsideDir, { recursive: true });
+    fs.writeFileSync(outsideFile, 'do not leak');
+    fs.writeFileSync(path.join(outsideDir, 'leak.txt'), 'do not leak dir');
+
+    const root = path.join(dir, 'bundle');
+    fs.mkdirSync(path.join(root, 'real-dir'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'cycle-a'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'cycle-b'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'real.txt'), 'real-content');
+    fs.writeFileSync(
+      path.join(root, 'real-dir', 'inside.txt'),
+      'inside-content',
+    );
+
+    // In-root file and directory symlinks (safe)
+    fs.symlinkSync(
+      path.join(root, 'real.txt'),
+      path.join(root, 'safe-file-link.txt'),
+    );
+    fs.symlinkSync(
+      path.join(root, 'real-dir'),
+      path.join(root, 'safe-dir-link'),
+    );
+    // Unsafe: escaping file & dir symlinks
+    fs.symlinkSync(outsideFile, path.join(root, 'escape-file.txt'));
+    fs.symlinkSync(outsideDir, path.join(root, 'escape-dir'));
+    // Broken symlink
+    fs.symlinkSync(
+      path.join(root, 'does-not-exist.txt'),
+      path.join(root, 'broken-link.txt'),
+    );
+    // Ancestor cycle: points back to root
+    fs.symlinkSync(root, path.join(root, 'real-dir', 'loop-to-root'));
+    // Mutual cycle: cycle-a/to-b -> cycle-b, cycle-b/to-a -> cycle-a
+    fs.symlinkSync(
+      path.join(root, 'cycle-b'),
+      path.join(root, 'cycle-a', 'to-b'),
+    );
+    fs.symlinkSync(
+      path.join(root, 'cycle-a'),
+      path.join(root, 'cycle-b', 'to-a'),
+    );
+
+    // 1. Default mode (followSymlinks: false) skips all symlinks and reports them
+    const defaultResult = await uploadPathsStreaming({
+      baseUrl: 'http://127.0.0.1:5050',
+      inputPaths: [root],
+      cwd: dir,
+      fetchImpl: async (_url, init) => makeMockUploadResponse(init.body),
+    });
+
+    assert.deepEqual(defaultResult.files.map((f) => f.relativePath).sort(), [
+      'bundle/real-dir/inside.txt',
+      'bundle/real.txt',
+    ]);
+    assert.deepEqual(defaultResult.skippedSymlinks.sort(), [
+      'bundle/broken-link.txt',
+      'bundle/cycle-a/to-b',
+      'bundle/cycle-b/to-a',
+      'bundle/escape-dir',
+      'bundle/escape-file.txt',
+      'bundle/real-dir/loop-to-root',
+      'bundle/safe-dir-link',
+      'bundle/safe-file-link.txt',
+    ]);
+
+    // 2. followSymlinks: true follows safe in-root symlinks and skips unsafe/broken/cyclic ones
+    const followResult = await uploadPathsStreaming({
+      baseUrl: 'http://127.0.0.1:5050',
+      inputPaths: [root],
+      cwd: dir,
+      followSymlinks: true,
+      fetchImpl: async (_url, init) => makeMockUploadResponse(init.body),
+    });
+
+    assert.deepEqual(followResult.files.map((f) => f.relativePath).sort(), [
+      'bundle/real-dir/inside.txt',
+      'bundle/real.txt',
+      'bundle/safe-dir-link/inside.txt',
+      'bundle/safe-file-link.txt',
+    ]);
+    assert.deepEqual(followResult.skippedSymlinks.sort(), [
+      'bundle/broken-link.txt',
+      'bundle/cycle-a/to-b/to-a',
+      'bundle/cycle-b/to-a/to-b',
+      'bundle/escape-dir',
+      'bundle/escape-file.txt',
+      'bundle/real-dir/loop-to-root',
+      'bundle/safe-dir-link/loop-to-root',
+    ]);
+  });
 });
