@@ -812,6 +812,48 @@ async function validateCentralDirectoryAndDrain(reader, extractedByPath) {
   }
 }
 
+function decodeDosTimeDate(dosTime, dosDate) {
+  const time = Number(dosTime);
+  const date = Number(dosDate);
+  if (
+    !Number.isInteger(time) ||
+    !Number.isInteger(date) ||
+    time < 0 ||
+    date <= 0
+  ) {
+    return null;
+  }
+  const year = ((date >>> 9) & 0x7f) + 1980;
+  const month = (date >>> 5) & 0x0f;
+  const day = date & 0x1f;
+  const hours = (time >>> 11) & 0x1f;
+  const minutes = (time >>> 5) & 0x3f;
+  const seconds = (time & 0x1f) * 2;
+  if (
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31 ||
+    hours > 23 ||
+    minutes > 59 ||
+    seconds > 59
+  ) {
+    return null;
+  }
+  const parsed = new Date(year, month - 1, day, hours, minutes, seconds);
+  const ms = parsed.getTime();
+  if (
+    !Number.isFinite(ms) ||
+    ms < 0 ||
+    parsed.getFullYear() !== year ||
+    parsed.getMonth() !== month - 1 ||
+    parsed.getDate() !== day
+  ) {
+    return null;
+  }
+  return parsed;
+}
+
 async function extractZipStream(options) {
   const {
     stream,
@@ -862,6 +904,8 @@ async function extractZipStream(options) {
       const lfh = await reader.readExact(30);
       const flags = lfh.readUInt16LE(6);
       const method = lfh.readUInt16LE(8);
+      const dosTime = lfh.readUInt16LE(10);
+      const dosDate = lfh.readUInt16LE(12);
       const lfhCrc = lfh.readUInt32LE(14);
       const rawCompSize = lfh.readUInt32LE(18);
       const rawUncompSize = lfh.readUInt32LE(22);
@@ -980,6 +1024,14 @@ async function extractZipStream(options) {
         }
 
         await closeOutputFileStream(fileStream);
+        const entryMtime = decodeDosTimeDate(dosTime, dosDate);
+        if (entryMtime) {
+          try {
+            await fs.promises.utimes(localPath, entryMtime, entryMtime);
+          } catch {
+            // Ignore utimes errors on filesystems that do not support timestamp updates
+          }
+        }
       } catch (entryErr) {
         await cleanupOutputFileStream(fileStream, localPath, {
           createdFile,
@@ -1011,6 +1063,7 @@ module.exports = {
   DEFAULT_MAX_RENAME_ATTEMPTS,
   buildRenamedCandidatePath,
   computeCrc32,
+  decodeDosTimeDate,
   writeChunkWithBackpressure,
   openOutputFileStream,
   closeOutputFileStream,
