@@ -258,6 +258,9 @@ jobs:
       - name: Check docs and Go parity
         run: node scripts/check-docs-parity.mjs
 
+      - name: Check generated installer scripts
+        run: node scripts/generate-installers.mjs --check
+
       - name: Run syntax checker tests
         run: node --test scripts/check-syntax.test.mjs
 

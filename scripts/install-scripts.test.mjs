@@ -12,6 +12,17 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const ROOT_INSTALL_SH = path.join(REPO_ROOT, 'install.sh');
 const INSTALL_SH = path.join(REPO_ROOT, 'server-go', 'install.sh');
 const INSTALL_PS1 = path.join(REPO_ROOT, 'server-go', 'install.ps1');
+const COMMON_INSTALL_LIB = path.join(
+  REPO_ROOT,
+  'scripts',
+  'lib',
+  'installer-common.sh',
+);
+const GENERATE_INSTALLERS_SCRIPT = path.join(
+  REPO_ROOT,
+  'scripts',
+  'generate-installers.mjs',
+);
 
 const UNIX_ASSET_NAME = 'AirBridge-2.0.0-linux-x64.tar.xz';
 const UNIX_BIN_NAME = 'AirBridge-2.0.0-linux-x64';
@@ -1431,6 +1442,147 @@ test('server-go/install.sh defaults to no-autostart and enables autostart only w
     assert.equal(optInRes.status, 0, optInRes.stderr || optInRes.stdout);
     assert.match(optInRes.stdout, /airbridge-stub install /);
     assert.doesNotMatch(optInRes.stdout, /--no-autostart/);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('generated installer scripts match scripts/lib/installer-common.sh and pass bash -n', () => {
+  const checkRes = spawnSync(
+    process.execPath,
+    [GENERATE_INSTALLERS_SCRIPT, '--check'],
+    { encoding: 'utf8' },
+  );
+  assert.equal(checkRes.status, 0, checkRes.stderr || checkRes.stdout);
+
+  const bashPath = findExecutable('bash');
+  assert.ok(bashPath, 'Expected bash to exist on test host');
+  for (const scriptPath of [ROOT_INSTALL_SH, INSTALL_SH, COMMON_INSTALL_LIB]) {
+    const syntaxRes = spawnSync(bashPath, ['-n', scriptPath], {
+      encoding: 'utf8',
+    });
+    assert.equal(
+      syntaxRes.status,
+      0,
+      `bash -n failed for ${scriptPath}: ${syntaxRes.stderr}`,
+    );
+  }
+
+  for (const scriptPath of [ROOT_INSTALL_SH, INSTALL_SH]) {
+    const content = fs.readFileSync(scriptPath, 'utf8');
+    assert.match(content, /^#!\/usr\/bin\/env bash\nset -euo pipefail\n/);
+    assert.match(content, /GENERATED FILE/);
+    assert.match(content, /scripts\/lib\/installer-common\.sh/);
+  }
+});
+
+test('generate-installers.mjs --check fails when a generated script is hand-edited', () => {
+  const tmpRoot = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'airbridge-gen-installers-'),
+  );
+  try {
+    const tmpLib = path.join(tmpRoot, 'scripts', 'lib', 'installer-common.sh');
+    fs.mkdirSync(path.dirname(tmpLib), { recursive: true });
+    fs.copyFileSync(COMMON_INSTALL_LIB, tmpLib);
+
+    const genRes = spawnSync(
+      process.execPath,
+      [GENERATE_INSTALLERS_SCRIPT, '--root', tmpRoot],
+      { encoding: 'utf8' },
+    );
+    assert.equal(genRes.status, 0, genRes.stderr || genRes.stdout);
+
+    const passCheck = spawnSync(
+      process.execPath,
+      [GENERATE_INSTALLERS_SCRIPT, '--check', '--root', tmpRoot],
+      { encoding: 'utf8' },
+    );
+    assert.equal(passCheck.status, 0, passCheck.stderr || passCheck.stdout);
+
+    const editedScript = path.join(tmpRoot, 'server-go', 'install.sh');
+    fs.appendFileSync(editedScript, '# manual edit\n', 'utf8');
+
+    const failCheck = spawnSync(
+      process.execPath,
+      [GENERATE_INSTALLERS_SCRIPT, '--check', '--root', tmpRoot],
+      { encoding: 'utf8' },
+    );
+    assert.notEqual(
+      failCheck.status,
+      0,
+      'Expected --check to fail on hand-edited output script',
+    );
+    assert.match(failCheck.stderr, /server-go\/install\.sh/);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('server-go/install.sh and root install.sh share ENGINE_MARKER_FILE behavior across install and uninstall', () => {
+  const goFixture = createUnixFixture({
+    hashTool: null,
+    includeDownloadTools: false,
+  });
+  const nodeFixture = createUnixFixture({
+    hashTool: null,
+    includeDownloadTools: false,
+  });
+  try {
+    // 1. Install via server-go/install.sh -> writes "go" marker; uninstall via root install.sh delegates to binary and removes marker.
+    const goInstall = runUnixInstall(goFixture, [
+      '--from',
+      goFixture.dummyBinPath,
+    ]);
+    assert.equal(goInstall.status, 0, goInstall.stderr || goInstall.stdout);
+    const goMarkerPath = path.join(goFixture.dataDir, '.install-engine');
+    assert.equal(fs.readFileSync(goMarkerPath, 'utf8').trim(), 'go');
+
+    const crossUninstallGo = runRootUnixInstall(goFixture, ['--uninstall']);
+    assert.equal(
+      crossUninstallGo.status,
+      0,
+      crossUninstallGo.stderr || crossUninstallGo.stdout,
+    );
+    assert.match(crossUninstallGo.stdout, /airbridge-stub uninstall /);
+    assert.equal(fs.existsSync(goMarkerPath), false);
+
+    // 2. Install stable Node SEA via root install.sh -> writes "node-sea" marker; uninstall via server-go/install.sh removes binary without calling Go uninstall.
+    const nodeInstall = runRootUnixInstall(nodeFixture, [
+      '--from',
+      nodeFixture.dummyBinPath,
+    ]);
+    assert.equal(
+      nodeInstall.status,
+      0,
+      nodeInstall.stderr || nodeInstall.stdout,
+    );
+    const nodeMarkerPath = path.join(nodeFixture.dataDir, '.install-engine');
+    assert.equal(fs.readFileSync(nodeMarkerPath, 'utf8').trim(), 'node-sea');
+
+    const crossUninstallNode = runUnixInstall(nodeFixture, ['--uninstall']);
+    assert.equal(
+      crossUninstallNode.status,
+      0,
+      crossUninstallNode.stderr || crossUninstallNode.stdout,
+    );
+    assert.doesNotMatch(crossUninstallNode.stdout, /airbridge-stub uninstall/);
+    assert.equal(fs.existsSync(nodeFixture.installedBinPath), false);
+    assert.equal(fs.existsSync(nodeMarkerPath), false);
+  } finally {
+    fs.rmSync(goFixture.root, { recursive: true, force: true });
+    fs.rmSync(nodeFixture.root, { recursive: true, force: true });
+  }
+});
+
+test('server-go/install.sh rejects --channel as an unknown option', () => {
+  const fixture = createUnixFixture({
+    hashTool: null,
+    includeDownloadTools: false,
+  });
+  try {
+    const res = runUnixInstall(fixture, ['--channel', 'stable']);
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /Unknown option: --channel/);
   } finally {
     fs.rmSync(fixture.root, { recursive: true, force: true });
   }

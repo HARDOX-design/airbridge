@@ -1,5 +1,25 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# GENERATED FILE — DO NOT EDIT DIRECTLY.
+# Edit scripts/lib/installer-common.sh and regenerate with:
+#   node scripts/generate-installers.mjs
+
+INSTALLER_DEFAULT_CHANNEL="stable"
+INSTALLER_ALLOW_CHANNEL_FLAG=1
+INSTALLER_UNSUPPORTED_OS_HINT="on Windows, download the ZIP from GitHub Releases or run server-go/install.ps1 for Go beta"
+INSTALLER_MISSING_GO_RELEASE_LABEL="Go beta release"
+INSTALLER_MISSING_GO_RELEASE_HINT="pass --channel go-beta --tag <tag> to install a specific beta release"
+INSTALLER_FETCH_WITH_CHANNEL=1
+INSTALLER_LOCAL_ICON_RELPATH="AirBridge.app/Contents/Resources/AirBridge.icns"
+INSTALLER_UNINSTALL_SCRIPT_PATH="install.sh"
+: "${INSTALLER_DEFAULT_CHANNEL:=stable}"
+: "${INSTALLER_ALLOW_CHANNEL_FLAG:=1}"
+: "${INSTALLER_UNSUPPORTED_OS_HINT:=on Windows, download the ZIP from GitHub Releases or run server-go/install.ps1 for Go beta}"
+: "${INSTALLER_MISSING_GO_RELEASE_LABEL:=Go beta release}"
+: "${INSTALLER_MISSING_GO_RELEASE_HINT:=pass --channel go-beta --tag <tag> to install a specific beta release}"
+: "${INSTALLER_FETCH_WITH_CHANNEL:=1}"
+: "${INSTALLER_LOCAL_ICON_RELPATH:=AirBridge.app/Contents/Resources/AirBridge.icns}"
+: "${INSTALLER_UNINSTALL_SCRIPT_PATH:=install.sh}"
 
 REPO="${AIRBRIDGE_REPO:-ursishant/airbridge}"
 PORT="${AIRBRIDGE_PORT:-5050}"
@@ -11,16 +31,28 @@ BIN_PATH="$INSTALL_DIR/airbridge"
 DATA_DIR="${AIRBRIDGE_DATA_DIR:-$HOME/.airbridge}"
 UPLOADS_DIR="${AIRBRIDGE_UPLOADS_DIR:-$HOME/Downloads/AirBridge}"
 ENGINE_MARKER_FILE="$DATA_DIR/.install-engine"
+GO_RELEASE_MARKER="airbridge-go-release.json"
 
-CHANNEL="stable"
+CHANNEL="$INSTALLER_DEFAULT_CHANNEL"
 FROM_BIN=""
 RELEASE_TAG=""
 ENABLE_AUTOSTART=0
 OPEN_BROWSER=1
 DO_UNINSTALL=0
 
+OS_LABEL=""
+ARCH_LABEL=""
+ASSET_SUFFIX=""
+TMP_DIR=""
+STAGED_BIN=""
+STAGED_TRAY=""
+SOURCE_BIN=""
+HAS_GO_MARKER=0
+ICON_SRC=""
+
 usage() {
-  cat <<EOF
+  if [[ "$INSTALLER_ALLOW_CHANNEL_FLAG" -eq 1 ]]; then
+    cat <<EOF
 Usage: install.sh [options]
 
 One-step installer for AirBridge (standalone binary, zero Node.js required).
@@ -40,107 +72,138 @@ Options:
   --uninstall         Remove installed AirBridge binary/app (keeps downloaded files)
   -h, --help          Show this help
 EOF
+  else
+    cat <<EOF
+Usage: install.sh [options]
+
+One-step installer for AirBridge (standalone binary, zero Node.js required).
+
+Options:
+  --from <path>       Install from a local AirBridge binary instead of downloading
+  --tag <tag>         Download a specific GitHub Release tag (default: latest Go release)
+  --port <port>       HTTP port (default: 5050)
+  --https-port <port> HTTPS port (default: 5443)
+  --app-dir <dir>     macOS .app install directory (default: /Applications)
+  --app-name <name>   macOS .app bundle name (default: AirBridge.app)
+  --autostart         Opt in to registering login auto-start service
+  --no-autostart      Do not register login auto-start service (default)
+  --no-open           Do not open the browser after install
+  --uninstall         Stop service and remove installed binary/app (keeps downloaded files)
+  -h, --help          Show this help
+EOF
+  fi
 }
 
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --channel)
-      CHANNEL="${2:-}"
-      shift 2
-      ;;
-    --from)
-      FROM_BIN="${2:-}"
-      shift 2
-      ;;
-    --tag)
-      RELEASE_TAG="${2:-}"
-      shift 2
-      ;;
-    --port)
-      PORT="${2:-}"
-      shift 2
-      ;;
-    --https-port)
-      HTTPS_PORT="${2:-}"
-      shift 2
-      ;;
-    --app-dir)
-      APP_BASE_DIR="${2:-}"
-      shift 2
-      ;;
-    --app-name)
-      APP_NAME="${2:-}"
-      shift 2
-      ;;
-    --autostart)
-      ENABLE_AUTOSTART=1
-      shift
-      ;;
-    --no-autostart)
-      ENABLE_AUTOSTART=0
-      shift
-      ;;
-    --no-open)
-      OPEN_BROWSER=0
-      shift
-      ;;
-    --uninstall)
-      DO_UNINSTALL=1
-      shift
-      ;;
-    -h|--help)
-      usage
-      exit 0
-      ;;
+parse_installer_args() {
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --channel)
+        if [[ "$INSTALLER_ALLOW_CHANNEL_FLAG" -ne 1 ]]; then
+          echo "Unknown option: $1" >&2
+          usage >&2
+          exit 1
+        fi
+        CHANNEL="${2:-}"
+        shift 2
+        ;;
+      --from)
+        FROM_BIN="${2:-}"
+        shift 2
+        ;;
+      --tag)
+        RELEASE_TAG="${2:-}"
+        shift 2
+        ;;
+      --port)
+        PORT="${2:-}"
+        shift 2
+        ;;
+      --https-port)
+        HTTPS_PORT="${2:-}"
+        shift 2
+        ;;
+      --app-dir)
+        APP_BASE_DIR="${2:-}"
+        shift 2
+        ;;
+      --app-name)
+        APP_NAME="${2:-}"
+        shift 2
+        ;;
+      --autostart)
+        ENABLE_AUTOSTART=1
+        shift
+        ;;
+      --no-autostart)
+        ENABLE_AUTOSTART=0
+        shift
+        ;;
+      --no-open)
+        OPEN_BROWSER=0
+        shift
+        ;;
+      --uninstall)
+        DO_UNINSTALL=1
+        shift
+        ;;
+      -h|--help)
+        usage
+        exit 0
+        ;;
+      *)
+        echo "Unknown option: $1" >&2
+        usage >&2
+        exit 1
+        ;;
+    esac
+  done
+}
+
+validate_installer_options() {
+  case "$CHANNEL" in
+    stable|go-beta) ;;
     *)
-      echo "Unknown option: $1" >&2
-      usage >&2
+      echo "error: invalid --channel value: $CHANNEL (expected 'stable' or 'go-beta')" >&2
       exit 1
       ;;
   esac
-done
 
-case "$CHANNEL" in
-  stable|go-beta) ;;
-  *)
-    echo "error: invalid --channel value: $CHANNEL (expected 'stable' or 'go-beta')" >&2
-    exit 1
-    ;;
-esac
+  case "$PORT" in
+    ''|*[!0-9]*)
+      echo "error: invalid --port value: $PORT" >&2
+      exit 1
+      ;;
+  esac
+  case "$HTTPS_PORT" in
+    ''|*[!0-9]*)
+      echo "error: invalid --https-port value: $HTTPS_PORT" >&2
+      exit 1
+      ;;
+  esac
+}
 
-case "$PORT" in
-  ''|*[!0-9]*)
-    echo "error: invalid --port value: $PORT" >&2
-    exit 1
-    ;;
-esac
-case "$HTTPS_PORT" in
-  ''|*[!0-9]*)
-    echo "error: invalid --https-port value: $HTTPS_PORT" >&2
-    exit 1
-    ;;
-esac
-
-OS_RAW="$(uname -s)"
-ARCH_RAW="$(uname -m)"
-case "$OS_RAW" in
-  Darwin) OS_LABEL="macos" ;;
-  Linux)  OS_LABEL="linux" ;;
-  *)
-    echo "error: unsupported OS: $OS_RAW (on Windows, download the ZIP from GitHub Releases or run server-go/install.ps1 for Go beta)" >&2
-    exit 1
-    ;;
-esac
-case "$ARCH_RAW" in
-  arm64|aarch64) ARCH_LABEL="arm64" ;;
-  x86_64|amd64)  ARCH_LABEL="x64" ;;
-  *)
-    echo "error: unsupported architecture: $ARCH_RAW" >&2
-    exit 1
-    ;;
-esac
-ASSET_SUFFIX="${OS_LABEL}-${ARCH_LABEL}.tar.xz"
-GO_RELEASE_MARKER="airbridge-go-release.json"
+detect_platform() {
+  local os_raw arch_raw
+  os_raw="$(uname -s)"
+  arch_raw="$(uname -m)"
+  case "$os_raw" in
+    Darwin) OS_LABEL="macos" ;;
+    Linux)  OS_LABEL="linux" ;;
+    *)
+      echo "error: unsupported OS: $os_raw ($INSTALLER_UNSUPPORTED_OS_HINT)" >&2
+      exit 1
+      ;;
+  esac
+  case "$arch_raw" in
+    arm64|aarch64) ARCH_LABEL="arm64" ;;
+    x86_64|amd64)  ARCH_LABEL="x64" ;;
+    *)
+      echo "error: unsupported architecture: $arch_raw" >&2
+      exit 1
+      ;;
+  esac
+  ASSET_SUFFIX="${OS_LABEL}-${ARCH_LABEL}.tar.xz"
+}
 
 uninstall_airbridge() {
   local recorded_engine=""
@@ -148,7 +211,7 @@ uninstall_airbridge() {
     recorded_engine="$(cat "$ENGINE_MARKER_FILE" 2>/dev/null || true)"
   fi
 
-  if [[ -x "$BIN_PATH" && ( "$CHANNEL" == "go-beta" || "$recorded_engine" == "go" ) ]]; then
+  if [[ -x "$BIN_PATH" && ( "$recorded_engine" == "go" || ( -z "$recorded_engine" && "$CHANNEL" == "go-beta" ) ) ]]; then
     local uninstall_args=(
       uninstall
       --bin-path "$BIN_PATH"
@@ -167,11 +230,6 @@ uninstall_airbridge() {
     echo "AirBridge binary not found at $BIN_PATH (already uninstalled). Saved files in $UPLOADS_DIR were kept."
   fi
 }
-
-if [[ "$DO_UNINSTALL" -eq 1 ]]; then
-  uninstall_airbridge
-  exit 0
-fi
 
 sha256_file() {
   local output digest
@@ -332,26 +390,19 @@ sys.exit(1)
   fi
 }
 
-TMP_DIR="$(mktemp -d)"
-STAGED_BIN=""
 cleanup() {
   if [[ -n "$STAGED_BIN" && -e "$STAGED_BIN" ]]; then
     rm -f "$STAGED_BIN"
   fi
-  rm -rf "$TMP_DIR"
-}
-trap cleanup EXIT
-
-SOURCE_BIN=""
-HAS_GO_MARKER=0
-if [[ -n "$FROM_BIN" ]]; then
-  if [[ ! -f "$FROM_BIN" ]]; then
-    echo "error: binary not found: $FROM_BIN" >&2
-    exit 1
+  if [[ -n "$STAGED_TRAY" && -e "$STAGED_TRAY" ]]; then
+    rm -f "$STAGED_TRAY"
   fi
-  SOURCE_BIN="$FROM_BIN"
-  echo "Installing from local binary: $FROM_BIN"
-else
+  if [[ -n "$TMP_DIR" && -d "$TMP_DIR" ]]; then
+    rm -rf "$TMP_DIR"
+  fi
+}
+
+download_and_verify_release() {
   if ! command -v curl >/dev/null 2>&1; then
     echo "error: curl is required to download AirBridge" >&2
     exit 1
@@ -369,188 +420,243 @@ else
     exit 1
   fi
 
-  REQUIRE_GO_MARKER=0
+  local api_url require_go_marker=0
   if [[ -n "$RELEASE_TAG" ]]; then
-    API_URL="https://api.github.com/repos/$REPO/releases/tags/$RELEASE_TAG"
+    api_url="https://api.github.com/repos/$REPO/releases/tags/$RELEASE_TAG"
   elif [[ "$CHANNEL" == "go-beta" ]]; then
-    API_URL="https://api.github.com/repos/$REPO/releases"
-    REQUIRE_GO_MARKER=1
+    api_url="https://api.github.com/repos/$REPO/releases"
+    require_go_marker=1
   else
-    API_URL="https://api.github.com/repos/$REPO/releases/latest"
+    api_url="https://api.github.com/repos/$REPO/releases/latest"
   fi
 
-  echo "Fetching $CHANNEL release metadata from GitHub ($REPO)..."
-  REL_JSON="$(curl -fsSL "$API_URL")"
-  PARSED_ASSETS="$(parse_release_assets "$ASSET_SUFFIX" "$REQUIRE_GO_MARKER" <<< "$REL_JSON" || true)"
-  read -r ASSET_URL SUMS_URL ASSET_NAME HAS_GO_MARKER <<< "$PARSED_ASSETS"
+  if [[ "$INSTALLER_FETCH_WITH_CHANNEL" -eq 1 ]]; then
+    echo "Fetching $CHANNEL release metadata from GitHub ($REPO)..."
+  else
+    echo "Fetching release metadata from GitHub ($REPO)..."
+  fi
 
-  if [[ -z "${ASSET_URL:-}" ]]; then
-    if [[ "$REQUIRE_GO_MARKER" -eq 1 ]]; then
-      echo "error: could not find a Go beta release containing $GO_RELEASE_MARKER and an asset ending in $ASSET_SUFFIX (pass --channel go-beta --tag <tag> to install a specific beta release)" >&2
+  local rel_json parsed_assets asset_url="" sums_url="" asset_name=""
+  rel_json="$(curl -fsSL "$api_url")"
+  parsed_assets="$(parse_release_assets "$ASSET_SUFFIX" "$require_go_marker" <<< "$rel_json" || true)"
+  read -r asset_url sums_url asset_name HAS_GO_MARKER <<< "$parsed_assets"
+
+  if [[ -z "${asset_url:-}" ]]; then
+    if [[ "$require_go_marker" -eq 1 ]]; then
+      echo "error: could not find a $INSTALLER_MISSING_GO_RELEASE_LABEL containing $GO_RELEASE_MARKER and an asset ending in $ASSET_SUFFIX ($INSTALLER_MISSING_GO_RELEASE_HINT)" >&2
     else
       echo "error: could not find release asset ending in $ASSET_SUFFIX" >&2
     fi
     exit 1
   fi
-  if [[ -z "${SUMS_URL:-}" || "${SUMS_URL:-}" == "-" ]]; then
+  if [[ -z "${sums_url:-}" || "${sums_url:-}" == "-" ]]; then
     echo "error: release is missing SHA256SUMS.txt; refusing to install unverified archive" >&2
     exit 1
   fi
 
-  echo "Downloading $ASSET_NAME..."
-  curl -fsSL "$ASSET_URL" -o "$TMP_DIR/$ASSET_NAME"
-  curl -fsSL "$SUMS_URL" -o "$TMP_DIR/SHA256SUMS.txt"
+  echo "Downloading $asset_name..."
+  curl -fsSL "$asset_url" -o "$TMP_DIR/$asset_name"
+  curl -fsSL "$sums_url" -o "$TMP_DIR/SHA256SUMS.txt"
 
-  EXPECTED="$(lookup_sha256_entry "$TMP_DIR/SHA256SUMS.txt" "$ASSET_NAME" || true)"
-  if [[ -z "$EXPECTED" ]]; then
-    echo "error: SHA256SUMS.txt does not contain an entry for $ASSET_NAME" >&2
+  local expected actual
+  expected="$(lookup_sha256_entry "$TMP_DIR/SHA256SUMS.txt" "$asset_name" || true)"
+  if [[ -z "$expected" ]]; then
+    echo "error: SHA256SUMS.txt does not contain an entry for $asset_name" >&2
     exit 1
   fi
-  if [[ ! "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]; then
-    echo "error: invalid SHA-256 digest for $ASSET_NAME in SHA256SUMS.txt" >&2
+  if [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "error: invalid SHA-256 digest for $asset_name in SHA256SUMS.txt" >&2
     exit 1
   fi
-  if ! ACTUAL="$(sha256_file "$TMP_DIR/$ASSET_NAME")" || [[ ! "$ACTUAL" =~ ^[0-9a-f]{64}$ ]]; then
-    echo "error: failed to compute SHA-256 digest for $ASSET_NAME" >&2
+  if ! actual="$(sha256_file "$TMP_DIR/$asset_name")" || [[ ! "$actual" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "error: failed to compute SHA-256 digest for $asset_name" >&2
     exit 1
   fi
-  if [[ "$EXPECTED" != "$ACTUAL" ]]; then
-    echo "error: SHA-256 verification failed for $ASSET_NAME (expected $EXPECTED, got $ACTUAL)" >&2
+  if [[ "$expected" != "$actual" ]]; then
+    echo "error: SHA-256 verification failed for $asset_name (expected $expected, got $actual)" >&2
     exit 1
   fi
   echo "SHA-256 verified."
 
-  tar -xJf "$TMP_DIR/$ASSET_NAME" -C "$TMP_DIR"
+  tar -xJf "$TMP_DIR/$asset_name" -C "$TMP_DIR"
   SOURCE_BIN="$(find "$TMP_DIR" -maxdepth 2 -type f -name 'AirBridge-*' ! -name '*.tar.xz' ! -name '*.zip' | head -n 1)"
   if [[ -z "$SOURCE_BIN" ]]; then
     echo "error: extracted archive did not contain an AirBridge binary" >&2
     exit 1
   fi
-fi
+}
 
-# Atomically stage and replace the binary so active Linux services never hit ETXTBSY.
-mkdir -p "$INSTALL_DIR" "$DATA_DIR" "$UPLOADS_DIR"
-STAGED_BIN="$(mktemp "$INSTALL_DIR/.airbridge.XXXXXX")"
-cp "$SOURCE_BIN" "$STAGED_BIN"
-chmod 755 "$STAGED_BIN"
-mv -f "$STAGED_BIN" "$BIN_PATH"
-STAGED_BIN=""
+stage_installed_binaries() {
+  # Atomically stage and replace the binary so active Linux services never hit ETXTBSY.
+  mkdir -p "$INSTALL_DIR" "$DATA_DIR" "$UPLOADS_DIR"
+  STAGED_BIN="$(mktemp "$INSTALL_DIR/.airbridge.XXXXXX")"
+  cp "$SOURCE_BIN" "$STAGED_BIN"
+  chmod 755 "$STAGED_BIN"
+  mv -f "$STAGED_BIN" "$BIN_PATH"
+  STAGED_BIN=""
 
-TRAY_SRC="$(dirname "$SOURCE_BIN")/airbridge-tray"
-if [[ -f "$TRAY_SRC" ]]; then
-  TRAY_DST="$INSTALL_DIR/airbridge-tray"
-  STAGED_TRAY="$(mktemp "$INSTALL_DIR/.airbridge-tray.XXXXXX")"
-  cp "$TRAY_SRC" "$STAGED_TRAY"
-  chmod 755 "$STAGED_TRAY"
-  mv -f "$STAGED_TRAY" "$TRAY_DST"
-  if [[ "$OS_LABEL" == "macos" ]]; then
-    xattr -d com.apple.quarantine "$TRAY_DST" 2>/dev/null || true
-    if command -v codesign >/dev/null 2>&1; then
-      codesign --force --sign - "$TRAY_DST" >/dev/null 2>&1 || true
-    fi
-  fi
-fi
-
-if [[ "$OS_LABEL" == "macos" ]]; then
-  xattr -d com.apple.quarantine "$BIN_PATH" 2>/dev/null || true
-  if command -v codesign >/dev/null 2>&1; then
-    codesign --force --sign - "$BIN_PATH" >/dev/null 2>&1 || true
-  fi
-fi
-
-IS_GO_RELEASE=0
-if [[ "$CHANNEL" == "go-beta" || "${HAS_GO_MARKER:-0}" == "1" ]]; then
-  IS_GO_RELEASE=1
-fi
-
-if [[ "$IS_GO_RELEASE" -eq 0 ]]; then
-  printf 'node-sea\n' > "$ENGINE_MARKER_FILE"
-  echo "Installed AirBridge ($CHANNEL) to $BIN_PATH"
-  if [[ "$OS_LABEL" == "macos" ]]; then
-    echo "Cleared macOS quarantine and applied ad-hoc signature."
-  fi
-  if [[ "$ENABLE_AUTOSTART" -eq 1 ]]; then
-    echo "Note: --autostart is only supported for Pure-Go builds (--channel go-beta --autostart) or ./install-service.sh from a source checkout. No login service was registered."
-  else
-    echo "Login autostart: disabled (not registered)."
-  fi
-  case ":${PATH:-}:" in
-    *":$INSTALL_DIR:"*)
-      echo "Start AirBridge with: airbridge"
-      ;;
-    *)
-      echo "Start AirBridge with: $BIN_PATH"
-      echo "Tip: add $INSTALL_DIR to your PATH to run 'airbridge' from any terminal."
-      ;;
-  esac
-  exit 0
-fi
-
-printf 'go\n' > "$ENGINE_MARKER_FILE"
-
-ICON_SRC=""
-if [[ "$OS_LABEL" == "macos" ]]; then
-  SCRIPT_DIR=""
-  if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
-    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  fi
-  if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/AirBridge.app/Contents/Resources/AirBridge.icns" ]]; then
-    ICON_SRC="$SCRIPT_DIR/AirBridge.app/Contents/Resources/AirBridge.icns"
-  else
-    EXTRACTED_ICON="$(find "$TMP_DIR" -maxdepth 3 -type f -name 'AirBridge.icns' 2>/dev/null | head -n 1 || true)"
-    if [[ -n "$EXTRACTED_ICON" && -s "$EXTRACTED_ICON" ]]; then
-      ICON_SRC="$EXTRACTED_ICON"
-    elif command -v curl >/dev/null 2>&1; then
-      ICON_DOWNLOAD="$TMP_DIR/AirBridge.icns"
-      ICON_REF="${RELEASE_TAG:-main}"
-      if [[ -n "${AIRBRIDGE_ICON_URL:-}" ]]; then
-        if curl -fsSL "$AIRBRIDGE_ICON_URL" -o "$ICON_DOWNLOAD" 2>/dev/null && [[ -s "$ICON_DOWNLOAD" ]]; then
-          ICON_SRC="$ICON_DOWNLOAD"
-        fi
-      else
-        if curl -fsSL "https://raw.githubusercontent.com/$REPO/$ICON_REF/AirBridge.app/Contents/Resources/AirBridge.icns" -o "$ICON_DOWNLOAD" 2>/dev/null && [[ -s "$ICON_DOWNLOAD" ]]; then
-          ICON_SRC="$ICON_DOWNLOAD"
-        elif [[ "$ICON_REF" != "main" ]] && curl -fsSL "https://raw.githubusercontent.com/$REPO/main/AirBridge.app/Contents/Resources/AirBridge.icns" -o "$ICON_DOWNLOAD" 2>/dev/null && [[ -s "$ICON_DOWNLOAD" ]]; then
-          ICON_SRC="$ICON_DOWNLOAD"
-        fi
+  local tray_src tray_dst
+  tray_src="$(dirname "$SOURCE_BIN")/airbridge-tray"
+  if [[ -f "$tray_src" ]]; then
+    tray_dst="$INSTALL_DIR/airbridge-tray"
+    STAGED_TRAY="$(mktemp "$INSTALL_DIR/.airbridge-tray.XXXXXX")"
+    cp "$tray_src" "$STAGED_TRAY"
+    chmod 755 "$STAGED_TRAY"
+    mv -f "$STAGED_TRAY" "$tray_dst"
+    STAGED_TRAY=""
+    if [[ "$OS_LABEL" == "macos" ]]; then
+      xattr -d com.apple.quarantine "$tray_dst" 2>/dev/null || true
+      if command -v codesign >/dev/null 2>&1; then
+        codesign --force --sign - "$tray_dst" >/dev/null 2>&1 || true
       fi
     fi
   fi
-fi
 
-if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
-  UNINSTALL_CMD="$0 --uninstall"
-else
-  UNINSTALL_REF="${RELEASE_TAG:-main}"
-  UNINSTALL_CMD="curl -fsSL https://raw.githubusercontent.com/$REPO/$UNINSTALL_REF/install.sh | bash -s -- --uninstall"
-fi
-
-if [[ "$ENABLE_AUTOSTART" -eq 1 ]]; then
-  echo "Configuring Pure-Go AirBridge ($CHANNEL) with login autostart enabled..."
-else
-  echo "Configuring Pure-Go AirBridge ($CHANNEL) with login autostart disabled..."
-fi
-
-INSTALL_ARGS=(
-  install
-  --port "$PORT"
-  --https-port "$HTTPS_PORT"
-  --data-dir "$DATA_DIR"
-  --uploads-dir "$UPLOADS_DIR"
-  --bin-path "$BIN_PATH"
-  --uninstall-cmd "$UNINSTALL_CMD"
-)
-if [[ "$OS_LABEL" == "macos" ]]; then
-  INSTALL_ARGS+=(--app-dir "$APP_BASE_DIR" --app-name "$APP_NAME")
-  if [[ -n "$ICON_SRC" && -s "$ICON_SRC" ]]; then
-    INSTALL_ARGS+=(--icon "$ICON_SRC")
+  if [[ "$OS_LABEL" == "macos" ]]; then
+    xattr -d com.apple.quarantine "$BIN_PATH" 2>/dev/null || true
+    if command -v codesign >/dev/null 2>&1; then
+      codesign --force --sign - "$BIN_PATH" >/dev/null 2>&1 || true
+    fi
   fi
-fi
-if [[ "$ENABLE_AUTOSTART" -eq 0 ]]; then
-  INSTALL_ARGS+=(--no-autostart)
-fi
-if [[ "$OPEN_BROWSER" -eq 0 ]]; then
-  INSTALL_ARGS+=(--no-open)
-fi
+}
 
-"$BIN_PATH" "${INSTALL_ARGS[@]}"
+resolve_macos_icon() {
+  ICON_SRC=""
+  if [[ "$OS_LABEL" != "macos" ]]; then
+    return 0
+  fi
+
+  local script_dir=""
+  if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
+    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  fi
+  if [[ -n "$script_dir" && -f "$script_dir/$INSTALLER_LOCAL_ICON_RELPATH" ]]; then
+    ICON_SRC="$script_dir/$INSTALLER_LOCAL_ICON_RELPATH"
+    return 0
+  fi
+
+  local extracted_icon
+  extracted_icon="$(find "$TMP_DIR" -maxdepth 3 -type f -name 'AirBridge.icns' 2>/dev/null | head -n 1 || true)"
+  if [[ -n "$extracted_icon" && -s "$extracted_icon" ]]; then
+    ICON_SRC="$extracted_icon"
+  elif command -v curl >/dev/null 2>&1; then
+    local icon_download="$TMP_DIR/AirBridge.icns"
+    local icon_ref="${RELEASE_TAG:-main}"
+    if [[ -n "${AIRBRIDGE_ICON_URL:-}" ]]; then
+      if curl -fsSL "$AIRBRIDGE_ICON_URL" -o "$icon_download" 2>/dev/null && [[ -s "$icon_download" ]]; then
+        ICON_SRC="$icon_download"
+      fi
+    else
+      if curl -fsSL "https://raw.githubusercontent.com/$REPO/$icon_ref/AirBridge.app/Contents/Resources/AirBridge.icns" -o "$icon_download" 2>/dev/null && [[ -s "$icon_download" ]]; then
+        ICON_SRC="$icon_download"
+      elif [[ "$icon_ref" != "main" ]] && curl -fsSL "https://raw.githubusercontent.com/$REPO/main/AirBridge.app/Contents/Resources/AirBridge.icns" -o "$icon_download" 2>/dev/null && [[ -s "$icon_download" ]]; then
+        ICON_SRC="$icon_download"
+      fi
+    fi
+  fi
+}
+
+finalize_install() {
+  local is_go_release=0
+  if [[ "$CHANNEL" == "go-beta" || "${HAS_GO_MARKER:-0}" == "1" ]]; then
+    is_go_release=1
+  fi
+
+  if [[ "$is_go_release" -eq 0 ]]; then
+    printf 'node-sea\n' > "$ENGINE_MARKER_FILE"
+    echo "Installed AirBridge ($CHANNEL) to $BIN_PATH"
+    if [[ "$OS_LABEL" == "macos" ]]; then
+      echo "Cleared macOS quarantine and applied ad-hoc signature."
+    fi
+    if [[ "$ENABLE_AUTOSTART" -eq 1 ]]; then
+      echo "Note: --autostart is only supported for Pure-Go builds (--channel go-beta --autostart) or ./install-service.sh from a source checkout. No login service was registered."
+    else
+      echo "Login autostart: disabled (not registered)."
+    fi
+    case ":${PATH:-}:" in
+      *":$INSTALL_DIR:"*)
+        echo "Start AirBridge with: airbridge"
+        ;;
+      *)
+        echo "Start AirBridge with: $BIN_PATH"
+        echo "Tip: add $INSTALL_DIR to your PATH to run 'airbridge' from any terminal."
+        ;;
+    esac
+    exit 0
+  fi
+
+  printf 'go\n' > "$ENGINE_MARKER_FILE"
+  resolve_macos_icon
+
+  local uninstall_cmd uninstall_ref
+  if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
+    uninstall_cmd="$0 --uninstall"
+  else
+    uninstall_ref="${RELEASE_TAG:-main}"
+    uninstall_cmd="curl -fsSL https://raw.githubusercontent.com/$REPO/$uninstall_ref/$INSTALLER_UNINSTALL_SCRIPT_PATH | bash -s -- --uninstall"
+  fi
+
+  if [[ "$INSTALLER_ALLOW_CHANNEL_FLAG" -eq 1 ]]; then
+    if [[ "$ENABLE_AUTOSTART" -eq 1 ]]; then
+      echo "Configuring Pure-Go AirBridge ($CHANNEL) with login autostart enabled..."
+    else
+      echo "Configuring Pure-Go AirBridge ($CHANNEL) with login autostart disabled..."
+    fi
+  fi
+
+  local install_args=(
+    install
+    --port "$PORT"
+    --https-port "$HTTPS_PORT"
+    --data-dir "$DATA_DIR"
+    --uploads-dir "$UPLOADS_DIR"
+    --bin-path "$BIN_PATH"
+    --uninstall-cmd "$uninstall_cmd"
+  )
+  if [[ "$OS_LABEL" == "macos" ]]; then
+    install_args+=(--app-dir "$APP_BASE_DIR" --app-name "$APP_NAME")
+    if [[ -n "$ICON_SRC" && -s "$ICON_SRC" ]]; then
+      install_args+=(--icon "$ICON_SRC")
+    fi
+  fi
+  if [[ "$ENABLE_AUTOSTART" -eq 0 ]]; then
+    install_args+=(--no-autostart)
+  fi
+  if [[ "$OPEN_BROWSER" -eq 0 ]]; then
+    install_args+=(--no-open)
+  fi
+
+  "$BIN_PATH" "${install_args[@]}"
+}
+
+run_installer_main() {
+  parse_installer_args "$@"
+  validate_installer_options
+  detect_platform
+
+  if [[ "$DO_UNINSTALL" -eq 1 ]]; then
+    uninstall_airbridge
+    exit 0
+  fi
+
+  TMP_DIR="$(mktemp -d)"
+  trap cleanup EXIT
+
+  SOURCE_BIN=""
+  HAS_GO_MARKER=0
+  if [[ -n "$FROM_BIN" ]]; then
+    if [[ ! -f "$FROM_BIN" ]]; then
+      echo "error: binary not found: $FROM_BIN" >&2
+      exit 1
+    fi
+    SOURCE_BIN="$FROM_BIN"
+    echo "Installing from local binary: $FROM_BIN"
+  else
+    download_and_verify_release
+  fi
+
+  stage_installed_binaries
+  finalize_install
+}
+
+run_installer_main "$@"
