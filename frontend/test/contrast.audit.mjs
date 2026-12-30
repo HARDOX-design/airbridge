@@ -1121,6 +1121,26 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await page.waitForSelector('h1:has-text("Enter 6-digit pairing code")', { timeout: 10000 });
     await runContrastCheck(page, `${theme}: JoinRoomPage (/join default)`, failures);
 
+    for (const surfaceStyle of ['default', 'soft', 'crisp']) {
+      await page.evaluate((style) => {
+        if (style === 'default') {
+          document.documentElement.removeAttribute('data-surface-style');
+        } else {
+          document.documentElement.setAttribute('data-surface-style', style);
+        }
+      }, surfaceStyle);
+      await runControlBorderContrastCheck(
+        page,
+        `${theme} (${surfaceStyle}): JoinRoomPage (.ab-input SC 1.4.11 border contrast)`,
+        '.ab-input',
+        failures,
+        { minRatio: 3.0, minCount: 1 }
+      );
+    }
+    await page.evaluate(() => {
+      document.documentElement.removeAttribute('data-surface-style');
+    });
+
     await page.locator('.digit-input').first().focus();
     await page.keyboard.type('123456');
     await page.locator('#join-submit').click();
