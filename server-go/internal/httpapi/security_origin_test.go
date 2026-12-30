@@ -1,10 +1,12 @@
 package httpapi
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -400,5 +402,203 @@ func TestHostTokenEmissionRestrictedInHandleInfo(t *testing.T) {
 	}, "192.168.1.99:54321")
 	if _, exists := peer["hostToken"]; exists {
 		t.Fatalf("must not emit hostToken for non-loopback peer, got %v", peer["hostToken"])
+	}
+
+	// DNS-rebound Host on loopback must NOT emit hostToken even if handleInfo is called directly.
+	reboundReq := httptest.NewRequest(http.MethodGet, "http://rebind.example:5050/api/info", nil)
+	reboundReq.RemoteAddr = "127.0.0.1:54321"
+	reboundReq.Header.Set("Origin", "http://rebind.example:5050")
+	reboundReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	reboundRec := httptest.NewRecorder()
+	api.handleInfo(reboundRec, reboundReq)
+	var reboundOut map[string]any
+	if err := json.NewDecoder(reboundRec.Body).Decode(&reboundOut); err != nil {
+		t.Fatalf("decode rebound info: %v", err)
+	}
+	if _, exists := reboundOut["hostToken"]; exists {
+		t.Fatalf("must not emit hostToken for DNS-rebound host, got %v", reboundOut["hostToken"])
+	}
+}
+
+func TestDNSRebindingHostAndOriginAllowlist(t *testing.T) {
+	srv, _, _, sec := newPhase4TestServer(t)
+	hostTok := sec.HostSecret()
+
+	parsedURL, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatalf("parse srv.URL: %v", err)
+	}
+	port := parsedURL.Port()
+	rebindHost := "rebind.example:" + port
+	rebindOrigin := "http://" + rebindHost
+
+	// 1. GET /api/info with untrusted Host must return 403 and emit no hostToken.
+	infoReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/info", nil)
+	infoReq.Host = rebindHost
+	infoReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	infoRes, err := http.DefaultClient.Do(infoReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	infoBody, _ := io.ReadAll(infoRes.Body)
+	infoRes.Body.Close()
+	if infoRes.StatusCode != http.StatusForbidden {
+		t.Fatalf("GET /api/info with Host %q: expected 403, got %d body=%s", rebindHost, infoRes.StatusCode, string(infoBody))
+	}
+	if strings.Contains(string(infoBody), "hostToken") || strings.Contains(string(infoBody), hostTok) {
+		t.Fatalf("GET /api/info with untrusted Host leaked hostToken: %s", string(infoBody))
+	}
+
+	// 2. POST /api/office/room-settings with matching untrusted Host and Origin must return 403.
+	roomReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/room-settings", strings.NewReader(`{"roomName":"rebind-canary"}`))
+	roomReq.Host = rebindHost
+	roomReq.Header.Set("Origin", rebindOrigin)
+	roomReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	roomReq.Header.Set("X-AirBridge-Host-Token", hostTok)
+	roomReq.Header.Set("Content-Type", "application/json")
+	roomRes, err := http.DefaultClient.Do(roomReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roomRes.Body.Close()
+	if roomRes.StatusCode != http.StatusForbidden {
+		t.Fatalf("POST /api/office/room-settings with Host %q Origin %q: expected 403, got %d", rebindHost, rebindOrigin, roomRes.StatusCode)
+	}
+
+	// 3. WebSocket upgrade with matching untrusted Host and Origin must return 403.
+	wsReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/ws?id=rebind", nil)
+	wsReq.Host = rebindHost
+	wsReq.Header.Set("Connection", "Upgrade")
+	wsReq.Header.Set("Upgrade", "websocket")
+	wsReq.Header.Set("Sec-WebSocket-Version", "13")
+	wsReq.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	wsReq.Header.Set("Origin", rebindOrigin)
+	wsReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	wsRes, err := http.DefaultClient.Do(wsReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsRes.Body.Close()
+	if wsRes.StatusCode != http.StatusForbidden {
+		t.Fatalf("WS upgrade with Host %q Origin %q: expected 403, got %d", rebindHost, rebindOrigin, wsRes.StatusCode)
+	}
+
+	// 4. Allowed local hosts (localhost, 127.0.0.1, [::1], LAN IP, .local) on active port succeed.
+	allowedHosts := []string{
+		"localhost:" + port,
+		"127.0.0.1:" + port,
+		"[::1]:" + port,
+		"192.168.1.10:" + port,
+		"host-mac.local:" + port,
+	}
+	for _, h := range allowedHosts {
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/info", nil)
+		req.Host = h
+		req.Header.Set("Origin", "http://"+h)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out map[string]any
+		_ = json.NewDecoder(res.Body).Decode(&out)
+		res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("GET /api/info with allowed Host %q: expected 200, got %d", h, res.StatusCode)
+		}
+		if out["hostToken"] != hostTok {
+			t.Fatalf("GET /api/info with allowed Host %q: expected hostToken, got %v", h, out["hostToken"])
+		}
+
+		postReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/room-settings", strings.NewReader(`{"roomName":"local-room"}`))
+		postReq.Host = h
+		postReq.Header.Set("Origin", "http://"+h)
+		postReq.Header.Set("Sec-Fetch-Site", "same-origin")
+		postReq.Header.Set("X-AirBridge-Host-Token", hostTok)
+		postReq.Header.Set("Content-Type", "application/json")
+		postRes, err := http.DefaultClient.Do(postReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		postRes.Body.Close()
+		if postRes.StatusCode != http.StatusOK {
+			t.Fatalf("POST /api/office/room-settings with allowed Host %q: expected 200, got %d", h, postRes.StatusCode)
+		}
+	}
+
+	// 5. Allowed local host on a non-active port must be rejected with 403.
+	wrongPortReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/info", nil)
+	wrongPortReq.Host = "127.0.0.1:65432"
+	wrongPortRes, err := http.DefaultClient.Do(wrongPortReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongPortRes.Body.Close()
+	if wrongPortRes.StatusCode != http.StatusForbidden {
+		t.Fatalf("GET /api/info with wrong port Host: expected 403, got %d", wrongPortRes.StatusCode)
+	}
+}
+
+func TestHostAndOriginAllowlistTracksRuntimePortRebinding(t *testing.T) {
+	store, err := vault.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	api := New(
+		config.Config{Host: "127.0.0.1", Port: 5050, Version: "1.2.0"},
+		store,
+		netinfo.Info{PrimaryIP: "192.168.1.10", AllIPs: []string{"192.168.1.10"}, Hostname: "host-mac", LocalHostname: "host-mac.local"},
+		Options{HTTPSPort: 5443},
+	)
+	handler := api.Handler()
+
+	// isAllowedOrigin must reject matching untrusted Host/Origin.
+	rebindReq := httptest.NewRequest(http.MethodGet, "http://rebind.example:5050/api/info", nil)
+	if api.isAllowedOrigin(rebindReq, "http://rebind.example:5050") {
+		t.Fatal("isAllowedOrigin must reject untrusted origin even when it matches r.Host")
+	}
+
+	// Rebind runtime HTTP and HTTPS ports.
+	api.UpdateRuntime(6060, 6443, nil, "ready", "")
+
+	// Old HTTP port 5050 must now be rejected.
+	oldReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:5050/api/info", nil)
+	oldReq.RemoteAddr = "127.0.0.1:44444"
+	oldRec := httptest.NewRecorder()
+	handler.ServeHTTP(oldRec, oldReq)
+	if oldRec.Code != http.StatusForbidden {
+		t.Fatalf("old HTTP port 5050 after rebind: expected 403, got %d", oldRec.Code)
+	}
+
+	// New HTTP port 6060 must succeed.
+	newReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:6060/api/info", nil)
+	newReq.RemoteAddr = "127.0.0.1:44444"
+	newReq.Header.Set("Origin", "http://localhost:6060")
+	newRec := httptest.NewRecorder()
+	handler.ServeHTTP(newRec, newReq)
+	if newRec.Code != http.StatusOK {
+		t.Fatalf("new HTTP port 6060 after rebind: expected 200, got %d", newRec.Code)
+	}
+
+	// New HTTPS port 6443 must succeed for TLS requests, while old HTTPS port 5443 is rejected.
+	oldTLSReq := httptest.NewRequest(http.MethodGet, "https://host-mac.local:5443/api/info", nil)
+	oldTLSReq.TLS = &tls.ConnectionState{}
+	oldTLSReq.RemoteAddr = "127.0.0.1:44444"
+	oldTLSRec := httptest.NewRecorder()
+	handler.ServeHTTP(oldTLSRec, oldTLSReq)
+	if oldTLSRec.Code != http.StatusForbidden {
+		t.Fatalf("old HTTPS port 5443 after rebind: expected 403, got %d", oldTLSRec.Code)
+	}
+
+	newTLSReq := httptest.NewRequest(http.MethodGet, "https://host-mac.local:6443/api/info", nil)
+	newTLSReq.TLS = &tls.ConnectionState{}
+	newTLSReq.RemoteAddr = "127.0.0.1:44444"
+	newTLSReq.Header.Set("Origin", "https://host-mac.local:6443")
+	newTLSRec := httptest.NewRecorder()
+	handler.ServeHTTP(newTLSRec, newTLSReq)
+	if newTLSRec.Code != http.StatusOK {
+		t.Fatalf("new HTTPS port 6443 after rebind: expected 200, got %d", newTLSRec.Code)
 	}
 }
