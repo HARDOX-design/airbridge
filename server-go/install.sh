@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# GENERATED FILE — DO NOT EDIT DIRECTLY.
+# GENERATED FILE - DO NOT EDIT DIRECTLY.
 # Edit scripts/lib/installer-common.sh and regenerate with:
 #   node scripts/generate-installers.mjs
 

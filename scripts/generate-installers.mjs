@@ -86,7 +86,7 @@ export function renderInstallerScript(target, commonBody) {
   const header = [
     '#!/usr/bin/env bash',
     'set -euo pipefail',
-    '# GENERATED FILE — DO NOT EDIT DIRECTLY.',
+    '# GENERATED FILE - DO NOT EDIT DIRECTLY.',
     `# Edit ${COMMON_LIB_RELPATH} and regenerate with:`,
     '#   node scripts/generate-installers.mjs',
     '',
