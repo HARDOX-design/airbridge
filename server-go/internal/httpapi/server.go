@@ -836,37 +836,49 @@ func applyVaultFileHeaders(w http.ResponseWriter, r *http.Request, prefix, baseN
 	w.Header().Set("Content-Disposition", formatContentDisposition("attachment", baseName))
 }
 
+func (s *Server) openVaultFile(w http.ResponseWriter, r *http.Request, prefix, dirErrMsg string) (*os.File, os.FileInfo, string, string, func(), bool) {
+	rawRel, err := decodeRequestSubpath(r, prefix)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+		return nil, nil, "", "", nil, false
+	}
+	normRel, err := vault.NormalizeRelPath(rawRel)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+		return nil, nil, "", "", nil, false
+	}
+	if !s.isFilePermitted(r, normRel) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+		return nil, nil, "", "", nil, false
+	}
+	store, release := s.acquireStore()
+	f, info, baseName, err := store.OpenFile(normRel)
+	if err != nil {
+		release()
+		switch {
+		case errors.Is(err, vault.ErrNotFound):
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "File not found"})
+		case errors.Is(err, vault.ErrIsDir):
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": dirErrMsg})
+		default:
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+		}
+		return nil, nil, "", "", nil, false
+	}
+	cleanup := func() {
+		_ = f.Close()
+		release()
+	}
+	return f, info, baseName, normRel, cleanup, true
+}
+
 func (s *Server) handleServeFile(prefix string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		rawRel, err := decodeRequestSubpath(r, prefix)
-		if err != nil {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+		f, info, baseName, normRel, cleanup, ok := s.openVaultFile(w, r, prefix, "Cannot serve directory as file")
+		if !ok {
 			return
 		}
-		normRel, err := vault.NormalizeRelPath(rawRel)
-		if err != nil {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
-			return
-		}
-		if !s.isFilePermitted(r, normRel) {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
-			return
-		}
-		store, release := s.acquireStore()
-		defer release()
-		f, info, baseName, err := store.OpenFile(normRel)
-		if err != nil {
-			switch {
-			case errors.Is(err, vault.ErrNotFound):
-				writeJSON(w, http.StatusNotFound, map[string]string{"error": "File not found"})
-			case errors.Is(err, vault.ErrIsDir):
-				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Cannot serve directory as file"})
-			default:
-				writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
-			}
-			return
-		}
-		defer f.Close()
+		defer cleanup()
 
 		if r.Method == http.MethodGet && !isLoopbackRequest(r) {
 			permitted, consumed := s.sec.ConsumeTargetedDownload(normRel, false, s.resolveClientDeviceID(r))
@@ -898,35 +910,11 @@ func (s *Server) handleServeFile(prefix string) http.HandlerFunc {
 }
 
 func (s *Server) handleServeThumbnail(w http.ResponseWriter, r *http.Request) {
-	rawRel, err := decodeRequestSubpath(r, "/api/thumbnails/")
-	if err != nil {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+	f, info, _, normRel, cleanup, ok := s.openVaultFile(w, r, "/api/thumbnails/", "Not a file")
+	if !ok {
 		return
 	}
-	normRel, err := vault.NormalizeRelPath(rawRel)
-	if err != nil {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
-		return
-	}
-	if !s.isFilePermitted(r, normRel) {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
-		return
-	}
-	store, release := s.acquireStore()
-	defer release()
-	f, info, _, err := store.OpenFile(normRel)
-	if err != nil {
-		switch {
-		case errors.Is(err, vault.ErrNotFound):
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "File not found"})
-		case errors.Is(err, vault.ErrIsDir):
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Not a file"})
-		default:
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
-		}
-		return
-	}
-	defer f.Close()
+	defer cleanup()
 
 	width := thumbnails.NormalizeWidth(r.URL.Query().Get("w"))
 	res, ok := s.thumbs.Get(normRel, f, info, width)
