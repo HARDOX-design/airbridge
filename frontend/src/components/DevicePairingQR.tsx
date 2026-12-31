@@ -335,6 +335,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                 fingerprint={serverInfo.tlsFingerprint}
                 label={t('pairing.tlsFingerprint')}
                 certDownloadHref={serverUrl('/api/office/tls-cert')}
+                profileDownloadHref={serverUrl('/api/office/tls-cert?format=mobileconfig')}
                 className="mt-2.5"
               />
             )}

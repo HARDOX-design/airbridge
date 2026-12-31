@@ -14,7 +14,7 @@ func (s *Server) requiresAuthPath(p string) bool {
 	if !strings.HasPrefix(p, "/api/") {
 		return false
 	}
-	if p == "/api/health" || p == "/api/info" || p == "/api/update/status" || p == "/api/office/tls-cert" {
+	if p == "/api/health" || p == "/api/info" || p == "/api/update/status" || p == "/api/office/tls-cert" || p == "/api/office/tls-cert.mobileconfig" {
 		return false
 	}
 	if strings.HasPrefix(p, "/api/office/verify-pin") ||

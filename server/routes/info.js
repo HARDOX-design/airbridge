@@ -251,7 +251,8 @@ function createServerInfoBuilder(options) {
       allIps: net.allIps,
       port: activeHttpPort,
       httpsPort: activeHttpsPort,
-      tlsFingerprint: certInfo?.fingerprint256 || undefined,
+      tlsFingerprint:
+        certInfo?.caFingerprint256 || certInfo?.fingerprint256 || undefined,
       tls: tlsStatus,
       url,
       httpsUrl,
