@@ -92,6 +92,7 @@ type Status struct {
 	Status         string `json:"status"`
 	SavedName      string `json:"savedName,omitempty"`
 	SavedSize      int64  `json:"savedSize,omitempty"`
+	WasSkipped     bool   `json:"-"`
 }
 
 type transfer struct {
@@ -110,6 +111,7 @@ type transfer struct {
 	stageCleaned   bool
 	savedName      string
 	savedSize      int64
+	wasSkipped     bool
 	mtime          time.Time
 	hasMtime       bool
 	updatedAt      time.Time
@@ -382,9 +384,6 @@ func (m *Manager) WriteChunkWithPolicyAndMtime(fileID, ownerID, filename, collis
 	}
 	savedName, savedSize, wasSkipped, saveErr := store.SaveStreamRel(finalName, collisionPolicy, seq)
 	_ = seq.Close()
-	if saveErr == nil && !wasSkipped && trHasMtime {
-		_ = store.SetMtime(savedName, trMtime)
-	}
 	if saveErr != nil {
 		m.mu.Lock()
 		tr.merging = false
@@ -412,18 +411,51 @@ func (m *Manager) WriteChunkWithPolicyAndMtime(fileID, ownerID, filename, collis
 		m.removeStageDir(cleanupDir)
 		return Status{}, false, ErrAborted
 	}
+	if tr.hasMtime {
+		trMtime = tr.mtime
+		trHasMtime = true
+	}
 	tr.merging = false
 	tr.completed = true
 	tr.savedName = savedName
 	tr.savedSize = savedSize
+	tr.wasSkipped = wasSkipped
 	tr.updatedAt = time.Now()
 	tr.cleanupPending = true
 	cleanupDir := tr.claimStageCleanupLocked()
 	st := tr.progress()
 	m.mu.Unlock()
 
+	if !wasSkipped && trHasMtime {
+		_ = store.SetMtime(savedName, trMtime)
+	}
 	m.removeStageDir(cleanupDir)
 	return st, true, nil
+}
+
+// SetMtime records an mtime on a transfer if it does not already have one.
+// If the transfer has already completed, it returns the saved path and whether
+// the file was skipped under collision policy so the caller can apply SetMtime
+// to the saved file when appropriate.
+func (m *Manager) SetMtime(fileID, ownerID string, mtime time.Time) (applied bool, completedSavedName string, wasSkipped bool) {
+	if !reFileID.MatchString(fileID) {
+		return false, "", false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	tr, ok := m.transfers[fileID]
+	if !ok || tr.ownerID != ownerID || tr.aborted {
+		return false, "", false
+	}
+	if tr.hasMtime {
+		return false, "", false
+	}
+	tr.mtime = mtime
+	tr.hasMtime = true
+	if tr.completed {
+		return true, tr.savedName, tr.wasSkipped
+	}
+	return true, "", false
 }
 
 func (m *Manager) GetStatus(fileID, ownerID string) (Status, error) {
@@ -537,6 +569,7 @@ func (t *transfer) progress() Status {
 		Status:        t.statusString(),
 		SavedName:     t.savedName,
 		SavedSize:     t.savedSize,
+		WasSkipped:    t.wasSkipped,
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"path"
 	"slices"
@@ -586,6 +587,14 @@ func (s *Server) handleUploadParallel(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		trailingFields := drainParallelTrailingFields(mr)
+		if !hasMtime {
+			if trailingMtime, ok := parseValidMtimeMs(trailingFields["mtimeMs"]); ok {
+				if applied, completedSavedName, wasSkipped := s.uploads.SetMtime(fileID, ownerID, trailingMtime); applied && completedSavedName != "" && !wasSkipped {
+					_ = store.SetMtime(completedSavedName, trailingMtime)
+				}
+			}
+		}
 		release()
 		if completed {
 			s.hub.Broadcast(map[string]any{
@@ -597,6 +606,42 @@ func (s *Server) handleUploadParallel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusBadRequest, map[string]string{"error": "No chunk file provided"})
+}
+
+const (
+	maxParallelTrailingParts      = 16
+	maxParallelTrailingPartBytes  = 4096
+	maxParallelTrailingTotalBytes = 16 * 1024
+)
+
+func drainParallelTrailingFields(mr *multipart.Reader) map[string]string {
+	trailing := make(map[string]string)
+	var totalRead int64
+	for count := 0; count < maxParallelTrailingParts && totalRead < maxParallelTrailingTotalBytes; count++ {
+		p, err := mr.NextPart()
+		if err != nil {
+			break
+		}
+		if p.FileName() != "" {
+			_ = p.Close()
+			break
+		}
+		remaining := maxParallelTrailingTotalBytes - totalRead
+		partLimit := int64(maxParallelTrailingPartBytes)
+		if remaining < partLimit {
+			partLimit = remaining
+		}
+		val, readErr := io.ReadAll(io.LimitReader(p, partLimit+1))
+		_ = p.Close()
+		totalRead += int64(len(val))
+		if readErr != nil || int64(len(val)) > partLimit {
+			break
+		}
+		if formName := p.FormName(); formName != "" {
+			trailing[formName] = strings.TrimSpace(string(val))
+		}
+	}
+	return trailing
 }
 
 func parallelChunkPayload(st uploads.Status, chunkIndex int) map[string]any {

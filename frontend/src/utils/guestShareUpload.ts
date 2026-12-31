@@ -1,4 +1,5 @@
 import { chunkFileArray, partitionHiddenFiles, type TraversedFile } from './folderUpload';
+import { buildBatchUploadFormData } from './uploadMetadata.ts';
 
 export const MAX_GUEST_UPLOAD_FILES = 200;
 
@@ -395,13 +396,8 @@ export function uploadGuestFilesXhr({
       finish({ status: 'aborted' });
     };
 
-    const formData = new FormData();
-    const paths = items.map((item) => item.relativePath);
-    // Append paths before files so multer's shareDropStorage sees req.body.paths on the first file.
-    formData.append('paths', JSON.stringify(paths));
-    for (const item of items) {
-      formData.append('files', item.file, item.relativePath);
-    }
+    // Append paths and mtimes before files so streaming parsers see metadata on the first file.
+    const formData = buildBatchUploadFormData({ items });
 
     xhr.send(formData);
   });

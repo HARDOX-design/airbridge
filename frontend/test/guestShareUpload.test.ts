@@ -176,7 +176,8 @@ describe('guestShareUpload staging, progress, and XHR abort', () => {
     assert.equal(capturedHeaders['x-airbridge-share-access'], 'acc-1');
     assert.equal(capturedHeaders['x-airbridge-share-approval'], 'appr-1');
     assert.equal(capturedFormKeys[0], 'paths', 'paths field must precede files for multer shareDropStorage');
-    assert.deepEqual(capturedFormKeys.slice(1), ['files', 'files']);
+    assert.equal(capturedFormKeys[1], 'mtimes', 'mtimes field must precede files for streaming parsers');
+    assert.deepEqual(capturedFormKeys.slice(2), ['files', 'files']);
     assert.deepEqual(capturedPaths, ['Design-Assets/hero.png', 'Design-Assets/specs/brief.pdf']);
     assert.equal(progressEvents.length, 2);
     assert.equal(progressEvents[0].percent, 50);

@@ -12,6 +12,10 @@ const {
   getCachedUploadPaths,
   hasHiddenPathSegment,
 } = require('../lib/uploadPaths');
+const {
+  parseUploadedMtimesList,
+  applyFileMtimeBestEffort,
+} = require('../lib/uploadMtime');
 const { collectArchiveEntriesAsync } = require('../lib/fastZip');
 const { mapWithConcurrency } = require('../lib/concurrency');
 const {
@@ -3063,13 +3067,14 @@ function createShareLinksPublicRouter({
           .json({ error: 'Insufficient disk space on host storage' });
       }
 
+      const uploadedMtimes = parseUploadedMtimesList(req.body);
       const realRoot = await resolveVaultRealRootAsync(ROOT).catch(() => null);
       const verifiedDirs =
         ctx.verifiedDirs instanceof Set ? ctx.verifiedDirs : new Set();
       const outcomes = await mapWithConcurrency(
         req.files,
         SHARE_BUNDLE_FS_CONCURRENCY,
-        async (file) => {
+        async (file, fileIndex) => {
           const canonical = await canonicalizeVaultPathAsync(ROOT, file.path, {
             realRoot,
             verifiedDirs,
@@ -3088,6 +3093,13 @@ function createShareLinksPublicRouter({
               ok: false,
               error: 'Forbidden: hidden dot-prefixed paths are not allowed',
             };
+          }
+          const requestedMtimeMs =
+            uploadedMtimes && fileIndex < uploadedMtimes.length
+              ? uploadedMtimes[fileIndex]
+              : null;
+          if (requestedMtimeMs !== null) {
+            await applyFileMtimeBestEffort(file.path, requestedMtimeMs);
           }
           return { ok: true, file, relFromUploads };
         },

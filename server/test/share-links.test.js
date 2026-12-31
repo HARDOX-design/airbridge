@@ -2308,6 +2308,77 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
     });
   });
 
+  it('preserves original file modification times on Receive-via-Link guest uploads', async () => {
+    await withServer(async (url) => {
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          mode: 'receive',
+          name: 'vacation-mtime-drop',
+          autoAccept: true,
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+
+      const expectedMs1 = Date.UTC(2022, 4, 18, 11, 22, 33);
+      const expectedMs2 = Date.UTC(2021, 0, 9, 4, 5, 6);
+      const form = new FormData();
+      form.append(
+        'paths',
+        JSON.stringify([
+          'trip/photo1.jpg',
+          'trip/photo2.jpg',
+          'trip/invalid.txt',
+        ]),
+      );
+      form.append('mtimes', JSON.stringify([expectedMs1, expectedMs2, -1000]));
+      form.append(
+        'files',
+        new Blob(['img-1'], { type: 'image/jpeg' }),
+        'trip/photo1.jpg',
+      );
+      form.append(
+        'files',
+        new Blob(['img-2'], { type: 'image/jpeg' }),
+        'trip/photo2.jpg',
+      );
+      form.append(
+        'files',
+        new Blob(['txt-3'], { type: 'text/plain' }),
+        'trip/invalid.txt',
+      );
+
+      const uploadRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/upload`,
+        {
+          method: 'POST',
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+          body: form,
+        },
+      );
+      assert.equal(uploadRes.status, 201);
+
+      const dropDir = path.join(UPLOADS_DIR, created.dropFolder);
+      const stat1 = fs.statSync(path.join(dropDir, 'trip', 'photo1.jpg'));
+      const stat2 = fs.statSync(path.join(dropDir, 'trip', 'photo2.jpg'));
+      const stat3 = fs.statSync(path.join(dropDir, 'trip', 'invalid.txt'));
+      assert.ok(
+        Math.abs(stat1.mtimeMs - expectedMs1) <= 1000,
+        `expected photo1.jpg mtime ~${expectedMs1}, got ${stat1.mtimeMs}`,
+      );
+      assert.ok(
+        Math.abs(stat2.mtimeMs - expectedMs2) <= 1000,
+        `expected photo2.jpg mtime ~${expectedMs2}, got ${stat2.mtimeMs}`,
+      );
+      assert.ok(stat3.size > 0, 'file with invalid mtime must still be saved');
+    });
+  });
+
   it('enforces live host approval when autoAccept is off and auto-approves pending requests when toggled on via PATCH', async () => {
     await withServer(async (url) => {
       fs.writeFileSync(
