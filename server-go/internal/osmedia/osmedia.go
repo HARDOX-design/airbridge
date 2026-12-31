@@ -573,6 +573,13 @@ func buildWinAudioScript(callExpr string) string {
 	return "Add-Type -TypeDefinition @'\n" + winAudioCSharp + "\n'@; " + callExpr
 }
 
+func powershellSpec(script string) CmdSpec {
+	return CmdSpec{
+		File: "powershell.exe",
+		Args: []string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script},
+	}
+}
+
 // BuildMediaCommandArgs returns fixed allowlisted command args for a media transport action.
 func BuildMediaCommandArgs(goos string, action string) (CmdSpec, bool) {
 	return BuildMediaCommandArgsWithOptions(goos, action, CommandOptions{})
@@ -604,10 +611,7 @@ func BuildMediaCommandArgsWithOptions(goos string, action string, opts CommandOp
 		method := winMediaMethods[norm]
 		script := buildWinSessionLookup(player) + "; " +
 			fmt.Sprintf("if ($sess) { $null = $sess.%s().GetAwaiter().GetResult() }", method)
-		return CmdSpec{
-			File: "powershell.exe",
-			Args: []string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script},
-		}, true
+		return powershellSpec(script), true
 	default:
 		return CmdSpec{}, false
 	}
@@ -636,10 +640,7 @@ func BuildMediaSeekArgs(goos string, rawPositionMs float64, opts CommandOptions)
 		ticks := posMs * 10000
 		script := buildWinSessionLookup(player) + "; " +
 			fmt.Sprintf("if ($sess) { $null = $sess.TryChangePlaybackPositionAsync([int64]%d).GetAwaiter().GetResult() }", ticks)
-		return CmdSpec{
-			File: "powershell.exe",
-			Args: []string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script},
-		}, true
+		return powershellSpec(script), true
 	default:
 		return CmdSpec{}, false
 	}
@@ -657,13 +658,7 @@ func BuildVolumeSetArgs(goos string, rawVolume float64) (CmdSpec, bool) {
 	case "linux":
 		return CmdSpec{File: "pactl", Args: []string{"set-sink-volume", "@DEFAULT_SINK@", fmt.Sprintf("%d%%", clamped)}}, true
 	case "windows", "win32":
-		return CmdSpec{
-			File: "powershell.exe",
-			Args: []string{
-				"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
-				buildWinAudioScript(fmt.Sprintf("[AbAudio]::SetVol(%d)", clamped)),
-			},
-		}, true
+		return powershellSpec(buildWinAudioScript(fmt.Sprintf("[AbAudio]::SetVol(%d)", clamped))), true
 	default:
 		return CmdSpec{}, false
 	}
@@ -701,13 +696,7 @@ func BuildVolumeMuteArgs(goos string, muted *bool) (CmdSpec, bool) {
 				callExpr = "[AbAudio]::SetMute($false)"
 			}
 		}
-		return CmdSpec{
-			File: "powershell.exe",
-			Args: []string{
-				"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
-				buildWinAudioScript(callExpr),
-			},
-		}, true
+		return powershellSpec(buildWinAudioScript(callExpr)), true
 	default:
 		return CmdSpec{}, false
 	}
@@ -733,10 +722,7 @@ func BuildMediaStateArgsWithOptions(goos string, opts CommandOptions) (CmdSpec, 
 		}
 		return CmdSpec{File: "playerctl", Args: []string{"metadata", "--format", linuxPlayerctlFormat}}, true
 	case "windows", "win32":
-		return CmdSpec{
-			File: "powershell.exe",
-			Args: []string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", buildWinMediaStateScript(player)},
-		}, true
+		return powershellSpec(buildWinMediaStateScript(player)), true
 	default:
 		return CmdSpec{}, false
 	}
@@ -761,13 +747,7 @@ func BuildVolumeStateArgs(goos string) []CmdSpec {
 			{File: "pactl", Args: []string{"get-sink-mute", "@DEFAULT_SINK@"}},
 		}
 	case "windows", "win32":
-		return []CmdSpec{{
-			File: "powershell.exe",
-			Args: []string{
-				"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
-				buildWinAudioScript("Write-Output ([AbAudio]::Get())"),
-			},
-		}}
+		return []CmdSpec{powershellSpec(buildWinAudioScript("Write-Output ([AbAudio]::Get())"))}
 	default:
 		return nil
 	}
@@ -1194,6 +1174,44 @@ func (c *Controller) DisabledState() MediaState {
 	}
 }
 
+func (c *Controller) runSpec(ctx context.Context, spec CmdSpec) (string, error) {
+	cmdCtx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	return c.runner(cmdCtx, spec.File, spec.Args...)
+}
+
+func (c *Controller) executeMutation(
+	ctx context.Context,
+	capable bool,
+	buildSpec func() (CmdSpec, bool),
+	unavailableMsg string,
+	execFailedMsg string,
+) (MediaState, *CommandError) {
+	if !capable {
+		return MediaState{}, &CommandError{
+			Code:    "CAPABILITY_UNAVAILABLE",
+			Reason:  "capability_unavailable",
+			Message: unavailableMsg,
+		}
+	}
+	spec, ok := buildSpec()
+	if !ok {
+		return MediaState{}, &CommandError{
+			Code:    "CAPABILITY_UNAVAILABLE",
+			Reason:  "capability_unavailable",
+			Message: unavailableMsg,
+		}
+	}
+	if _, err := c.runSpec(ctx, spec); err != nil {
+		return MediaState{}, &CommandError{
+			Code:    "EXECUTION_FAILED",
+			Reason:  "execution_failed",
+			Message: execFailedMsg,
+		}
+	}
+	return c.ReadState(ctx, true), nil
+}
+
 func (c *Controller) ReadState(ctx context.Context, enabled bool) MediaState {
 	if !enabled {
 		return c.DisabledState()
@@ -1208,10 +1226,7 @@ func (c *Controller) ReadState(ctx context.Context, enabled bool) MediaState {
 	if c.caps.Media {
 		var listedPlayers []string
 		if listSpec, ok := BuildListPlayersArgs(c.goos); ok {
-			listCtx, listCancel := context.WithTimeout(ctx, c.timeout)
-			listOut, listErr := c.runner(listCtx, listSpec.File, listSpec.Args...)
-			listCancel()
-			if listErr == nil {
+			if listOut, listErr := c.runSpec(ctx, listSpec); listErr == nil {
 				listedPlayers = ParsePlayerListOutput(listOut)
 				c.mu.Lock()
 				if c.selectedPlayer != "" {
@@ -1232,10 +1247,7 @@ func (c *Controller) ReadState(ctx context.Context, enabled bool) MediaState {
 
 		opts := c.commandOptions()
 		if spec, ok := BuildMediaStateArgsWithOptions(c.goos, opts); ok {
-			cmdCtx, cancel := context.WithTimeout(ctx, c.timeout)
-			out, err := c.runner(cmdCtx, spec.File, spec.Args...)
-			cancel()
-			if err == nil {
+			if out, err := c.runSpec(ctx, spec); err == nil {
 				info := ParseRichMediaStateOutput(out, c.goos, c.artwork)
 				st.Status = info.Status
 				st.Title = info.Title
@@ -1266,23 +1278,14 @@ func (c *Controller) ReadState(ctx context.Context, enabled bool) MediaState {
 	if c.caps.Volume {
 		specs := BuildVolumeStateArgs(c.goos)
 		if c.goos == "linux" && len(specs) == 2 {
-			cmdCtx1, cancel1 := context.WithTimeout(ctx, c.timeout)
-			volOut, err1 := c.runner(cmdCtx1, specs[0].File, specs[0].Args...)
-			cancel1()
-			if err1 == nil {
+			if volOut, err := c.runSpec(ctx, specs[0]); err == nil {
 				st.Volume = ParsePactlVolumeOutput(volOut)
 			}
-			cmdCtx2, cancel2 := context.WithTimeout(ctx, c.timeout)
-			muteOut, err2 := c.runner(cmdCtx2, specs[1].File, specs[1].Args...)
-			cancel2()
-			if err2 == nil {
+			if muteOut, err := c.runSpec(ctx, specs[1]); err == nil {
 				st.Muted = ParsePactlMuteOutput(muteOut)
 			}
 		} else if len(specs) >= 1 {
-			cmdCtx, cancel := context.WithTimeout(ctx, c.timeout)
-			out, err := c.runner(cmdCtx, specs[0].File, specs[0].Args...)
-			cancel()
-			if err == nil {
+			if out, err := c.runSpec(ctx, specs[0]); err == nil {
 				st.Volume, st.Muted = ParseTabVolumeOutput(out)
 			}
 		}
@@ -1300,32 +1303,13 @@ func (c *Controller) ExecuteMediaCommand(ctx context.Context, action string) (Me
 			Message: "Unsupported media command action",
 		}
 	}
-	if !c.caps.Media {
-		return MediaState{}, &CommandError{
-			Code:    "CAPABILITY_UNAVAILABLE",
-			Reason:  "capability_unavailable",
-			Message: "Media playback control is unavailable on this host",
-		}
-	}
-	spec, ok := BuildMediaCommandArgsWithOptions(c.goos, norm, c.commandOptions())
-	if !ok {
-		return MediaState{}, &CommandError{
-			Code:    "CAPABILITY_UNAVAILABLE",
-			Reason:  "capability_unavailable",
-			Message: "Media playback control is unavailable on this host",
-		}
-	}
-	cmdCtx, cancel := context.WithTimeout(ctx, c.timeout)
-	_, err := c.runner(cmdCtx, spec.File, spec.Args...)
-	cancel()
-	if err != nil {
-		return MediaState{}, &CommandError{
-			Code:    "EXECUTION_FAILED",
-			Reason:  "execution_failed",
-			Message: "Failed to execute host media command",
-		}
-	}
-	return c.ReadState(ctx, true), nil
+	return c.executeMutation(
+		ctx,
+		c.caps.Media,
+		func() (CmdSpec, bool) { return BuildMediaCommandArgsWithOptions(c.goos, norm, c.commandOptions()) },
+		"Media playback control is unavailable on this host",
+		"Failed to execute host media command",
+	)
 }
 
 func (c *Controller) Seek(ctx context.Context, rawPositionMs float64) (MediaState, *CommandError) {
@@ -1396,61 +1380,23 @@ func (c *Controller) SetVolume(ctx context.Context, rawVolume float64) (MediaSta
 			Message: "Volume must be a number between 0 and 100",
 		}
 	}
-	if !c.caps.Volume {
-		return MediaState{}, &CommandError{
-			Code:    "CAPABILITY_UNAVAILABLE",
-			Reason:  "capability_unavailable",
-			Message: "Volume control is unavailable on this host",
-		}
-	}
-	spec, ok := BuildVolumeSetArgs(c.goos, float64(clamped))
-	if !ok {
-		return MediaState{}, &CommandError{
-			Code:    "CAPABILITY_UNAVAILABLE",
-			Reason:  "capability_unavailable",
-			Message: "Volume control is unavailable on this host",
-		}
-	}
-	cmdCtx, cancel := context.WithTimeout(ctx, c.timeout)
-	_, err := c.runner(cmdCtx, spec.File, spec.Args...)
-	cancel()
-	if err != nil {
-		return MediaState{}, &CommandError{
-			Code:    "EXECUTION_FAILED",
-			Reason:  "execution_failed",
-			Message: "Failed to update host volume",
-		}
-	}
-	return c.ReadState(ctx, true), nil
+	return c.executeMutation(
+		ctx,
+		c.caps.Volume,
+		func() (CmdSpec, bool) { return BuildVolumeSetArgs(c.goos, float64(clamped)) },
+		"Volume control is unavailable on this host",
+		"Failed to update host volume",
+	)
 }
 
 func (c *Controller) SetMute(ctx context.Context, muted *bool) (MediaState, *CommandError) {
-	if !c.caps.Volume {
-		return MediaState{}, &CommandError{
-			Code:    "CAPABILITY_UNAVAILABLE",
-			Reason:  "capability_unavailable",
-			Message: "Volume mute control is unavailable on this host",
-		}
-	}
-	spec, ok := BuildVolumeMuteArgs(c.goos, muted)
-	if !ok {
-		return MediaState{}, &CommandError{
-			Code:    "CAPABILITY_UNAVAILABLE",
-			Reason:  "capability_unavailable",
-			Message: "Volume mute control is unavailable on this host",
-		}
-	}
-	cmdCtx, cancel := context.WithTimeout(ctx, c.timeout)
-	_, err := c.runner(cmdCtx, spec.File, spec.Args...)
-	cancel()
-	if err != nil {
-		return MediaState{}, &CommandError{
-			Code:    "EXECUTION_FAILED",
-			Reason:  "execution_failed",
-			Message: "Failed to toggle host mute",
-		}
-	}
-	return c.ReadState(ctx, true), nil
+	return c.executeMutation(
+		ctx,
+		c.caps.Volume,
+		func() (CmdSpec, bool) { return BuildVolumeMuteArgs(c.goos, muted) },
+		"Volume mute control is unavailable on this host",
+		"Failed to toggle host mute",
+	)
 }
 
 // StateSignature returns a comparable signature ignoring UpdatedAt.

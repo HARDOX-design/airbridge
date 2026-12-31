@@ -1092,4 +1092,283 @@ describe('End-to-end CLI send --resume against the AirBridge server', () => {
       assert.equal(callsAbort, 1);
     });
   });
+
+  describe('default SHA-256 upload verification and --no-verify opt-out', () => {
+    it('sends expectedSha256s in uploadSmallBatch (plaintext and encrypted wire bytes), augments 400 mismatch errors, and omits checksums when verify is false', async () => {
+      const dir = fs.mkdtempSync(
+        path.join(TEST_ROOT_DIR, 'upload-batch-verify-'),
+      );
+      const plainPath = path.join(dir, 'hello.txt');
+      const plainBuf = Buffer.from('hello-batch-sha256-verification');
+      fs.writeFileSync(plainPath, plainBuf);
+      const expectedPlainSha = sha256Buffer(plainBuf);
+
+      // 1. Default plaintext batch upload sends expectedSha256s
+      let capturedExpectedSha256s = null;
+      await uploadSmallBatch({
+        baseUrl: 'http://127.0.0.1:5050',
+        items: [
+          {
+            fullPath: plainPath,
+            filename: 'hello.txt',
+            relativePath: 'hello.txt',
+            size: plainBuf.length,
+          },
+        ],
+        fetchImpl: async (_url, opts) => {
+          capturedExpectedSha256s = opts.body.get('expectedSha256s');
+          return new Response(JSON.stringify({ success: true, files: [] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        },
+      });
+      assert.deepEqual(JSON.parse(capturedExpectedSha256s), [expectedPlainSha]);
+
+      // 2. Encrypted batch upload hashes encrypted wire bytes (not plaintext)
+      let encShaField = null;
+      let encWireSha = null;
+      await uploadSmallBatch({
+        baseUrl: 'http://127.0.0.1:5050',
+        items: [
+          {
+            fullPath: plainPath,
+            filename: 'hello.txt',
+            relativePath: 'hello.txt',
+            size: plainBuf.length,
+          },
+        ],
+        encrypt: true,
+        passphrase: 'secret-passphrase-123',
+        fetchImpl: async (_url, opts) => {
+          encShaField = opts.body.get('expectedSha256s');
+          const uploadedBlob = opts.body.get('files');
+          const wireBytes = Buffer.from(await uploadedBlob.arrayBuffer());
+          encWireSha = sha256Buffer(wireBytes);
+          return new Response(JSON.stringify({ success: true, files: [] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        },
+      });
+      assert.deepEqual(JSON.parse(encShaField), [encWireSha]);
+      assert.notEqual(encWireSha, expectedPlainSha);
+
+      // 3. Server 400 checksum mismatch is surfaced as ECHECKSUM with --no-verify guidance
+      await assert.rejects(
+        () =>
+          uploadSmallBatch({
+            baseUrl: 'http://127.0.0.1:5050',
+            items: [
+              {
+                fullPath: plainPath,
+                filename: 'hello.txt',
+                relativePath: 'hello.txt',
+                size: plainBuf.length,
+              },
+            ],
+            maxRetries: 2,
+            retryBaseMs: 5,
+            fetchImpl: async () =>
+              new Response(
+                JSON.stringify({
+                  error: 'Checksum mismatch: file corrupted in transit',
+                }),
+                {
+                  status: 400,
+                  headers: { 'content-type': 'application/json' },
+                },
+              ),
+          }),
+        (err) =>
+          err &&
+          err.statusCode === 400 &&
+          err.code === 'ECHECKSUM' &&
+          /Checksum mismatch/i.test(err.message) &&
+          /--no-verify/.test(err.message),
+      );
+
+      // 4. verify: false omits expectedSha256s
+      let skippedShaField = 'SENTINEL';
+      await uploadSmallBatch({
+        baseUrl: 'http://127.0.0.1:5050',
+        items: [
+          {
+            fullPath: plainPath,
+            filename: 'hello.txt',
+            relativePath: 'hello.txt',
+            size: plainBuf.length,
+          },
+        ],
+        verify: false,
+        fetchImpl: async (_url, opts) => {
+          skippedShaField = opts.body.get('expectedSha256s');
+          return new Response(JSON.stringify({ success: true, files: [] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        },
+      });
+      assert.equal(skippedShaField, null);
+    });
+
+    it('sends expectedSha256 in uploadFileParallel (plaintext and encrypted wire bytes), augments 400 mismatch errors, and omits checksum when verify is false', async () => {
+      const dir = fs.mkdtempSync(
+        path.join(TEST_ROOT_DIR, 'upload-parallel-verify-'),
+      );
+      const filePath = path.join(dir, 'chunked.bin');
+      const fileBuf = crypto.randomBytes(96 * 1024);
+      fs.writeFileSync(filePath, fileBuf);
+      const expectedPlainSha = sha256Buffer(fileBuf);
+
+      // 1. Default parallel upload sends expectedSha256 on every chunk and succeeds against real server
+      await withServer(async ({ baseUrl }) => {
+        const seenShas = [];
+        const res = await uploadFileParallel({
+          baseUrl,
+          item: {
+            fullPath: filePath,
+            filename: 'chunked.bin',
+            relativePath: 'chunked.bin',
+            size: fileBuf.length,
+          },
+          chunkSizeBytes: 32 * 1024,
+          concurrency: 2,
+          fetchImpl: async (url, opts) => {
+            if (opts && opts.body instanceof FormData) {
+              seenShas.push(opts.body.get('expectedSha256'));
+            }
+            return fetch(url, opts);
+          },
+        });
+        assert.equal(res.size, fileBuf.length);
+        assert.equal(seenShas.length, 3);
+        assert.ok(seenShas.every((s) => s === expectedPlainSha));
+      });
+
+      // 2. Encrypted parallel upload sends SHA-256 of encrypted wire payload and succeeds against real server
+      await withServer(async ({ baseUrl }) => {
+        const chunkBytes = new Map();
+        const seenEncShas = [];
+        await uploadFileParallel({
+          baseUrl,
+          item: {
+            fullPath: filePath,
+            filename: 'chunked-enc.bin',
+            relativePath: 'chunked-enc.bin',
+            size: fileBuf.length,
+          },
+          chunkSizeBytes: 32 * 1024,
+          concurrency: 2,
+          encrypt: true,
+          passphrase: 'parallel-secret-passphrase',
+          fetchImpl: async (url, opts) => {
+            if (opts && opts.body instanceof FormData) {
+              const idx = Number(opts.body.get('chunkIndex'));
+              const sha = opts.body.get('expectedSha256');
+              const chunkBlob = opts.body.get('chunk');
+              seenEncShas.push(sha);
+              chunkBytes.set(idx, Buffer.from(await chunkBlob.arrayBuffer()));
+            }
+            return fetch(url, opts);
+          },
+        });
+        const orderedChunks = Array.from(chunkBytes.keys())
+          .sort((a, b) => a - b)
+          .map((idx) => chunkBytes.get(idx));
+        const wireSha = sha256Buffer(Buffer.concat(orderedChunks));
+        assert.ok(seenEncShas.length >= 1);
+        assert.ok(seenEncShas.every((s) => s === wireSha));
+        assert.notEqual(wireSha, expectedPlainSha);
+      });
+
+      // 3. Server 400 checksum mismatch is surfaced as ECHECKSUM with --no-verify guidance
+      await assert.rejects(
+        () =>
+          uploadFileParallel({
+            baseUrl: 'http://127.0.0.1:5050',
+            item: {
+              fullPath: filePath,
+              filename: 'chunked.bin',
+              relativePath: 'chunked.bin',
+              size: fileBuf.length,
+            },
+            chunkSizeBytes: 64 * 1024,
+            concurrency: 1,
+            maxChunkRetries: 2,
+            retryBaseDelayMs: 5,
+            fetchImpl: async (url) => {
+              if (String(url).includes('/abort')) {
+                return new Response(JSON.stringify({ success: true }), {
+                  status: 200,
+                  headers: { 'content-type': 'application/json' },
+                });
+              }
+              return new Response(
+                JSON.stringify({
+                  error: 'Checksum mismatch: file corrupted in transit',
+                }),
+                {
+                  status: 400,
+                  headers: { 'content-type': 'application/json' },
+                },
+              );
+            },
+          }),
+        (err) =>
+          err &&
+          err.statusCode === 400 &&
+          err.code === 'ECHECKSUM' &&
+          /Checksum mismatch/i.test(err.message) &&
+          /--no-verify/.test(err.message),
+      );
+
+      // 4. runCli send --no-verify omits expectedSha256s
+      let cliShaField = 'SENTINEL';
+      const stdout = createCaptureStream();
+      const stderr = createCaptureStream();
+      const exitCode = await runCli(
+        [
+          'send',
+          '--no-autostart',
+          '--no-verify',
+          '--url',
+          'http://127.0.0.1:5050',
+          filePath,
+        ],
+        {
+          stdout,
+          stderr,
+          disableLocalStage: true,
+          probeImpl: async () => ({
+            status: 'ready',
+            info: { hostname: 'test-host' },
+          }),
+          fetchImpl: async (_url, opts) => {
+            if (opts && opts.body instanceof FormData) {
+              cliShaField = opts.body.get('expectedSha256s');
+            }
+            return new Response(
+              JSON.stringify({
+                success: true,
+                files: [
+                  {
+                    name: 'chunked.bin',
+                    relativePath: 'chunked.bin',
+                    size: fileBuf.length,
+                  },
+                ],
+              }),
+              {
+                status: 200,
+                headers: { 'content-type': 'application/json' },
+              },
+            );
+          },
+        },
+      );
+      assert.equal(exitCode, 0, stderr.getText());
+      assert.equal(cliShaField, null);
+    });
+  });
 });

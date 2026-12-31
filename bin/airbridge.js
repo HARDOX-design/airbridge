@@ -1487,6 +1487,7 @@ async function runCli(argv, io = {}) {
           overwrite: parsed.overwrite,
           rename: parsed.rename,
           resume: parsed.resume,
+          verify: !parsed.noVerify,
           concurrency: parsed.concurrency,
           throttleBytesPerSec: parsed.throttleBytesPerSec,
           archiveStream: parsed.archiveStream,
@@ -1665,6 +1666,7 @@ async function runCli(argv, io = {}) {
           outDir,
           overwrite: parsed.overwrite,
           rename: parsed.rename,
+          verify: !parsed.noVerify,
           concurrency: parsed.concurrency,
           pin: target.pin,
           name: parsed.sender || 'AirBridge CLI',
@@ -2137,6 +2139,7 @@ async function runCli(argv, io = {}) {
               throttleBytesPerSec: parsed.throttleBytesPerSec,
               encrypt: parsed.encrypt,
               passphrase: encryptPassphrase,
+              verify: !parsed.noVerify,
               ...(io.abencChunkSize !== undefined
                 ? { abencChunkSize: io.abencChunkSize }
                 : {}),
@@ -2223,6 +2226,7 @@ async function runCli(argv, io = {}) {
                   ? { abencChunkSize: io.abencChunkSize }
                   : {}),
                 resume: parsed.resume,
+                verify: !parsed.noVerify,
                 ...(io.maxChunkRetries !== undefined
                   ? { maxChunkRetries: io.maxChunkRetries }
                   : {}),

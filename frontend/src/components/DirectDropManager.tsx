@@ -26,7 +26,8 @@ import { useFocusTransition } from '../hooks/useFocusTransition';
 import { getDeferredEnglishLang, useTranslation } from '../i18n';
 import type { ShowToastOptions } from '../hooks/useWebSocket';
 import { isAbortError } from '../utils/abortError';
-import { getAuthHeaders } from '../utils/device';
+import { getAuthHeaders, getDeviceId } from '../utils/device';
+import { getDirectDropVerificationCode } from '../utils/verificationCode';
 import {
   directDropReducer,
   INITIAL_DIRECT_DROP_STATE,
@@ -231,6 +232,7 @@ function getStatusMeta(
 
 export interface DirectDropManagerProps {
   myDeviceName: string;
+  myDeviceId?: string;
   sendDirectSignal: (targetId: string, signal: Record<string, unknown>) => boolean;
   pendingSend: { peerId: string; peerName: string; files: File[]; nonce: number } | null;
   onClearPendingSend: () => void;
@@ -247,6 +249,7 @@ export interface DirectDropManagerProps {
 
 const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   myDeviceName,
+  myDeviceId,
   sendDirectSignal,
   pendingSend,
   onClearPendingSend,
@@ -3040,6 +3043,21 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   if (batchState.phase !== 'idle' && batchState.phase !== 'canceled' && batchState.rows.length > 0) {
     const isIncoming = batchState.role === 'incoming' && batchState.phase === 'awaiting_accept';
     const isSender = batchState.role === 'sending';
+    const showBatchVerify =
+      isIncoming ||
+      batchState.phase === 'offering' ||
+      (batchState.phase === 'awaiting_accept' && isSender);
+    const batchTotalOfferedBytes = batchState.rows.reduce((sum, row) => sum + row.size, 0);
+    const batchVerifyCode = showBatchVerify
+      ? getDirectDropVerificationCode({
+          sessionId: batchState.sessionId || batchState.batchId,
+          myDeviceId: myDeviceId || getDeviceId(),
+          peerId: batchState.peerId,
+          itemLabel: batchState.folderName || String(batchState.rows.length),
+          totalBytes: batchTotalOfferedBytes,
+          kind: 'batch',
+        })
+      : '';
     const sel = summarizeBatchSelection(batchState.rows);
     const selectedRows = batchState.rows.filter((r) => r.selected);
     const showZipChoice =
@@ -3169,6 +3187,22 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
 
         {/* Modal Body */}
         <div className="px-6 pb-4">
+          {batchVerifyCode && (
+            <div
+              data-testid="direct-drop-batch-sas"
+              className="mb-3 px-3 py-2 rounded-xl border flex items-center justify-between gap-2 text-xs"
+              style={{ background: 'var(--surface-alt)', borderColor: 'var(--border)' }}
+              title={t('pairing.verifyCodeHint')}
+            >
+              <span style={{ color: 'var(--text-secondary)' }}>{t('pairing.verifyCodeLabel')}</span>
+              <span
+                className="font-mono font-bold tracking-[0.14em] tabular-nums"
+                style={{ color: 'var(--accent)' }}
+              >
+                {batchVerifyCode}
+              </span>
+            </div>
+          )}
           {/* Folder Selection Toolbar */}
           <div className="flex items-center justify-between gap-2 mb-2 px-0.5">
             <div className="flex items-center gap-1.5 min-w-0" style={{ color: 'var(--text-primary)' }}>
@@ -3518,6 +3552,19 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   const isAdvancing = state.phase === 'advancing';
   const isError = state.phase === 'failed';
   const isIncoming = state.phase === 'incoming';
+  const showSingleVerify =
+    Boolean(state.sessionId) &&
+    (isIncoming || (state.phase === 'negotiating' && state.role === 'sending'));
+  const singleVerifyCode = showSingleVerify
+    ? getDirectDropVerificationCode({
+        sessionId: state.sessionId,
+        myDeviceId: myDeviceId || getDeviceId(),
+        peerId: state.peerId,
+        itemLabel: state.filename,
+        totalBytes: state.size,
+        kind: 'single',
+      })
+    : '';
   const isTransferring = state.phase === 'transferring_p2p' || state.phase === 'transferring_pipe';
   const etaText = isDone || isAdvancing || isError ? '' : formatEta(state.etaSecs, t);
   const errorMessage = state.phase === 'failed' ? state.error : '';
@@ -3635,6 +3682,22 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
         >
           {errorMessage}
         </LiveStatusRegion>
+        {singleVerifyCode && (
+          <div
+            data-testid="direct-drop-single-sas"
+            className="mt-2.5 pt-2.5 border-t flex items-center justify-between gap-2 text-xs"
+            style={{ borderColor: 'var(--border)' }}
+            title={t('pairing.verifyCodeHint')}
+          >
+            <span style={{ color: 'var(--text-secondary)' }}>{t('pairing.verifyCodeLabel')}</span>
+            <span
+              className="font-mono font-bold tracking-[0.14em] tabular-nums"
+              style={{ color: 'var(--accent)' }}
+            >
+              {singleVerifyCode}
+            </span>
+          </div>
+        )}
       </div>
 
       {isIncoming && state.peerId && (

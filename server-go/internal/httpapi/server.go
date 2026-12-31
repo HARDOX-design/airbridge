@@ -1019,6 +1019,49 @@ func serveFileFastTLS(w http.ResponseWriter, r *http.Request, f *os.File, baseNa
 	return serveFileStreamed(w, r, f, baseName, info, nil)
 }
 
+func parseSingleByteRange(rawRange string, size int64) (start, end int64, hasRange, ok bool) {
+	rng := strings.TrimSpace(rawRange)
+	if rng == "" {
+		return 0, size - 1, false, true
+	}
+	if size <= 0 || !strings.HasPrefix(rng, "bytes=") || strings.Contains(rng, ",") {
+		return 0, 0, true, false
+	}
+	spec := strings.TrimPrefix(rng, "bytes=")
+	parts := strings.SplitN(spec, "-", 2)
+	if len(parts) != 2 {
+		return 0, 0, true, false
+	}
+	start = 0
+	end = size - 1
+	if parts[0] == "" {
+		suffix, err := strconv.ParseInt(parts[1], 10, 64)
+		if err != nil || suffix <= 0 {
+			return 0, 0, true, false
+		}
+		if suffix > size {
+			suffix = size
+		}
+		start = size - suffix
+		return start, end, true, true
+	}
+	s, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil || s < 0 || s >= size {
+		return 0, 0, true, false
+	}
+	start = s
+	if parts[1] != "" {
+		e, err := strconv.ParseInt(parts[1], 10, 64)
+		if err != nil || e < start {
+			return 0, 0, true, false
+		}
+		if e < end {
+			end = e
+		}
+	}
+	return start, end, true, true
+}
+
 func serveFileStreamed(w http.ResponseWriter, r *http.Request, f *os.File, baseName string, info os.FileInfo, rl *ratelimit.Limiter) bool {
 	size := info.Size()
 	start := int64(0)
@@ -1026,44 +1069,18 @@ func serveFileStreamed(w http.ResponseWriter, r *http.Request, f *os.File, baseN
 	status := http.StatusOK
 
 	if rng := strings.TrimSpace(r.Header.Get("Range")); rng != "" {
-		if !strings.HasPrefix(rng, "bytes=") || strings.Contains(rng, ",") {
+		var hasRange, ok bool
+		start, end, hasRange, ok = parseSingleByteRange(rng, size)
+		if hasRange && !ok {
 			return false
 		}
-		spec := strings.TrimPrefix(rng, "bytes=")
-		parts := strings.SplitN(spec, "-", 2)
-		if len(parts) != 2 {
-			return false
-		}
-		if parts[0] == "" {
-			suffix, err := strconv.ParseInt(parts[1], 10, 64)
-			if err != nil || suffix <= 0 {
+		if hasRange {
+			if _, err := f.Seek(start, io.SeekStart); err != nil {
 				return false
 			}
-			if suffix > size {
-				suffix = size
-			}
-			start = size - suffix
-		} else {
-			s, err := strconv.ParseInt(parts[0], 10, 64)
-			if err != nil || s < 0 || s >= size {
-				return false
-			}
-			start = s
-			if parts[1] != "" {
-				e, err := strconv.ParseInt(parts[1], 10, 64)
-				if err != nil || e < start {
-					return false
-				}
-				if e < end {
-					end = e
-				}
-			}
+			status = http.StatusPartialContent
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, size))
 		}
-		if _, err := f.Seek(start, io.SeekStart); err != nil {
-			return false
-		}
-		status = http.StatusPartialContent
-		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, size))
 	}
 
 	contentLen := end - start + 1
