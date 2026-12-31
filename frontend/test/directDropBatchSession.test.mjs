@@ -26,7 +26,7 @@ const HARNESS_HTML = `<!doctype html>
 const HARNESS_ENTRY = `
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { LazyMotion, domAnimation } from 'framer-motion';
+import { LazyMotion, MotionConfig, domAnimation } from 'framer-motion';
 import '/src/index.css';
 import { loadLocaleCatalog } from '/src/i18n/locale.ts';
 import { DirectDropManager } from '/src/components/DirectDropManager.tsx';
@@ -72,32 +72,36 @@ function BatchHarness() {
       LazyMotion,
       { features: domAnimation, strict: true },
       React.createElement(
-        'main',
-        {
-          className: 'min-h-screen p-6',
-          style: { background: 'var(--surface)', color: 'var(--text-primary)' },
-        },
-        React.createElement('h1', { className: 'sr-only' }, 'Direct Drop Batch Session Harness'),
-        React.createElement(DirectDropManager, {
-          myDeviceName: 'Studio Mac',
-          sendDirectSignal: (targetId, signal) => {
-            window.__sentSignals.push({ targetId, signal });
-            return true;
+        MotionConfig,
+        { reducedMotion: 'user' },
+        React.createElement(
+          'main',
+          {
+            className: 'min-h-screen p-6',
+            style: { background: 'var(--surface)', color: 'var(--text-primary)' },
           },
-          pendingSend,
-          onClearPendingSend: () => setPendingSend(null),
-          composerRequest,
-          onClearComposerRequest: () => setComposerRequest(null),
-          onFallbackToVault: (items, targetPeerId) => {
-            window.__vaultFallbacks.push({
-              targetPeerId,
-              names: items.map((i) => i.relativePath),
-            });
-          },
-          showToast: (msg, type) => {
-            window.__toasts.push({ msg, type });
-          },
-        })
+          React.createElement('h1', { className: 'sr-only' }, 'Direct Drop Batch Session Harness'),
+          React.createElement(DirectDropManager, {
+            myDeviceName: 'Studio Mac',
+            sendDirectSignal: (targetId, signal) => {
+              window.__sentSignals.push({ targetId, signal });
+              return true;
+            },
+            pendingSend,
+            onClearPendingSend: () => setPendingSend(null),
+            composerRequest,
+            onClearComposerRequest: () => setComposerRequest(null),
+            onFallbackToVault: (items, targetPeerId) => {
+              window.__vaultFallbacks.push({
+                targetPeerId,
+                names: items.map((i) => i.relativePath),
+              });
+            },
+            showToast: (msg, type) => {
+              window.__toasts.push({ msg, type });
+            },
+          })
+        )
       )
     )
   );
