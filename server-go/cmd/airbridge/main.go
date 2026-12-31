@@ -25,6 +25,7 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/hub"
 	"github.com/ursishant/airbridge/server-go/internal/installer"
 	"github.com/ursishant/airbridge/server-go/internal/lifecycle"
+	"github.com/ursishant/airbridge/server-go/internal/maclaunch"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
 	"github.com/ursishant/airbridge/server-go/internal/osclip"
 	"github.com/ursishant/airbridge/server-go/internal/osmedia"
@@ -51,6 +52,14 @@ func runCLI(args []string, opts installer.Options) (bool, error) {
 		return true, installer.RunUninstall(args[1:], opts)
 	case "autostart":
 		return true, installer.RunAutostart(args[1:], opts)
+	case "mac-launch":
+		return true, maclaunch.Run(args[1:], maclaunch.Options{
+			HomeDir:  opts.HomeDir,
+			ExecPath: opts.ExecPath,
+			RunCmd:   opts.RunCmd,
+			Stdout:   opts.Stdout,
+			Stderr:   opts.Stderr,
+		})
 	default:
 		return false, nil
 	}

@@ -140,6 +140,15 @@ func TestRunCLIDispatch(t *testing.T) {
 	if stdout.Len() == 0 {
 		t.Fatalf("expected autostart status output")
 	}
+
+	// mac-launch --help is dispatched to maclaunch.Run.
+	stdout.Reset()
+	if handled, err := runCLI([]string{"mac-launch", "--help"}, opts); !handled || err != nil {
+		t.Fatalf("expected mac-launch --help to be handled, got handled=%v err=%v", handled, err)
+	}
+	if !strings.Contains(stdout.String(), "airbridge mac-launch") {
+		t.Fatalf("expected mac-launch help output, got %q", stdout.String())
+	}
 }
 
 func TestResolveTrayURLsDynamicNetworkAndPorts(t *testing.T) {
