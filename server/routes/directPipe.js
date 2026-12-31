@@ -108,6 +108,9 @@ function writeDirectPipeErr(res, err) {
       case DIRECT_PIPE_ERROR_CODES.ABORTED:
         res.status(502).json({ error: err.message });
         return;
+      case DIRECT_PIPE_ERROR_CODES.INVALID_OFFSET:
+        res.status(400).json({ error: err.message });
+        return;
       default:
         break;
     }
@@ -198,17 +201,24 @@ function createDirectPipeRouter(options) {
       };
     }
 
-    const offer = directPipeManager.create({
-      senderId,
-      senderName,
-      targetId,
-      filename,
-      relativePath,
-      fileId,
-      contentType,
-      size,
-      batch,
-    });
+    let offer;
+    try {
+      offer = directPipeManager.create({
+        senderId,
+        senderName,
+        targetId,
+        filename,
+        relativePath,
+        fileId,
+        contentType,
+        size,
+        startOffset: body.startOffset,
+        batch,
+      });
+    } catch (err) {
+      writeDirectPipeErr(res, err);
+      return undefined;
+    }
     const downloadToken = issueDirectPipeToken(
       offer.pipeId,
       targetId,
@@ -282,6 +292,12 @@ function createDirectPipeRouter(options) {
       }
 
       const { offer, stream, cleanup } = downloadHandle;
+      const startOffset =
+        Number.isInteger(offer.startOffset) && offer.startOffset > 0
+          ? offer.startOffset
+          : 0;
+      const remainingBytes =
+        offer.size > 0 ? Math.max(0, offer.size - startOffset) : 0;
       const safeName = offer.filename.replace(/["\r\n]/g, '_');
       res.setHeader(
         'Content-Type',
@@ -292,6 +308,8 @@ function createDirectPipeRouter(options) {
         `attachment; filename="${safeName}"`,
       );
       res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('X-AirBridge-Start-Offset', String(startOffset));
       if (offer.relativePath) {
         res.setHeader(
           'X-AirBridge-Relative-Path',
@@ -304,24 +322,34 @@ function createDirectPipeRouter(options) {
       if (offer.fileId) {
         res.setHeader('X-AirBridge-File-Id', offer.fileId);
       }
-      if (offer.size > 0) {
-        res.setHeader('Content-Length', String(offer.size));
+      if (startOffset > 0 && offer.size > 0) {
+        res.setHeader('Content-Length', String(remainingBytes));
+        res.setHeader(
+          'Content-Range',
+          `bytes ${startOffset}-${offer.size - 1}/${offer.size}`,
+        );
+        res.status(206);
+      } else {
+        if (offer.size > 0) {
+          res.setHeader('Content-Length', String(offer.size));
+        }
+        res.status(200);
       }
-      res.status(200);
 
       const startedAt = now();
       let lastEmit = startedAt;
-      let transferred = 0;
+      let streamTransferred = 0;
       let finalized = false;
 
       const emitErrorOnce = (errMsg) => {
         if (finalized) return;
         finalized = true;
+        const totalTransferred = startOffset + streamTransferred;
         cleanup(new DirectPipeError(DIRECT_PIPE_ERROR_CODES.ABORTED, errMsg));
         emitParticipants(offer, {
           type: 'direct_pipe_error',
           pipeId: offer.pipeId,
-          transferred,
+          transferred: totalTransferred,
           total: offer.size,
           error: errMsg,
         });
@@ -329,20 +357,21 @@ function createDirectPipeRouter(options) {
 
       const progressTransform = new Transform({
         transform(chunk, _encoding, callback) {
-          transferred += chunk.length;
+          streamTransferred += chunk.length;
+          const totalTransferred = startOffset + streamTransferred;
           const current = now();
           if (current - lastEmit >= PROGRESS_THROTTLE_MS) {
             lastEmit = current;
             const elapsedSec = Math.max(0.001, (current - startedAt) / 1000);
-            const speedBps = transferred / elapsedSec;
+            const speedBps = streamTransferred / elapsedSec;
             const etaSecs =
-              speedBps > 0 && offer.size > transferred
-                ? (offer.size - transferred) / speedBps
+              speedBps > 0 && offer.size > totalTransferred
+                ? (offer.size - totalTransferred) / speedBps
                 : 0;
             emitParticipants(offer, {
               type: 'direct_pipe_progress',
               pipeId: offer.pipeId,
-              transferred,
+              transferred: totalTransferred,
               total: offer.size,
               speedBps,
               etaSecs,
@@ -367,16 +396,17 @@ function createDirectPipeRouter(options) {
           emitErrorOnce('Connection closed during transfer');
           return;
         }
-        if (offer.size > 0 && transferred < offer.size) {
+        if (remainingBytes > 0 && streamTransferred < remainingBytes) {
           emitErrorOnce('Transfer interrupted');
           return;
         }
 
         finalized = true;
+        const totalTransferred = startOffset + streamTransferred;
         const elapsedSec = Math.max(0.001, (now() - startedAt) / 1000);
-        const speedBps = transferred / elapsedSec;
+        const speedBps = streamTransferred / elapsedSec;
         cleanup(null, {
-          transferred,
+          transferred: totalTransferred,
           total: offer.size,
           speedBps,
         });
@@ -384,7 +414,7 @@ function createDirectPipeRouter(options) {
           const doneMsg = {
             type: 'direct_pipe_done',
             pipeId: offer.pipeId,
-            transferred,
+            transferred: totalTransferred,
             total: offer.size,
             speedBps,
           };

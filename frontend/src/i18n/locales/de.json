@@ -1714,5 +1714,10 @@
   "tlsTrust.desktopStep2": "Importiere es in die Schlüsselbundverwaltung (macOS, Immer vertrauen) oder Vertrauenswürdige Stammzertifizierungsstellen (Windows).",
   "tlsTrust.persistsAcrossIpChanges": "Einmal installieren — bleibt auch bei Änderungen der LAN-IP des Hosts vertrauenswürdig.",
   "tlsTrust.iosRecoveryDesc": "AirBridge Local CA-Profil in Safari für vertrauenswürdiges HTTPS und PWA installieren",
-  "tlsTrust.androidRecoveryDesc": "AirBridge Root-CA-Zertifikat für vertrauenswürdiges HTTPS und PWA installieren"
+  "tlsTrust.androidRecoveryDesc": "AirBridge Root-CA-Zertifikat für vertrauenswürdiges HTTPS und PWA installieren",
+  "directDrop.statusPaused": "Pausiert",
+  "directDrop.batchSubtitlePaused": "Pausiert · {done}/{total} · {percent}%",
+  "directDrop.batchSubtitlePausedOffline": "Pausiert (offline) · {done}/{total} · {percent}%",
+  "directDrop.resumeUnavailableToast": "Browserspeicher ist nicht verfügbar; Übertragung läuft ohne Pause/Fortsetzen-Prüfpunkte",
+  "directDrop.integrityCheckFailed": "Integritätsprüfung der Übertragung fehlgeschlagen; unvollständige Datei verworfen"
 }

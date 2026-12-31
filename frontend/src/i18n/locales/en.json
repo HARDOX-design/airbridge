@@ -1714,5 +1714,10 @@
   "tlsTrust.desktopStep2": "Import it into Keychain Access (macOS, Always Trust) or Trusted Root Certification Authorities (Windows).",
   "tlsTrust.persistsAcrossIpChanges": "Install once — stays trusted even when the host LAN IP changes.",
   "tlsTrust.iosRecoveryDesc": "Install the AirBridge Local CA profile in Safari for trusted HTTPS and PWA install",
-  "tlsTrust.androidRecoveryDesc": "Install the AirBridge Root CA certificate for trusted HTTPS and PWA install"
+  "tlsTrust.androidRecoveryDesc": "Install the AirBridge Root CA certificate for trusted HTTPS and PWA install",
+  "directDrop.statusPaused": "Paused",
+  "directDrop.batchSubtitlePaused": "Paused · {done}/{total} · {percent}%",
+  "directDrop.batchSubtitlePausedOffline": "Paused (offline) · {done}/{total} · {percent}%",
+  "directDrop.resumeUnavailableToast": "Browser storage is unavailable; transfer will stream without pause/resume checkpoints",
+  "directDrop.integrityCheckFailed": "Transfer integrity check failed; partial file discarded"
 }

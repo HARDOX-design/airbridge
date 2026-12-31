@@ -135,6 +135,7 @@ func (s *Server) handleDirectPipeOffer(w http.ResponseWriter, r *http.Request) {
 		Filename     string `json:"filename"`
 		RelativePath string `json:"relativePath"`
 		Size         int64  `json:"size"`
+		StartOffset  int64  `json:"startOffset"`
 		ContentType  string `json:"contentType"`
 		SenderName   string `json:"senderName"`
 		BatchID      string `json:"batchId"`
@@ -189,10 +190,11 @@ func (s *Server) handleDirectPipeOffer(w http.ResponseWriter, r *http.Request) {
 	relPath := sanitizeRelativeDisplayPath(body.RelativePath)
 	fileID := sanitizeDirectToken(body.FileID, 80)
 	var batch []directpipe.BatchMeta
-	if isBatchOffer || fileID != "" || relPath != "" {
+	if isBatchOffer || fileID != "" || relPath != "" || body.StartOffset != 0 {
 		meta := directpipe.BatchMeta{
 			FileID:       fileID,
 			RelativePath: relPath,
+			StartOffset:  body.StartOffset,
 		}
 		if isBatchOffer {
 			meta.ID = bid
@@ -306,9 +308,23 @@ func (s *Server) handleDirectPipeDownload(w http.ResponseWriter, r *http.Request
 	})
 	defer stopDownload()
 
+	startOffset := offer.StartOffset
+	if startOffset < 0 {
+		startOffset = 0
+	}
+	var remainingBytes int64
+	if offer.Size > 0 {
+		remainingBytes = offer.Size - startOffset
+		if remainingBytes < 0 {
+			remainingBytes = 0
+		}
+	}
+
 	w.Header().Set("Content-Type", offer.ContentType)
 	w.Header().Set("Content-Disposition", formatContentDisposition("attachment", offer.Filename))
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Accept-Ranges", "bytes")
+	w.Header().Set("X-AirBridge-Start-Offset", strconv.FormatInt(startOffset, 10))
 	if offer.RelativePath != "" {
 		w.Header().Set("X-AirBridge-Relative-Path", formatHeaderSafePath(offer.RelativePath))
 	}
@@ -318,13 +334,19 @@ func (s *Server) handleDirectPipeDownload(w http.ResponseWriter, r *http.Request
 	if offer.FileID != "" {
 		w.Header().Set("X-AirBridge-File-Id", offer.FileID)
 	}
-	if offer.Size > 0 {
-		w.Header().Set("Content-Length", strconv.FormatInt(offer.Size, 10))
+	if startOffset > 0 && offer.Size > 0 {
+		w.Header().Set("Content-Length", strconv.FormatInt(remainingBytes, 10))
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", startOffset, offer.Size-1, offer.Size))
+		w.WriteHeader(http.StatusPartialContent)
+	} else {
+		if offer.Size > 0 {
+			w.Header().Set("Content-Length", strconv.FormatInt(offer.Size, 10))
+		}
+		w.WriteHeader(http.StatusOK)
 	}
-	w.WriteHeader(http.StatusOK)
 	startedAt := time.Now()
 	lastEmit := startedAt
-	var transferred int64
+	var streamTransferred int64
 	emitParticipants := func(msg map[string]any) {
 		if offer.BatchID != "" {
 			msg["batchId"] = offer.BatchID
@@ -342,7 +364,8 @@ func (s *Server) handleDirectPipeDownload(w http.ResponseWriter, r *http.Request
 	pw := &pipeProgressWriter{
 		w: w,
 		onWrite: func(n int) {
-			transferred += int64(n)
+			streamTransferred += int64(n)
+			totalTransferred := startOffset + streamTransferred
 			now := time.Now()
 			if now.Sub(lastEmit) < 200*time.Millisecond {
 				return
@@ -352,15 +375,15 @@ func (s *Server) handleDirectPipeDownload(w http.ResponseWriter, r *http.Request
 			if elapsed <= 0.001 {
 				elapsed = 0.001
 			}
-			speedBps := float64(transferred) / elapsed
+			speedBps := float64(streamTransferred) / elapsed
 			etaSecs := 0.0
-			if speedBps > 0 && offer.Size > transferred {
-				etaSecs = float64(offer.Size-transferred) / speedBps
+			if speedBps > 0 && offer.Size > totalTransferred {
+				etaSecs = float64(offer.Size-totalTransferred) / speedBps
 			}
 			emitParticipants(map[string]any{
 				"type":        "direct_pipe_progress",
 				"pipeId":      offer.PipeID,
-				"transferred": transferred,
+				"transferred": totalTransferred,
 				"total":       offer.Size,
 				"speedBps":    speedBps,
 				"etaSecs":     etaSecs,
@@ -382,14 +405,15 @@ func (s *Server) handleDirectPipeDownload(w http.ResponseWriter, r *http.Request
 	if elapsed <= 0.001 {
 		elapsed = 0.001
 	}
-	if copyErr != nil || flushErr != nil || (offer.Size > 0 && transferred < offer.Size) {
+	totalTransferred := startOffset + streamTransferred
+	if copyErr != nil || flushErr != nil || (remainingBytes > 0 && streamTransferred < remainingBytes) {
 		errMsg := "Transfer interrupted"
 		if copyErr != nil || flushErr != nil {
 			errMsg = "Connection closed during transfer"
 		}
 		if pipe != nil {
 			pipe.FinishDownload(directpipe.DownloadResult{
-				Transferred: transferred,
+				Transferred: totalTransferred,
 				Total:       offer.Size,
 				Err:         fmt.Errorf("%w: %s", directpipe.ErrAborted, errMsg),
 			})
@@ -397,16 +421,16 @@ func (s *Server) handleDirectPipeDownload(w http.ResponseWriter, r *http.Request
 		emitParticipants(map[string]any{
 			"type":        "direct_pipe_error",
 			"pipeId":      offer.PipeID,
-			"transferred": transferred,
+			"transferred": totalTransferred,
 			"total":       offer.Size,
 			"error":       errMsg,
 		})
 		return
 	}
-	speedBps := float64(transferred) / elapsed
+	speedBps := float64(streamTransferred) / elapsed
 	if pipe != nil {
 		pipe.FinishDownload(directpipe.DownloadResult{
-			Transferred: transferred,
+			Transferred: totalTransferred,
 			Total:       offer.Size,
 			SpeedBps:    speedBps,
 		})
@@ -415,7 +439,7 @@ func (s *Server) handleDirectPipeDownload(w http.ResponseWriter, r *http.Request
 		doneMsg := map[string]any{
 			"type":        "direct_pipe_done",
 			"pipeId":      offer.PipeID,
-			"transferred": transferred,
+			"transferred": totalTransferred,
 			"total":       offer.Size,
 			"speedBps":    speedBps,
 		}
@@ -481,6 +505,8 @@ func writeDirectPipeErr(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": err.Error()})
 	case errors.Is(err, directpipe.ErrAborted):
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+	case errors.Is(err, directpipe.ErrInvalidOffset):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 	default:
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Direct pipe error"})
 	}

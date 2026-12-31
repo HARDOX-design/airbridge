@@ -13,7 +13,25 @@ const DIRECT_PIPE_ERROR_CODES = Object.freeze({
   TIMEOUT: 'DIRECT_PIPE_TIMEOUT',
   BUSY: 'DIRECT_PIPE_BUSY',
   ABORTED: 'DIRECT_PIPE_ABORTED',
+  INVALID_OFFSET: 'DIRECT_PIPE_INVALID_OFFSET',
 });
+
+function validateStartOffset(startOffset, size) {
+  if (startOffset === undefined || startOffset === null || startOffset === '') {
+    return 0;
+  }
+  const num = Number(startOffset);
+  if (!Number.isFinite(num) || !Number.isInteger(num) || num < 0) {
+    throw createPipeError(DIRECT_PIPE_ERROR_CODES.INVALID_OFFSET);
+  }
+  if (num === 0) {
+    return 0;
+  }
+  if (!Number.isFinite(size) || size <= 0 || num >= size) {
+    throw createPipeError(DIRECT_PIPE_ERROR_CODES.INVALID_OFFSET);
+  }
+  return num;
+}
 
 class DirectPipeError extends Error {
   constructor(code, message) {
@@ -35,6 +53,11 @@ function createPipeError(code) {
       return new DirectPipeError(code, 'receiver did not accept in time');
     case DIRECT_PIPE_ERROR_CODES.BUSY:
       return new DirectPipeError(code, 'direct pipe stream already started');
+    case DIRECT_PIPE_ERROR_CODES.INVALID_OFFSET:
+      return new DirectPipeError(
+        code,
+        'Invalid startOffset: must be >= 0 and < size',
+      );
     default:
       return new DirectPipeError(
         DIRECT_PIPE_ERROR_CODES.ABORTED,
@@ -114,6 +137,7 @@ function createDirectPipeManager(options = {}) {
     fileId = '',
     contentType = 'application/octet-stream',
     size = 0,
+    startOffset = 0,
     batch = null,
   } = {}) {
     const pipeId = `dp_${crypto.randomBytes(12).toString('hex')}`;
@@ -124,6 +148,7 @@ function createDirectPipeManager(options = {}) {
       Number.isFinite(Number(size)) && Number(size) >= 0
         ? Math.floor(Number(size))
         : 0;
+    const safeStartOffset = validateStartOffset(startOffset, safeSize);
 
     const offer = {
       pipeId,
@@ -135,6 +160,9 @@ function createDirectPipeManager(options = {}) {
       contentType: safeContentType,
       expiresAt: createdAt + pipeTtlMs,
     };
+    if (safeStartOffset > 0) {
+      offer.startOffset = safeStartOffset;
+    }
 
     const resolvedRelPath =
       typeof relativePath === 'string' && relativePath
@@ -537,5 +565,6 @@ module.exports = {
   STREAM_HIGH_WATER_MARK,
   DIRECT_PIPE_ERROR_CODES,
   DirectPipeError,
+  validateStartOffset,
   createDirectPipeManager,
 };

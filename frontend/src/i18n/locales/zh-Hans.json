@@ -1714,5 +1714,10 @@
   "tlsTrust.desktopStep2": "将其导入钥匙串访问（macOS，始终信任）或受信任的根证书颁发机构（Windows）。",
   "tlsTrust.persistsAcrossIpChanges": "只需安装一次 — 即使主机局域网 IP 变化也保持信任。",
   "tlsTrust.iosRecoveryDesc": "在 Safari 中安装 AirBridge Local CA 描述文件以启用受信任的 HTTPS 和 PWA 安装",
-  "tlsTrust.androidRecoveryDesc": "安装 AirBridge 根 CA 证书以启用受信任的 HTTPS 和 PWA 安装"
+  "tlsTrust.androidRecoveryDesc": "安装 AirBridge 根 CA 证书以启用受信任的 HTTPS 和 PWA 安装",
+  "directDrop.statusPaused": "已暂停",
+  "directDrop.batchSubtitlePaused": "已暂停 · {done}/{total} · {percent}%",
+  "directDrop.batchSubtitlePausedOffline": "已暂停（离线） · {done}/{total} · {percent}%",
+  "directDrop.resumeUnavailableToast": "浏览器存储不可用；传输将在无断点续传检查点的情况下继续",
+  "directDrop.integrityCheckFailed": "传输完整性校验失败；已丢弃不完整文件"
 }

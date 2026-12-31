@@ -1714,5 +1714,10 @@
   "tlsTrust.desktopStep2": "Impórtalo en Acceso a Llaveros (macOS, Confiar siempre) o Entidades de certificación raíz de confianza (Windows).",
   "tlsTrust.persistsAcrossIpChanges": "Instálalo una vez: sigue siendo confiable incluso si cambia la IP LAN del equipo.",
   "tlsTrust.iosRecoveryDesc": "Instala el perfil AirBridge Local CA en Safari para HTTPS confiable e instalar PWA",
-  "tlsTrust.androidRecoveryDesc": "Instala el certificado AirBridge Root CA para HTTPS confiable e instalar PWA"
+  "tlsTrust.androidRecoveryDesc": "Instala el certificado AirBridge Root CA para HTTPS confiable e instalar PWA",
+  "directDrop.statusPaused": "En pausa",
+  "directDrop.batchSubtitlePaused": "En pausa · {done}/{total} · {percent}%",
+  "directDrop.batchSubtitlePausedOffline": "En pausa (sin conexión) · {done}/{total} · {percent}%",
+  "directDrop.resumeUnavailableToast": "El almacenamiento del navegador no está disponible; la transferencia se transmitirá sin puntos de pausa/reanudación",
+  "directDrop.integrityCheckFailed": "Error al verificar la integridad de la transferencia; se descartó el archivo parcial"
 }

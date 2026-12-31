@@ -521,4 +521,70 @@ describe('directDropReducer', () => {
     assert.equal(finalDone.batchIndex, 2);
     assert.equal(finalDone.batchTotal, 2);
   });
+
+  it('supports PAUSE and RESUME from P2P and Direct Pipe and preserves startOffset on fallback', () => {
+    let state: DirectDropState = startSend('tx_res_1', 'dd_res_1');
+    state = directDropReducer(state, { type: 'P2P_OPEN', transferId: 'tx_res_1' });
+    assert.equal(state.phase, 'transferring_p2p');
+
+    state = directDropReducer(state, {
+      type: 'PROGRESS',
+      transferId: 'tx_res_1',
+      transferred: 262144,
+      speedBps: 500000,
+      etaSecs: 2,
+      source: 'p2p',
+    });
+
+    // Pause P2P transfer
+    const pausedP2p = directDropReducer(state, {
+      type: 'PAUSE',
+      transferId: 'tx_res_1',
+      reason: 'offline',
+      resumeOffset: 262144,
+    });
+    assert.equal(pausedP2p.phase, 'paused');
+    assert.equal(pausedP2p.pausedFrom, 'p2p');
+    assert.equal(pausedP2p.pausedReason, 'offline');
+    assert.equal(pausedP2p.resumeOffset, 262144);
+    assert.equal(isActiveTransferPhase(pausedP2p.phase), true);
+
+    // Resume back to P2P
+    const resumedP2p = directDropReducer(pausedP2p, {
+      type: 'RESUME',
+      transferId: 'tx_res_1',
+      resumeOffset: 262144,
+    });
+    assert.equal(resumedP2p.phase, 'transferring_p2p');
+    assert.equal(resumedP2p.startOffset, 262144);
+
+    // Mid-transfer fallback to Direct Pipe preserves byte checkpoint
+    const fallbackPipe = directDropReducer(resumedP2p, {
+      type: 'FALLBACK_TO_PIPE',
+      transferId: 'tx_res_1',
+      startOffset: 524288,
+    });
+    assert.equal(fallbackPipe.phase, 'transferring_pipe');
+    assert.equal(fallbackPipe.startOffset, 524288);
+    assert.equal(fallbackPipe.transferred, 524288);
+
+    // Pause and resume Direct Pipe
+    const pausedPipe = directDropReducer(fallbackPipe, {
+      type: 'PAUSE',
+      transferId: 'tx_res_1',
+      reason: 'user',
+      resumeOffset: 524288,
+    });
+    assert.equal(pausedPipe.phase, 'paused');
+    assert.equal(pausedPipe.pausedFrom, 'pipe');
+    assert.equal(pausedPipe.pausedReason, 'user');
+
+    const resumedPipe = directDropReducer(pausedPipe, {
+      type: 'RESUME',
+      transferId: 'tx_res_1',
+      resumeOffset: 524288,
+    });
+    assert.equal(resumedPipe.phase, 'transferring_pipe');
+    assert.equal(resumedPipe.startOffset, 524288);
+  });
 });
