@@ -2117,6 +2117,8 @@ async function runCli(argv, io = {}) {
       let response = null;
       let skippedHidden = [];
       let skippedSymlinks = [];
+      let skippedSymlinkDetails = [];
+      let excludedCount = 0;
 
       try {
         await runWithTransferAbortSignal(io.signal, async (signal) => {
@@ -2177,6 +2179,12 @@ async function runCli(argv, io = {}) {
                 )
                   ? response.skippedSymlinks
                   : [];
+                skippedSymlinkDetails = Array.isArray(
+                  response && response.skippedSymlinkDetails,
+                )
+                  ? response.skippedSymlinkDetails
+                  : [];
+                excludedCount = Number(response && response.excludedCount) || 0;
               } catch (stageErr) {
                 // Fall back to CLI-filtered HTTP upload if the host token is stale,
                 // if the server does not implement /api/host/stage, or if an older
@@ -2202,6 +2210,8 @@ async function runCli(argv, io = {}) {
                 cwd,
                 excludePatterns,
                 git: parsed.git,
+                ...(io.gitBin !== undefined ? { gitBin: io.gitBin } : {}),
+                env,
                 followSymlinks: parsed.followSymlinks,
                 recipients: parsed.recipients,
                 sender: parsed.sender || undefined,
@@ -2241,6 +2251,12 @@ async function runCli(argv, io = {}) {
               )
                 ? response.skippedSymlinks
                 : [];
+              skippedSymlinkDetails = Array.isArray(
+                response && response.skippedSymlinkDetails,
+              )
+                ? response.skippedSymlinkDetails
+                : [];
+              excludedCount = Number(response && response.excludedCount) || 0;
             }
           }
         });
@@ -2329,6 +2345,11 @@ async function runCli(argv, io = {}) {
             `  - ${file.relativePath || file.name} (${formatBytes(file.size)}${suffix})\n`,
           );
         }
+        if (excludedCount > 0) {
+          stdout.write(
+            `Excluded ${excludedCount} item(s) matching ignore/exclude rules.\n`,
+          );
+        }
         if (skippedHidden.length > 0) {
           stdout.write(
             `Skipped ${skippedHidden.length} hidden dot-prefixed item(s).\n`,
@@ -2342,6 +2363,33 @@ async function runCli(argv, io = {}) {
           } else {
             stdout.write(
               `Skipped ${skippedSymlinks.length} symlink(s) (use --follow-symlinks to follow safe symlinks).\n`,
+            );
+          }
+          const maxDisplayedSymlinks = 5;
+          const symlinkReasonLabels = {
+            not_followed: 'symlink following disabled',
+            broken: 'broken symlink target',
+            outside_root: 'target points outside shared root',
+            unsupported_target: 'unsupported symlink target type',
+            cycle: 'symlink cycle detected',
+          };
+          const detailsToDisplay =
+            skippedSymlinkDetails.length > 0
+              ? skippedSymlinkDetails
+              : skippedSymlinks.map((symlinkPath) => ({
+                  path: symlinkPath,
+                  reason: parsed.followSymlinks ? 'broken' : 'not_followed',
+                }));
+          const shownDetails = detailsToDisplay.slice(0, maxDisplayedSymlinks);
+          for (const detail of shownDetails) {
+            const reasonText =
+              symlinkReasonLabels[detail.reason] ||
+              String(detail.reason || 'skipped');
+            stdout.write(`  - ${detail.path} (${reasonText})\n`);
+          }
+          if (detailsToDisplay.length > maxDisplayedSymlinks) {
+            stdout.write(
+              `  ... and ${detailsToDisplay.length - maxDisplayedSymlinks} more skipped symlink(s).\n`,
             );
           }
         }
@@ -2459,6 +2507,8 @@ async function runCli(argv, io = {}) {
               ...response,
               skippedHidden,
               skippedSymlinks,
+              skippedSymlinkDetails,
+              excludedCount,
               serverStarted: serverState.started,
               ...(rememberedHost ? { rememberedHost } : {}),
               ...buildShareLinkJson(),

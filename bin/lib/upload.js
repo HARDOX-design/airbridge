@@ -36,6 +36,12 @@ const {
   encryptBufferAesGcm,
   createAbenc2StreamEncryptor,
 } = require('./e2ee');
+const {
+  DEFAULT_GIT_CHECK_IGNORE_BATCH_SIZE,
+  toPosixPath,
+  createGitIgnoreEvaluator,
+  loadNativeAncestorGitignore,
+} = require('./gitIgnore');
 
 const DEFAULT_PARALLEL_THRESHOLD_BYTES = 8 * 1024 * 1024; // 8 MiB
 const DEFAULT_PARALLEL_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MiB
@@ -175,6 +181,8 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
   const {
     excludePatterns = [],
     git = false,
+    gitBin = 'git',
+    env = process.env,
     followSymlinks = false,
     signal = null,
     fsConcurrency = DEFAULT_FS_CONCURRENCY,
@@ -188,8 +196,20 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
     highWaterMark,
     DEFAULT_STREAM_HIGH_WATER_MARK,
   );
+  const gitBatchLimit = Math.min(
+    DEFAULT_GIT_CHECK_IGNORE_BATCH_SIZE,
+    Math.max(32, queueLimit),
+  );
   const excludeMatcher = compileExcludeMatcher(excludePatterns);
   const runLimited = createConcurrencyLimiter(fsLimit);
+  const gitEvaluator = git
+    ? createGitIgnoreEvaluator({
+        gitBin,
+        env,
+        signal,
+        maxBatchSize: gitBatchLimit,
+      })
+    : null;
 
   const walkState =
     state && typeof state === 'object'
@@ -197,18 +217,27 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
       : {
           skippedHidden: [],
           skippedSymlinks: [],
+          skippedSymlinkDetails: [],
           excludedCount: 0,
           discoveredFiles: 0,
           discoveredBytes: 0,
         };
   if (!Array.isArray(walkState.skippedHidden)) walkState.skippedHidden = [];
   if (!Array.isArray(walkState.skippedSymlinks)) walkState.skippedSymlinks = [];
+  if (!Array.isArray(walkState.skippedSymlinkDetails)) {
+    walkState.skippedSymlinkDetails = [];
+  }
   if (!Number.isFinite(walkState.excludedCount)) walkState.excludedCount = 0;
   if (!Number.isFinite(walkState.discoveredFiles)) {
     walkState.discoveredFiles = 0;
   }
   if (!Number.isFinite(walkState.discoveredBytes)) {
     walkState.discoveredBytes = 0;
+  }
+
+  function recordSkippedSymlink(relPosix, reason) {
+    walkState.skippedSymlinks.push(relPosix);
+    walkState.skippedSymlinkDetails.push({ path: relPosix, reason });
   }
 
   const buffer = [];
@@ -312,6 +341,7 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
               discoveredBytes: walkState.discoveredBytes,
               skippedHidden: walkState.skippedHidden,
               skippedSymlinks: walkState.skippedSymlinks,
+              skippedSymlinkDetails: walkState.skippedSymlinkDetails,
               excludedCount: walkState.excludedCount,
             });
           } catch {
@@ -392,6 +422,38 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
     track(p);
   }
 
+  async function loadDirGitignoreLayer(dirPath, withinRootPrefix, entries) {
+    const gitignoreEntry = entries.find((e) => e.name === '.gitignore');
+    if (!gitignoreEntry || !gitignoreEntry.isFile()) {
+      return null;
+    }
+    const gitignorePath = path.join(dirPath, '.gitignore');
+    let gitignoreContent = null;
+    try {
+      gitignoreContent = await runLimited(() => {
+        if (stopped) return null;
+        return fs.promises.readFile(gitignorePath, 'utf8');
+      });
+    } catch (err) {
+      if (
+        !err ||
+        (err.code !== 'ENOENT' &&
+          err.code !== 'EISDIR' &&
+          err.code !== 'ENOTDIR')
+      ) {
+        throw err;
+      }
+    }
+    if (stopped) return null;
+    if (typeof gitignoreContent === 'string' && gitignoreContent.length > 0) {
+      const layer = compileGitignoreLayer(gitignoreContent, withinRootPrefix);
+      if (layer.rules.length > 0) {
+        return layer;
+      }
+    }
+    return null;
+  }
+
   async function processDirectory(task) {
     if (stopped) return;
     await waitForCapacity();
@@ -405,44 +467,43 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
 
     entries.sort((a, b) => a.name.localeCompare(b.name));
 
+    let useGitCli = Boolean(
+      git &&
+      task.useGitCli &&
+      task.repoRoot &&
+      task.repoRootReal &&
+      gitEvaluator &&
+      gitEvaluator.isAvailable(),
+    );
     let activeGitignoreLayers = task.gitignoreLayers || [];
-    if (git) {
-      const gitignoreEntry = entries.find((e) => e.name === '.gitignore');
-      if (gitignoreEntry && gitignoreEntry.isFile()) {
-        const gitignorePath = path.join(task.dirPath, '.gitignore');
-        let gitignoreContent = null;
-        try {
-          gitignoreContent = await runLimited(() => {
-            if (stopped) return null;
-            return fs.promises.readFile(gitignorePath, 'utf8');
-          });
-        } catch (err) {
-          if (
-            !err ||
-            (err.code !== 'ENOENT' &&
-              err.code !== 'EISDIR' &&
-              err.code !== 'ENOTDIR')
-          ) {
-            throw err;
-          }
-        }
+    let activeWithinRootPrefix = task.withinRootPrefix || '';
+
+    if (git && !useGitCli) {
+      if (task.useGitCli && !task.nativeFallbackInitialized) {
+        const nativeInfo = await loadNativeAncestorGitignore(
+          task.dirPath,
+          true,
+          cwd,
+          runLimited,
+          { includeTargetDir: true },
+        );
         if (stopped) return;
-        if (
-          typeof gitignoreContent === 'string' &&
-          gitignoreContent.length > 0
-        ) {
-          const layer = compileGitignoreLayer(
-            gitignoreContent,
-            task.withinRootPrefix,
-          );
-          if (layer.rules.length > 0) {
-            activeGitignoreLayers = [...activeGitignoreLayers, layer];
-          }
+        activeGitignoreLayers = nativeInfo.layers;
+        activeWithinRootPrefix = nativeInfo.targetRelPosix;
+      } else {
+        const localLayer = await loadDirGitignoreLayer(
+          task.dirPath,
+          activeWithinRootPrefix,
+          entries,
+        );
+        if (stopped) return;
+        if (localLayer) {
+          activeGitignoreLayers = [...activeGitignoreLayers, localLayer];
         }
       }
     }
 
-    const subdirs = [];
+    const candidates = [];
     for (const entry of entries) {
       if (stopped) return;
 
@@ -453,32 +514,39 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
 
       const fullPath = path.join(task.dirPath, entry.name);
       const relPosix = `${task.prefixPosix}/${entry.name}`;
-      const relWithinRoot = task.withinRootPrefix
-        ? `${task.withinRootPrefix}/${entry.name}`
+      const relWithinRoot = activeWithinRootPrefix
+        ? `${activeWithinRootPrefix}/${entry.name}`
         : entry.name;
 
       if (entry.isSymbolicLink()) {
         if (!followSymlinks) {
-          walkState.skippedSymlinks.push(relPosix);
+          recordSkippedSymlink(relPosix, 'not_followed');
           continue;
         }
 
         let realTarget = null;
+        let realpathErr = null;
         try {
           realTarget = await runLimited(() => {
             if (stopped) return null;
             return fs.promises.realpath(fullPath);
           });
-        } catch {
+        } catch (err) {
+          realpathErr = err;
           realTarget = null;
         }
         if (stopped) return;
+        if (!realTarget) {
+          const reason =
+            realpathErr && realpathErr.code === 'ELOOP' ? 'cycle' : 'broken';
+          recordSkippedSymlink(relPosix, reason);
+          continue;
+        }
         if (
-          !realTarget ||
           !task.rootRealPath ||
           !isPathWithinRoot(realTarget, task.rootRealPath)
         ) {
-          walkState.skippedSymlinks.push(relPosix);
+          recordSkippedSymlink(relPosix, 'outside_root');
           continue;
         }
 
@@ -492,11 +560,12 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
           targetStat = null;
         }
         if (stopped) return;
-        if (
-          !targetStat ||
-          (!targetStat.isDirectory() && !targetStat.isFile())
-        ) {
-          walkState.skippedSymlinks.push(relPosix);
+        if (!targetStat) {
+          recordSkippedSymlink(relPosix, 'broken');
+          continue;
+        }
+        if (!targetStat.isDirectory() && !targetStat.isFile()) {
+          recordSkippedSymlink(relPosix, 'unsupported_target');
           continue;
         }
 
@@ -506,75 +575,97 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
           task.visitedRealDirs &&
           task.visitedRealDirs.has(realTarget)
         ) {
-          walkState.skippedSymlinks.push(relPosix);
+          recordSkippedSymlink(relPosix, 'cycle');
           continue;
         }
 
         if (
-          (excludeMatcher &&
-            !excludeMatcher.isEmpty &&
-            excludeMatcher.isExcluded(
-              relPosix,
-              entry.name,
-              isDir,
-              relWithinRoot,
-            )) ||
-          (git &&
-            activeGitignoreLayers.length > 0 &&
-            isGitignored(activeGitignoreLayers, relWithinRoot, isDir))
+          excludeMatcher &&
+          !excludeMatcher.isEmpty &&
+          excludeMatcher.isExcluded(relPosix, entry.name, isDir, relWithinRoot)
         ) {
           walkState.excludedCount += 1;
           continue;
         }
 
-        if (isDir) {
-          const nextVisited = new Set(task.visitedRealDirs);
-          nextVisited.add(realTarget);
-          subdirs.push({
-            dirPath: realTarget,
-            currentRealDir: realTarget,
-            prefixPosix: relPosix,
-            withinRootPrefix: relWithinRoot,
-            rootRealPath: task.rootRealPath,
-            visitedRealDirs: nextVisited,
-            gitignoreLayers: activeGitignoreLayers,
-          });
-        } else {
-          await waitForCapacity();
-          if (stopped) return;
-          pushItem({
-            fullPath: realTarget,
-            relativePath: relPosix,
-            filename: entry.name,
-            size: targetStat.size,
-            mtimeMs: targetStat.mtimeMs,
-          });
-        }
+        candidates.push({
+          entry,
+          fullPath,
+          realTarget,
+          targetStat,
+          isSymlink: true,
+          isDir,
+          relPosix,
+          relWithinRoot,
+        });
         continue;
       }
 
       const isDir = entry.isDirectory();
+      const isFile = entry.isFile();
+      if (!isDir && !isFile) {
+        continue;
+      }
+
       if (
-        (excludeMatcher &&
-          !excludeMatcher.isEmpty &&
-          excludeMatcher.isExcluded(
-            relPosix,
-            entry.name,
-            isDir,
-            relWithinRoot,
-          )) ||
-        (git &&
-          activeGitignoreLayers.length > 0 &&
-          isGitignored(activeGitignoreLayers, relWithinRoot, isDir))
+        excludeMatcher &&
+        !excludeMatcher.isEmpty &&
+        excludeMatcher.isExcluded(relPosix, entry.name, isDir, relWithinRoot)
       ) {
         walkState.excludedCount += 1;
         continue;
       }
 
-      if (isDir) {
+      candidates.push({
+        entry,
+        fullPath,
+        realTarget: null,
+        targetStat: null,
+        isSymlink: false,
+        isDir,
+        relPosix,
+        relWithinRoot,
+      });
+    }
+
+    const subdirs = [];
+
+    async function emitCandidate(cand, candUseGitCli) {
+      if (cand.isSymlink) {
+        if (cand.isDir) {
+          const nextVisited = new Set(task.visitedRealDirs);
+          nextVisited.add(cand.realTarget);
+          subdirs.push({
+            dirPath: cand.realTarget,
+            currentRealDir: cand.realTarget,
+            prefixPosix: cand.relPosix,
+            withinRootPrefix: cand.relWithinRoot,
+            rootRealPath: task.rootRealPath,
+            visitedRealDirs: nextVisited,
+            gitignoreLayers: candUseGitCli ? [] : activeGitignoreLayers,
+            useGitCli: candUseGitCli,
+            repoRoot: candUseGitCli ? task.repoRoot : null,
+            repoRootReal: candUseGitCli ? task.repoRootReal : null,
+            nativeFallbackInitialized: !candUseGitCli,
+          });
+        } else {
+          await waitForCapacity();
+          if (stopped) return;
+          pushItem({
+            fullPath: cand.realTarget,
+            relativePath: cand.relPosix,
+            filename: cand.entry.name,
+            size: cand.targetStat.size,
+            mtimeMs: cand.targetStat.mtimeMs,
+          });
+        }
+        return;
+      }
+
+      if (cand.isDir) {
         const childRealDir = task.currentRealDir
-          ? path.join(task.currentRealDir, entry.name)
-          : fullPath;
+          ? path.join(task.currentRealDir, cand.entry.name)
+          : cand.fullPath;
         const nextVisited = followSymlinks
           ? new Set(task.visitedRealDirs)
           : null;
@@ -582,18 +673,124 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
           nextVisited.add(childRealDir);
         }
         subdirs.push({
-          dirPath: fullPath,
+          dirPath: cand.fullPath,
           currentRealDir: childRealDir,
-          prefixPosix: relPosix,
-          withinRootPrefix: relWithinRoot,
+          prefixPosix: cand.relPosix,
+          withinRootPrefix: cand.relWithinRoot,
           rootRealPath: task.rootRealPath,
           visitedRealDirs: nextVisited,
-          gitignoreLayers: activeGitignoreLayers,
+          gitignoreLayers: candUseGitCli ? [] : activeGitignoreLayers,
+          useGitCli: candUseGitCli,
+          repoRoot: candUseGitCli ? task.repoRoot : null,
+          repoRootReal: candUseGitCli ? task.repoRootReal : null,
+          nativeFallbackInitialized: !candUseGitCli,
         });
-      } else if (entry.isFile()) {
+      } else {
         await waitForCapacity();
         if (stopped) return;
-        scheduleFileStat(fullPath, relPosix, entry.name);
+        scheduleFileStat(cand.fullPath, cand.relPosix, cand.entry.name);
+      }
+    }
+
+    if (git && useGitCli && candidates.length > 0) {
+      let fallbackLoaded = false;
+      const baseRealDir = task.currentRealDir || task.dirPath;
+
+      for (let i = 0; i < candidates.length; i += gitBatchLimit) {
+        if (stopped) return;
+        await waitForCapacity();
+        if (stopped) return;
+
+        const chunk = candidates.slice(i, i + gitBatchLimit);
+        let ignoredSet = null;
+
+        if (useGitCli) {
+          const chunkRelPaths = [];
+          const candRepoRels = chunk.map((cand) => {
+            const candidateRealPath = path.join(baseRealDir, cand.entry.name);
+            if (!isPathWithinRoot(candidateRealPath, task.repoRootReal)) {
+              return null;
+            }
+            const repoRel = toPosixPath(
+              path.relative(task.repoRootReal, candidateRealPath),
+            );
+            if (repoRel && repoRel !== '.') {
+              chunkRelPaths.push(repoRel);
+              return repoRel;
+            }
+            return null;
+          });
+
+          if (chunkRelPaths.length > 0) {
+            ignoredSet = await gitEvaluator.checkIgnoredBatch(
+              task.repoRoot,
+              chunkRelPaths,
+            );
+            if (stopped) return;
+          } else {
+            ignoredSet = new Set();
+          }
+
+          if (ignoredSet !== null) {
+            for (let j = 0; j < chunk.length; j += 1) {
+              if (stopped) return;
+              const cand = chunk[j];
+              const repoRel = candRepoRels[j];
+              if (repoRel && ignoredSet.has(repoRel)) {
+                walkState.excludedCount += 1;
+                continue;
+              }
+              await emitCandidate(cand, true);
+            }
+            continue;
+          }
+
+          // git check-ignore returned an environment/fatal error: switch to native fallback
+          useGitCli = false;
+        }
+
+        if (!fallbackLoaded) {
+          const nativeInfo = await loadNativeAncestorGitignore(
+            task.dirPath,
+            true,
+            cwd,
+            runLimited,
+            { includeTargetDir: true },
+          );
+          if (stopped) return;
+          activeGitignoreLayers = nativeInfo.layers;
+          activeWithinRootPrefix = nativeInfo.targetRelPosix;
+          fallbackLoaded = true;
+        }
+
+        for (const cand of chunk) {
+          if (stopped) return;
+          const relForFallback = activeWithinRootPrefix
+            ? `${activeWithinRootPrefix}/${cand.entry.name}`
+            : cand.entry.name;
+          cand.relWithinRoot = relForFallback;
+          if (
+            activeGitignoreLayers.length > 0 &&
+            isGitignored(activeGitignoreLayers, relForFallback, cand.isDir)
+          ) {
+            walkState.excludedCount += 1;
+            continue;
+          }
+          await emitCandidate(cand, false);
+        }
+      }
+    } else {
+      for (const cand of candidates) {
+        if (stopped) return;
+        if (
+          git &&
+          activeGitignoreLayers.length > 0 &&
+          isGitignored(activeGitignoreLayers, cand.relWithinRoot, cand.isDir)
+        ) {
+          walkState.excludedCount += 1;
+          continue;
+        }
+        await emitCandidate(cand, false);
       }
     }
 
@@ -644,65 +841,218 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
 
   async function seedInputs() {
     try {
+      const resolvedTargets = [];
       for (const rawInput of inputPaths) {
         if (stopped) return;
         const target = await resolveInputTarget(rawInput, cwd, runLimited);
         if (stopped) return;
 
-        if (target.type === 'dir') {
+        const isDir = target.type === 'dir';
+        if (
+          !excludeMatcher.isEmpty &&
+          excludeMatcher.isExcluded(
+            target.baseName,
+            target.baseName,
+            isDir,
+            target.baseName,
+          )
+        ) {
+          walkState.excludedCount += 1;
+          continue;
+        }
+        resolvedTargets.push(target);
+      }
+
+      if (!git) {
+        for (const target of resolvedTargets) {
+          if (stopped) return;
+          if (target.type === 'dir') {
+            const rootRealPath = followSymlinks
+              ? await runLimited(() => {
+                  if (stopped) return null;
+                  return fs.promises.realpath(target.resolved);
+                })
+              : null;
+            if (stopped) return;
+            dirQueue.push({
+              dirPath: target.resolved,
+              currentRealDir: rootRealPath || target.resolved,
+              prefixPosix: target.baseName,
+              withinRootPrefix: '',
+              rootRealPath,
+              visitedRealDirs: rootRealPath ? new Set([rootRealPath]) : null,
+              gitignoreLayers: [],
+              useGitCli: false,
+              repoRoot: null,
+              repoRootReal: null,
+            });
+            wakeDirWaiters();
+          } else if (target.type === 'file') {
+            await waitForCapacity();
+            if (stopped) return;
+            pushItem({
+              fullPath: target.resolved,
+              relativePath: target.baseName,
+              filename: target.baseName,
+              size: target.stat.size,
+              mtimeMs: target.stat.mtimeMs,
+            });
+          }
+        }
+      } else {
+        // Probe Git repository root per target and group by repository root
+        const repoGroups = new Map();
+        const fallbackEntries = [];
+
+        for (const target of resolvedTargets) {
+          if (stopped) return;
+          const targetRealPath = await runLimited(() => {
+            if (stopped) return null;
+            return fs.promises.realpath(target.resolved);
+          });
+          if (stopped) return;
+          const effectiveRealPath = targetRealPath || target.resolved;
+          const probeDir =
+            target.type === 'dir'
+              ? effectiveRealPath
+              : path.dirname(effectiveRealPath);
+          const repoInfo = await gitEvaluator.probeRepoRoot(probeDir);
+          if (stopped) return;
+
           if (
-            !excludeMatcher.isEmpty &&
-            excludeMatcher.isExcluded(
-              target.baseName,
-              target.baseName,
-              true,
-              target.baseName,
-            )
+            repoInfo &&
+            isPathWithinRoot(effectiveRealPath, repoInfo.repoRootReal)
+          ) {
+            const groupKey = repoInfo.repoRootReal;
+            let group = repoGroups.get(groupKey);
+            if (!group) {
+              group = { repoInfo, entries: [] };
+              repoGroups.set(groupKey, group);
+            }
+            group.entries.push({ target, targetRealPath: effectiveRealPath });
+          } else {
+            fallbackEntries.push({ target, targetRealPath: effectiveRealPath });
+          }
+        }
+
+        for (const group of repoGroups.values()) {
+          if (stopped) return;
+          const { repoInfo, entries } = group;
+          const batchRelPaths = [];
+          const entryRepoRels = entries.map(({ targetRealPath }) => {
+            const rel = toPosixPath(
+              path.relative(repoInfo.repoRootReal, targetRealPath),
+            );
+            if (rel && rel !== '.') {
+              batchRelPaths.push(rel);
+              return rel;
+            }
+            return '';
+          });
+
+          let ignoredSet = new Set();
+          if (batchRelPaths.length > 0) {
+            ignoredSet = await gitEvaluator.checkIgnoredBatch(
+              repoInfo.repoRoot,
+              batchRelPaths,
+            );
+            if (stopped) return;
+          }
+
+          if (ignoredSet === null) {
+            fallbackEntries.push(...entries);
+            continue;
+          }
+
+          for (let i = 0; i < entries.length; i += 1) {
+            if (stopped) return;
+            const { target, targetRealPath } = entries[i];
+            const repoRel = entryRepoRels[i];
+            if (repoRel && ignoredSet.has(repoRel)) {
+              walkState.excludedCount += 1;
+              continue;
+            }
+            if (target.type === 'dir') {
+              const rootRealPath = followSymlinks ? targetRealPath : null;
+              dirQueue.push({
+                dirPath: target.resolved,
+                currentRealDir: targetRealPath,
+                prefixPosix: target.baseName,
+                withinRootPrefix: repoRel,
+                rootRealPath,
+                visitedRealDirs: rootRealPath ? new Set([rootRealPath]) : null,
+                gitignoreLayers: [],
+                useGitCli: true,
+                repoRoot: repoInfo.repoRoot,
+                repoRootReal: repoInfo.repoRootReal,
+                nativeFallbackInitialized: false,
+              });
+              wakeDirWaiters();
+            } else if (target.type === 'file') {
+              await waitForCapacity();
+              if (stopped) return;
+              pushItem({
+                fullPath: target.resolved,
+                relativePath: target.baseName,
+                filename: target.baseName,
+                size: target.stat.size,
+                mtimeMs: target.stat.mtimeMs,
+              });
+            }
+          }
+        }
+
+        for (const { target, targetRealPath } of fallbackEntries) {
+          if (stopped) return;
+          const isDir = target.type === 'dir';
+          const nativeInfo = await loadNativeAncestorGitignore(
+            target.resolved,
+            isDir,
+            cwd,
+            runLimited,
+            { includeTargetDir: !isDir },
+          );
+          if (stopped) return;
+
+          if (
+            nativeInfo.targetRelPosix &&
+            nativeInfo.layers.length > 0 &&
+            isGitignored(nativeInfo.layers, nativeInfo.targetRelPosix, isDir)
           ) {
             walkState.excludedCount += 1;
             continue;
           }
-          const rootRealPath = followSymlinks
-            ? await runLimited(() => {
-                if (stopped) return null;
-                return fs.promises.realpath(target.resolved);
-              })
-            : null;
-          if (stopped) return;
-          dirQueue.push({
-            dirPath: target.resolved,
-            currentRealDir: rootRealPath || target.resolved,
-            prefixPosix: target.baseName,
-            withinRootPrefix: '',
-            rootRealPath,
-            visitedRealDirs: rootRealPath ? new Set([rootRealPath]) : null,
-            gitignoreLayers: [],
-          });
-          wakeDirWaiters();
-        } else if (target.type === 'file') {
-          if (
-            !excludeMatcher.isEmpty &&
-            excludeMatcher.isExcluded(
-              target.baseName,
-              target.baseName,
-              false,
-              target.baseName,
-            )
-          ) {
-            walkState.excludedCount += 1;
-            continue;
+
+          if (isDir) {
+            const rootRealPath = followSymlinks ? targetRealPath : null;
+            dirQueue.push({
+              dirPath: target.resolved,
+              currentRealDir: targetRealPath,
+              prefixPosix: target.baseName,
+              withinRootPrefix: nativeInfo.targetRelPosix,
+              rootRealPath,
+              visitedRealDirs: rootRealPath ? new Set([rootRealPath]) : null,
+              gitignoreLayers: nativeInfo.layers,
+              useGitCli: false,
+              repoRoot: null,
+              repoRootReal: null,
+              nativeFallbackInitialized: true,
+            });
+            wakeDirWaiters();
+          } else if (target.type === 'file') {
+            await waitForCapacity();
+            if (stopped) return;
+            pushItem({
+              fullPath: target.resolved,
+              relativePath: target.baseName,
+              filename: target.baseName,
+              size: target.stat.size,
+              mtimeMs: target.stat.mtimeMs,
+            });
           }
-          await waitForCapacity();
-          if (stopped) return;
-          pushItem({
-            fullPath: target.resolved,
-            relativePath: target.baseName,
-            filename: target.baseName,
-            size: target.stat.size,
-            mtimeMs: target.stat.mtimeMs,
-          });
         }
       }
+
       inputsFinished = true;
       wakeDirWaiters();
       checkDone();
@@ -731,6 +1081,9 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
     closeQueue();
     if (signal) {
       signal.removeEventListener('abort', onAbort);
+    }
+    if (gitEvaluator) {
+      await gitEvaluator.dispose();
     }
     await Promise.allSettled([
       seedPromise,
@@ -2107,6 +2460,8 @@ async function uploadPathsStreaming(options) {
     cwd = process.cwd(),
     excludePatterns = [],
     git = false,
+    gitBin = 'git',
+    env = process.env,
     followSymlinks = false,
     recipients = [],
     sender = os.hostname(),
@@ -2177,6 +2532,7 @@ async function uploadPathsStreaming(options) {
   const walkState = {
     skippedHidden: [],
     skippedSymlinks: [],
+    skippedSymlinkDetails: [],
     excludedCount: 0,
     discoveredFiles: 0,
     discoveredBytes: 0,
@@ -2300,6 +2656,8 @@ async function uploadPathsStreaming(options) {
     const walker = walkUploadItems(inputPaths, cwd, {
       excludePatterns,
       git,
+      gitBin,
+      env,
       followSymlinks,
       signal: coordinatorAbort.signal,
       fsConcurrency: fsLimit,
@@ -2424,6 +2782,7 @@ async function uploadPathsStreaming(options) {
       files: uploadedFiles,
       skippedHidden: walkState.skippedHidden,
       skippedSymlinks: walkState.skippedSymlinks,
+      skippedSymlinkDetails: walkState.skippedSymlinkDetails,
       excludedCount: walkState.excludedCount,
     };
   } catch (err) {
