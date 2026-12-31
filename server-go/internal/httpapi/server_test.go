@@ -298,8 +298,8 @@ func TestInfoCapabilitiesAndUnmatchedAPI(t *testing.T) {
 		"remoteMediaControl": true,
 		"remoteHostCommands": true,
 	}
-	if len(info.Capabilities) != len(expectedFlags)+1 {
-		t.Fatalf("expected %d capability entries, got %d: %#v", len(expectedFlags)+1, len(info.Capabilities), info.Capabilities)
+	if len(info.Capabilities) != len(expectedFlags)+2 {
+		t.Fatalf("expected %d capability entries, got %d: %#v", len(expectedFlags)+2, len(info.Capabilities), info.Capabilities)
 	}
 	for flag, want := range expectedFlags {
 		rawVal, ok := info.Capabilities[flag]

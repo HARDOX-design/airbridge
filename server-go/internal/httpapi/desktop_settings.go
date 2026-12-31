@@ -195,7 +195,6 @@ func (s *Server) handleOfficeRoomSettings(w http.ResponseWriter, r *http.Request
 			cur.AllowRemoteInput = b
 		}
 	}
-	}
 
 	if v, ok := raw["collisionPolicy"]; ok {
 		var cp string
