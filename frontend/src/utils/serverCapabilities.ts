@@ -1,3 +1,5 @@
+import type { RemoteHostCommandPresetId } from './remoteHostCommands.ts';
+
 export interface ServerCapabilities {
   qrJoinTickets?: boolean;
   pairingEvents?: boolean;
@@ -14,9 +16,14 @@ export interface ServerCapabilities {
   folderPicker?: boolean;
   openUrl?: boolean;
   remoteMediaControl?: boolean;
+  remoteHostCommands?: boolean;
+  remoteHostCommandPresets?: RemoteHostCommandPresetId[];
 }
 
-export type ServerCapabilityKey = keyof ServerCapabilities;
+export type ServerCapabilityKey = Exclude<
+  keyof ServerCapabilities,
+  'remoteHostCommandPresets'
+>;
 
 export const FEATURE_UNAVAILABLE_CODE = 'FEATURE_UNAVAILABLE';
 

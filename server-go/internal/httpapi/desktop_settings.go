@@ -156,6 +156,39 @@ func (s *Server) handleOfficeRoomSettings(w http.ResponseWriter, r *http.Request
 			cur.AllowRemoteMediaControl = b
 		}
 	}
+	if v, ok := raw["allowRemoteHostCommands"]; ok {
+		var b bool
+		if err := json.Unmarshal(v, &b); err == nil {
+			cur.AllowRemoteHostCommands = b
+		}
+	}
+	if v, ok := raw["remoteHostCommandPresets"]; ok && string(v) != "null" {
+		var presetRaw map[string]json.RawMessage
+		if err := json.Unmarshal(v, &presetRaw); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "remoteHostCommandPresets must be an object of boolean flags",
+			})
+			return
+		}
+		if pv, ok := presetRaw["lock"]; ok {
+			var b bool
+			if err := json.Unmarshal(pv, &b); err == nil {
+				cur.RemoteHostCommandPresets.Lock = b
+			}
+		}
+		if pv, ok := presetRaw["sleep"]; ok {
+			var b bool
+			if err := json.Unmarshal(pv, &b); err == nil {
+				cur.RemoteHostCommandPresets.Sleep = b
+			}
+		}
+		if pv, ok := presetRaw["displayOff"]; ok {
+			var b bool
+			if err := json.Unmarshal(pv, &b); err == nil {
+				cur.RemoteHostCommandPresets.DisplayOff = b
+			}
+		}
+	}
 
 	if v, ok := raw["collisionPolicy"]; ok {
 		var cp string

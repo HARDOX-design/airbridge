@@ -15,6 +15,7 @@ import { requestHostAction } from '../utils/hostActions';
 import { isCapabilitySupported } from '../utils/serverCapabilities';
 import { normalizeHandoffUrl } from '../utils/urlLinks';
 import { M3VolumeIcon, M3VibrateIcon } from './M3Icons';
+import { RemoteHostCommandsCard } from './RemoteHostCommandsCard';
 import { RemoteMediaCard } from './RemoteMediaCard';
 import { RoomDirectoryCard } from './RoomDirectoryCard';
 import { getHostLabel } from '../utils/deviceOs';
@@ -132,6 +133,18 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
     roomSettings?.allowRemoteMediaControl ??
       serverInfo?.roomSettings?.allowRemoteMediaControl
   );
+  const supportsRemoteHostCommands = Boolean(
+    serverInfo?.capabilities?.remoteHostCommands === true
+  );
+  const allowRemoteHostCommands = Boolean(
+    roomSettings?.allowRemoteHostCommands ??
+      serverInfo?.roomSettings?.allowRemoteHostCommands
+  );
+  const remoteHostCommandPresetFlags =
+    roomSettings?.remoteHostCommandPresets ??
+    serverInfo?.roomSettings?.remoteHostCommandPresets;
+  const supportedHostCommandPresets =
+    serverInfo?.capabilities?.remoteHostCommandPresets;
 
   const cleanDevices = deduplicateDevices(devices);
   const otherDevices = myDeviceId
@@ -380,6 +393,20 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
               onSetHostVolume={onSetHostVolume ?? mediaControls?.setVolume}
               onSetHostMute={onSetHostMute ?? mediaControls?.setMute}
               onUpdateRoomSettings={onUpdateRoomSettings}
+            />
+          )}
+
+          {supportsRemoteHostCommands && (
+            <RemoteHostCommandsCard
+              isConnected={isConnected}
+              isHost={isHost}
+              hostLabel={hostLabel}
+              allowRemoteHostCommands={allowRemoteHostCommands}
+              presetFlags={remoteHostCommandPresetFlags}
+              supportedPresets={supportedHostCommandPresets}
+              canUpdateRoomSettings={canUpdateRoomSettings}
+              onUpdateRoomSettings={onUpdateRoomSettings}
+              showToast={showToast}
             />
           )}
 

@@ -25,6 +25,10 @@ const {
   probeOsClipboardCapabilities,
   formatHostClipboardStatus,
 } = require('../lib/osClipboard');
+const {
+  DEFAULT_REMOTE_HOST_COMMAND_PRESETS,
+  probeRemoteHostCommandCapabilities,
+} = require('../lib/osHostCommands');
 
 function normalizeTlsStatus(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
@@ -207,6 +211,8 @@ const DEFAULT_ROOM_SETTINGS = {
   collisionPolicy: 'auto_suffix',
   requireReceiveReview: false,
   allowRemoteMediaControl: false,
+  allowRemoteHostCommands: false,
+  remoteHostCommandPresets: { ...DEFAULT_REMOTE_HOST_COMMAND_PRESETS },
 };
 
 function getOsDisplayForPlatform({ isWindows, isLinux }) {
@@ -237,12 +243,23 @@ function createServerInfoBuilder(options) {
     getPublicUrlInfo: getPublicUrlInfoOpt,
     getHostClipboardStatus: getHostClipboardStatusOpt,
     getHostClipboardSyncPolicy,
+    getRemoteHostCommandCapabilities: getRemoteHostCommandCapabilitiesOpt,
   } = options;
 
   const resolveHostClipboardStatus = () =>
     typeof getHostClipboardStatusOpt === 'function'
       ? formatHostClipboardStatus(getHostClipboardStatusOpt())
       : formatHostClipboardStatus(probeOsClipboardCapabilities());
+
+  const resolveRemoteHostCommandPresets = () => {
+    const caps =
+      typeof getRemoteHostCommandCapabilitiesOpt === 'function'
+        ? getRemoteHostCommandCapabilitiesOpt()
+        : probeRemoteHostCommandCapabilities();
+    return Array.isArray(caps?.supportedPresets)
+      ? [...caps.supportedPresets]
+      : [];
+  };
 
   return function buildServerInfo({
     req,
@@ -375,8 +392,29 @@ function createServerInfoBuilder(options) {
         ? connectedCount
         : getUniqueDevices().length,
       directDropSupported: true,
+      capabilities: {
+        qrJoinTickets: true,
+        pairingEvents: true,
+        roomSettings: true,
+        receiveReview: true,
+        vaultDestination: true,
+        updateApplyRestart: true,
+        networkSettings: true,
+        autostart: true,
+        hostDiagnostics: true,
+        openFirewall: true,
+        openInFinder: true,
+        folderPicker: true,
+        openUrl: true,
+        remoteMediaControl: true,
+        remoteHostCommands: true,
+        remoteHostCommandPresets: resolveRemoteHostCommandPresets(),
+      },
       hostClipboard: resolveHostClipboardStatus(),
-      roomSettings: safeState.roomSettings || { ...DEFAULT_ROOM_SETTINGS },
+      roomSettings: safeState.roomSettings || {
+        ...DEFAULT_ROOM_SETTINGS,
+        remoteHostCommandPresets: { ...DEFAULT_REMOTE_HOST_COMMAND_PRESETS },
+      },
       hostClipboardSync: (() => {
         const raw =
           typeof getHostClipboardSyncPolicy === 'function'

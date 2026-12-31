@@ -6,6 +6,10 @@ const {
   normalizeCollisionPolicy,
 } = require('../lib/collisionPolicy');
 const {
+  DEFAULT_REMOTE_HOST_COMMAND_PRESETS,
+  normalizeRemoteHostCommandPresets,
+} = require('../lib/osHostCommands');
+const {
   isHostRequest,
   recordFailedPinAttempt,
   resetPinAttempts,
@@ -1219,6 +1223,8 @@ function createOfficeRouter(options) {
         collisionPolicy: 'auto_suffix',
         requireReceiveReview: false,
         allowRemoteMediaControl: false,
+        allowRemoteHostCommands: false,
+        remoteHostCommandPresets: { ...DEFAULT_REMOTE_HOST_COMMAND_PRESETS },
       };
     }
 
@@ -1231,6 +1237,8 @@ function createOfficeRouter(options) {
       collisionPolicy,
       requireReceiveReview,
       allowRemoteMediaControl,
+      allowRemoteHostCommands,
+      remoteHostCommandPresets,
     } = req.body || {};
 
     if (typeof roomName === 'string') {
@@ -1258,6 +1266,28 @@ function createOfficeRouter(options) {
       state.roomSettings.requireReceiveReview = requireReceiveReview;
     if (typeof allowRemoteMediaControl === 'boolean')
       state.roomSettings.allowRemoteMediaControl = allowRemoteMediaControl;
+    if (typeof allowRemoteHostCommands === 'boolean')
+      state.roomSettings.allowRemoteHostCommands = allowRemoteHostCommands;
+    if (remoteHostCommandPresets !== undefined) {
+      if (
+        !remoteHostCommandPresets ||
+        typeof remoteHostCommandPresets !== 'object' ||
+        Array.isArray(remoteHostCommandPresets)
+      ) {
+        return res.status(400).json({
+          error: 'remoteHostCommandPresets must be an object of boolean flags',
+        });
+      }
+      state.roomSettings.remoteHostCommandPresets =
+        normalizeRemoteHostCommandPresets(
+          remoteHostCommandPresets,
+          state.roomSettings.remoteHostCommandPresets,
+        );
+    } else if (!state.roomSettings.remoteHostCommandPresets) {
+      state.roomSettings.remoteHostCommandPresets = {
+        ...DEFAULT_REMOTE_HOST_COMMAND_PRESETS,
+      };
+    }
 
     if (collisionPolicy !== undefined) {
       if (!isValidCollisionPolicy(collisionPolicy)) {

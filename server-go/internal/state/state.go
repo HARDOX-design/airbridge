@@ -88,15 +88,23 @@ type ChatMessage struct {
 	Attachments []ChatAttachment `json:"attachments,omitempty"`
 }
 
+type RemoteHostCommandPresets struct {
+	Lock       bool `json:"lock"`
+	Sleep      bool `json:"sleep"`
+	DisplayOff bool `json:"displayOff"`
+}
+
 type RoomSettings struct {
-	RoomName                string `json:"roomName"`
-	MaxParticipants         int    `json:"maxParticipants"`
-	AllowUploads            bool   `json:"allowUploads"`
-	AllowChat               bool   `json:"allowChat"`
-	AllowClipboard          bool   `json:"allowClipboard"`
-	CollisionPolicy         string `json:"collisionPolicy"`
-	RequireReceiveReview    bool   `json:"requireReceiveReview"`
-	AllowRemoteMediaControl bool   `json:"allowRemoteMediaControl"`
+	RoomName                 string                   `json:"roomName"`
+	MaxParticipants          int                      `json:"maxParticipants"`
+	AllowUploads             bool                     `json:"allowUploads"`
+	AllowChat                bool                     `json:"allowChat"`
+	AllowClipboard           bool                     `json:"allowClipboard"`
+	CollisionPolicy          string                   `json:"collisionPolicy"`
+	RequireReceiveReview     bool                     `json:"requireReceiveReview"`
+	AllowRemoteMediaControl  bool                     `json:"allowRemoteMediaControl"`
+	AllowRemoteHostCommands  bool                     `json:"allowRemoteHostCommands"`
+	RemoteHostCommandPresets RemoteHostCommandPresets `json:"remoteHostCommandPresets"`
 }
 
 type HostClipboardSyncPolicy struct {
@@ -106,14 +114,16 @@ type HostClipboardSyncPolicy struct {
 
 func DefaultRoomSettings() RoomSettings {
 	return RoomSettings{
-		RoomName:                "AirBridge Room",
-		MaxParticipants:         0,
-		AllowUploads:            true,
-		AllowChat:               true,
-		AllowClipboard:          true,
-		CollisionPolicy:         "auto_suffix",
-		RequireReceiveReview:    false,
-		AllowRemoteMediaControl: false,
+		RoomName:                 "AirBridge Room",
+		MaxParticipants:          0,
+		AllowUploads:             true,
+		AllowChat:                true,
+		AllowClipboard:           true,
+		CollisionPolicy:          "auto_suffix",
+		RequireReceiveReview:     false,
+		AllowRemoteMediaControl:  false,
+		AllowRemoteHostCommands:  false,
+		RemoteHostCommandPresets: RemoteHostCommandPresets{},
 	}
 }
 
