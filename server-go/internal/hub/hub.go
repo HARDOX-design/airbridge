@@ -207,6 +207,11 @@ func (h *Hub) NotifyMediaSettingsChanged() {
 	}
 }
 
+// ActiveMediaController returns the attached OS media controller (or a default instance).
+func (h *Hub) ActiveMediaController() *osmedia.Controller {
+	return h.activeMediaController()
+}
+
 func (h *Hub) activeMediaController() *osmedia.Controller {
 	h.mu.RLock()
 	ctrl := h.mediaCtrl
@@ -1567,7 +1572,7 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 			"payload": st,
 		})
 
-	case "media_command", "volume_set", "volume_mute":
+	case "media_command", "media_seek", "media_select_player", "volume_set", "volume_mute":
 		if !c.mediaCtrlLimiter.allow(time.Now(), mediaControlRateLimitMax, mediaControlRateLimitWindow) {
 			h.sendMediaError(c, "RATE_LIMITED", "rate_limited", "Too many media control requests. Please wait a moment.")
 			return
@@ -1586,6 +1591,60 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 		switch env.Type {
 		case "media_command":
 			nextState, cmdErr = ctrl.ExecuteMediaCommand(context.Background(), p.Action)
+
+		case "media_seek":
+			var top struct {
+				PositionMs *float64 `json:"positionMs"`
+			}
+			_ = json.Unmarshal(raw, &top)
+			posPtr := top.PositionMs
+			if posPtr == nil && len(env.Payload) > 0 {
+				var sub struct {
+					PositionMs *float64 `json:"positionMs"`
+				}
+				_ = json.Unmarshal(env.Payload, &sub)
+				posPtr = sub.PositionMs
+			}
+			if posPtr == nil {
+				cmdErr = &osmedia.CommandError{
+					Code:    "INVALID_ARGUMENT",
+					Reason:  "invalid_position",
+					Message: "Seek position must be a non-negative number in milliseconds",
+				}
+			} else {
+				nextState, cmdErr = ctrl.Seek(context.Background(), *posPtr)
+			}
+
+		case "media_select_player":
+			var top map[string]json.RawMessage
+			_ = json.Unmarshal(raw, &top)
+			var playerRaw json.RawMessage
+			hasPlayer := false
+			if v, ok := top["player"]; ok && string(v) != "null" {
+				playerRaw = v
+				hasPlayer = true
+			} else if len(env.Payload) > 0 {
+				var sub map[string]json.RawMessage
+				if err := json.Unmarshal(env.Payload, &sub); err == nil {
+					if v, ok := sub["player"]; ok && string(v) != "null" {
+						playerRaw = v
+						hasPlayer = true
+					}
+				}
+			}
+			var playerStr string
+			if hasPlayer {
+				if err := json.Unmarshal(playerRaw, &playerStr); err != nil {
+					cmdErr = &osmedia.CommandError{
+						Code:    "INVALID_ARGUMENT",
+						Reason:  "invalid_player",
+						Message: "Invalid media player identifier",
+					}
+				}
+			}
+			if cmdErr == nil {
+				nextState, cmdErr = ctrl.SelectPlayer(context.Background(), playerStr)
+			}
 
 		case "volume_set":
 			if p.Volume == nil {

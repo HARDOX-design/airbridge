@@ -1745,5 +1745,9 @@
   "fileTransfer.uploadIntoFolderHint": "Drop files here to upload into {folder}",
   "fileTransfer.bulkDownloadZip": "Download ZIP",
   "fileTransfer.bulkDownloadFailed": "Failed to download selected files",
-  "fileTransfer.emptyFolderHint": "Drop files here or create a subfolder."
+  "fileTransfer.emptyFolderHint": "Drop files here or create a subfolder.",
+  "tools.mediaSeekSliderAria": "Playback position",
+  "tools.mediaPlayerSelectAria": "Active media player",
+  "tools.mediaArtworkAlt": "Album artwork for {title}",
+  "tools.mediaArtworkAltGeneric": "Track album artwork"
 }

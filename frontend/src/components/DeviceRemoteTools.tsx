@@ -30,8 +30,18 @@ interface DeviceRemoteToolsProps {
   serverInfo?: ServerInfo | null;
   roomSettings?: RoomSettings;
   mediaState?: RemoteMediaState | null;
+  mediaControls?: {
+    requestState?: () => void;
+    sendCommand?: (action: MediaAction) => boolean;
+    seek?: (positionMs: number) => boolean;
+    selectPlayer?: (player: string) => boolean;
+    setVolume?: (volume: number) => boolean;
+    setMute?: (muted?: boolean) => boolean;
+  };
   onRequestMediaState?: () => void;
   onSendMediaCommand?: (action: MediaAction) => boolean;
+  onSeekMedia?: (positionMs: number) => boolean;
+  onSelectMediaPlayer?: (player: string) => boolean;
   onSetHostVolume?: (volume: number) => boolean;
   onSetHostMute?: (muted?: boolean) => boolean;
   onUpdateRoomSettings?: (updates: Partial<RoomSettings>) => Promise<boolean>;
@@ -65,8 +75,11 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   serverInfo,
   roomSettings,
   mediaState = null,
+  mediaControls,
   onRequestMediaState,
   onSendMediaCommand,
+  onSeekMedia,
+  onSelectMediaPlayer,
   onSetHostVolume,
   onSetHostMute,
   onUpdateRoomSettings,
@@ -360,10 +373,12 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
               allowRemoteMediaControl={allowRemoteMediaControl}
               canUpdateRoomSettings={canUpdateRoomSettings}
               mediaState={mediaState}
-              onRequestMediaState={onRequestMediaState}
-              onSendMediaCommand={onSendMediaCommand}
-              onSetHostVolume={onSetHostVolume}
-              onSetHostMute={onSetHostMute}
+              onRequestMediaState={onRequestMediaState ?? mediaControls?.requestState}
+              onSendMediaCommand={onSendMediaCommand ?? mediaControls?.sendCommand}
+              onSeekMedia={onSeekMedia ?? mediaControls?.seek}
+              onSelectMediaPlayer={onSelectMediaPlayer ?? mediaControls?.selectPlayer}
+              onSetHostVolume={onSetHostVolume ?? mediaControls?.setVolume}
+              onSetHostMute={onSetHostMute ?? mediaControls?.setMute}
               onUpdateRoomSettings={onUpdateRoomSettings}
             />
           )}

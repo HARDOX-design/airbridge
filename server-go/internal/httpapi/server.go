@@ -28,6 +28,7 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/hub"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
 	"github.com/ursishant/airbridge/server-go/internal/osclip"
+	"github.com/ursishant/airbridge/server-go/internal/osmedia"
 	"github.com/ursishant/airbridge/server-go/internal/persist"
 	"github.com/ursishant/airbridge/server-go/internal/preflight"
 	"github.com/ursishant/airbridge/server-go/internal/ratelimit"
@@ -505,6 +506,7 @@ func (s *Server) routes() {
 
 	s.mux.HandleFunc("GET /api/chat", s.handleChatList)
 	s.mux.HandleFunc("POST /api/chat/clear", s.handleChatClear)
+	s.mux.HandleFunc("GET /api/media/artwork", s.handleMediaArtwork)
 
 	s.mux.HandleFunc("GET /api/clipboard", s.handleClipboardList)
 	s.mux.HandleFunc("POST /api/clipboard", s.handleClipboardAdd)
@@ -995,6 +997,43 @@ func (s *Server) handleServeThumbnail(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:;")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(res.Data)
+}
+
+func (s *Server) handleMediaArtwork(w http.ResponseWriter, r *http.Request) {
+	if !s.state.RoomSettings().AllowRemoteMediaControl {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "Remote media control is disabled by the room host",
+		})
+		return
+	}
+	hash := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("hash")))
+	if !osmedia.IsValidArtworkHash(hash) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "Invalid artwork hash",
+		})
+		return
+	}
+	if s.hub == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{
+			"error": "Artwork not found",
+		})
+		return
+	}
+	entry, ok := s.hub.ActiveMediaController().GetArtwork(hash)
+	if !ok || len(entry.Data) == 0 || len(entry.Data) > osmedia.MaxArtworkBytes ||
+		(entry.MimeType != "image/png" && entry.MimeType != "image/jpeg" && entry.MimeType != "image/webp") {
+		writeJSON(w, http.StatusNotFound, map[string]string{
+			"error": "Artwork not found",
+		})
+		return
+	}
+	w.Header().Set("Content-Type", entry.MimeType)
+	w.Header().Set("Content-Length", strconv.Itoa(len(entry.Data)))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, max-age=3600, immutable")
+	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self';")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(entry.Data)
 }
 
 var tlsCopyBufPool = sync.Pool{

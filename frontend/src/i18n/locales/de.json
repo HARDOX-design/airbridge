@@ -1745,5 +1745,9 @@
   "fileTransfer.uploadIntoFolderHint": "Dateien hier ablegen, um sie in {folder} hochzuladen",
   "fileTransfer.bulkDownloadZip": "ZIP herunterladen",
   "fileTransfer.bulkDownloadFailed": "Ausgewählte Dateien konnten nicht heruntergeladen werden",
-  "fileTransfer.emptyFolderHint": "Dateien hier ablegen oder einen Unterordner erstellen."
+  "fileTransfer.emptyFolderHint": "Dateien hier ablegen oder einen Unterordner erstellen.",
+  "tools.mediaSeekSliderAria": "Wiedergabeposition",
+  "tools.mediaPlayerSelectAria": "Aktiver Mediaplayer",
+  "tools.mediaArtworkAlt": "Albumcover für {title}",
+  "tools.mediaArtworkAltGeneric": "Albumcover des Titels"
 }

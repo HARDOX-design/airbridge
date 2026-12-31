@@ -1745,5 +1745,9 @@
   "fileTransfer.uploadIntoFolderHint": "拖放文件到此处以上传至 {folder}",
   "fileTransfer.bulkDownloadZip": "下载 ZIP",
   "fileTransfer.bulkDownloadFailed": "下载所选文件失败",
-  "fileTransfer.emptyFolderHint": "拖放文件到此处或创建子文件夹。"
+  "fileTransfer.emptyFolderHint": "拖放文件到此处或创建子文件夹。",
+  "tools.mediaSeekSliderAria": "播放进度",
+  "tools.mediaPlayerSelectAria": "当前媒体播放器",
+  "tools.mediaArtworkAlt": "{title} 的专辑封面",
+  "tools.mediaArtworkAltGeneric": "曲目专辑封面"
 }

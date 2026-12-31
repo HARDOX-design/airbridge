@@ -1745,5 +1745,9 @@
   "fileTransfer.uploadIntoFolderHint": "أسقط الملفات هنا لرفعها إلى {folder}",
   "fileTransfer.bulkDownloadZip": "تنزيل ZIP",
   "fileTransfer.bulkDownloadFailed": "تعذر تنزيل الملفات المحددة",
-  "fileTransfer.emptyFolderHint": "أسقط الملفات هنا أو أنشئ مجلدًا فرعيًا."
+  "fileTransfer.emptyFolderHint": "أسقط الملفات هنا أو أنشئ مجلدًا فرعيًا.",
+  "tools.mediaSeekSliderAria": "موضع التشغيل",
+  "tools.mediaPlayerSelectAria": "مشغل الوسائط النشط",
+  "tools.mediaArtworkAlt": "غلاف الألبوم لـ {title}",
+  "tools.mediaArtworkAltGeneric": "غلاف ألبوم المقطع"
 }

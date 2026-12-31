@@ -1745,5 +1745,9 @@
   "fileTransfer.uploadIntoFolderHint": "Déposez des fichiers ici pour les importer dans {folder}",
   "fileTransfer.bulkDownloadZip": "Télécharger ZIP",
   "fileTransfer.bulkDownloadFailed": "Impossible de télécharger les fichiers sélectionnés",
-  "fileTransfer.emptyFolderHint": "Déposez des fichiers ici ou créez un sous-dossier."
+  "fileTransfer.emptyFolderHint": "Déposez des fichiers ici ou créez un sous-dossier.",
+  "tools.mediaSeekSliderAria": "Position de lecture",
+  "tools.mediaPlayerSelectAria": "Lecteur multimédia actif",
+  "tools.mediaArtworkAlt": "Pochette de l’album pour {title}",
+  "tools.mediaArtworkAltGeneric": "Pochette de la piste"
 }

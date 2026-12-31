@@ -257,4 +257,116 @@ describe('Node WebSocket remote media and volume parity', () => {
       await closeSocket(client.ws);
     }
   });
+
+  it('supports media_seek, media_select_player, and room-gated /api/media/artwork', async () => {
+    const validPng = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+      0x49, 0x48, 0x44, 0x52,
+    ]);
+    let positionUs = 30_000_000;
+    let activePlayer = 'spotify';
+    const richCtrl = createOsMediaController({
+      platform: 'linux',
+      whichSync: () => '/usr/bin/mock',
+      readArtworkFile: () => validPng,
+      execFileAsync: async (file, args) => {
+        if (file === 'playerctl' && args[0] === '--list-all') {
+          return 'spotify\nchromium.instance42\n';
+        }
+        if (file === 'playerctl' && args.includes('metadata')) {
+          const pIdx = args.indexOf('-p');
+          const target = pIdx >= 0 ? args[pIdx + 1] : activePlayer;
+          activePlayer = target;
+          const title =
+            target === 'chromium.instance42' ? 'YouTube Video' : 'Spotify Song';
+          return `Playing\t${title}\tArtist\t${positionUs}\t180000000\t${target}\tfile:///tmp/cover.png\n`;
+        }
+        if (file === 'playerctl' && args.includes('position')) {
+          const sec = Number(args[args.length - 1]);
+          positionUs = Math.round(sec * 1_000_000);
+          return '';
+        }
+        return '';
+      },
+    });
+    setOsMediaControllerForTest(richCtrl);
+    stateStore.getState().roomSettings.allowRemoteMediaControl = false;
+
+    const client = await openClient();
+    try {
+      // Disabled -> media_seek rejected and /api/media/artwork returns 403
+      const deniedPromise = client.waitForNextMessage(
+        (m) => m.type === 'media_error',
+      );
+      client.ws.send(JSON.stringify({ type: 'media_seek', positionMs: 45000 }));
+      const denied = await deniedPromise;
+      assert.equal(denied.code, 'PERMISSION_DENIED');
+
+      const hashPre = richCtrl.storeArtwork(validPng);
+      const disabledArtRes = await fetch(
+        `${baseUrl}/api/media/artwork?hash=${hashPre}`,
+      );
+      assert.equal(disabledArtRes.status, 403);
+
+      // Enable remote media control
+      stateStore.getState().roomSettings.allowRemoteMediaControl = true;
+
+      // Select second player
+      const selectPromise = client.waitForNextMessage(
+        (m) => m.type === 'media_state_update',
+      );
+      client.ws.send(
+        JSON.stringify({
+          type: 'media_select_player',
+          player: 'chromium.instance42',
+        }),
+      );
+      const selectedState = await selectPromise;
+      assert.equal(selectedState.payload.activePlayer, 'chromium.instance42');
+      assert.equal(selectedState.payload.title, 'YouTube Video');
+      assert.deepEqual(selectedState.payload.players, [
+        'spotify',
+        'chromium.instance42',
+      ]);
+      assert.equal(selectedState.payload.canSeek, true);
+      assert.equal(selectedState.payload.artworkHash, hashPre);
+
+      // Seek to 90s
+      const seekPromise = client.waitForNextMessage(
+        (m) => m.type === 'media_state_update',
+      );
+      client.ws.send(JSON.stringify({ type: 'media_seek', positionMs: 90000 }));
+      const soughtState = await seekPromise;
+      assert.equal(soughtState.payload.positionMs, 90000);
+      assert.equal(soughtState.payload.durationMs, 180000);
+
+      // Invalid seek rejected
+      const badSeekPromise = client.waitForNextMessage(
+        (m) => m.type === 'media_error',
+      );
+      client.ws.send(JSON.stringify({ type: 'media_seek', positionMs: -10 }));
+      const badSeek = await badSeekPromise;
+      assert.equal(badSeek.code, 'INVALID_ARGUMENT');
+
+      // Artwork endpoint validation: 400 invalid hash, 404 unknown hash, 200 valid cached PNG
+      const badHashRes = await fetch(
+        `${baseUrl}/api/media/artwork?hash=nothex`,
+      );
+      assert.equal(badHashRes.status, 400);
+
+      const missingRes = await fetch(
+        `${baseUrl}/api/media/artwork?hash=${'0'.repeat(64)}`,
+      );
+      assert.equal(missingRes.status, 404);
+
+      const okRes = await fetch(`${baseUrl}/api/media/artwork?hash=${hashPre}`);
+      assert.equal(okRes.status, 200);
+      assert.equal(okRes.headers.get('content-type'), 'image/png');
+      assert.equal(okRes.headers.get('x-content-type-options'), 'nosniff');
+      const body = Buffer.from(await okRes.arrayBuffer());
+      assert.deepEqual(body, validPng);
+    } finally {
+      await closeSocket(client.ws);
+    }
+  });
 });

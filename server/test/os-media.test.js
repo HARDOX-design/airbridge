@@ -4,15 +4,22 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const {
   MIN_POLL_INTERVAL_MS,
+  MAX_ARTWORK_BYTES,
   clampVolume,
   normalizeMediaAction,
+  normalizePositionMs,
+  normalizePlayerName,
+  detectArtworkMimeType,
+  createArtworkCache,
   probeOsMediaCapabilities,
   buildMediaCommandArgs,
+  buildMediaSeekArgs,
   buildVolumeSetArgs,
   buildVolumeMuteArgs,
   buildMediaStateArgs,
   buildVolumeStateArgs,
   parseMediaStateOutput,
+  parseRichMediaStateOutput,
   parseTabVolumeOutput,
   parsePactlVolumeOutput,
   parsePactlMuteOutput,
@@ -176,30 +183,47 @@ describe('osMedia helpers and OS adapter argument formatting', () => {
       args: [
         '-e',
         [
+          'set runningList to ""',
+          'if application "Spotify" is running then set runningList to "Spotify"',
+          'if application "Music" is running then',
+          '  if runningList is "" then',
+          '    set runningList to "Music"',
+          '  else',
+          '    set runningList to runningList & ",Music"',
+          '  end if',
+          'end if',
           'if application "Spotify" is running then',
           '  tell application "Spotify"',
           '    set st to player state as string',
           '    set t to ""',
           '    set a to ""',
+          '    set posMs to ""',
+          '    set durMs to ""',
           '    try',
           '      set t to name of current track as string',
           '      set a to artist of current track as string',
+          '      set posMs to (round ((player position) * 1000)) as string',
+          '      set durMs to (round (duration of current track)) as string',
           '    end try',
-          '    return st & tab & t & tab & a',
+          '    return st & tab & t & tab & a & tab & posMs & tab & durMs & tab & "Spotify" & tab & runningList',
           '  end tell',
           'else if application "Music" is running then',
           '  tell application "Music"',
           '    set st to player state as string',
           '    set t to ""',
           '    set a to ""',
+          '    set posMs to ""',
+          '    set durMs to ""',
           '    try',
           '      set t to name of current track as string',
           '      set a to artist of current track as string',
+          '      set posMs to (round ((player position) * 1000)) as string',
+          '      set durMs to (round ((duration of current track) * 1000)) as string',
           '    end try',
-          '    return st & tab & t & tab & a',
+          '    return st & tab & t & tab & a & tab & posMs & tab & durMs & tab & "Music" & tab & runningList',
           '  end tell',
           'else',
-          '  return "stopped\t\t"',
+          '  return "stopped\t\t\t\t\t\t"',
           'end if',
         ].join('\n'),
       ],
@@ -243,7 +267,7 @@ describe('osMedia helpers and OS adapter argument formatting', () => {
     assert.equal(winMediaState.file, 'powershell.exe');
     assert.deepEqual(winMediaState.args.slice(0, 5), expectedPrefix);
     assert.equal(winMediaState.args.length, 6);
-    assert.match(winMediaState.args[5], /Write-Output "\$st`t\$t`t\$a"$/);
+    assert.match(winMediaState.args[5], /ConvertTo-Json -Compress$/);
 
     const winVolState = buildVolumeStateArgs('win32');
     assert.equal(winVolState.length, 1);
@@ -486,5 +510,184 @@ describe('osMedia helpers and OS adapter argument formatting', () => {
     assert.equal(broadcasts[broadcasts.length - 1].payload.enabled, false);
 
     poller.stop();
+  });
+
+  it('validates artwork magic bytes, enforces 512KB cap, and blocks non-file URLs', () => {
+    const png = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+    ]);
+    const jpeg = Buffer.from([
+      0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
+    ]);
+    const webp = Buffer.from([
+      0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50,
+    ]);
+    const gif = Buffer.from('GIF89a\x01\x00\x01\x00\x00\x00\x00', 'binary');
+    const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+
+    assert.equal(detectArtworkMimeType(png), 'image/png');
+    assert.equal(detectArtworkMimeType(jpeg), 'image/jpeg');
+    assert.equal(detectArtworkMimeType(webp), 'image/webp');
+    assert.equal(detectArtworkMimeType(gif), null);
+    assert.equal(detectArtworkMimeType(svg), null);
+
+    let readCalls = 0;
+    const cache = createArtworkCache({
+      readFileFn: () => {
+        readCalls += 1;
+        return png;
+      },
+    });
+
+    // Reject oversized image (> 512 KB)
+    const oversized = Buffer.concat([
+      png,
+      Buffer.alloc(MAX_ARTWORK_BYTES + 1 - png.length),
+    ]);
+    assert.equal(cache.store(oversized), null);
+
+    // Reject remote HTTP/HTTPS URLs (SSRF protection)
+    assert.equal(cache.storeLocalFileUrl('https://example.com/art.png'), null);
+    assert.equal(
+      cache.storeLocalFileUrl('http://169.254.169.254/latest'),
+      null,
+    );
+    assert.equal(readCalls, 0);
+
+    // Accept local file:// URL and cache by SHA-256 hash
+    const hash = cache.storeLocalFileUrl('file:///tmp/cover.png');
+    assert.match(hash, /^[a-f0-9]{64}$/);
+    assert.equal(readCalls, 1);
+    const cached = cache.get(hash);
+    assert.equal(cached.mimeType, 'image/png');
+    assert.deepEqual(cached.data, png);
+
+    // Reject invalid base64 MIME (SVG) and accept valid WebP base64
+    assert.equal(cache.storeBase64(svg.toString('base64')), null);
+    const webpHash = cache.storeBase64(webp.toString('base64'));
+    assert.match(webpHash, /^[a-f0-9]{64}$/);
+    assert.equal(cache.get(webpHash).mimeType, 'image/webp');
+  });
+
+  it('supports macOS Now Playing helper adapter and falls back to AppleScript when missing', async () => {
+    const png = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+    ]);
+    const withHelper = probeOsMediaCapabilities({
+      platform: 'darwin',
+      whichSync: (bin) =>
+        bin === 'media-control' || bin === 'osascript'
+          ? `/usr/local/bin/${bin}`
+          : null,
+    });
+    assert.equal(withHelper.media, true);
+    assert.equal(withHelper.volume, true);
+    assert.equal(withHelper.nowPlaying, true);
+
+    const withoutHelper = probeOsMediaCapabilities({
+      platform: 'darwin',
+      whichSync: (bin) => (bin === 'osascript' ? '/usr/bin/osascript' : null),
+    });
+    assert.equal(withoutHelper.media, true);
+    assert.equal(withoutHelper.nowPlaying, false);
+
+    const helperCalls = [];
+    const npController = createOsMediaController({
+      platform: 'darwin',
+      whichSync: (bin) =>
+        bin === 'media-control' || bin === 'osascript'
+          ? `/usr/local/bin/${bin}`
+          : null,
+      execFileAsync: async (file, args) => {
+        helperCalls.push({ file, args });
+        if (file === 'media-control' && args[0] === 'get') {
+          return JSON.stringify({
+            playing: true,
+            title: 'YouTube Demo',
+            artist: 'AirBridge',
+            elapsedTime: 42.5,
+            duration: 200,
+            bundleIdentifier: 'com.google.Chrome',
+            artworkData: png.toString('base64'),
+          });
+        }
+        if (file === 'osascript') {
+          return '70\tfalse\n';
+        }
+        return '';
+      },
+    });
+
+    const st = await npController.readState({ enabled: true });
+    assert.equal(st.status, 'playing');
+    assert.equal(st.title, 'YouTube Demo');
+    assert.equal(st.positionMs, 42500);
+    assert.equal(st.durationMs, 200000);
+    assert.equal(st.canSeek, true);
+    assert.equal(st.activePlayer, 'com.google.Chrome');
+    assert.deepEqual(st.players, ['com.google.Chrome']);
+    assert.match(st.artworkHash, /^[a-f0-9]{64}$/);
+
+    const seekRes = await npController.seek(95000);
+    assert.equal(seekRes.ok, true);
+    assert.ok(
+      helperCalls.some(
+        (c) =>
+          c.file === 'media-control' &&
+          c.args[0] === 'seek' &&
+          c.args[1] === '95.000',
+      ),
+    );
+
+    // AppleScript fallback when helper is unavailable
+    const fallbackSeek = buildMediaSeekArgs('darwin', 30000, {
+      player: 'Music',
+    });
+    assert.equal(fallbackSeek.file, 'osascript');
+    assert.match(
+      fallbackSeek.args[1],
+      /tell application "Music" to set player position to 30\.000/,
+    );
+
+    // Windows SMTC JSON parsing and seek ticks
+    const winSeek = buildMediaSeekArgs('win32', 12000);
+    assert.equal(winSeek.file, 'powershell.exe');
+    assert.match(
+      winSeek.args[5],
+      /TryChangePlaybackPositionAsync\(\[int64\]120000000\)/,
+    );
+
+    const cache = createArtworkCache();
+    const winParsed = parseRichMediaStateOutput(
+      JSON.stringify({
+        status: 'Playing',
+        title: 'Win Track',
+        artist: 'Win Artist',
+        positionMs: 15000,
+        durationMs: 120000,
+        canSeek: true,
+        activePlayer: 'Spotify.exe',
+        players: ['Spotify.exe', 'chrome.exe'],
+        artworkBase64: png.toString('base64'),
+      }),
+      { platform: 'win32', artworkCache: cache },
+    );
+    assert.equal(winParsed.status, 'playing');
+    assert.equal(winParsed.positionMs, 15000);
+    assert.equal(winParsed.durationMs, 120000);
+    assert.equal(winParsed.canSeek, true);
+    assert.equal(winParsed.activePlayer, 'Spotify.exe');
+    assert.deepEqual(winParsed.players, ['Spotify.exe', 'chrome.exe']);
+    assert.match(winParsed.artworkHash, /^[a-f0-9]{64}$/);
+
+    // Validation helpers
+    assert.equal(normalizePositionMs(-1), null);
+    assert.equal(normalizePositionMs(NaN), null);
+    assert.equal(normalizePositionMs(1234.6), 1235);
+    assert.equal(normalizePlayerName('spotify; rm -rf /'), null);
+    assert.equal(
+      normalizePlayerName('chromium.instance12'),
+      'chromium.instance12',
+    );
   });
 });

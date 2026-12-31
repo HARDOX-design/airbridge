@@ -1745,5 +1745,9 @@
   "fileTransfer.uploadIntoFolderHint": "ここにファイルをドロップして {folder} にアップロード",
   "fileTransfer.bulkDownloadZip": "ZIPをダウンロード",
   "fileTransfer.bulkDownloadFailed": "選択したファイルのダウンロードに失敗しました",
-  "fileTransfer.emptyFolderHint": "ここにファイルをドロップするか、サブフォルダを作成してください。"
+  "fileTransfer.emptyFolderHint": "ここにファイルをドロップするか、サブフォルダを作成してください。",
+  "tools.mediaSeekSliderAria": "再生位置",
+  "tools.mediaPlayerSelectAria": "アクティブなメディアプレーヤー",
+  "tools.mediaArtworkAlt": "{title} のアルバムアートワーク",
+  "tools.mediaArtworkAltGeneric": "トラックのアルバムアートワーク"
 }

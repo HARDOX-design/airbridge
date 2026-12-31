@@ -1745,5 +1745,9 @@
   "fileTransfer.uploadIntoFolderHint": "Suelta archivos aquí para subirlos a {folder}",
   "fileTransfer.bulkDownloadZip": "Descargar ZIP",
   "fileTransfer.bulkDownloadFailed": "No se pudieron descargar los archivos seleccionados",
-  "fileTransfer.emptyFolderHint": "Suelta archivos aquí o crea una subcarpeta."
+  "fileTransfer.emptyFolderHint": "Suelta archivos aquí o crea una subcarpeta.",
+  "tools.mediaSeekSliderAria": "Posición de reproducción",
+  "tools.mediaPlayerSelectAria": "Reproductor multimedia activo",
+  "tools.mediaArtworkAlt": "Carátula del álbum de {title}",
+  "tools.mediaArtworkAltGeneric": "Carátula del álbum"
 }
