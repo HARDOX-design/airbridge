@@ -3,8 +3,16 @@ import { X, Folder, FolderOpen, Image as ImageIcon, FileText, Pencil, Check, Ale
 import { AccessibleModal } from './AccessibleModal';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { ScrollableRegion } from './ScrollableRegion';
+import { ShortcutKeyBadge } from './ShortcutKeyBadge';
 import { useTranslation } from '../i18n';
+import { getAsyncActionControlState } from '../utils/aria';
 import { formatByteCount } from '../utils/formatDuration';
+import {
+  isEditableTarget,
+  isLinkTarget,
+  isNonAcceptButtonTarget,
+  shouldIgnoreModalShortcutEvent,
+} from '../utils/modalShortcutGuards';
 import type {
   IncomingTransferReview,
   IncomingTransferReviewFile,
@@ -34,16 +42,6 @@ function isImagePath(filePath: string): boolean {
   return /\.(png|jpe?g|gif|webp|avif|bmp|heic|svg)$/i.test(filePath);
 }
 
-const EDITABLE_TARGET_SELECTOR =
-  'input, textarea, select, [contenteditable=""], [contenteditable="true"]';
-const LINK_TARGET_SELECTOR = 'a[href], [role="link"]';
-const BUTTON_TARGET_SELECTOR = 'button, [role="button"]';
-
-function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  return target.isContentEditable || Boolean(target.closest(EDITABLE_TARGET_SELECTOR));
-}
-
 export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
   session,
   queueCount = 1,
@@ -54,6 +52,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
 }) => {
   const { t, translatePreflightError } = useTranslation();
   const titleId = useId();
+  const browseFolderDescId = useId();
   const conflictOptions: Array<{ value: PreflightConflictAction; label: string }> = [
     { value: 'keep_both', label: t('incomingTransfer.keepBoth') },
     { value: 'replace', label: t('incomingTransfer.replace') },
@@ -64,6 +63,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
   const [isRechecking, setIsRechecking] = useState(false);
   const [hasRechecked, setHasRechecked] = useState(false);
   const [isPickingFolder, setIsPickingFolder] = useState(false);
+  const isPickingFolderRef = useRef(false);
   const [isEditingFolder, setIsEditingFolder] = useState(false);
   const [folderOverrideInput, setFolderOverrideInput] = useState(session.defaultDestinationDisplay);
   const [appliedFolderOverride, setAppliedFolderOverride] = useState<string | null>(null);
@@ -240,9 +240,11 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
   };
 
   const showBrowseFolder = Boolean(onPickFolder) && canPickFolder !== false;
+  const browseButtonState = getAsyncActionControlState(isSubmitting, isPickingFolder);
 
   const handleBrowseFolder = async () => {
-    if (!onPickFolder || isPickingFolder) return;
+    if (!onPickFolder || !browseButtonState.isInteractive || isPickingFolderRef.current) return;
+    isPickingFolderRef.current = true;
     setIsPickingFolder(true);
     try {
       const result = await onPickFolder(effectiveDisplayFolder);
@@ -263,6 +265,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
         setErrorMessage(result.error);
       }
     } finally {
+      isPickingFolderRef.current = false;
       if (mountedRef.current) {
         setIsPickingFolder(false);
       }
@@ -332,8 +335,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing || e.repeat) return;
-      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      if (shouldIgnoreModalShortcutEvent(e)) return;
       if (isSubmitting || isEditingFolder || editingPath !== null) return;
       if (isEditableTarget(e.target)) return;
 
@@ -345,11 +347,11 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
 
       if (e.key === 'Enter') {
         if (acceptedCount === 0) return;
-        const target = e.target instanceof HTMLElement ? e.target : null;
-        if (target) {
-          if (target.closest(LINK_TARGET_SELECTOR)) return;
-          const button = target.closest(BUTTON_TARGET_SELECTOR);
-          if (button && button !== acceptButtonRef.current) return;
+        if (
+          isLinkTarget(e.target) ||
+          isNonAcceptButtonTarget(e.target, acceptButtonRef.current)
+        ) {
+          return;
         }
         e.preventDefault();
         void handleAcceptRef.current();
@@ -475,20 +477,29 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
           </div>
           <div className="flex items-center gap-2 shrink-0">
             {showBrowseFolder && (
-              <button
-                type="button"
-                onClick={() => void handleBrowseFolder()}
-                disabled={isPickingFolder || isSubmitting}
-                aria-label={t('incomingTransfer.browseFolderAria')}
-                className="inline-flex items-center gap-1.5 shrink-0 rounded-lg border border-black/10 dark:border-[#242428] bg-transparent px-3 py-1.5 text-xs font-medium text-[#334155] dark:text-zinc-300 hover:border-black/20 dark:hover:border-zinc-700 hover:bg-black/[0.04] dark:hover:bg-zinc-800/60 hover:text-[#0F1115] dark:hover:text-white transition-colors disabled:opacity-50 cursor-pointer"
-              >
-                <FolderOpen className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>
-                  {isPickingFolder
-                    ? t('incomingTransfer.browsingFolder')
-                    : t('incomingTransfer.browseFolder')}
+              <>
+                <button
+                  type="button"
+                  onClick={() => void handleBrowseFolder()}
+                  disabled={browseButtonState.disabled}
+                  aria-disabled={browseButtonState['aria-disabled']}
+                  aria-busy={browseButtonState['aria-busy']}
+                  aria-describedby={browseFolderDescId}
+                  className={`inline-flex items-center gap-1.5 shrink-0 rounded-lg border border-black/10 dark:border-[#242428] bg-transparent px-3 py-1.5 text-xs font-medium text-[#334155] dark:text-zinc-300 hover:border-black/20 dark:hover:border-zinc-700 hover:bg-black/[0.04] dark:hover:bg-zinc-800/60 hover:text-[#0F1115] dark:hover:text-white transition-colors disabled:opacity-50 ${
+                    browseButtonState.isBusyOnly ? 'opacity-50 cursor-progress' : 'cursor-pointer'
+                  }`}
+                >
+                  <FolderOpen className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>
+                    {isPickingFolder
+                      ? t('incomingTransfer.browsingFolder')
+                      : t('incomingTransfer.browseFolder')}
+                  </span>
+                </button>
+                <span id={browseFolderDescId} className="sr-only">
+                  {t('incomingTransfer.browseFolderAria')}
                 </span>
-              </button>
+              </>
             )}
             {!isEditingFolder ? (
               <button
@@ -677,12 +688,9 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
           className="inline-flex items-center gap-2 rounded-lg border border-black/15 dark:border-[#242428] bg-transparent px-4 py-2 text-xs font-medium text-[#334155] dark:text-zinc-300 hover:border-black/25 dark:hover:border-zinc-700 hover:bg-black/[0.04] dark:hover:bg-zinc-800/60 hover:text-[#0F1115] dark:hover:text-white transition-colors disabled:opacity-50 cursor-pointer"
         >
           <span>{t('incomingTransfer.decline')}</span>
-          <kbd
-            aria-hidden="true"
-            className="hidden sm:inline-flex items-center rounded border border-black/15 dark:border-white/20 bg-black/[0.04] dark:bg-white/[0.08] px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none"
-          >
+          <ShortcutKeyBadge className="border-black/15 dark:border-white/20 bg-black/[0.04] dark:bg-white/[0.08]">
             Esc
-          </kbd>
+          </ShortcutKeyBadge>
         </button>
         <button
           ref={acceptButtonRef}
@@ -698,12 +706,9 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
               : t('incomingTransfer.accept', { count: acceptedCount })}
           </span>
           {!isSubmitting && (
-            <kbd
-              aria-hidden="true"
-              className="hidden sm:inline-flex items-center rounded border border-white/25 dark:border-black/20 bg-white/15 dark:bg-black/10 px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none"
-            >
+            <ShortcutKeyBadge className="border-white/25 dark:border-black/20 bg-white/15 dark:bg-black/10">
               Enter
-            </kbd>
+            </ShortcutKeyBadge>
           )}
         </button>
       </div>

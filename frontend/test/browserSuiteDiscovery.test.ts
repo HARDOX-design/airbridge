@@ -24,6 +24,7 @@ test('discoverUnregisteredBrowserSuites selects the unwired suites and excludes 
     discoverUnregisteredBrowserSuites();
 
   assert.deepEqual(unregisteredSuites, [
+    'test/cameraRapidSnap.test.mjs',
     'test/directDropBatchSession.test.mjs',
     'test/directDropRelayRace.test.mjs',
     'test/docs-downloads-os-scoping.test.mjs',

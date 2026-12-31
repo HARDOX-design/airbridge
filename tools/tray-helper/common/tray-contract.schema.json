@@ -1,0 +1,212 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://airbridge.local/schemas/tray-contract.v2.schema.json",
+  "title": "AirBridge Native Tray Helper NDJSON Contract (v2)",
+  "description": "Shared wire contract for Node.js (server/lib/trayController.js), Go (server-go/internal/tray/tray.go), and native tray helpers (macOS, Windows, Linux).",
+  "x-airbridge-contract": {
+    "protocolVersion": 2,
+    "legacyProtocolVersion": 1,
+    "limits": {
+      "maxTopLevelItems": 64,
+      "maxSubmenuItems": 16,
+      "maxTotalSubmenuItems": 128,
+      "maxActionIdBytes": 63,
+      "maxTextBytes": 255,
+      "maxPeerLabelRunes": 48,
+      "maxVisiblePeersFlat": 3,
+      "maxVisiblePeersSubmenu": 12,
+      "maxSubmenuDepth": 1
+    },
+    "capabilities": {
+      "submenu": "Helper supports one-level nested submenu items with child items arrays"
+    },
+    "itemTypes": ["item", "checkbox", "separator", "submenu"],
+    "leafItemTypes": ["item", "checkbox", "separator"],
+    "actionIds": {
+      "openDashboard": "open_dashboard",
+      "copyLanUrl": "copy_lan_url",
+      "copyRoomPin": "copy_room_pin",
+      "sendClipboardToPeers": "send_clipboard_to_peers",
+      "toggleHostClipboardSync": "toggle_host_clipboard_sync",
+      "toggleExcludePasswords": "toggle_exclude_passwords",
+      "toggleRoomClipboard": "toggle_room_clipboard",
+      "toggleAutostart": "toggle_autostart",
+      "restartServer": "restart_server",
+      "quitAirbridge": "quit_airbridge",
+      "clipboardSettingsSubmenu": "clipboard_settings_submenu"
+    },
+    "actionPrefixes": {
+      "peerRing": "peer:ring:",
+      "peerMenu": "peer:menu:"
+    },
+    "infoIds": {
+      "statusHeader": "status_header",
+      "lanUrlInfo": "lan_url_info",
+      "httpsUrlInfo": "https_url_info",
+      "feedbackInfo": "feedback_info",
+      "peersInfo": "peers_info",
+      "clipboardHeader": "clipboard_header"
+    },
+    "submenuLabels": {
+      "ringDevice": "Ring Device",
+      "openInAirBridge": "Open in AirBridge",
+      "clipboardSettings": "Clipboard Settings",
+      "sendClipboardToPeers": "Send Clipboard to Peers",
+      "syncHostClipboard": "Sync Host Clipboard",
+      "excludePasswords": "Exclude Passwords",
+      "allowRoomClipboard": "Allow Room Clipboard"
+    }
+  },
+  "oneOf": [
+    { "$ref": "#/$defs/updateCommand" },
+    { "$ref": "#/$defs/quitCommand" },
+    { "$ref": "#/$defs/readyEvent" },
+    { "$ref": "#/$defs/actionEvent" },
+    { "$ref": "#/$defs/unavailableEvent" }
+  ],
+  "$defs": {
+    "actionId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 63
+    },
+    "menuLabel": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "separatorItem": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "separator" }
+      },
+      "additionalProperties": false
+    },
+    "actionItem": {
+      "type": "object",
+      "required": ["type", "label", "enabled"],
+      "properties": {
+        "type": { "const": "item" },
+        "id": { "$ref": "#/$defs/actionId" },
+        "label": { "$ref": "#/$defs/menuLabel" },
+        "enabled": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "checkboxItem": {
+      "type": "object",
+      "required": ["type", "id", "label", "enabled", "checked"],
+      "properties": {
+        "type": { "const": "checkbox" },
+        "id": { "$ref": "#/$defs/actionId" },
+        "label": { "$ref": "#/$defs/menuLabel" },
+        "enabled": { "type": "boolean" },
+        "checked": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "leafMenuItem": {
+      "oneOf": [
+        { "$ref": "#/$defs/separatorItem" },
+        { "$ref": "#/$defs/actionItem" },
+        { "$ref": "#/$defs/checkboxItem" }
+      ]
+    },
+    "submenuItem": {
+      "type": "object",
+      "required": ["type", "label", "enabled", "items"],
+      "properties": {
+        "type": { "const": "submenu" },
+        "id": { "$ref": "#/$defs/actionId" },
+        "label": { "$ref": "#/$defs/menuLabel" },
+        "enabled": { "type": "boolean" },
+        "items": {
+          "type": "array",
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/leafMenuItem" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "topLevelMenuItem": {
+      "oneOf": [
+        { "$ref": "#/$defs/separatorItem" },
+        { "$ref": "#/$defs/actionItem" },
+        { "$ref": "#/$defs/checkboxItem" },
+        { "$ref": "#/$defs/submenuItem" }
+      ]
+    },
+    "updateCommand": {
+      "type": "object",
+      "required": ["type", "tooltip", "items"],
+      "properties": {
+        "type": { "const": "update" },
+        "tooltip": {
+          "type": "string",
+          "maxLength": 255
+        },
+        "items": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "$ref": "#/$defs/topLevelMenuItem" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "quitCommand": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "quit" }
+      },
+      "additionalProperties": false
+    },
+    "readyEvent": {
+      "type": "object",
+      "required": ["type", "backend"],
+      "properties": {
+        "type": { "const": "ready" },
+        "backend": {
+          "type": "string",
+          "enum": [
+            "nsstatusbar",
+            "shell_notify_icon",
+            "appindicator",
+            "gtk_status_icon"
+          ]
+        },
+        "protocolVersion": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "capabilities": {
+          "type": "object",
+          "properties": {
+            "submenu": { "type": "boolean" }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "actionEvent": {
+      "type": "object",
+      "required": ["type", "id"],
+      "properties": {
+        "type": { "const": "action" },
+        "id": { "$ref": "#/$defs/actionId" }
+      },
+      "additionalProperties": false
+    },
+    "unavailableEvent": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "unavailable" },
+        "reason": { "type": "string" }
+      },
+      "additionalProperties": true
+    }
+  }
+}

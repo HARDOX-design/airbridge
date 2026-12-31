@@ -14,8 +14,9 @@ const INDEX_HTML_PATH = path.join(PUBLIC_DIR, 'index.html');
 // 350 kB entry bundle budget (decimal kilobytes, matching Vite build output)
 const ENTRY_BUDGET_BYTES = 350_000;
 // Initial dashboard static JS gzipped budget (adjusted for PRs #360, #413-#416, #420,
-// #425-#500, #477/#485/#495/#508/#510/#516/#522, lazy /join route, and shared focus handoff)
-const INITIAL_DASHBOARD_GZIP_BUDGET_BYTES = 262_500;
+// #425-#500, #477/#485/#495/#508/#510/#516/#522, lazy /join, iOS Wake Lock notice,
+// standalone sha256Sync, Wave 2B PRs #1097/#1104/#1114/#1127/#1129/#1130, and shared focus handoff)
+const INITIAL_DASHBOARD_GZIP_BUDGET_BYTES = 265_000;
 
 function listSourceFiles(dir: string): string[] {
   const results: string[] = [];
@@ -218,13 +219,14 @@ describe('frontend production bundle budget', () => {
     assert.ok(dashboardChunk, 'Expected RoomDashboardApp-*.js chunk in build output');
 
     // DirectDropManager and hostClipboardSync controller are lazy-split into their own chunks;
-    // allow modest headroom for host privacy status indicator and shared focus handoff plumbing.
+    // allow modest headroom for useHostClipboardPolicy, host privacy indicator, iOS Wake Lock notice,
+    // and shared focus handoff plumbing.
     const dashboardBuf = fs.readFileSync(path.join(ASSETS_DIR, dashboardChunk));
     const dashboardRawBytes = dashboardBuf.length;
     const dashboardGzipBytes = zlib.gzipSync(dashboardBuf, { level: 9 }).length;
     assert.ok(
-      dashboardRawBytes <= 162_000,
-      `RoomDashboardApp chunk (${(dashboardRawBytes / 1000).toFixed(2)} kB raw) exceeded 162.00 kB regression budget`
+      dashboardRawBytes <= 163_000,
+      `RoomDashboardApp chunk (${(dashboardRawBytes / 1000).toFixed(2)} kB raw) exceeded 163.00 kB regression budget`
     );
     assert.ok(
       dashboardGzipBytes <= 45_500,
