@@ -1646,5 +1646,9 @@
   "ws.mediaErrorRateLimited": "Zu viele Mediensteuerungs-Anfragen. Bitte kurz warten.",
   "ws.mediaErrorUnavailable": "Diese Medien- oder Lautstärkesteuerung ist auf dem Host nicht verfügbar",
   "ws.mediaErrorInvalid": "Ungültiger Medien- oder Lautstärkebefehl",
-  "ws.mediaErrorFailed": "Host-Medien oder Lautstärke konnten nicht aktualisiert werden"
+  "ws.mediaErrorFailed": "Host-Medien oder Lautstärke konnten nicht aktualisiert werden",
+  "tools.mediaSeekSliderAria": "Wiedergabeposition",
+  "tools.mediaPlayerSelectAria": "Aktiver Mediaplayer",
+  "tools.mediaArtworkAlt": "Albumcover für {title}",
+  "tools.mediaArtworkAltGeneric": "Albumcover des Titels"
 }

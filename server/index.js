@@ -44,7 +44,12 @@ const {
   hasHiddenPathSegment,
 } = require('./lib/uploadPaths');
 const { createOsClipboardPoller } = require('./lib/osClipboardPoller');
-const { getOsMediaController, createOsMediaPoller } = require('./lib/osMedia');
+const {
+  getOsMediaController,
+  createOsMediaPoller,
+  isValidArtworkHash,
+  MAX_ARTWORK_BYTES,
+} = require('./lib/osMedia');
 const {
   probeOsClipboardCapabilities,
   formatHostClipboardStatus,
@@ -2590,6 +2595,8 @@ wss.on('connection', (ws, req, wsAuthContext) => {
         }
 
         case 'media_command':
+        case 'media_seek':
+        case 'media_select_player':
         case 'volume_set':
         case 'volume_mute': {
           if (!allowMediaControlRequest(ws)) {
@@ -2632,6 +2639,16 @@ wss.on('connection', (ws, req, wsAuthContext) => {
                 ? msg.action
                 : payloadSource.action;
             result = await mediaCtrl.executeMediaCommand(action);
+          } else if (msg.type === 'media_seek') {
+            const rawPos =
+              msg.positionMs !== undefined
+                ? msg.positionMs
+                : payloadSource.positionMs;
+            result = await mediaCtrl.seek(rawPos);
+          } else if (msg.type === 'media_select_player') {
+            const rawPlayer =
+              msg.player !== undefined ? msg.player : payloadSource.player;
+            result = await mediaCtrl.selectPlayer(rawPlayer);
           } else if (msg.type === 'volume_set') {
             const rawVol =
               msg.volume !== undefined
@@ -3327,6 +3344,42 @@ app.use(
     broadcast,
   }),
 );
+
+app.get('/api/media/artwork', requireOfficeAuth, (req, res) => {
+  const s = stateStore.getState();
+  if (!s.roomSettings || s.roomSettings.allowRemoteMediaControl !== true) {
+    return res.status(403).json({
+      error: 'Remote media control is disabled by the room host',
+    });
+  }
+  const hash =
+    typeof req.query.hash === 'string'
+      ? req.query.hash.trim().toLowerCase()
+      : '';
+  if (!isValidArtworkHash(hash)) {
+    return res.status(400).json({ error: 'Invalid artwork hash' });
+  }
+  const mediaCtrl = getOsMediaController();
+  const entry = mediaCtrl.getArtwork(hash);
+  if (
+    !entry ||
+    !Buffer.isBuffer(entry.data) ||
+    entry.data.length === 0 ||
+    entry.data.length > MAX_ARTWORK_BYTES ||
+    !['image/png', 'image/jpeg', 'image/webp'].includes(entry.mimeType)
+  ) {
+    return res.status(404).json({ error: 'Artwork not found' });
+  }
+  res.setHeader('Content-Type', entry.mimeType);
+  res.setHeader('Content-Length', String(entry.data.length));
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'private, max-age=3600, immutable');
+  res.setHeader(
+    'Content-Security-Policy',
+    "sandbox; default-src 'none'; img-src 'self';",
+  );
+  return res.status(200).send(entry.data);
+});
 
 app.use(
   '/api/clipboard',

@@ -15,6 +15,12 @@ import {
   type MediaAction,
   type RemoteMediaState,
 } from '../utils/remoteMedia';
+import {
+  buildMediaArtworkUrl,
+  computeInterpolatedPositionMs,
+  formatMediaTime,
+  formatPlayerDisplayName,
+} from '../utils/remoteMediaUi';
 import { useTranslation } from '../i18n';
 
 interface RemoteMediaCardProps {
@@ -26,12 +32,15 @@ interface RemoteMediaCardProps {
   mediaState: RemoteMediaState | null;
   onRequestMediaState?: () => void;
   onSendMediaCommand?: (action: MediaAction) => boolean;
+  onSeekMedia?: (positionMs: number) => boolean;
+  onSelectMediaPlayer?: (player: string) => boolean;
   onSetHostVolume?: (volume: number) => boolean;
   onSetHostMute?: (muted?: boolean) => boolean;
   onUpdateRoomSettings?: (updates: Partial<RoomSettings>) => Promise<boolean>;
 }
 
 const VOLUME_DEBOUNCE_MS = 100;
+const SEEK_DEBOUNCE_MS = 250;
 
 export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
   isConnected,
@@ -42,16 +51,35 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
   mediaState,
   onRequestMediaState,
   onSendMediaCommand,
+  onSeekMedia,
+  onSelectMediaPlayer,
   onSetHostVolume,
   onSetHostMute,
   onUpdateRoomSettings,
 }) => {
   const { t } = useTranslation();
   const volumeSliderId = useId();
+  const seekSliderId = useId();
+  const playerSelectId = useId();
   const [draftVolume, setDraftVolume] = useState<number | null>(null);
+  const [draftPositionMs, setDraftPositionMs] = useState<number | null>(null);
+  const [failedArtworkHash, setFailedArtworkHash] = useState<string | null>(null);
+  const [tickNowMs, setTickNowMs] = useState<number>(() => Date.now());
   const [togglingSetting, setTogglingSetting] = useState(false);
   const debounceTimerRef = useRef<number | null>(null);
   const pendingVolumeRef = useRef<number | null>(null);
+  const seekDebounceTimerRef = useRef<number | null>(null);
+  const pendingSeekRef = useRef<number | null>(null);
+
+  const isPlaying = mediaState?.status === 'playing';
+  const isPaused = mediaState?.status === 'paused';
+  const durationMs =
+    typeof mediaState?.durationMs === 'number' && mediaState.durationMs > 0
+      ? mediaState.durationMs
+      : null;
+  const hasTimeline =
+    durationMs !== null ||
+    (typeof mediaState?.positionMs === 'number' && mediaState.positionMs >= 0);
 
   useEffect(() => {
     if (isConnected && allowRemoteMediaControl && onRequestMediaState) {
@@ -60,9 +88,24 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
   }, [isConnected, allowRemoteMediaControl, onRequestMediaState]);
 
   useEffect(() => {
+    if (!isPlaying || draftPositionMs !== null || !hasTimeline) {
+      return;
+    }
+    const id = window.setInterval(() => {
+      setTickNowMs(Date.now());
+    }, 1000);
+    return () => {
+      window.clearInterval(id);
+    };
+  }, [isPlaying, draftPositionMs, hasTimeline]);
+
+  useEffect(() => {
     return () => {
       if (debounceTimerRef.current !== null) {
         window.clearTimeout(debounceTimerRef.current);
+      }
+      if (seekDebounceTimerRef.current !== null) {
+        window.clearTimeout(seekDebounceTimerRef.current);
       }
     };
   }, []);
@@ -98,6 +141,40 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
     }, VOLUME_DEBOUNCE_MS);
   };
 
+  const flushPendingSeek = () => {
+    if (seekDebounceTimerRef.current !== null) {
+      window.clearTimeout(seekDebounceTimerRef.current);
+      seekDebounceTimerRef.current = null;
+    }
+    if (pendingSeekRef.current !== null) {
+      const next = pendingSeekRef.current;
+      pendingSeekRef.current = null;
+      onSeekMedia?.(next);
+    }
+    setDraftPositionMs(null);
+  };
+
+  const handleSeekChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const raw = Number(e.target.value);
+    if (!Number.isFinite(raw) || raw < 0) return;
+    const clamped =
+      durationMs !== null ? Math.max(0, Math.min(durationMs, Math.round(raw))) : Math.round(raw);
+    setDraftPositionMs(clamped);
+    pendingSeekRef.current = clamped;
+    if (seekDebounceTimerRef.current !== null) {
+      window.clearTimeout(seekDebounceTimerRef.current);
+    }
+    seekDebounceTimerRef.current = window.setTimeout(() => {
+      seekDebounceTimerRef.current = null;
+      if (pendingSeekRef.current !== null) {
+        const val = pendingSeekRef.current;
+        pendingSeekRef.current = null;
+        onSeekMedia?.(val);
+      }
+      setDraftPositionMs(null);
+    }, SEEK_DEBOUNCE_MS);
+  };
+
   const handleToggleHostOptIn = async () => {
     if (!onUpdateRoomSettings || !canUpdateRoomSettings || togglingSetting) return;
     setTogglingSetting(true);
@@ -110,8 +187,6 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
     }
   };
 
-  const isPlaying = mediaState?.status === 'playing';
-  const isPaused = mediaState?.status === 'paused';
   const hasCapabilities = Boolean(mediaState?.capabilities);
   const canControlMedia = hasCapabilities
     ? Boolean(mediaState?.capabilities.media)
@@ -129,11 +204,30 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
       : 50;
   const isMuted = Boolean(mediaState?.muted);
 
+  const effectiveNowMs = Math.max(tickNowMs, mediaState?.updatedAt ?? 0);
+  const interpolatedPositionMs = computeInterpolatedPositionMs(mediaState, effectiveNowMs);
+  const displayedPositionMs =
+    draftPositionMs !== null ? draftPositionMs : interpolatedPositionMs ?? 0;
+  const canSeekTrack = Boolean(mediaState?.canSeek && durationMs !== null && durationMs > 0);
+
+  const artworkHash = mediaState?.artworkHash ?? null;
+  const artworkUrl = buildMediaArtworkUrl(artworkHash);
+  const showArtwork = Boolean(artworkUrl && artworkHash && failedArtworkHash !== artworkHash);
+
+  const players = mediaState?.players ?? [];
+  const activePlayer = mediaState?.activePlayer || players[0] || '';
+  const selectablePlayers =
+    activePlayer && !players.includes(activePlayer) ? [activePlayer, ...players] : players;
+
   const statusLabel = isPlaying
     ? t('tools.mediaStatusPlaying')
     : isPaused
     ? t('tools.mediaStatusPaused')
     : t('tools.mediaStatusStopped');
+
+  const artworkAlt = mediaState?.title
+    ? t('tools.mediaArtworkAlt', { title: mediaState.title })
+    : t('tools.mediaArtworkAltGeneric');
 
   return (
     <div
@@ -231,92 +325,202 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
         <div className="space-y-3">
           {canControlMedia && (
             <div
-              className="rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              className="rounded-xl p-3 space-y-3"
               style={{
                 background: 'var(--surface-alt)',
                 border: '1px solid var(--border)',
               }}
               data-testid="remote-media-playback-section"
             >
-              <div className="min-w-0 space-y-0.5">
-                <div className="flex items-center gap-2">
-                  <p
-                    className="text-xs sm:text-sm font-semibold truncate"
-                    style={{ color: 'var(--text-primary)' }}
-                    data-testid="remote-media-track-title"
-                  >
-                    {mediaState?.title || t('tools.mediaNothingPlaying')}
-                  </p>
-                  <span
-                    className="text-[10px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded-md shrink-0"
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <div
+                    className="w-12 h-12 rounded-lg overflow-hidden shrink-0 flex items-center justify-center"
                     style={{
-                      background: isPlaying
-                        ? 'color-mix(in srgb, var(--success) 16%, transparent)'
-                        : 'var(--surface)',
-                      color: isPlaying ? 'var(--success)' : 'var(--text-secondary)',
+                      background: 'var(--surface)',
                       border: '1px solid var(--border)',
                     }}
-                    data-testid="remote-media-status-badge"
+                    data-testid="remote-media-artwork-container"
                   >
-                    {statusLabel}
-                  </span>
+                    {showArtwork && artworkUrl ? (
+                      <img
+                        src={artworkUrl}
+                        alt={artworkAlt}
+                        className="w-full h-full object-cover"
+                        loading="lazy"
+                        decoding="async"
+                        onError={() => setFailedArtworkHash(artworkHash)}
+                        data-testid="remote-media-artwork-img"
+                      />
+                    ) : (
+                      <Music
+                        className="w-5 h-5"
+                        style={{ color: 'var(--text-tertiary)' }}
+                        aria-hidden="true"
+                        data-testid="remote-media-artwork-fallback"
+                      />
+                    )}
+                  </div>
+
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <p
+                        className="text-xs sm:text-sm font-semibold truncate max-w-full"
+                        style={{ color: 'var(--text-primary)' }}
+                        data-testid="remote-media-track-title"
+                      >
+                        {mediaState?.title || t('tools.mediaNothingPlaying')}
+                      </p>
+                      <span
+                        className="text-[10px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded-md shrink-0"
+                        style={{
+                          background: isPlaying
+                            ? 'color-mix(in srgb, var(--success) 16%, transparent)'
+                            : 'var(--surface)',
+                          color: isPlaying ? 'var(--success)' : 'var(--text-secondary)',
+                          border: '1px solid var(--border)',
+                        }}
+                        data-testid="remote-media-status-badge"
+                      >
+                        {statusLabel}
+                      </span>
+                      {selectablePlayers.length === 1 && activePlayer && (
+                        <span
+                          className="text-[10px] font-mono px-1.5 py-0.5 rounded-md truncate max-w-[9rem]"
+                          style={{
+                            background: 'var(--surface)',
+                            color: 'var(--text-tertiary)',
+                            border: '1px solid var(--border)',
+                          }}
+                          data-testid="remote-media-active-player"
+                        >
+                          {formatPlayerDisplayName(activePlayer)}
+                        </span>
+                      )}
+                    </div>
+                    {mediaState?.artist && (
+                      <p
+                        className="text-xs truncate"
+                        style={{ color: 'var(--text-secondary)' }}
+                        data-testid="remote-media-track-artist"
+                      >
+                        {mediaState.artist}
+                      </p>
+                    )}
+                  </div>
                 </div>
-                {mediaState?.artist && (
-                  <p
-                    className="text-xs truncate"
-                    style={{ color: 'var(--text-secondary)' }}
-                    data-testid="remote-media-track-artist"
-                  >
-                    {mediaState.artist}
-                  </p>
-                )}
+
+                <div className="flex items-center gap-2 shrink-0 flex-wrap sm:flex-nowrap">
+                  {selectablePlayers.length > 1 && (
+                    <div className="shrink-0">
+                      <label htmlFor={playerSelectId} className="sr-only">
+                        {t('tools.mediaPlayerSelectAria')}
+                      </label>
+                      <select
+                        id={playerSelectId}
+                        value={activePlayer}
+                        onChange={(e) => onSelectMediaPlayer?.(e.target.value)}
+                        disabled={!isConnected || !onSelectMediaPlayer}
+                        data-testid="remote-media-player-select"
+                        className="ab-input h-9 px-2 text-xs max-w-[10rem] truncate"
+                      >
+                        {selectablePlayers.map((playerId) => (
+                          <option key={playerId} value={playerId}>
+                            {formatPlayerDisplayName(playerId)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onSendMediaCommand?.('previous')}
+                      disabled={!isConnected || !onSendMediaCommand}
+                      aria-label={t('tools.mediaPrevTrack')}
+                      title={t('tools.mediaPrevTrack')}
+                      data-testid="remote-media-prev"
+                      className="ab-btn ab-btn-ghost h-9 w-9 p-0 justify-center"
+                    >
+                      <SkipBack className="w-4 h-4" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onSendMediaCommand?.(isPlaying ? 'pause' : 'play')
+                      }
+                      disabled={!isConnected || !onSendMediaCommand}
+                      aria-label={
+                        isPlaying ? t('tools.mediaPause') : t('tools.mediaPlay')
+                      }
+                      title={
+                        isPlaying ? t('tools.mediaPause') : t('tools.mediaPlay')
+                      }
+                      data-testid="remote-media-play-pause"
+                      className="ab-btn ab-btn-primary h-9 w-9 p-0 justify-center"
+                    >
+                      {isPlaying ? (
+                        <Pause className="w-4 h-4" aria-hidden="true" />
+                      ) : (
+                        <Play className="w-4 h-4" aria-hidden="true" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onSendMediaCommand?.('next')}
+                      disabled={!isConnected || !onSendMediaCommand}
+                      aria-label={t('tools.mediaNextTrack')}
+                      title={t('tools.mediaNextTrack')}
+                      data-testid="remote-media-next"
+                      className="ab-btn ab-btn-ghost h-9 w-9 p-0 justify-center"
+                    >
+                      <SkipForward className="w-4 h-4" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => onSendMediaCommand?.('previous')}
-                  disabled={!isConnected || !onSendMediaCommand}
-                  aria-label={t('tools.mediaPrevTrack')}
-                  title={t('tools.mediaPrevTrack')}
-                  data-testid="remote-media-prev"
-                  className="ab-btn ab-btn-ghost h-9 w-9 p-0 justify-center"
+              {durationMs !== null && durationMs > 0 && (
+                <div
+                  className="flex items-center gap-2.5 pt-0.5"
+                  data-testid="remote-media-timeline-section"
                 >
-                  <SkipBack className="w-4 h-4" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onSendMediaCommand?.(isPlaying ? 'pause' : 'play')
-                  }
-                  disabled={!isConnected || !onSendMediaCommand}
-                  aria-label={
-                    isPlaying ? t('tools.mediaPause') : t('tools.mediaPlay')
-                  }
-                  title={
-                    isPlaying ? t('tools.mediaPause') : t('tools.mediaPlay')
-                  }
-                  data-testid="remote-media-play-pause"
-                  className="ab-btn ab-btn-primary h-9 w-9 p-0 justify-center"
-                >
-                  {isPlaying ? (
-                    <Pause className="w-4 h-4" aria-hidden="true" />
-                  ) : (
-                    <Play className="w-4 h-4" aria-hidden="true" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSendMediaCommand?.('next')}
-                  disabled={!isConnected || !onSendMediaCommand}
-                  aria-label={t('tools.mediaNextTrack')}
-                  title={t('tools.mediaNextTrack')}
-                  data-testid="remote-media-next"
-                  className="ab-btn ab-btn-ghost h-9 w-9 p-0 justify-center"
-                >
-                  <SkipForward className="w-4 h-4" aria-hidden="true" />
-                </button>
-              </div>
+                  <span
+                    className="text-[11px] font-mono tabular-nums min-w-[2.5rem] shrink-0"
+                    style={{ color: 'var(--text-secondary)' }}
+                    data-testid="remote-media-time-elapsed"
+                  >
+                    {formatMediaTime(displayedPositionMs)}
+                  </span>
+                  <label htmlFor={seekSliderId} className="sr-only">
+                    {t('tools.mediaSeekSliderAria')}
+                  </label>
+                  <input
+                    id={seekSliderId}
+                    type="range"
+                    min={0}
+                    max={durationMs}
+                    step={1000}
+                    value={Math.min(displayedPositionMs, durationMs)}
+                    disabled={!isConnected || !onSeekMedia || !canSeekTrack}
+                    onChange={handleSeekChange}
+                    onPointerUp={flushPendingSeek}
+                    onKeyUp={flushPendingSeek}
+                    onBlur={flushPendingSeek}
+                    aria-valuetext={`${formatMediaTime(displayedPositionMs)} / ${formatMediaTime(durationMs)}`}
+                    data-testid="remote-media-seek-slider"
+                    className="w-full h-2 rounded-lg cursor-pointer accent-[var(--accent)] disabled:opacity-50"
+                  />
+                  <span
+                    className="text-[11px] font-mono tabular-nums min-w-[2.5rem] text-end shrink-0"
+                    style={{ color: 'var(--text-tertiary)' }}
+                    data-testid="remote-media-time-duration"
+                  >
+                    {formatMediaTime(durationMs)}
+                  </span>
+                </div>
+              )}
             </div>
           )}
 

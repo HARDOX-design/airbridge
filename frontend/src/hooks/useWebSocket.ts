@@ -13,7 +13,7 @@ import {
   type RemoteMediaState,
 } from '../utils/remoteMedia';
 import type { HostClipboardStatus } from '../utils/networkDiagnostics';
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { SoundEffects } from '../components/SoundEffects';
 import { notifyIfHidden, shouldNotifyPeerEvent } from '../utils/desktopNotifications';
 import { sanitizeChatAttachments, type ChatAttachment } from '../utils/chatAttachments';
@@ -3223,53 +3223,35 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     }
   }, [showToast]);
 
-  const requestMediaState = useCallback(() => {
-    if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-      return;
-    }
-    wsRef.current.send(JSON.stringify({ type: 'media_state_request' }));
-  }, [isOfficeLocked]);
-
-  const sendMediaCommand = useCallback(
-    (action: MediaAction): boolean => {
+  const mediaControls = useMemo(() => {
+    const sendMediaWs = (payload: Record<string, unknown>): boolean => {
       if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
         showToast(translate(getActiveLocale(), 'ws.notConnectedToRoom'), 'error');
         return false;
-      }
-      wsRef.current.send(JSON.stringify({ type: 'media_command', action }));
-      return true;
-    },
-    [isOfficeLocked, showToast]
-  );
-
-  const setHostVolume = useCallback(
-    (volume: number): boolean => {
-      if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-        showToast(translate(getActiveLocale(), 'ws.notConnectedToRoom'), 'error');
-        return false;
-      }
-      const clamped = clampVolumePercent(volume);
-      wsRef.current.send(JSON.stringify({ type: 'volume_set', volume: clamped }));
-      return true;
-    },
-    [isOfficeLocked, showToast]
-  );
-
-  const setHostMute = useCallback(
-    (muted?: boolean): boolean => {
-      if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-        showToast(translate(getActiveLocale(), 'ws.notConnectedToRoom'), 'error');
-        return false;
-      }
-      const payload: { type: 'volume_mute'; muted?: boolean } = { type: 'volume_mute' };
-      if (typeof muted === 'boolean') {
-        payload.muted = muted;
       }
       wsRef.current.send(JSON.stringify(payload));
       return true;
-    },
-    [isOfficeLocked, showToast]
-  );
+    };
+    return {
+      requestState: () => {
+        if (!isOfficeLocked && wsRef.current?.readyState === WebSocket.OPEN) {
+          wsRef.current.send(JSON.stringify({ type: 'media_state_request' }));
+        }
+      },
+      sendCommand: (action: MediaAction): boolean =>
+        sendMediaWs({ type: 'media_command', action }),
+      seek: (positionMs: number): boolean =>
+        Number.isFinite(positionMs) && positionMs >= 0
+          ? sendMediaWs({ type: 'media_seek', positionMs: Math.round(positionMs) })
+          : false,
+      selectPlayer: (player: string): boolean =>
+        sendMediaWs({ type: 'media_select_player', player: player.trim() }),
+      setVolume: (volume: number): boolean =>
+        sendMediaWs({ type: 'volume_set', volume: clampVolumePercent(volume) }),
+      setMute: (muted?: boolean): boolean =>
+        sendMediaWs(typeof muted === 'boolean' ? { type: 'volume_mute', muted } : { type: 'volume_mute' }),
+    };
+  }, [isOfficeLocked, showToast]);
 
   const updateDeviceName = useCallback((newName: string) => {
     setDeviceName(newName);
@@ -4096,10 +4078,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     pingMac: pingHost,
     pingHost,
     mediaState,
-    requestMediaState,
-    sendMediaCommand,
-    setHostVolume,
-    setHostMute,
+    mediaControls,
     sendChatMessage,
     queueChatMessage,
     updateOutboxMessage,

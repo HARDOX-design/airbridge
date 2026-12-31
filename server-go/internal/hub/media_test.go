@@ -202,3 +202,81 @@ func TestHubRemoteMediaParity(t *testing.T) {
 		t.Fatalf("expected CAPABILITY_UNAVAILABLE error, got %+v", unavail)
 	}
 }
+
+func TestHubSeekAndPlayerSelection(t *testing.T) {
+	st := state.New()
+	rs := st.RoomSettings()
+	rs.AllowRemoteMediaControl = true
+	st.SetRoomSettings(rs)
+	h := New(st, nil)
+
+	pngBytes := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D}
+	posUs := int64(25_000_000)
+	ctrl := osmedia.New(osmedia.Config{
+		GOOS: "linux",
+		LookPath: func(bin string) (string, error) {
+			return "/usr/bin/" + bin, nil
+		},
+		ReadArtworkFile: func(string, int) ([]byte, bool) {
+			return pngBytes, true
+		},
+		Runner: func(_ context.Context, file string, args ...string) (string, error) {
+			if file == "playerctl" && len(args) > 0 && args[0] == "--list-all" {
+				return "spotify\nchromium.instance7\n", nil
+			}
+			if file == "playerctl" {
+				for i, a := range args {
+					if a == "position" && i+1 < len(args) {
+						if sec, err := strconv.ParseFloat(args[i+1], 64); err == nil {
+							posUs = int64(sec * 1_000_000)
+						}
+						return "", nil
+					}
+					if a == "metadata" {
+						target := "spotify"
+						if len(args) >= 2 && args[0] == "-p" {
+							target = args[1]
+						}
+						return fmt.Sprintf("Playing\tTrack %s\tArtist\t%d\t180000000\t%s\tfile:///tmp/art.png\n", target, posUs, target), nil
+					}
+				}
+			}
+			return "", nil
+		},
+	})
+	h.SetMediaHooks(ctrl, nil, nil)
+
+	c1 := newTestMediaClient("dev_1", false)
+	h.mu.Lock()
+	h.clients[c1] = struct{}{}
+	h.mu.Unlock()
+
+	h.handleMessage(c1, []byte(`{"type":"media_select_player","player":"chromium.instance7"}`))
+	sel := readOutboundJSON(t, c1)
+	if sel["type"] != "media_state_update" {
+		t.Fatalf("expected media_state_update, got %+v", sel)
+	}
+	payload := sel["payload"].(map[string]any)
+	if payload["activePlayer"] != "chromium.instance7" || payload["title"] != "Track chromium.instance7" {
+		t.Fatalf("unexpected selected player payload: %+v", payload)
+	}
+	if payload["artworkHash"] == nil || payload["artworkHash"] == "" {
+		t.Fatalf("expected non-empty artworkHash, got %+v", payload)
+	}
+
+	h.handleMessage(c1, []byte(`{"type":"media_seek","positionMs":60000}`))
+	sought := readOutboundJSON(t, c1)
+	if sought["type"] != "media_state_update" {
+		t.Fatalf("expected media_state_update after seek, got %+v", sought)
+	}
+	soughtPayload := sought["payload"].(map[string]any)
+	if soughtPayload["positionMs"].(float64) != 60000 {
+		t.Fatalf("expected positionMs=60000, got %+v", soughtPayload)
+	}
+
+	h.handleMessage(c1, []byte(`{"type":"media_seek","positionMs":-5}`))
+	badSeek := readOutboundJSON(t, c1)
+	if badSeek["type"] != "media_error" || badSeek["code"] != "INVALID_ARGUMENT" {
+		t.Fatalf("expected INVALID_ARGUMENT for negative seek, got %+v", badSeek)
+	}
+}

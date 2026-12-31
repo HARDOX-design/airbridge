@@ -2,6 +2,7 @@ package osmedia
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"math"
 	"strings"
@@ -148,5 +149,130 @@ func TestPollerEnforcesMinInterval(t *testing.T) {
 	})
 	if poller.EffectiveInterval() != MinPollInterval {
 		t.Fatalf("expected clamped poll interval %v, got %v", MinPollInterval, poller.EffectiveInterval())
+	}
+}
+
+func TestArtworkValidationSizeCapAndSSRFGuard(t *testing.T) {
+	png := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D}
+	jpeg := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0x01}
+	webp := []byte{'R', 'I', 'F', 'F', 0x24, 0x00, 0x00, 0x00, 'W', 'E', 'B', 'P'}
+	gif := []byte("GIF89a\x01\x00\x01\x00\x00\x00")
+	svg := []byte("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>")
+
+	if mt, ok := DetectArtworkMimeType(png); !ok || mt != "image/png" {
+		t.Fatalf("expected image/png, got %q %v", mt, ok)
+	}
+	if mt, ok := DetectArtworkMimeType(jpeg); !ok || mt != "image/jpeg" {
+		t.Fatalf("expected image/jpeg, got %q %v", mt, ok)
+	}
+	if mt, ok := DetectArtworkMimeType(webp); !ok || mt != "image/webp" {
+		t.Fatalf("expected image/webp, got %q %v", mt, ok)
+	}
+	if _, ok := DetectArtworkMimeType(gif); ok {
+		t.Fatal("expected GIF to be rejected")
+	}
+	if _, ok := DetectArtworkMimeType(svg); ok {
+		t.Fatal("expected SVG to be rejected")
+	}
+
+	readCalls := 0
+	cache := NewArtworkCache(MaxArtworkBytes, MaxArtworkCacheEntries, func(string, int) ([]byte, bool) {
+		readCalls++
+		return png, true
+	})
+
+	oversized := make([]byte, MaxArtworkBytes+1)
+	copy(oversized, png)
+	if h := cache.Store(oversized); h != "" {
+		t.Fatalf("expected oversized artwork to be rejected, got %q", h)
+	}
+
+	if h := cache.StoreLocalFileURL("https://example.com/art.png"); h != "" {
+		t.Fatalf("expected https URL to be rejected, got %q", h)
+	}
+	if readCalls != 0 {
+		t.Fatalf("expected zero file reads for https URL, got %d", readCalls)
+	}
+
+	hash := cache.StoreLocalFileURL("file:///tmp/cover.png")
+	if !IsValidArtworkHash(hash) {
+		t.Fatalf("expected valid SHA-256 hash, got %q", hash)
+	}
+	if readCalls != 1 {
+		t.Fatalf("expected 1 file read, got %d", readCalls)
+	}
+	entry, ok := cache.Get(hash)
+	if !ok || entry.MimeType != "image/png" || len(entry.Data) != len(png) {
+		t.Fatalf("unexpected cached artwork entry: %+v %v", entry, ok)
+	}
+
+	if h := cache.StoreBase64(base64.StdEncoding.EncodeToString(svg)); h != "" {
+		t.Fatalf("expected SVG base64 to be rejected, got %q", h)
+	}
+	webpHash := cache.StoreBase64(base64.StdEncoding.EncodeToString(webp))
+	if !IsValidArtworkHash(webpHash) {
+		t.Fatalf("expected valid WebP hash, got %q", webpHash)
+	}
+}
+
+func TestMacNowPlayingAndWinSMTCParsing(t *testing.T) {
+	png := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D}
+	pngB64 := base64.StdEncoding.EncodeToString(png)
+
+	caps := ProbeCapabilities("darwin", func(bin string) (string, error) {
+		if bin == "media-control" || bin == "osascript" {
+			return "/usr/local/bin/" + bin, nil
+		}
+		return "", errors.New("not found")
+	})
+	if !caps.Media || !caps.Volume || !caps.NowPlaying {
+		t.Fatalf("expected darwin NowPlaying capabilities, got %+v", caps)
+	}
+
+	var calledSeek bool
+	ctrl := New(Config{
+		GOOS: "darwin",
+		LookPath: func(bin string) (string, error) {
+			if bin == "media-control" || bin == "osascript" {
+				return "/usr/local/bin/" + bin, nil
+			}
+			return "", errors.New("not found")
+		},
+		Runner: func(_ context.Context, file string, args ...string) (string, error) {
+			if file == "media-control" && len(args) > 0 && args[0] == "get" {
+				return `{"playing":true,"title":"YouTube Video","artist":"Channel","elapsedTime":42.5,"duration":200,"bundleIdentifier":"com.google.Chrome","artworkData":"` + pngB64 + `"}`, nil
+			}
+			if file == "media-control" && len(args) == 2 && args[0] == "seek" && args[1] == "90.000" {
+				calledSeek = true
+				return "", nil
+			}
+			if file == "osascript" {
+				return "65\tfalse\n", nil
+			}
+			return "", nil
+		},
+	})
+
+	st := ctrl.ReadState(context.Background(), true)
+	if st.Status != "playing" || st.Title != "YouTube Video" || st.ActivePlayer != "com.google.Chrome" {
+		t.Fatalf("unexpected macOS Now Playing state: %+v", st)
+	}
+	if st.PositionMs == nil || *st.PositionMs != 42500 || st.DurationMs == nil || *st.DurationMs != 200000 || !st.CanSeek {
+		t.Fatalf("unexpected macOS timeline: pos=%v dur=%v canSeek=%v", st.PositionMs, st.DurationMs, st.CanSeek)
+	}
+	if st.ArtworkHash == nil || !IsValidArtworkHash(*st.ArtworkHash) {
+		t.Fatalf("expected valid artworkHash, got %v", st.ArtworkHash)
+	}
+
+	if _, cmdErr := ctrl.Seek(context.Background(), 90000); cmdErr != nil {
+		t.Fatalf("unexpected seek error: %+v", cmdErr)
+	}
+	if !calledSeek {
+		t.Fatal("expected media-control seek 90.000 to be invoked")
+	}
+
+	winSeek, ok := BuildMediaSeekArgs("windows", 12000, CommandOptions{})
+	if !ok || winSeek.File != "powershell.exe" || !strings.Contains(winSeek.Args[5], "TryChangePlaybackPositionAsync([int64]120000000)") {
+		t.Fatalf("unexpected Windows seek spec: %+v", winSeek)
 	}
 }

@@ -1646,5 +1646,9 @@
   "ws.mediaErrorRateLimited": "メディア操作リクエストが多すぎます。しばらくお待ちください。",
   "ws.mediaErrorUnavailable": "このメディアまたは音量操作はホストで利用できません",
   "ws.mediaErrorInvalid": "無効なメディアまたは音量コマンドです",
-  "ws.mediaErrorFailed": "ホストのメディアまたは音量の更新に失敗しました"
+  "ws.mediaErrorFailed": "ホストのメディアまたは音量の更新に失敗しました",
+  "tools.mediaSeekSliderAria": "再生位置",
+  "tools.mediaPlayerSelectAria": "アクティブなメディアプレーヤー",
+  "tools.mediaArtworkAlt": "{title} のアルバムアートワーク",
+  "tools.mediaArtworkAltGeneric": "トラックのアルバムアートワーク"
 }
