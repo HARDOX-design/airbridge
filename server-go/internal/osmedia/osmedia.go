@@ -1072,6 +1072,7 @@ func truncateRunes(s string, max int) string {
 
 func defaultRunner(ctx context.Context, file string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, file, args...)
+	configureHiddenProcess(cmd)
 	out, err := cmd.Output()
 	return string(out), err
 }
