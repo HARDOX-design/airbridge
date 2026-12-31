@@ -60,14 +60,18 @@ function getPauseTransitionAnnouncement(prev: PauseSnapshot, jobs: TransferJob[]
     if (job.status !== 'paused') continue;
     const previous = prev[job.id];
     const enteredPaused = !previous || previous.status !== 'paused';
-    const enteredOfflinePause =
+    const enteredReasonPause =
       previous?.status === 'paused' &&
-      previous.pausedReason !== 'offline' &&
-      job.pausedReason === 'offline';
-    if (enteredPaused || enteredOfflinePause) {
-      announcements.push(
-        job.pausedReason === 'offline' ? `${job.label} paused (offline)` : `${job.label} paused`
-      );
+      previous.pausedReason !== job.pausedReason &&
+      (job.pausedReason === 'offline' || job.pausedReason === 'background');
+    if (enteredPaused || enteredReasonPause) {
+      const reasonSuffix =
+        job.pausedReason === 'offline'
+          ? ' (offline)'
+          : job.pausedReason === 'background'
+            ? ' (screen locked)'
+            : '';
+      announcements.push(`${job.label} paused${reasonSuffix}`);
     }
   }
   return announcements.length > 0 ? announcements.join('. ') : null;
@@ -519,7 +523,11 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                                 className="text-[11px] mt-0.5 font-mono tabular-nums truncate"
                                 style={{ color: 'var(--text-tertiary)' }}
                               >
-                                {job.pausedReason === 'offline' ? t('transferTray.pausedOffline') : t('transferTray.paused')}
+                                {job.pausedReason === 'offline'
+                                  ? t('transferTray.pausedOffline')
+                                  : job.pausedReason === 'background'
+                                    ? t('transferTray.pausedBackground')
+                                    : t('transferTray.paused')}
                                 {savedBytes > 0 && (job.kind !== 'download' || Boolean(job.hasCheckpoint))
                                   ? ` · ${t(
                                       job.kind === 'download'

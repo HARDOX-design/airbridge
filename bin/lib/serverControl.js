@@ -190,8 +190,22 @@ function selectConnectionOption(cliValue, ...fallbackValues) {
   return null;
 }
 
-function selectConnectionPin(cliPin, ...fallbackPins) {
-  return selectConnectionOption(cliPin, ...fallbackPins);
+function selectConnectionOptions(cliFlags, ...fallbackSources) {
+  const sources = fallbackSources.filter(Boolean);
+  return {
+    pin: selectConnectionOption(
+      cliFlags?.pin,
+      ...sources.map((source) => source.pin),
+    ),
+    fingerprint: selectConnectionOption(
+      cliFlags?.fingerprint,
+      ...sources.map((source) => source.fingerprint),
+    ),
+    caCert: selectConnectionOption(
+      cliFlags?.caCert,
+      ...sources.map((source) => source.caCert),
+    ),
+  };
 }
 
 function buildConnectionTarget({
@@ -283,12 +297,7 @@ function resolveCliConnectionTarget(parsed, options = {}) {
       port: parts.port,
       baseUrl: parts.baseUrl,
       url: parts.baseUrl,
-      pin: selectConnectionPin(cliFlags.pin, envConfig.pin),
-      fingerprint: selectConnectionOption(
-        cliFlags.fingerprint,
-        envConfig.fingerprint,
-      ),
-      caCert: selectConnectionOption(cliFlags.caCert, envConfig.caCert),
+      ...selectConnectionOptions(cliFlags, envConfig),
       targetSource: 'cli',
     });
   }
@@ -300,12 +309,7 @@ function resolveCliConnectionTarget(parsed, options = {}) {
       host: cliFlags.host,
       port,
       baseUrl: formatBaseUrl(cliFlags.host, port),
-      pin: selectConnectionPin(cliFlags.pin, envConfig.pin),
-      fingerprint: selectConnectionOption(
-        cliFlags.fingerprint,
-        envConfig.fingerprint,
-      ),
-      caCert: selectConnectionOption(cliFlags.caCert, envConfig.caCert),
+      ...selectConnectionOptions(cliFlags, envConfig),
       targetSource: 'cli',
     });
   }
@@ -322,17 +326,7 @@ function resolveCliConnectionTarget(parsed, options = {}) {
       profile,
       sourceLabel: `host alias "${profile.alias}"`,
       targetSource: 'host-alias',
-      pin: selectConnectionPin(cliFlags.pin, profile.pin, envConfig.pin),
-      fingerprint: selectConnectionOption(
-        cliFlags.fingerprint,
-        profile.fingerprint,
-        envConfig.fingerprint,
-      ),
-      caCert: selectConnectionOption(
-        cliFlags.caCert,
-        profile.caCert,
-        envConfig.caCert,
-      ),
+      ...selectConnectionOptions(cliFlags, profile, envConfig),
       portOverride: cliFlags.port,
     });
   }
@@ -344,12 +338,7 @@ function resolveCliConnectionTarget(parsed, options = {}) {
       host,
       port: cliFlags.port,
       baseUrl: formatBaseUrl(host, cliFlags.port),
-      pin: selectConnectionPin(cliFlags.pin, envConfig.pin),
-      fingerprint: selectConnectionOption(
-        cliFlags.fingerprint,
-        envConfig.fingerprint,
-      ),
-      caCert: selectConnectionOption(cliFlags.caCert, envConfig.caCert),
+      ...selectConnectionOptions(cliFlags, envConfig),
       targetSource: 'cli',
     });
   }
@@ -362,12 +351,7 @@ function resolveCliConnectionTarget(parsed, options = {}) {
       port: parts.port,
       baseUrl: parts.baseUrl,
       url: parts.baseUrl,
-      pin: selectConnectionPin(cliFlags.pin, envConfig.pin),
-      fingerprint: selectConnectionOption(
-        cliFlags.fingerprint,
-        envConfig.fingerprint,
-      ),
-      caCert: selectConnectionOption(cliFlags.caCert, envConfig.caCert),
+      ...selectConnectionOptions(cliFlags, envConfig),
       targetSource: 'env',
       disableAutoStart: true,
     });
@@ -383,12 +367,7 @@ function resolveCliConnectionTarget(parsed, options = {}) {
       host,
       port,
       baseUrl: formatBaseUrl(host, port),
-      pin: selectConnectionPin(cliFlags.pin, envConfig.pin),
-      fingerprint: selectConnectionOption(
-        cliFlags.fingerprint,
-        envConfig.fingerprint,
-      ),
-      caCert: selectConnectionOption(cliFlags.caCert, envConfig.caCert),
+      ...selectConnectionOptions(cliFlags, envConfig),
       targetSource: 'env',
     });
   }
@@ -404,17 +383,7 @@ function resolveCliConnectionTarget(parsed, options = {}) {
       profile,
       sourceLabel: `host alias "${profile.alias}"`,
       targetSource: 'env-host-alias',
-      pin: selectConnectionPin(cliFlags.pin, envConfig.pin, profile.pin),
-      fingerprint: selectConnectionOption(
-        cliFlags.fingerprint,
-        envConfig.fingerprint,
-        profile.fingerprint,
-      ),
-      caCert: selectConnectionOption(
-        cliFlags.caCert,
-        envConfig.caCert,
-        profile.caCert,
-      ),
+      ...selectConnectionOptions(cliFlags, envConfig, profile),
     });
   }
 
@@ -427,17 +396,7 @@ function resolveCliConnectionTarget(parsed, options = {}) {
         profile,
         sourceLabel: `default host "${profile.alias}"`,
         targetSource: 'default-host',
-        pin: selectConnectionPin(cliFlags.pin, envConfig.pin, profile.pin),
-        fingerprint: selectConnectionOption(
-          cliFlags.fingerprint,
-          envConfig.fingerprint,
-          profile.fingerprint,
-        ),
-        caCert: selectConnectionOption(
-          cliFlags.caCert,
-          envConfig.caCert,
-          profile.caCert,
-        ),
+        ...selectConnectionOptions(cliFlags, envConfig, profile),
       });
     }
   }
@@ -451,17 +410,7 @@ function resolveCliConnectionTarget(parsed, options = {}) {
     baseUrl: (parsed && parsed.baseUrl) || formatBaseUrl(host, port),
     url: (parsed && parsed.url) || null,
     portExplicit: Boolean(parsed && parsed.portExplicit),
-    pin: selectConnectionPin(cliFlags.pin, envConfig.pin, parsed && parsed.pin),
-    fingerprint: selectConnectionOption(
-      cliFlags.fingerprint,
-      envConfig.fingerprint,
-      parsed && parsed.fingerprint,
-    ),
-    caCert: selectConnectionOption(
-      cliFlags.caCert,
-      envConfig.caCert,
-      parsed && parsed.caCert,
-    ),
+    ...selectConnectionOptions(cliFlags, envConfig, parsed),
     targetSource: 'default-local',
   });
 }

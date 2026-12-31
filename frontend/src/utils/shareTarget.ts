@@ -1,5 +1,7 @@
 export { consumeStagedShares } from './shareTargetDb.ts';
 
+export const SHARE_TARGET_SW_MESSAGE_TYPE = 'AIRBRIDGE_SHARE_TARGET';
+
 export interface StagedShareRecord {
   id: string;
   kind: 'files' | 'text';
@@ -14,10 +16,18 @@ export interface StagedShareRecord {
 export interface ShareQueryState {
   shareTarget: 'files' | 'text' | null;
   shareError: string | null;
-  shareTitle: string | null;
-  shareText: string | null;
-  shareUrl: string | null;
-  shortcutUploadedCount: number | null;
+  shareTitle?: string | null;
+  shareText?: string | null;
+  shareUrl?: string | null;
+  shortcutUploadedCount?: number | null;
+}
+
+export interface LaunchParamsLike {
+  readonly targetURL?: string;
+}
+
+export interface LaunchQueueLike {
+  setConsumer: (consumer: (launchParams: LaunchParamsLike) => void) => void;
 }
 
 /**
@@ -54,13 +64,111 @@ const SHARE_QUERY_KEYS = [
 const EMPTY_SHARE_QUERY_STATE: ShareQueryState = {
   shareTarget: null,
   shareError: null,
-  shareTitle: null,
-  shareText: null,
-  shareUrl: null,
-  shortcutUploadedCount: null,
 };
 
-let cachedWindowShareState: ShareQueryState | null = null;
+const cachedWindowShareStates = new WeakMap<object, ShareQueryState>();
+
+/**
+ * Parses share_target, share_error, and iOS Shortcut deep-link query parameters
+ * from a URL string or URL object.
+ * Shared by initial page mount and window.launchQueue launches.
+ */
+export function parseShareQueryParams(
+  rawUrl: string | URL | null | undefined,
+  baseOrigin?: string,
+): ShareQueryState {
+  if (!rawUrl) {
+    return { ...EMPTY_SHARE_QUERY_STATE };
+  }
+
+  try {
+    const resolvedBase =
+      baseOrigin ?? (typeof window !== 'undefined' ? window.location.origin : 'http://localhost');
+    const url = rawUrl instanceof URL ? rawUrl : new URL(rawUrl, resolvedBase);
+    const rawTarget = url.searchParams.get('share_target');
+    const shareTarget = rawTarget === 'files' || rawTarget === 'text' ? rawTarget : null;
+    const rawError = url.searchParams.get('share_error');
+    const shareError = rawError && rawError.trim() ? rawError.trim() : null;
+    const shareTitle = url.searchParams.get('share_title');
+    const shareText = url.searchParams.get('share_text');
+    const shareUrl = url.searchParams.get('share_url');
+    const rawUploaded = url.searchParams.get('shortcut_uploaded');
+    const parsedUploaded = rawUploaded ? Number.parseInt(rawUploaded, 10) : Number.NaN;
+    const shortcutUploadedCount =
+      Number.isInteger(parsedUploaded) && parsedUploaded > 0 ? parsedUploaded : null;
+
+    const state: ShareQueryState = { shareTarget, shareError };
+    if (shareTitle !== null) state.shareTitle = shareTitle;
+    if (shareText !== null) state.shareText = shareText;
+    if (shareUrl !== null) state.shareUrl = shareUrl;
+    if (shortcutUploadedCount !== null) state.shortcutUploadedCount = shortcutUploadedCount;
+    return state;
+  } catch {
+    return { ...EMPTY_SHARE_QUERY_STATE };
+  }
+}
+
+/**
+ * Validates and parses an incoming Service Worker share-target message.
+ * Requires either an exact origin match or a strict match against the active
+ * navigator.serviceWorker.controller when event.origin is empty.
+ */
+export function parseServiceWorkerShareMessage(
+  event: {
+    origin?: string;
+    source?: unknown;
+    data?: unknown;
+  },
+  options?: {
+    expectedOrigin?: string;
+    controller?: unknown;
+  },
+): ShareQueryState | null {
+  const expectedOrigin =
+    options?.expectedOrigin ?? (typeof window !== 'undefined' ? window.location.origin : '');
+  const controller =
+    options && 'controller' in options
+      ? options.controller
+      : typeof navigator !== 'undefined'
+        ? navigator.serviceWorker?.controller
+        : undefined;
+
+  const hasOrigin = typeof event.origin === 'string' && event.origin.length > 0;
+  if (hasOrigin) {
+    if (!expectedOrigin || event.origin !== expectedOrigin) {
+      return null;
+    }
+  } else {
+    if (!controller || event.source !== controller) {
+      return null;
+    }
+  }
+
+  const data = event.data;
+  if (!data || typeof data !== 'object') {
+    return null;
+  }
+
+  const payload = data as Record<string, unknown>;
+  if (payload.type !== SHARE_TARGET_SW_MESSAGE_TYPE) {
+    return null;
+  }
+
+  const shareTarget =
+    payload.shareTarget === 'files' || payload.shareTarget === 'text'
+      ? payload.shareTarget
+      : null;
+  const shareError =
+    typeof payload.shareError === 'string' && payload.shareError.trim()
+      ? payload.shareError.trim()
+      : null;
+
+  if (!shareTarget && !shareError) {
+    return null;
+  }
+
+  return { shareTarget, shareError };
+}
 
 /**
  * Inspects location.search for share_target / share_error / iOS Shortcut deep-link
@@ -74,10 +182,6 @@ export function readAndClearShareQueryParams(
   },
 ): ShareQueryState {
   const isDefaultWindowCall = locationLike === undefined && historyLike === undefined;
-  if (isDefaultWindowCall && cachedWindowShareState) {
-    return cachedWindowShareState;
-  }
-
   const targetLocation =
     locationLike ?? (typeof window !== 'undefined' ? window.location : undefined);
   const targetHistory =
@@ -86,18 +190,16 @@ export function readAndClearShareQueryParams(
     return { ...EMPTY_SHARE_QUERY_STATE };
   }
 
+  if (isDefaultWindowCall) {
+    const cached = cachedWindowShareStates.get(targetLocation);
+    if (cached) {
+      return cached;
+    }
+  }
+
   try {
     const url = new URL(targetLocation.href);
-    const rawTarget = url.searchParams.get('share_target');
-    const shareTarget = rawTarget === 'files' || rawTarget === 'text' ? rawTarget : null;
-    const shareError = url.searchParams.get('share_error');
-    const shareTitle = url.searchParams.get('share_title');
-    const shareText = url.searchParams.get('share_text');
-    const shareUrl = url.searchParams.get('share_url');
-    const rawUploaded = url.searchParams.get('shortcut_uploaded');
-    const parsedUploaded = rawUploaded ? Number.parseInt(rawUploaded, 10) : Number.NaN;
-    const shortcutUploadedCount =
-      Number.isInteger(parsedUploaded) && parsedUploaded > 0 ? parsedUploaded : null;
+    const parsed = parseShareQueryParams(url);
 
     const hasAnyShareParam = SHARE_QUERY_KEYS.some((key) => url.searchParams.has(key));
     if (hasAnyShareParam) {
@@ -108,16 +210,8 @@ export function readAndClearShareQueryParams(
       targetHistory?.replaceState(null, '', nextUrl);
     }
 
-    const parsed: ShareQueryState = {
-      shareTarget,
-      shareError,
-      shareTitle,
-      shareText,
-      shareUrl,
-      shortcutUploadedCount,
-    };
     if (isDefaultWindowCall) {
-      cachedWindowShareState = parsed;
+      cachedWindowShareStates.set(targetLocation, parsed);
     }
     return parsed;
   } catch {
