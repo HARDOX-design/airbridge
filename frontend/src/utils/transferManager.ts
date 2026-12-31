@@ -537,15 +537,19 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
     return nextItems;
   };
 
-  const clearSensitiveState = (state: InternalJobState | undefined) => {
-    if (!state) return;
+  const clearUploadRuntimeCaches = (state: InternalJobState) => {
+    state.chunkedFileIds?.clear();
     state.preparedFilesCache?.clear();
     state.abenc2SessionCache?.clear();
     state.digestCache?.clear();
-    state.chunkedFileIds?.clear();
+    state.queuedRetryKeys?.clear();
+  };
+
+  const clearSensitiveState = (state: InternalJobState | undefined) => {
+    if (!state) return;
+    clearUploadRuntimeCaches(state);
     state.fileByKey?.clear();
     state.fileIndexByKey?.clear();
-    state.queuedRetryKeys?.clear();
     if (state.downloadCheckpoint) {
       clearDownloadCheckpoint(state.downloadCheckpoint);
       state.downloadCheckpoint = undefined;
@@ -794,6 +798,77 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
     const tracker = callbacks.createProgressTracker?.('upload', label);
     tracker?.start();
 
+    const markUploadPaused = () => {
+      const pauseReason = state.pauseReason || 'manual';
+      updateJob(id, {
+        status: 'paused',
+        pausedReason: pauseReason,
+        speedMBs: undefined,
+        etaSecs: undefined,
+        error: undefined,
+        canRetry: false,
+      });
+      callbacks.onToast?.(pauseToastMessage(pauseReason, label), 'info');
+    };
+
+    const completeUploadJob = (
+      result: UploadResult,
+      {
+        loadedBytes,
+        totalBytes,
+        uploadedCount,
+        files,
+        skippedCount,
+      }: {
+        loadedBytes: number;
+        totalBytes: number;
+        uploadedCount: number;
+        files?: TransferFileEntry[];
+        skippedCount?: number;
+      }
+    ) => {
+      updateJob(id, {
+        status: 'completed',
+        percent: 100,
+        currentFileName: 'Complete',
+        ...(files !== undefined ? { files } : {}),
+        loadedBytes,
+        totalBytes,
+        durationMs: result.durationMs,
+        avgSpeedMBs: result.avgSpeedMBs,
+        uploadedCount,
+        failedCount: 0,
+        ...(skippedCount !== undefined ? { skippedCount } : {}),
+        error: undefined,
+        pausedReason: undefined,
+        canRetry: false,
+        speedMBs: undefined,
+        etaSecs: 0,
+      });
+
+      const finishedJob = jobs.find((j) => j.id === id);
+      if (finishedJob) {
+        callbacks.onUploadComplete?.({
+          job: finishedJob,
+          result,
+          items: runItems,
+          targetIds: meta.targetIds,
+        });
+      }
+
+      const privateSuffix =
+        meta.targetIds.length > 0
+          ? ` privately to ${meta.targetIds.length} peer${meta.targetIds.length > 1 ? 's' : ''}`
+          : '';
+      const timingSuffix = ` (${formatByteCount(loadedBytes)}) in ${formatDurationMs(result.durationMs)}${
+        result.avgSpeedMBs > 0 ? ` · ${result.avgSpeedMBs} MB/s` : ''
+      }`;
+      const completionMessage = `Beamed ${label}${privateSuffix}${timingSuffix}`;
+      tracker?.complete(completionMessage);
+      callbacks.onToast?.(completionMessage, 'success');
+      clearSensitiveState(state);
+    };
+
     const initialFiles = currentJob?.files?.map((entry) =>
       runItemKeys.has(entry.fileKey) && entry.status === 'failed'
         ? {
@@ -977,25 +1052,12 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
       }
 
       if (result.status === 'paused' || state.pauseRequested) {
-        const pauseReason = state.pauseReason || 'manual';
-        updateJob(id, {
-          status: 'paused',
-          pausedReason: pauseReason,
-          speedMBs: undefined,
-          etaSecs: undefined,
-          error: undefined,
-          canRetry: false,
-        });
-        callbacks.onToast?.(pauseToastMessage(pauseReason, label), 'info');
+        markUploadPaused();
         return;
       }
 
       if (result.status === 'cancelled' || myController.signal.aborted) {
-        state.chunkedFileIds?.clear();
-        state.preparedFilesCache?.clear();
-        state.abenc2SessionCache?.clear();
-        state.digestCache?.clear();
-        state.queuedRetryKeys?.clear();
+        clearUploadRuntimeCaches(state);
         const liveJob = jobs.find((j) => j.id === id);
         let nextFiles = liveJob?.files;
         let canRetry = true;
@@ -1188,46 +1250,13 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
         );
         const finalBytes = completedBytes > 0 ? completedBytes : result.totalBytes;
 
-        updateJob(id, {
-          status: 'completed',
-          percent: 100,
-          currentFileName: 'Complete',
+        completeUploadJob(result, {
           files: reconciledFiles,
           loadedBytes: finalBytes,
           totalBytes: originalTotalBytes > 0 ? originalTotalBytes : finalBytes,
-          durationMs: result.durationMs,
-          avgSpeedMBs: result.avgSpeedMBs,
           uploadedCount: completedCount,
-          failedCount: 0,
           skippedCount,
-          error: undefined,
-          pausedReason: undefined,
-          canRetry: false,
-          speedMBs: undefined,
-          etaSecs: 0,
         });
-
-        const finishedJob = jobs.find((j) => j.id === id);
-        if (finishedJob) {
-          callbacks.onUploadComplete?.({
-            job: finishedJob,
-            result,
-            items: runItems,
-            targetIds: meta.targetIds,
-          });
-        }
-
-        const privateSuffix =
-          meta.targetIds.length > 0
-            ? ` privately to ${meta.targetIds.length} peer${meta.targetIds.length > 1 ? 's' : ''}`
-            : '';
-        const timingSuffix = ` (${formatByteCount(finalBytes)}) in ${formatDurationMs(result.durationMs)}${
-          result.avgSpeedMBs > 0 ? ` · ${result.avgSpeedMBs} MB/s` : ''
-        }`;
-        const completionMessage = `Beamed ${label}${privateSuffix}${timingSuffix}`;
-        tracker?.complete(completionMessage);
-        callbacks.onToast?.(completionMessage, 'success');
-        clearSensitiveState(state);
         return;
       }
 
@@ -1320,67 +1349,21 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
         return;
       }
 
-      updateJob(id, {
-        status: 'completed',
-        percent: 100,
-        currentFileName: 'Complete',
+      completeUploadJob(result, {
         loadedBytes: result.totalBytes,
         totalBytes: result.totalBytes,
-        durationMs: result.durationMs,
-        avgSpeedMBs: result.avgSpeedMBs,
         uploadedCount: result.uploadedCount,
-        failedCount: 0,
-        error: undefined,
-        pausedReason: undefined,
-        canRetry: false,
-        speedMBs: undefined,
-        etaSecs: 0,
       });
-
-      const finishedJob = jobs.find((j) => j.id === id);
-      if (finishedJob) {
-        callbacks.onUploadComplete?.({
-          job: finishedJob,
-          result,
-          items: runItems,
-          targetIds: meta.targetIds,
-        });
-      }
-
-      const privateSuffix =
-        meta.targetIds.length > 0
-          ? ` privately to ${meta.targetIds.length} peer${meta.targetIds.length > 1 ? 's' : ''}`
-          : '';
-      const timingSuffix = ` (${formatByteCount(result.totalBytes)}) in ${formatDurationMs(result.durationMs)}${
-        result.avgSpeedMBs > 0 ? ` · ${result.avgSpeedMBs} MB/s` : ''
-      }`;
-      const completionMessage = `Beamed ${label}${privateSuffix}${timingSuffix}`;
-      tracker?.complete(completionMessage);
-      callbacks.onToast?.(completionMessage, 'success');
-      clearSensitiveState(state);
     } catch (err: any) {
       if (state.controller !== myController) {
         return;
       }
       if (state.pauseRequested) {
-        const pauseReason = state.pauseReason || 'manual';
-        updateJob(id, {
-          status: 'paused',
-          pausedReason: pauseReason,
-          speedMBs: undefined,
-          etaSecs: undefined,
-          error: undefined,
-          canRetry: false,
-        });
-        callbacks.onToast?.(pauseToastMessage(pauseReason, label), 'info');
+        markUploadPaused();
         return;
       }
       if (myController.signal.aborted) {
-        state.chunkedFileIds?.clear();
-        state.preparedFilesCache?.clear();
-        state.abenc2SessionCache?.clear();
-        state.digestCache?.clear();
-        state.queuedRetryKeys?.clear();
+        clearUploadRuntimeCaches(state);
         updateJob(id, {
           status: 'cancelled',
           speedMBs: undefined,
