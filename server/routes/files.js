@@ -4608,8 +4608,9 @@ function createFilesRouter(options) {
       let rangeEnd = fileSize - 1;
 
       if (rangeHeader) {
-        const match = rangeHeader.match(/bytes=(\d+)-(\d*)/);
-        if (!match) {
+        const trimmedRange = String(rangeHeader).trim();
+        const rangeMatch = /^bytes=(\d*)-(\d*)$/i.exec(trimmedRange);
+        if (!rangeMatch || (!rangeMatch[1] && !rangeMatch[2])) {
           res.setHeader('Content-Range', `bytes */${fileSize}`);
           return res.status(416).json({ error: 'Invalid Range header' });
         }
@@ -4617,17 +4618,29 @@ function createFilesRouter(options) {
           res.setHeader('Content-Range', 'bytes */0');
           return res.status(416).json({ error: 'Range Not Satisfiable' });
         }
-        rangeStart = parseInt(match[1], 10);
-        const parsedEnd = match[2] ? parseInt(match[2], 10) : fileSize - 1;
-        rangeEnd = Math.min(parsedEnd, fileSize - 1);
-        if (rangeStart >= fileSize || rangeStart > rangeEnd) {
-          res.setHeader('Content-Range', `bytes */${fileSize}`);
-          return res.status(416).json({ error: 'Range Not Satisfiable' });
+        if (!rangeMatch[1]) {
+          const suffixLength = parseInt(rangeMatch[2], 10);
+          if (!Number.isFinite(suffixLength) || suffixLength <= 0) {
+            res.setHeader('Content-Range', `bytes */${fileSize}`);
+            return res.status(416).json({ error: 'Range Not Satisfiable' });
+          }
+          rangeStart = Math.max(0, fileSize - suffixLength);
+          rangeEnd = fileSize - 1;
+        } else {
+          rangeStart = parseInt(rangeMatch[1], 10);
+          const parsedEnd = rangeMatch[2]
+            ? parseInt(rangeMatch[2], 10)
+            : fileSize - 1;
+          rangeEnd = Math.min(parsedEnd, fileSize - 1);
+          if (rangeStart >= fileSize || rangeStart > rangeEnd) {
+            res.setHeader('Content-Range', `bytes */${fileSize}`);
+            return res.status(416).json({ error: 'Range Not Satisfiable' });
+          }
         }
       }
 
       const parsedRange = rangeHeader
-        ? { start: rangeStart, end: rangeEnd }
+        ? { start: rangeStart, end: rangeEnd, fileSize }
         : null;
       let contentSha256 = !inlineSafe
         ? lookupCachedFileSha256(relFromUploads, stat)

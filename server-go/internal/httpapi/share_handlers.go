@@ -39,12 +39,21 @@ func (s *Server) registerShareRoutes() {
 }
 
 type shareGuardOptions struct {
-	requireSendMode       bool
-	includeRequirePinHint bool
+	requireSendMode         bool
+	includeRequirePinHint   bool
+	allowExhaustedWithLease bool
 }
 
 func (s *Server) validateShareAccess(w http.ResponseWriter, r *http.Request, opts shareGuardOptions) (share.Link, bool) {
-	link, err := s.shares.ValidateActive(r.PathValue("token"))
+	var (
+		link share.Link
+		err  error
+	)
+	if opts.allowExhaustedWithLease {
+		link, err = s.shares.ValidateActiveWithLease(r.PathValue("token"), clientIP(r))
+	} else {
+		link, err = s.shares.ValidateActive(r.PathValue("token"))
+	}
 	if err != nil {
 		writeShareErr(w, err)
 		return share.Link{}, false
@@ -93,8 +102,9 @@ func (s *Server) finishShareCreate(w http.ResponseWriter, link share.Link) {
 
 type trackingResponseWriter struct {
 	http.ResponseWriter
-	statusCode int
-	writeErr   error
+	statusCode   int
+	writeErr     error
+	bytesWritten int64
 }
 
 func (tw *trackingResponseWriter) WriteHeader(code int) {
@@ -104,6 +114,7 @@ func (tw *trackingResponseWriter) WriteHeader(code int) {
 
 func (tw *trackingResponseWriter) Write(p []byte) (int, error) {
 	n, err := tw.ResponseWriter.Write(p)
+	tw.bytesWritten += int64(n)
 	if err != nil && tw.writeErr == nil {
 		tw.writeErr = err
 	}
@@ -112,6 +123,79 @@ func (tw *trackingResponseWriter) Write(p []byte) (int, error) {
 
 func (tw *trackingResponseWriter) Unwrap() http.ResponseWriter {
 	return tw.ResponseWriter
+}
+
+func isAllASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// parseShareByteRange validates an HTTP Range header against fileSize before quota consumption.
+// Returns (nil, true) when no Range header is present, (range, true) for a valid single byte range,
+// or (nil, false) when the header is malformed, multi-range, or unsatisfiable (416).
+func parseShareByteRange(rangeHeader string, fileSize int64) (*share.ByteRange, bool) {
+	raw := strings.TrimSpace(rangeHeader)
+	if raw == "" {
+		return nil, true
+	}
+	if len(raw) < 6 || !strings.EqualFold(raw[:6], "bytes=") {
+		return nil, false
+	}
+	spec := strings.TrimSpace(raw[6:])
+	if spec == "" || strings.Contains(spec, ",") {
+		return nil, false
+	}
+	startStr, endStr, ok := strings.Cut(spec, "-")
+	if !ok {
+		return nil, false
+	}
+	startStr = strings.TrimSpace(startStr)
+	endStr = strings.TrimSpace(endStr)
+	if fileSize <= 0 {
+		return nil, false
+	}
+	if startStr == "" {
+		if !isAllASCIIDigits(endStr) {
+			return nil, false
+		}
+		suffix, err := strconv.ParseInt(endStr, 10, 64)
+		if err != nil || suffix <= 0 {
+			return nil, false
+		}
+		start := fileSize - suffix
+		if start < 0 {
+			start = 0
+		}
+		return &share.ByteRange{Start: start, End: fileSize - 1, FileSize: fileSize}, true
+	}
+	if !isAllASCIIDigits(startStr) {
+		return nil, false
+	}
+	start, err := strconv.ParseInt(startStr, 10, 64)
+	if err != nil || start < 0 || start >= fileSize {
+		return nil, false
+	}
+	end := fileSize - 1
+	if endStr != "" {
+		if !isAllASCIIDigits(endStr) {
+			return nil, false
+		}
+		parsedEnd, err := strconv.ParseInt(endStr, 10, 64)
+		if err != nil || parsedEnd < start {
+			return nil, false
+		}
+		if parsedEnd < end {
+			end = parsedEnd
+		}
+	}
+	return &share.ByteRange{Start: start, End: end, FileSize: fileSize}, true
 }
 
 func shareMaxDownloadsAny(l share.Link) any {
@@ -157,33 +241,31 @@ func writeSSEHeaders(w http.ResponseWriter) {
 	w.WriteHeader(http.StatusOK)
 }
 
-func (s *Server) consumeShareDownload(w http.ResponseWriter, tok string) (share.Link, bool) {
-	consumed, err := s.shares.ConsumeDownload(tok)
+func (s *Server) consumeShareDownloadWithRange(w http.ResponseWriter, tok, ip string, br *share.ByteRange) (share.Link, share.DownloadLeaseHandle, bool) {
+	consumed, handle, err := s.shares.ConsumeDownloadWithRange(tok, ip, br)
 	if err != nil {
 		writeShareErr(w, err)
-		return share.Link{}, false
-	}
-	if activeLink, ok := s.shares.BeginDownload(consumed.ID); ok {
-		consumed = activeLink
+		return share.Link{}, share.DownloadLeaseHandle{}, false
 	}
 	s.saveConfigState()
 	s.hub.Broadcast(shareDownloadBroadcastPayload("consumed", consumed))
 	s.hub.Broadcast(shareDownloadBroadcastPayload("download_started", consumed))
 	s.shares.NotifySSE(consumed.ID, shareReceiptSSEPayload("download_started", "send", consumed), false)
-	return consumed, true
+	return consumed, handle, true
 }
 
-func (s *Server) finishShareDownload(linkID string, completed bool) {
-	updated, ok := s.shares.FinishDownload(linkID, completed)
+func (s *Server) finishShareDownloadWithLease(handle share.DownloadLeaseHandle, streamCompleted, servedFullFile bool) {
+	res, ok := s.shares.FinishDownloadWithLease(handle, streamCompleted, servedFullFile)
 	if !ok {
 		return
 	}
+	updated := res.Link
 	s.saveConfigState()
-	if completed {
+	if res.DownloadCompleted {
 		s.hub.Broadcast(shareDownloadBroadcastPayload("download_completed", updated))
 		s.shares.NotifySSE(updated.ID, shareReceiptSSEPayload("download_completed", "send", updated), false)
 	}
-	if updated.IsExhausted() && updated.ActiveDownloads == 0 {
+	if res.CompletedExhausted && updated.ActiveDownloads == 0 && !res.HasActiveLeases {
 		s.shares.NotifySSE(updated.ID, shareReceiptSSEPayload("exhausted", "send", updated), true)
 		if updated.Ephemeral {
 			s.tryPurgeEphemeralLinkByID(updated.ID)
@@ -306,7 +388,7 @@ func (s *Server) serveSharePlannedZip(
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	consumed, ok := s.consumeShareDownload(w, tok)
+	consumed, handle, ok := s.consumeShareDownloadWithRange(w, tok, clientIP(r), nil)
 	if !ok {
 		return
 	}
@@ -316,8 +398,8 @@ func (s *Server) serveSharePlannedZip(
 	tw.Header().Set("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(zipName(consumed), `"`, "_")+`.zip"`)
 	tw.Header().Set("Cache-Control", "no-store")
 	streamErr := store.StreamPlannedZip(s.rateLimiter.WrapWriter(r.Context(), tw), plan)
-	completed := streamErr == nil && tw.writeErr == nil && r.Context().Err() == nil && tw.statusCode < 400
-	s.finishShareDownload(consumed.ID, completed)
+	completed := streamErr == nil && tw.writeErr == nil && r.Context().Err() == nil && tw.statusCode < 400 && tw.bytesWritten >= plan.TotalSize
+	s.finishShareDownloadWithLease(handle, completed, true)
 }
 
 func (s *Server) handleShareCreate(w http.ResponseWriter, r *http.Request) {
@@ -1234,7 +1316,7 @@ func (s *Server) handleSharePreview(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 	tok := r.PathValue("token")
-	link, ok := s.validateShareAccess(w, r, shareGuardOptions{requireSendMode: true})
+	link, ok := s.validateShareAccess(w, r, shareGuardOptions{requireSendMode: true, allowExhaustedWithLease: true})
 	if !ok {
 		return
 	}
@@ -1313,7 +1395,14 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 		http.ServeContent(w, r, baseName, info.ModTime(), f)
 		return
 	}
-	consumed, ok := s.consumeShareDownload(w, tok)
+	fileSize := info.Size()
+	parsedRange, rangeValid := parseShareByteRange(r.Header.Get("Range"), fileSize)
+	if !rangeValid {
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", fileSize))
+		writeJSON(w, http.StatusRequestedRangeNotSatisfiable, map[string]string{"error": "Range Not Satisfiable"})
+		return
+	}
+	_, handle, ok := s.consumeShareDownloadWithRange(w, tok, clientIP(r), parsedRange)
 	if !ok {
 		return
 	}
@@ -1321,8 +1410,13 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 	tw.Header().Set("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(baseName, `"`, "_")+`"`)
 	tw.Header().Set("Cache-Control", "no-store")
 	http.ServeContent(tw, r, baseName, info.ModTime(), f)
-	completed := tw.writeErr == nil && r.Context().Err() == nil && tw.statusCode < 400
-	s.finishShareDownload(consumed.ID, completed)
+	expectedBytes := fileSize
+	if parsedRange != nil && tw.statusCode == http.StatusPartialContent {
+		expectedBytes = parsedRange.End - parsedRange.Start + 1
+	}
+	completed := tw.writeErr == nil && r.Context().Err() == nil && tw.statusCode < 400 && tw.bytesWritten >= expectedBytes
+	servedFullFile := tw.statusCode == http.StatusOK
+	s.finishShareDownloadWithLease(handle, completed, servedFullFile)
 }
 
 func (s *Server) handleShareUpload(w http.ResponseWriter, r *http.Request) {
