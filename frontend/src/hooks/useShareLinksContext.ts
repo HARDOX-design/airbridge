@@ -105,7 +105,7 @@ export function useShareLinksController({
       if (result.ok) {
         toast?.(t('shareLink.revoked'));
       } else {
-        toast?.(result.error || 'Could not revoke share link', 'error');
+        toast?.(result.error || t('shareLink.revokeError'), 'error');
       }
       return result;
     },
@@ -128,9 +128,13 @@ export function useShareLinksController({
         const result = await decideRequest(linkId, requestId, decision);
         const toast = callOptions?.showToast ?? showToastRef.current;
         if (result.ok) {
-          toast?.(decision === 'accept' ? 'Guest request accepted' : 'Guest request declined');
+          toast?.(
+            decision === 'accept'
+              ? t('shareLink.requestAcceptedToast')
+              : t('shareLink.requestDeclinedToast')
+          );
         } else {
-          toast?.(result.error || 'Could not process guest request', 'error');
+          toast?.(result.error || t('shareLink.requestDecisionError'), 'error');
         }
         return result;
       } finally {
@@ -140,7 +144,7 @@ export function useShareLinksController({
         setDecidingShareRequestId((curr) => (curr === requestId ? null : curr));
       }
     },
-    [decideRequest]
+    [decideRequest, t]
   );
 
   return useMemo<ShareLinksContextValue>(

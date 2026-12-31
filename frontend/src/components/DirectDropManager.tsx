@@ -21,12 +21,14 @@ import { AccessibleModal } from './AccessibleModal';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { ProgressBar } from './ProgressBar';
 import { ScrollableRegion } from './ScrollableRegion';
+import { ShortcutKeyBadge } from './ShortcutKeyBadge';
 import { useAnnouncer, type ProgressAnnouncer } from '../hooks/useAnnouncer';
 import { useFocusTransition } from '../hooks/useFocusTransition';
 import { getDeferredEnglishLang, useTranslation } from '../i18n';
 import type { ShowToastOptions } from '../hooks/useWebSocket';
 import { isAbortError } from '../utils/abortError';
-import { getAuthHeaders } from '../utils/device';
+import { getAuthHeaders, getDeviceId } from '../utils/device';
+import { getDirectDropVerificationCode } from '../utils/verificationCode';
 import {
   directDropReducer,
   INITIAL_DIRECT_DROP_STATE,
@@ -48,6 +50,10 @@ import {
 } from '../utils/directPrefs';
 import { isMobileDevice } from '../utils/downloadCapabilities';
 import { formatByteCount } from '../utils/formatDuration';
+import {
+  shouldIgnoreModalEnterTarget,
+  shouldIgnoreModalShortcutEvent,
+} from '../utils/modalShortcutGuards';
 import { serverUrl } from '../utils/serverUrl';
 import { withTransferGuard } from '../utils/transferGuard';
 import {
@@ -92,6 +98,12 @@ import {
   type DirectBatchRole,
   type DirectBatchState,
 } from '../utils/directBatchMachine';
+import {
+  generateBatchThumbnails,
+  generateDirectThumbnail,
+  isThumbnailCandidateFile,
+  sanitizeThumbnailDataUrl,
+} from '../utils/directThumbnail';
 import {
   completeP2pReceiveTransfer,
   finalizePendingZipOnCancel,
@@ -231,6 +243,7 @@ function getStatusMeta(
 
 export interface DirectDropManagerProps {
   myDeviceName: string;
+  myDeviceId?: string;
   sendDirectSignal: (targetId: string, signal: Record<string, unknown>) => boolean;
   pendingSend: { peerId: string; peerName: string; files: File[]; nonce: number } | null;
   onClearPendingSend: () => void;
@@ -247,6 +260,7 @@ export interface DirectDropManagerProps {
 
 const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   myDeviceName,
+  myDeviceId,
   sendDirectSignal,
   pendingSend,
   onClearPendingSend,
@@ -267,6 +281,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   const [deliveryMode, setDeliveryMode] = useState<DirectDeliveryMode>('direct');
   const [isComposerDragOver, setIsComposerDragOver] = useState(false);
   const [batchState, setBatchState] = useState<DirectBatchState>(INITIAL_DIRECT_BATCH_STATE);
+  const [failedThumbnails, setFailedThumbnails] = useState<Record<string, true>>({});
 
   const composerFileInputRef = useRef<HTMLInputElement | null>(null);
   const composerFolderInputRef = useRef<HTMLInputElement | null>(null);
@@ -302,6 +317,12 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   const batchReceiveRootNameRef = useRef<string>('');
   const activePipeFetchRef = useRef<string>('');
   const activePipeAbortRef = useRef<AbortController | null>(null);
+  const offerSequenceRef = useRef<number>(0);
+  const mountedRef = useRef<boolean>(true);
+
+  const markThumbnailFailed = useCallback((key: string) => {
+    setFailedThumbnails((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
+  }, []);
 
   const clearBatchReceiveSaver = useCallback(() => {
     if (activePipeAbortRef.current) {
@@ -440,8 +461,11 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   }, [activeTransferId, getTransportRegistry]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
       clearQueueTimer();
+      mountedRef.current = false;
+      offerSequenceRef.current += 1;
       clearBatchAckTimer();
       clearBatchAcceptTimer();
       clearBatchReceiveSaver();
@@ -450,6 +474,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   }, [clearBatchAcceptTimer, clearBatchAckTimer, clearBatchReceiveSaver, clearQueueTimer]);
 
   const resetAll = useCallback(() => {
+    offerSequenceRef.current += 1;
     clearQueueTimer();
     clearBatchAckTimer();
     clearBatchAcceptTimer();
@@ -469,6 +494,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     setComposerItems([]);
     setDeliveryMode('direct');
     setIsComposerDragOver(false);
+    setFailedThumbnails({});
     dispatch({ type: 'RESET' });
   }, [clearBatchAcceptTimer, clearBatchAckTimer, clearBatchReceiveSaver, clearQueueTimer, dispatchBatch]);
 
@@ -526,49 +552,72 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
         queueRef.current = null;
         return false;
       }
-      const transferId = makeOpaqueId('tx');
-      const sessionId = makeOpaqueId('dd');
-      sendFileRef.current = file;
 
-      const sent = sendDirectSignal(q.peerId, {
-        kind: 'invite',
-        sessionId,
-        name: file.name,
-        size: file.size,
-        mime: file.type || 'application/octet-stream',
-        batchId: q.files.length > 1 ? q.batchId : undefined,
-        batchIndex: q.files.length > 1 ? q.index + 1 : undefined,
-        batchTotal: q.files.length > 1 ? q.files.length : undefined,
-      });
-      if (!sent) {
-        showToast(t('directDrop.wsDisconnected'), 'error');
-        sendFileRef.current = null;
-        queueRef.current = null;
-        if (stateRef.current.phase === 'advancing') {
-          dispatch({ type: 'RESET' });
+      const emitInvite = (thumbnailDataUrl?: string) => {
+        if (!mountedRef.current || queueRef.current !== q) {
+          return false;
         }
-        return false;
-      }
-      scheduleInviteAcceptTimeout(transferId, q.peerName, {
-        beforeDispatch: () => {
-          clearQueueTimer();
+        const transferId = makeOpaqueId('tx');
+        const sessionId = makeOpaqueId('dd');
+        sendFileRef.current = file;
+
+        const sent = sendDirectSignal(q.peerId, {
+          kind: 'invite',
+          sessionId,
+          name: file.name,
+          size: file.size,
+          mime: file.type || 'application/octet-stream',
+          ...(thumbnailDataUrl ? { thumbnailDataUrl } : {}),
+          batchId: q.files.length > 1 ? q.batchId : undefined,
+          batchIndex: q.files.length > 1 ? q.index + 1 : undefined,
+          batchTotal: q.files.length > 1 ? q.files.length : undefined,
+        });
+        if (!sent) {
+          showToast(t('directDrop.wsDisconnected'), 'error');
           sendFileRef.current = null;
           queueRef.current = null;
-        },
-      });
-      dispatch({
-        type: 'START_SEND',
-        transferId,
-        sessionId,
-        peerId: q.peerId,
-        peerName: q.peerName,
-        filename: file.name,
-        size: file.size,
-        mime: file.type || 'application/octet-stream',
-        batchId: q.files.length > 1 ? q.batchId : '',
-        batchIndex: q.files.length > 1 ? q.index + 1 : 0,
-        batchTotal: q.files.length > 1 ? q.files.length : 0,
-      });
+          if (stateRef.current.phase === 'advancing') {
+            dispatch({ type: 'RESET' });
+          }
+          return false;
+        }
+        scheduleInviteAcceptTimeout(transferId, q.peerName, {
+          beforeDispatch: () => {
+            clearQueueTimer();
+            sendFileRef.current = null;
+            queueRef.current = null;
+          },
+        });
+        dispatch({
+          type: 'START_SEND',
+          transferId,
+          sessionId,
+          peerId: q.peerId,
+          peerName: q.peerName,
+          filename: file.name,
+          size: file.size,
+          mime: file.type || 'application/octet-stream',
+          batchId: q.files.length > 1 ? q.batchId : '',
+          batchIndex: q.files.length > 1 ? q.index + 1 : 0,
+          batchTotal: q.files.length > 1 ? q.files.length : 0,
+        });
+        return true;
+      };
+
+      const seq = ++offerSequenceRef.current;
+      if (!isThumbnailCandidateFile(file)) {
+        return emitInvite();
+      }
+
+      void generateDirectThumbnail(file)
+        .then((thumbnailDataUrl) => {
+          if (offerSequenceRef.current !== seq) return;
+          emitInvite(thumbnailDataUrl);
+        })
+        .catch(() => {
+          if (offerSequenceRef.current !== seq) return;
+          emitInvite();
+        });
       return true;
     },
     [clearQueueTimer, scheduleInviteAcceptTimeout, sendDirectSignal, showToast, t]
@@ -1143,6 +1192,9 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
       fileId: nextRow.fileId,
       size: nextRow.size,
       mime: nextRow.mime,
+      ...(curBatch.legacyFallback && nextRow.thumbnailDataUrl
+        ? { thumbnailDataUrl: nextRow.thumbnailDataUrl }
+        : {}),
       batchId: curBatch.batchId,
       batchIndex,
       batchTotal,
@@ -1215,30 +1267,53 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
       setDeliveryMode('direct');
       setIsComposerDragOver(false);
 
-      const sent = sendDirectSignal(peerId, {
-        kind: 'batch_offer',
-        batchId,
-        sessionId,
-        folderName: folderName || undefined,
-        files: toBatchManifest(rows),
-        totalSize,
-      });
-      if (!sent) {
-        showToast(t('directDrop.wsDisconnected'), 'error');
-        resetAll();
+      const emitBatchOffer = (offerRows: DirectBatchRow[]) => {
+        if (!mountedRef.current) return;
+        const sent = sendDirectSignal(peerId, {
+          kind: 'batch_offer',
+          batchId,
+          sessionId,
+          folderName: folderName || undefined,
+          files: toBatchManifest(offerRows),
+          totalSize,
+        });
+        if (!sent) {
+          showToast(t('directDrop.wsDisconnected'), 'error');
+          resetAll();
+          return;
+        }
+
+        dispatchBatch({
+          type: 'START_OFFER',
+          batchId,
+          sessionId,
+          peerId,
+          peerName,
+          folderName,
+          rows: offerRows,
+        });
+        armBatchOfferAckTimer(batchId);
+      };
+
+      const seq = ++offerSequenceRef.current;
+      const hasThumbnailCandidates = rows.some((row) => isThumbnailCandidateFile(row.file));
+      if (!hasThumbnailCandidates) {
+        emitBatchOffer(rows);
         return;
       }
 
-      dispatchBatch({
-        type: 'START_OFFER',
-        batchId,
-        sessionId,
-        peerId,
-        peerName,
-        folderName,
-        rows,
-      });
-      armBatchOfferAckTimer(batchId);
+      void generateBatchThumbnails(rows.map((row) => row.file))
+        .then((thumbnails) => {
+          if (offerSequenceRef.current !== seq) return;
+          const rowsWithThumbnails = rows.map((row, idx) =>
+            thumbnails[idx] ? { ...row, thumbnailDataUrl: thumbnails[idx] } : row
+          );
+          emitBatchOffer(rowsWithThumbnails);
+        })
+        .catch(() => {
+          if (offerSequenceRef.current !== seq) return;
+          emitBatchOffer(rows);
+        });
     },
     [
       armBatchOfferAckTimer,
@@ -1839,6 +1914,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
         const filename = String(sig.name || 'transfer.bin');
         const size = Number(sig.size) || 0;
         const mime = String(sig.mime || 'application/octet-stream');
+        const thumbnailDataUrl = sanitizeThumbnailDataUrl(sig.thumbnailDataUrl);
         const trusted = isAutoAcceptPeer(fromId);
         const batchMatches = Boolean(batchId && batchId === acceptedBatchIdRef.current);
 
@@ -1863,6 +1939,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
             batchTotal,
             autoAccept: true,
             trusted: curBatch.autoAccepted || trusted,
+            thumbnailDataUrl,
           });
           sendDirectSignal(fromId, {
             kind: 'accept',
@@ -1896,6 +1973,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
           batchTotal,
           autoAccept,
           trusted,
+          thumbnailDataUrl,
         });
         if (autoAccept) {
           sendDirectSignal(fromId, {
@@ -2693,25 +2771,12 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Enter') return;
-      if (e.defaultPrevented || e.isComposing || e.repeat) return;
-      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      if (shouldIgnoreModalShortcutEvent(e)) return;
 
-      const target = e.target instanceof HTMLElement ? e.target : null;
-      if (target) {
-        if (
-          target.isContentEditable ||
-          target.closest(
-            'input, textarea, select, [contenteditable=""], [contenteditable="true"], a[href], [role="link"]'
-          )
-        ) {
-          return;
-        }
-        const activeAcceptBtn = isIncomingBatchOffer
-          ? batchAcceptButtonRef.current
-          : singleAcceptButtonRef.current;
-        const button = target.closest('button, [role="button"]');
-        if (button && button !== activeAcceptBtn) return;
-      }
+      const activeAcceptBtn = isIncomingBatchOffer
+        ? batchAcceptButtonRef.current
+        : singleAcceptButtonRef.current;
+      if (shouldIgnoreModalEnterTarget(e.target, activeAcceptBtn)) return;
 
       if (isIncomingBatchOffer) {
         if (incomingBatchSelectedCount === 0) return;
@@ -3040,6 +3105,21 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   if (batchState.phase !== 'idle' && batchState.phase !== 'canceled' && batchState.rows.length > 0) {
     const isIncoming = batchState.role === 'incoming' && batchState.phase === 'awaiting_accept';
     const isSender = batchState.role === 'sending';
+    const showBatchVerify =
+      isIncoming ||
+      batchState.phase === 'offering' ||
+      (batchState.phase === 'awaiting_accept' && isSender);
+    const batchTotalOfferedBytes = batchState.rows.reduce((sum, row) => sum + row.size, 0);
+    const batchVerifyCode = showBatchVerify
+      ? getDirectDropVerificationCode({
+          sessionId: batchState.sessionId || batchState.batchId,
+          myDeviceId: myDeviceId || getDeviceId(),
+          peerId: batchState.peerId,
+          itemLabel: batchState.folderName || String(batchState.rows.length),
+          totalBytes: batchTotalOfferedBytes,
+          kind: 'batch',
+        })
+      : '';
     const sel = summarizeBatchSelection(batchState.rows);
     const selectedRows = batchState.rows.filter((r) => r.selected);
     const showZipChoice =
@@ -3169,6 +3249,22 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
 
         {/* Modal Body */}
         <div className="px-6 pb-4">
+          {batchVerifyCode && (
+            <div
+              data-testid="direct-drop-batch-sas"
+              className="mb-3 px-3 py-2 rounded-xl border flex items-center justify-between gap-2 text-xs"
+              style={{ background: 'var(--surface-alt)', borderColor: 'var(--border)' }}
+              title={t('pairing.verifyCodeHint')}
+            >
+              <span style={{ color: 'var(--text-secondary)' }}>{t('pairing.verifyCodeLabel')}</span>
+              <span
+                className="font-mono font-bold tracking-[0.14em] tabular-nums"
+                style={{ color: 'var(--accent)' }}
+              >
+                {batchVerifyCode}
+              </span>
+            </div>
+          )}
           {/* Folder Selection Toolbar */}
           <div className="flex items-center justify-between gap-2 mb-2 px-0.5">
             <div className="flex items-center gap-1.5 min-w-0" style={{ color: 'var(--text-primary)' }}>
@@ -3215,6 +3311,9 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                 row.size > 0 ? Math.min(100, Math.round((row.transferred / row.size) * 100)) : 0;
 
               if (isIncoming) {
+                const thumbKey = `${batchState.batchId}:${row.fileId}`;
+                const validThumbnail = sanitizeThumbnailDataUrl(row.thumbnailDataUrl);
+                const showThumbnail = Boolean(validThumbnail && !failedThumbnails[thumbKey]);
                 return (
                   <label
                     key={row.fileId}
@@ -3234,7 +3333,25 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                         }
                         className="w-4 h-4 rounded border accent-blue-600 shrink-0"
                       />
-                      {renderFileTypeIcon(row.name, row.mime, isMuted)}
+                      {showThumbnail ? (
+                        <div
+                          className="w-9 h-9 rounded-lg overflow-hidden shrink-0 border flex items-center justify-center"
+                          style={{
+                            borderColor: 'var(--border)',
+                            background: 'var(--surface)',
+                          }}
+                        >
+                          <img
+                            src={validThumbnail}
+                            alt=""
+                            className={`w-full h-full object-cover ${isMuted ? 'opacity-50' : ''}`}
+                            data-testid={`batch-row-thumb-${row.fileId}`}
+                            onError={() => markThumbnailFailed(thumbKey)}
+                          />
+                        </div>
+                      ) : (
+                        renderFileTypeIcon(row.name, row.mime, isMuted)
+                      )}
                       <div className="min-w-0">
                         <span
                           className="block text-sm truncate"
@@ -3407,14 +3524,11 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                 }}
               >
                 <span>{t('incomingTransfer.decline')}</span>
-                <kbd
-                  aria-hidden="true"
-                  lang="en"
-                  className="hidden sm:inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none"
+                <ShortcutKeyBadge
                   style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
                 >
                   Esc
-                </kbd>
+                </ShortcutKeyBadge>
               </button>
               <div className="flex items-center gap-2 min-w-0">
                 {showZipChoice && (
@@ -3451,13 +3565,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                       size: formatByteCount(sel.selectedBytes),
                     })}
                   </span>
-                  <kbd
-                    aria-hidden="true"
-                    lang="en"
-                    className="hidden sm:inline-flex items-center rounded border border-current/25 px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none shrink-0"
-                  >
-                    Enter
-                  </kbd>
+                  <ShortcutKeyBadge className="border-current/25 shrink-0">Enter</ShortcutKeyBadge>
                 </button>
               </div>
             </>
@@ -3518,6 +3626,19 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   const isAdvancing = state.phase === 'advancing';
   const isError = state.phase === 'failed';
   const isIncoming = state.phase === 'incoming';
+  const showSingleVerify =
+    Boolean(state.sessionId) &&
+    (isIncoming || (state.phase === 'negotiating' && state.role === 'sending'));
+  const singleVerifyCode = showSingleVerify
+    ? getDirectDropVerificationCode({
+        sessionId: state.sessionId,
+        myDeviceId: myDeviceId || getDeviceId(),
+        peerId: state.peerId,
+        itemLabel: state.filename,
+        totalBytes: state.size,
+        kind: 'single',
+      })
+    : '';
   const isTransferring = state.phase === 'transferring_p2p' || state.phase === 'transferring_pipe';
   const etaText = isDone || isAdvancing || isError ? '' : formatEta(state.etaSecs, t);
   const errorMessage = state.phase === 'failed' ? state.error : '';
@@ -3592,6 +3713,22 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
         className="rounded-xl p-3 mb-4"
         style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
       >
+        {isIncoming && (() => {
+          const singleThumb = sanitizeThumbnailDataUrl(state.thumbnailDataUrl);
+          if (!singleThumb || failedThumbnails[state.transferId]) return null;
+          return (
+            <div className="mb-2.5 flex justify-center">
+              <img
+                src={singleThumb}
+                alt=""
+                className="max-h-32 max-w-full rounded-lg object-contain border"
+                style={{ borderColor: 'var(--border)', background: 'var(--surface)' }}
+                data-testid="direct-drop-incoming-thumb"
+                onError={() => markThumbnailFailed(state.transferId)}
+              />
+            </div>
+          );
+        })()}
         <p className="text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
           {state.filename}
         </p>
@@ -3635,6 +3772,22 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
         >
           {errorMessage}
         </LiveStatusRegion>
+        {singleVerifyCode && (
+          <div
+            data-testid="direct-drop-single-sas"
+            className="mt-2.5 pt-2.5 border-t flex items-center justify-between gap-2 text-xs"
+            style={{ borderColor: 'var(--border)' }}
+            title={t('pairing.verifyCodeHint')}
+          >
+            <span style={{ color: 'var(--text-secondary)' }}>{t('pairing.verifyCodeLabel')}</span>
+            <span
+              className="font-mono font-bold tracking-[0.14em] tabular-nums"
+              style={{ color: 'var(--accent)' }}
+            >
+              {singleVerifyCode}
+            </span>
+          </div>
+        )}
       </div>
 
       {isIncoming && state.peerId && (
@@ -3678,14 +3831,11 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
             }}
           >
             <span>{t('incomingTransfer.decline')}</span>
-            <kbd
-              aria-hidden="true"
-              lang="en"
-              className="hidden sm:inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none"
+            <ShortcutKeyBadge
               style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
             >
               Esc
-            </kbd>
+            </ShortcutKeyBadge>
           </button>
           <button
             ref={singleAcceptButtonRef}
@@ -3697,13 +3847,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
           >
             <Check className="w-3.5 h-3.5" aria-hidden="true" />
             <span>{t('common.accept')}</span>
-            <kbd
-              aria-hidden="true"
-              lang="en"
-              className="hidden sm:inline-flex items-center rounded border border-current/25 px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none shrink-0"
-            >
-              Enter
-            </kbd>
+            <ShortcutKeyBadge className="border-current/25 shrink-0">Enter</ShortcutKeyBadge>
           </button>
         </div>
       ) : (

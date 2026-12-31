@@ -1,6 +1,7 @@
 import type { ShareLinkRecord } from '../hooks/useShareLinks.ts';
 import { isEncryptedPayloadFilename } from './e2ee.ts';
 import { isPreviewableFile } from './filePreview.ts';
+import { serverOrigin } from './serverUrl.ts';
 
 export const SHARE_LINK_UPDATED_EVENT = 'airbridge_share_links_updated';
 export const SHARE_LINK_FALLBACK_POLL_MS = 15_000;
@@ -240,6 +241,57 @@ export function countEncryptedShareTargets(
     }
   }
   return count;
+}
+
+export interface ShareOriginServerInfo {
+  primaryIp: string;
+  port: number;
+  httpsPort?: number | null;
+}
+
+/**
+ * Returns true when a send-mode ShareLinkRecord contains at least one non-directory
+ * `.abenc` encrypted file. Falls back to top-level `{ name, isDirectory }` for legacy
+ * single-file records whose `items` array is empty.
+ */
+export function hasEncryptedShareLinkTarget(
+  record: Pick<ShareLinkRecord, 'mode' | 'items' | 'name' | 'isDirectory'> | null | undefined
+): boolean {
+  if (!record || record.mode !== 'send') return false;
+  const targets: ReadonlyArray<ShareTargetItemDescriptor> =
+    Array.isArray(record.items) && record.items.length > 0
+      ? record.items
+      : [{ name: record.name, isDirectory: record.isDirectory }];
+  return countEncryptedShareTargets(targets) > 0;
+}
+
+/**
+ * Formats the share origin using `https://` with `serverInfo.httpsPort` when HTTPS is
+ * selected and available, otherwise `http://` with `serverInfo.port`. Falls back to
+ * `serverOrigin()` when `serverInfo` is unavailable.
+ */
+export function resolveShareOrigin(
+  serverInfo: ShareOriginServerInfo | null | undefined,
+  preferHttps = false
+): string {
+  if (serverInfo) {
+    if (preferHttps && serverInfo.httpsPort) {
+      return `https://${serverInfo.primaryIp}:${serverInfo.httpsPort}`;
+    }
+    return `http://${serverInfo.primaryIp}:${serverInfo.port}`;
+  }
+  return typeof window !== 'undefined' ? serverOrigin() : '';
+}
+
+/**
+ * Resolves the default share origin for a ShareLinkRecord, automatically choosing
+ * HTTPS when the link targets encrypted `.abenc` content and HTTPS is available.
+ */
+export function resolveShareLinkOrigin(
+  record: Pick<ShareLinkRecord, 'mode' | 'items' | 'name' | 'isDirectory'> | null | undefined,
+  serverInfo: ShareOriginServerInfo | null | undefined
+): string {
+  return resolveShareOrigin(serverInfo, hasEncryptedShareLinkTarget(record));
 }
 
 export interface EncryptedBundleLimitWarningInput {

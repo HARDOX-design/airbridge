@@ -1,13 +1,11 @@
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useId, useMemo, useState } from 'react';
 import {
   Anchor,
   Bell,
-  Check,
   ChevronDown,
   ChevronUp,
   Cloud,
   Compass,
-  Copy,
   Download,
   Feather,
   Flame,
@@ -23,12 +21,17 @@ import {
   Zap,
   type LucideIcon,
 } from 'lucide-react';
-import { copyToClipboard } from '../utils/clipboard';
+import { AccessibleCopyButton } from './AccessibleCopyButton';
 import {
   buildTlsVisualFingerprint,
   type TlsVisualColorToken,
   type TlsVisualIconKey,
 } from '../utils/tlsVisualFingerprint';
+import {
+  buildTlsCertInstallTarget,
+  detectTlsTrustPlatform,
+  type TlsTrustPlatform,
+} from '../utils/tlsTrust';
 import { useTranslation } from '../i18n';
 
 const ICON_COMPONENTS: Record<TlsVisualIconKey, LucideIcon> = {
@@ -65,9 +68,11 @@ export interface TlsFingerprintCardProps {
   fingerprint?: string | null;
   label: string;
   certDownloadHref?: string;
+  profileDownloadHref?: string;
   onCopy?: () => void | Promise<void>;
   copied?: boolean;
   onCopied?: () => void;
+  announceCopyStatus?: boolean;
   defaultShowHex?: boolean;
   className?: string;
 }
@@ -76,17 +81,30 @@ export const TlsFingerprintCard: React.FC<TlsFingerprintCardProps> = ({
   fingerprint,
   label,
   certDownloadHref,
+  profileDownloadHref,
   onCopy,
   copied: controlledCopied,
   onCopied,
+  announceCopyStatus = true,
   defaultShowHex = false,
   className = '',
 }) => {
   const { t } = useTranslation();
   const hexPanelId = useId();
+  const visualGridDescriptionId = useId();
+  const trustPanelId = useId();
+  const detectedPlatform = useMemo(() => detectTlsTrustPlatform(), []);
   const [showHex, setShowHex] = useState(defaultShowHex);
-  const [internalCopied, setInternalCopied] = useState(false);
-  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [showTrustSetup, setShowTrustSetup] = useState(false);
+  const [selectedPlatform, setSelectedPlatform] = useState<TlsTrustPlatform>(detectedPlatform);
+
+  const installTarget = useMemo(
+    () =>
+      certDownloadHref
+        ? buildTlsCertInstallTarget(detectedPlatform, certDownloadHref, profileDownloadHref)
+        : null,
+    [certDownloadHref, detectedPlatform, profileDownloadHref],
+  );
 
   const trimmedFingerprint = typeof fingerprint === 'string' ? fingerprint.trim() : '';
   const cells = useMemo(
@@ -94,38 +112,9 @@ export const TlsFingerprintCard: React.FC<TlsFingerprintCardProps> = ({
     [trimmedFingerprint],
   );
 
-  useEffect(() => {
-    return () => {
-      if (copiedTimerRef.current) {
-        clearTimeout(copiedTimerRef.current);
-      }
-    };
-  }, []);
-
   if (!trimmedFingerprint || cells.length === 0) {
     return null;
   }
-
-  const isCopied = controlledCopied !== undefined ? controlledCopied : internalCopied;
-
-  const handleCopy = async () => {
-    if (onCopy) {
-      await onCopy();
-      return;
-    }
-    const ok = await copyToClipboard(trimmedFingerprint);
-    if (ok) {
-      setInternalCopied(true);
-      onCopied?.();
-      if (copiedTimerRef.current) {
-        clearTimeout(copiedTimerRef.current);
-      }
-      copiedTimerRef.current = setTimeout(() => {
-        setInternalCopied(false);
-        copiedTimerRef.current = null;
-      }, 2000);
-    }
-  };
 
   return (
     <div
@@ -145,39 +134,33 @@ export const TlsFingerprintCard: React.FC<TlsFingerprintCardProps> = ({
           {label}
         </span>
         <div className="flex items-center gap-1.5 shrink-0">
-          {certDownloadHref && (
+          {installTarget && (
             <a
-              href={certDownloadHref}
-              download="airbridge-local-cert.pem"
+              href={installTarget.href}
+              data-testid="tls-cert-install-link"
               className="ab-btn ab-btn-ghost ab-target-min px-2 py-1 min-h-[24px] rounded-lg text-[11px] shrink-0 inline-flex items-center gap-1"
             >
               <Download className="w-3 h-3" aria-hidden="true" />
-              <span>{t('pairing.certDownload')}</span>
+              <span>
+                {installTarget.isIosProfile
+                  ? t('tlsTrust.installProfileShort')
+                  : t('pairing.certDownload')}
+              </span>
             </a>
           )}
-          <button
-            type="button"
+          <AccessibleCopyButton
             data-testid="tls-fingerprint-copy"
-            onClick={() => void handleCopy()}
-            aria-label={t('officeSecurity.copyTlsFingerprint')}
+            statusTestId="tls-fingerprint-copy-status"
+            text={onCopy ? undefined : trimmedFingerprint}
+            onCopy={onCopy}
+            copied={controlledCopied}
+            onCopied={onCopied}
+            description={t('officeSecurity.copyTlsFingerprint')}
+            copiedStatusMessage={t('officeSecurity.tlsFingerprintCopied')}
+            announceStatus={announceCopyStatus}
+            copiedLabelStyle={{ color: 'var(--status-success-text)' }}
             className="ab-btn ab-btn-ghost ab-target-min px-2 py-1 min-h-[24px] rounded-lg text-[11px] shrink-0 inline-flex items-center gap-1"
-          >
-            {isCopied ? (
-              <>
-                <Check
-                  className="w-3 h-3"
-                  style={{ color: 'var(--status-success-text)' }}
-                  aria-hidden="true"
-                />
-                <span style={{ color: 'var(--status-success-text)' }}>{t('common.copied')}</span>
-              </>
-            ) : (
-              <>
-                <Copy className="w-3 h-3" aria-hidden="true" />
-                <span>{t('common.copy')}</span>
-              </>
-            )}
-          </button>
+          />
         </div>
       </div>
 
@@ -187,6 +170,7 @@ export const TlsFingerprintCard: React.FC<TlsFingerprintCardProps> = ({
           dir="ltr"
           role="img"
           aria-label={t('tlsFingerprint.visualGridAriaLabel')}
+          aria-describedby={visualGridDescriptionId}
           data-testid="tls-fingerprint-grid"
           className="grid grid-cols-4 gap-1 p-1.5 rounded-lg border shrink-0"
           style={{
@@ -210,28 +194,143 @@ export const TlsFingerprintCard: React.FC<TlsFingerprintCardProps> = ({
             );
           })}
         </div>
+        <span id={visualGridDescriptionId} className="sr-only">
+          {t('tlsFingerprint.visualGridDescription', { fingerprint: trimmedFingerprint })}
+        </span>
 
         <div className="min-w-0 flex-1 space-y-2 text-start">
           <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
             {t('tlsFingerprint.compareHint')}
           </p>
-          <button
-            type="button"
-            data-testid="tls-fingerprint-toggle"
-            aria-expanded={showHex}
-            aria-controls={showHex ? hexPanelId : undefined}
-            onClick={() => setShowHex((prev) => !prev)}
-            className="ab-btn ab-btn-ghost ab-target-min px-2 py-1 min-h-[24px] rounded-lg text-[11px] inline-flex items-center gap-1"
-          >
-            <span>{showHex ? t('tlsFingerprint.hideHex') : t('tlsFingerprint.showHex')}</span>
-            {showHex ? (
-              <ChevronUp className="w-3 h-3" aria-hidden="true" />
-            ) : (
-              <ChevronDown className="w-3 h-3" aria-hidden="true" />
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="tls-fingerprint-toggle"
+              aria-expanded={showHex}
+              aria-controls={showHex ? hexPanelId : undefined}
+              onClick={() => setShowHex((prev) => !prev)}
+              className="ab-btn ab-btn-ghost ab-target-min px-2 py-1 min-h-[24px] rounded-lg text-[11px] inline-flex items-center gap-1"
+            >
+              <span>{showHex ? t('tlsFingerprint.hideHex') : t('tlsFingerprint.showHex')}</span>
+              {showHex ? (
+                <ChevronUp className="w-3 h-3" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="w-3 h-3" aria-hidden="true" />
+              )}
+            </button>
+            {installTarget && (
+              <button
+                type="button"
+                data-testid="tls-trust-drawer-toggle"
+                aria-expanded={showTrustSetup}
+                aria-controls={showTrustSetup ? trustPanelId : undefined}
+                onClick={() => setShowTrustSetup((prev) => !prev)}
+                className="ab-btn ab-btn-ghost ab-target-min px-2 py-1 min-h-[24px] rounded-lg text-[11px] inline-flex items-center gap-1"
+              >
+                <Shield className="w-3 h-3" aria-hidden="true" />
+                <span>{showTrustSetup ? t('tlsTrust.hideGuide') : t('tlsTrust.setupGuide')}</span>
+                {showTrustSetup ? (
+                  <ChevronUp className="w-3 h-3" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="w-3 h-3" aria-hidden="true" />
+                )}
+              </button>
             )}
-          </button>
+          </div>
         </div>
       </div>
+
+      {/* Expandable OS-Aware HTTPS Trust Setup Drawer */}
+      {showTrustSetup && installTarget && (
+        <div
+          id={trustPanelId}
+          data-testid="tls-trust-drawer"
+          className="pt-2.5 border-t space-y-2.5 text-start"
+          style={{ borderColor: 'var(--border)' }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-1">
+              {(['ios', 'android', 'desktop'] as const).map((osKey) => {
+                const isSelected = selectedPlatform === osKey;
+                const osLabel =
+                  osKey === 'ios'
+                    ? t('tlsTrust.osIos')
+                    : osKey === 'android'
+                      ? t('tlsTrust.osAndroid')
+                      : t('tlsTrust.osDesktop');
+                return (
+                  <button
+                    key={osKey}
+                    type="button"
+                    data-testid={`tls-trust-os-${osKey}`}
+                    aria-pressed={isSelected}
+                    onClick={() => setSelectedPlatform(osKey)}
+                    className={`px-2 py-1 min-h-[24px] rounded-lg text-[11px] font-medium border transition-colors ${
+                      isSelected
+                        ? 'bg-blue-500/15 dark:bg-blue-400/20 text-blue-700 dark:text-blue-300 border-blue-500/35 dark:border-blue-400/35'
+                        : 'border-transparent hover:border-black/10 dark:hover:border-white/10'
+                    }`}
+                    style={
+                      isSelected
+                        ? undefined
+                        : { color: 'var(--text-secondary)', background: 'var(--surface)' }
+                    }
+                  >
+                    {osLabel}
+                  </button>
+                );
+              })}
+            </div>
+
+            <a
+              href={
+                selectedPlatform === 'ios' ? installTarget.profileHref : installTarget.caCertHref
+              }
+              data-testid="tls-trust-drawer-install-link"
+              className="ab-btn ab-btn-ghost ab-target-min px-2.5 py-1 min-h-[24px] rounded-lg text-[11px] font-semibold inline-flex items-center gap-1"
+            >
+              <Download className="w-3 h-3" aria-hidden="true" />
+              <span>
+                {selectedPlatform === 'ios'
+                  ? t('tlsTrust.installIosProfileBtn')
+                  : selectedPlatform === 'android'
+                    ? t('tlsTrust.installAndroidCaBtn')
+                    : t('tlsTrust.installDesktopCaBtn')}
+              </span>
+            </a>
+          </div>
+
+          <ol
+            className="list-decimal list-inside space-y-1 text-[11px] leading-relaxed"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            {selectedPlatform === 'ios' && (
+              <>
+                <li>{t('tlsTrust.iosStep1')}</li>
+                <li>{t('tlsTrust.iosStep2')}</li>
+                <li>{t('tlsTrust.iosStep3')}</li>
+              </>
+            )}
+            {selectedPlatform === 'android' && (
+              <>
+                <li>{t('tlsTrust.androidStep1')}</li>
+                <li>{t('tlsTrust.androidStep2')}</li>
+                <li>{t('tlsTrust.androidStep3')}</li>
+              </>
+            )}
+            {selectedPlatform === 'desktop' && (
+              <>
+                <li>{t('tlsTrust.desktopStep1')}</li>
+                <li>{t('tlsTrust.desktopStep2')}</li>
+              </>
+            )}
+          </ol>
+
+          <p className="text-[10px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
+            {t('tlsTrust.persistsAcrossIpChanges')}
+          </p>
+        </div>
+      )}
 
       {/* Expandable Full Wrapped SHA-256 Digest */}
       {showHex && (

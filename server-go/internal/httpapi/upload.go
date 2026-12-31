@@ -217,6 +217,10 @@ func (s *Server) executeMultipartUpload(w http.ResponseWriter, r *http.Request, 
 		Name         string `json:"name"`
 		RelativePath string `json:"relativePath"`
 	}
+	type pendingMtimeTarget struct {
+		relPath string
+		fileIdx int
+	}
 
 	store, release, storeErr := s.acquireUploadStore(approved)
 	if storeErr != nil {
@@ -227,6 +231,7 @@ func (s *Server) executeMultipartUpload(w http.ResponseWriter, r *http.Request, 
 
 	saved := make([]uploadedItem, 0)
 	skipped := make([]skippedItem, 0)
+	pendingMtimes := make([]pendingMtimeTarget, 0)
 	var pathsList []string
 	var mtimesList []optionalMtime
 	var requestedPolicy string
@@ -276,13 +281,14 @@ func (s *Server) executeMultipartUpload(w http.ResponseWriter, r *http.Request, 
 			}
 			continue
 		}
+		currentFileIdx := fileIdx
 		relCandidate := name
-		if cfg.parseFormFields && fileIdx < len(pathsList) && strings.TrimSpace(pathsList[fileIdx]) != "" {
-			relCandidate = pathsList[fileIdx]
+		if cfg.parseFormFields && currentFileIdx < len(pathsList) && strings.TrimSpace(pathsList[currentFileIdx]) != "" {
+			relCandidate = pathsList[currentFileIdx]
 		}
 		var fileMtime optionalMtime
-		if cfg.parseFormFields && fileIdx < len(mtimesList) {
-			fileMtime = mtimesList[fileIdx]
+		if cfg.parseFormFields && currentFileIdx < len(mtimesList) {
+			fileMtime = mtimesList[currentFileIdx]
 		}
 		fileIdx++
 		effectivePolicy := s.resolveUploadCollisionPolicy(r, requestedPolicy)
@@ -337,8 +343,15 @@ func (s *Server) executeMultipartUpload(w http.ResponseWriter, r *http.Request, 
 				return
 			}
 		}
-		if !wasSkipped && fileMtime.valid {
-			_ = store.SetMtime(savedRel, fileMtime.t)
+		if !wasSkipped {
+			if fileMtime.valid {
+				_ = store.SetMtime(savedRel, fileMtime.t)
+			} else if cfg.parseFormFields {
+				pendingMtimes = append(pendingMtimes, pendingMtimeTarget{
+					relPath: savedRel,
+					fileIdx: currentFileIdx,
+				})
+			}
 		}
 		if cfg.singleFile {
 			item := uploadedItem{Name: path.Base(savedRel), RelativePath: savedRel, Size: written}
@@ -351,6 +364,14 @@ func (s *Server) executeMultipartUpload(w http.ResponseWriter, r *http.Request, 
 			continue
 		}
 		saved = append(saved, uploadedItem{Name: path.Base(savedRel), RelativePath: savedRel, Size: written})
+	}
+
+	if cfg.parseFormFields && len(mtimesList) > 0 {
+		for _, target := range pendingMtimes {
+			if target.fileIdx < len(mtimesList) && mtimesList[target.fileIdx].valid {
+				_ = store.SetMtime(target.relPath, mtimesList[target.fileIdx].t)
+			}
+		}
 	}
 
 	if len(saved) == 0 && len(skipped) == 0 {

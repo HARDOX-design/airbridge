@@ -13,6 +13,7 @@ const { runCli } = require('../airbridge');
 const { upsertHostProfile } = require('../lib/hostProfiles');
 const {
   probeAirBridge,
+  ensureServerRunning,
   getServerStatus,
   stopServer,
   restartServer,
@@ -737,6 +738,105 @@ describe('serverControl loopback probe hostToken fallback', () => {
         );
         assert.equal(stopEndpointCalled, false);
       },
+    );
+  });
+});
+
+describe('ensureServerRunning standalone SEA auto-start', () => {
+  function createMockChild(pid = 42424) {
+    return {
+      pid,
+      on() {},
+      unref() {},
+    };
+  }
+
+  it('spawns process.execPath with --hidden in standalone mode without requiring server/index.js on disk', async () => {
+    const missingProjectRoot = path.join(TMP_ROOT, 'no-server-dir-here');
+    const spawnCalls = [];
+    let probeCount = 0;
+
+    const result = await ensureServerRunning({
+      baseUrl: 'http://127.0.0.1:5055',
+      host: '127.0.0.1',
+      port: 5055,
+      autoStart: true,
+      projectRoot: missingProjectRoot,
+      isStandalone: true,
+      env: { PATH: process.env.PATH || '' },
+      probeImpl: async () => {
+        probeCount += 1;
+        if (probeCount === 1) {
+          return { status: 'unreachable' };
+        }
+        return { status: 'ready', info: { port: 5055 } };
+      },
+      spawnImpl: (cmd, args, opts) => {
+        spawnCalls.push({ cmd, args, opts });
+        return createMockChild(42424);
+      },
+    });
+
+    assert.equal(result.started, true);
+    assert.equal(result.pid, 42424);
+    assert.equal(spawnCalls.length, 1);
+    assert.equal(spawnCalls[0].cmd, process.execPath);
+    assert.deepEqual(spawnCalls[0].args, ['--hidden']);
+    assert.equal(spawnCalls[0].opts.detached, true);
+    assert.equal(spawnCalls[0].opts.stdio, 'ignore');
+    assert.equal(spawnCalls[0].opts.windowsHide, true);
+    assert.equal(spawnCalls[0].opts.cwd, undefined);
+    assert.equal(spawnCalls[0].opts.env.AUTO_OPEN, 'false');
+    assert.equal(spawnCalls[0].opts.env.PORT, '5055');
+  });
+
+  it('preserves extra serverArgs without duplicating --hidden in standalone mode', async () => {
+    const spawnCalls = [];
+
+    for (const serverArgs of [['--no-tray'], ['--hidden', '--no-tray']]) {
+      let probeCount = 0;
+      await ensureServerRunning({
+        baseUrl: 'http://127.0.0.1:5056',
+        host: '127.0.0.1',
+        port: 5056,
+        autoStart: true,
+        projectRoot: path.join(TMP_ROOT, 'nonexistent-root'),
+        nodePath: '/usr/local/bin/airbridge',
+        serverArgs,
+        isStandalone: true,
+        probeImpl: async () => {
+          probeCount += 1;
+          return probeCount === 1
+            ? { status: 'unreachable' }
+            : { status: 'ready', info: { port: 5056 } };
+        },
+        spawnImpl: (cmd, args, opts) => {
+          spawnCalls.push({ cmd, args, opts });
+          return createMockChild(52525);
+        },
+      });
+    }
+
+    assert.equal(spawnCalls.length, 2);
+    assert.equal(spawnCalls[0].cmd, '/usr/local/bin/airbridge');
+    assert.deepEqual(spawnCalls[0].args, ['--hidden', '--no-tray']);
+    assert.deepEqual(spawnCalls[1].args, ['--hidden', '--no-tray']);
+  });
+
+  it('still requires server/index.js on disk when not running in standalone SEA mode', async () => {
+    const missingProjectRoot = path.join(TMP_ROOT, 'missing-server-entry');
+    await assert.rejects(
+      () =>
+        ensureServerRunning({
+          baseUrl: 'http://127.0.0.1:5057',
+          host: '127.0.0.1',
+          port: 5057,
+          autoStart: true,
+          projectRoot: missingProjectRoot,
+          isStandalone: false,
+          probeImpl: async () => ({ status: 'unreachable' }),
+        }),
+      /Unable to locate AirBridge server entrypoint/,
     );
   });
 });

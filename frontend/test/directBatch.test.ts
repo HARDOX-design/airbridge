@@ -13,9 +13,14 @@ import {
   sanitizeRelativeDisplayPath,
   summarizeBatchProgress,
   summarizeBatchSelection,
+  toBatchManifest,
   toggleAllRowSelections,
   toggleRowSelection,
 } from '../src/utils/directBatch.ts';
+import {
+  DIRECT_THUMBNAIL_BATCH_BUDGET_BYTES,
+  DIRECT_THUMBNAIL_MAX_DATA_URL_BYTES,
+} from '../src/utils/directThumbnail.ts';
 
 function makeFile(name: string, size: number, type = 'application/octet-stream'): File {
   const bytes = new Uint8Array(size);
@@ -128,5 +133,65 @@ describe('directBatch helpers', () => {
     );
     assert.equal(merged.length, 2);
     assert.equal(merged[1].relativePath, 'kit/notes.md');
+  });
+
+  it('round-trips valid thumbnails through manifests and strips SVG, external, or over-budget values', () => {
+    const validThumb =
+      'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=';
+    const svgThumb = 'data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+PC9zdmc+';
+    const externalThumb = 'https://evil.example/preview.jpg';
+    const oversizedThumb = `data:image/jpeg;base64,${'A'.repeat(DIRECT_THUMBNAIL_MAX_DATA_URL_BYTES + 16)}`;
+
+    const built = buildBatchRowsFromComposerItems([
+      { file: makeFile('IMG_0001.jpg', 1200, 'image/jpeg'), relativePath: 'trip/IMG_0001.jpg' },
+      { file: makeFile('logo.svg', 400, 'image/svg+xml'), relativePath: 'trip/logo.svg' },
+      { file: makeFile('remote.jpg', 800, 'image/jpeg'), relativePath: 'trip/remote.jpg' },
+      { file: makeFile('huge.jpg', 9000, 'image/jpeg'), relativePath: 'trip/huge.jpg' },
+    ]);
+
+    const rowsWithThumbs = built.rows.map((row, idx) => {
+      if (idx === 0) return { ...row, thumbnailDataUrl: validThumb };
+      if (idx === 1) return { ...row, thumbnailDataUrl: svgThumb };
+      if (idx === 2) return { ...row, thumbnailDataUrl: externalThumb };
+      return { ...row, thumbnailDataUrl: oversizedThumb };
+    });
+
+    const manifest = toBatchManifest(rowsWithThumbs);
+    assert.equal(manifest[0].thumbnailDataUrl, validThumb);
+    assert.equal(manifest[1].thumbnailDataUrl, undefined);
+    assert.equal(manifest[2].thumbnailDataUrl, undefined);
+    assert.equal(manifest[3].thumbnailDataUrl, undefined);
+
+    const incoming = buildIncomingBatchRows([
+      ...manifest,
+      {
+        fileId: 'f_5',
+        name: 'injected.svg',
+        relativePath: 'trip/injected.svg',
+        size: 100,
+        mime: 'image/svg+xml',
+        thumbnailDataUrl: svgThumb,
+      },
+    ]);
+    assert.equal(incoming.rows[0].thumbnailDataUrl, validThumb);
+    assert.equal(incoming.rows[4].thumbnailDataUrl, undefined);
+
+    // Enforce 256 KiB total batch budget across many rows
+    const mediumThumb = `data:image/webp;base64,${'B'.repeat(10 * 1024)}`;
+    const largeManifest = Array.from({ length: 30 }, (_, i) => ({
+      fileId: `p_${i + 1}`,
+      name: `IMG_${i + 1}.jpg`,
+      relativePath: `album/IMG_${i + 1}.jpg`,
+      size: 100_000,
+      mime: 'image/jpeg',
+      thumbnailDataUrl: mediumThumb,
+    }));
+    const budgetedIncoming = buildIncomingBatchRows(largeManifest);
+    const totalThumbBytes = budgetedIncoming.rows.reduce(
+      (sum, row) => sum + (row.thumbnailDataUrl ? row.thumbnailDataUrl.length : 0),
+      0
+    );
+    assert.ok(totalThumbBytes > 0 && totalThumbBytes <= DIRECT_THUMBNAIL_BATCH_BUDGET_BYTES);
+    assert.equal(budgetedIncoming.rows[budgetedIncoming.rows.length - 1].thumbnailDataUrl, undefined);
   });
 });

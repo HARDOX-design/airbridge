@@ -1,3 +1,4 @@
+const os = require('os');
 const express = require('express');
 const rateLimit = require('express-rate-limit');
 const {
@@ -13,6 +14,7 @@ const {
   verifyPinTimingSafe,
   issueSession,
   issueDownloadToken,
+  issueShortcutToken,
   issueJoinTicket,
   consumeJoinTicket,
   issuePairingCode,
@@ -36,7 +38,7 @@ const {
   recordSecurityEvent,
   getSecurityEvents,
 } = require('../middleware/auth');
-const { getLocalCertInfo } = require('../security');
+const { getLocalCertInfo, buildMobileConfigProfile } = require('../security');
 
 const MAX_DEVICE_ID_LENGTH = 128;
 const MAX_DEVICE_NAME_LENGTH = 64;
@@ -49,6 +51,40 @@ const APPROVAL_BROADCAST_COOLDOWN_MS = 10 * 1000;
 const MAX_SSE_CLIENTS_TOTAL = 64;
 const MAX_SSE_CLIENTS_PER_IP = 6;
 const SSE_HEARTBEAT_INTERVAL_MS = 25 * 1000;
+const SHORTCUT_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+function createShortcutTokenHandler(stateStore) {
+  return function handleShortcutToken(req, res) {
+    const state = stateStore.getState();
+    if (!isAuthorizedRequest(req, state)) {
+      return res
+        .status(401)
+        .json({ error: 'Office Space authorization required' });
+    }
+    const isSimulatedPeer = Boolean(
+      req.headers['x-airbridge-simulated-peer'] ||
+      (req.query && req.query.simulatePeer === '1'),
+    );
+    const isHost = isHostRequest(req) && !isSimulatedPeer;
+    const ip = getNormalizedRemoteAddress(req);
+    const devId = getClientDeviceId(req);
+    const approved =
+      !state.officeSecurity?.requireApproval ||
+      isHost ||
+      Boolean(devId && (state.approvedDevices || []).includes(devId));
+    const token = issueShortcutToken(
+      ip,
+      devId,
+      approved,
+      SHORTCUT_TOKEN_TTL_MS,
+    );
+    return res.json({
+      success: true,
+      token,
+      expiresInMs: SHORTCUT_TOKEN_TTL_MS,
+    });
+  };
+}
 
 function createOfficeRouter(options) {
   const router = express.Router();
@@ -950,25 +986,56 @@ function createOfficeRouter(options) {
     return res.json({ events: getSecurityEvents(limit) });
   });
 
-  // Public certificate endpoint for peer manual pinning/inspection (never returns key.pem)
-  router.get('/tls-cert', (_req, res) => {
+  // Public Root CA certificate & iOS .mobileconfig profile endpoint (pre-PIN, never returns ca-key.pem or key.pem)
+  function servePublicTlsCert(req, res, forceMobileConfig = false) {
     const certInfo =
       typeof getCertInfo === 'function' ? getCertInfo() : getLocalCertInfo();
-    if (!certInfo || !certInfo.certPem) {
+    const caCertPem = certInfo?.caCertPem || certInfo?.certPem || null;
+    const caFingerprint =
+      certInfo?.caFingerprint256 || certInfo?.fingerprint256 || null;
+    if (!caCertPem) {
       return res
         .status(404)
         .json({ error: 'Local HTTPS certificate is not initialized' });
     }
-    if (certInfo.fingerprint256) {
-      res.setHeader('X-Certificate-SHA256', certInfo.fingerprint256);
+    if (caFingerprint) {
+      res.setHeader('X-Certificate-SHA256', caFingerprint);
     }
-    res.setHeader('Content-Type', 'application/x-pem-file; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+
+    const format = String(req.query?.format || '')
+      .trim()
+      .toLowerCase();
+    if (forceMobileConfig || format === 'mobileconfig') {
+      const profileXml = buildMobileConfigProfile(caCertPem, {
+        fingerprint256: caFingerprint,
+        hostname: os.hostname(),
+      });
+      if (!profileXml) {
+        return res
+          .status(500)
+          .json({ error: 'Unable to build iOS configuration profile' });
+      }
+      res.setHeader('Content-Type', 'application/x-apple-aspen-config');
+      res.setHeader(
+        'Content-Disposition',
+        'inline; filename="airbridge-local-ca.mobileconfig"',
+      );
+      return res.send(Buffer.from(profileXml, 'utf8'));
+    }
+
+    res.setHeader('Content-Type', 'application/x-x509-ca-cert');
     res.setHeader(
       'Content-Disposition',
-      'attachment; filename="airbridge-local-cert.pem"',
+      'inline; filename="airbridge-root-ca.crt"',
     );
-    return res.send(certInfo.certPem);
-  });
+    return res.send(Buffer.from(caCertPem, 'utf8'));
+  }
+
+  router.get('/tls-cert', (req, res) => servePublicTlsCert(req, res, false));
+  router.get('/tls-cert.mobileconfig', (req, res) =>
+    servePublicTlsCert(req, res, true),
+  );
 
   // Mint a short-lived scoped download/media grant token so Room PINs are never embedded in file URLs
   router.post('/download-token', (req, res) => {
@@ -993,6 +1060,9 @@ function createOfficeRouter(options) {
     const token = issueDownloadToken(ip, devId, approved, ttlMs);
     return res.json({ success: true, token, expiresInMs: ttlMs });
   });
+
+  // Mint a scoped iOS Shortcut upload token so Room PINs never need to be stored in Apple Shortcuts
+  router.post('/shortcut-token', createShortcutTokenHandler(stateStore));
 
   // Host Endpoint: Approve or Deny a connecting colleague device
   router.post('/approve-device', async (req, res) => {
@@ -1382,6 +1452,7 @@ function createOfficeRouter(options) {
 
 module.exports = {
   createOfficeRouter,
+  createShortcutTokenHandler,
   MAX_DEVICE_ID_LENGTH,
   MAX_DEVICE_NAME_LENGTH,
   MAX_PENDING_APPROVAL_REQUESTS,
