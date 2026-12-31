@@ -448,6 +448,7 @@ func TestHostTokenQueryRestrictedToSSE(t *testing.T) {
 		{name: "get-network-settings", method: http.MethodGet, path: "/api/network-settings"},
 		{name: "get-autostart", method: http.MethodGet, path: "/api/network-settings/autostart"},
 		{name: "open-firewall", method: http.MethodPost, path: "/api/diagnostics/open-firewall"},
+		{name: "apply-firewall-rule", method: http.MethodPost, path: "/api/diagnostics/apply-firewall-rule"},
 		{name: "get-host-clipboard-sync", method: http.MethodGet, path: "/api/clipboard/host-sync"},
 		{name: "patch-host-clipboard-sync", method: http.MethodPatch, path: "/api/clipboard/host-sync", body: `{"paused":true}`},
 	}
