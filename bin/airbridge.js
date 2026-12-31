@@ -5,6 +5,25 @@ const path = require('node:path');
 const pkg = require('../package.json');
 const { parseArgs, getHelpText } = require('./lib/args');
 
+const MAX_DISPLAYED_SKIPPED_SYMLINKS = 5;
+
+function formatSkippedSymlinkReason(reason) {
+  switch (reason) {
+    case 'not_followed':
+      return 'not followed';
+    case 'broken':
+      return 'broken target';
+    case 'outside_root':
+      return 'outside root';
+    case 'unsupported_target':
+      return 'unsupported target';
+    case 'cycle':
+      return 'cycle';
+    default:
+      return typeof reason === 'string' && reason ? reason : 'skipped';
+  }
+}
+
 function formatCliUpdateStatus(updateStatus) {
   if (!updateStatus || typeof updateStatus !== 'object') return null;
   const state = updateStatus.status;
@@ -2119,6 +2138,8 @@ async function runCli(argv, io = {}) {
       let response = null;
       let skippedHidden = [];
       let skippedSymlinks = [];
+      let skippedSymlinkDetails = [];
+      let excludedCount = 0;
 
       try {
         await runWithTransferAbortSignal(io.signal, async (signal) => {
@@ -2180,6 +2201,19 @@ async function runCli(argv, io = {}) {
                 )
                   ? response.skippedSymlinks
                   : [];
+                skippedSymlinkDetails = Array.isArray(
+                  response && response.skippedSymlinkDetails,
+                )
+                  ? response.skippedSymlinkDetails
+                  : skippedSymlinks.map((symlinkPath) => ({
+                      path: symlinkPath,
+                      reason: 'not_followed',
+                    }));
+                excludedCount = Number.isFinite(
+                  response && response.excludedCount,
+                )
+                  ? response.excludedCount
+                  : 0;
               } catch (stageErr) {
                 // Fall back to CLI-filtered HTTP upload if the host token is stale,
                 // if the server does not implement /api/host/stage, or if an older
@@ -2245,6 +2279,19 @@ async function runCli(argv, io = {}) {
               )
                 ? response.skippedSymlinks
                 : [];
+              skippedSymlinkDetails = Array.isArray(
+                response && response.skippedSymlinkDetails,
+              )
+                ? response.skippedSymlinkDetails
+                : skippedSymlinks.map((symlinkPath) => ({
+                    path: symlinkPath,
+                    reason: parsed.followSymlinks ? 'broken' : 'not_followed',
+                  }));
+              excludedCount = Number.isFinite(
+                response && response.excludedCount,
+              )
+                ? response.excludedCount
+                : 0;
             }
           }
         });
@@ -2338,6 +2385,17 @@ async function runCli(argv, io = {}) {
             `Skipped ${skippedHidden.length} hidden dot-prefixed item(s).\n`,
           );
         }
+        if (excludedCount > 0) {
+          const ruleSource =
+            parsed.git && excludePatterns.length > 0
+              ? '.gitignore and --exclude'
+              : parsed.git
+                ? '.gitignore'
+                : '--exclude';
+          stdout.write(
+            `Excluded ${excludedCount} item(s) by ${ruleSource} rules.\n`,
+          );
+        }
         if (skippedSymlinks.length > 0) {
           if (parsed.followSymlinks) {
             stdout.write(
@@ -2347,6 +2405,26 @@ async function runCli(argv, io = {}) {
             stdout.write(
               `Skipped ${skippedSymlinks.length} symlink(s) (use --follow-symlinks to follow safe symlinks).\n`,
             );
+          }
+          const detailEntries =
+            skippedSymlinkDetails.length > 0
+              ? skippedSymlinkDetails
+              : skippedSymlinks.map((symlinkPath) => ({
+                  path: symlinkPath,
+                  reason: parsed.followSymlinks ? 'broken' : 'not_followed',
+                }));
+          const displayed = detailEntries.slice(
+            0,
+            MAX_DISPLAYED_SKIPPED_SYMLINKS,
+          );
+          for (const entry of displayed) {
+            stdout.write(
+              `  - ${entry.path} (${formatSkippedSymlinkReason(entry.reason)})\n`,
+            );
+          }
+          const remaining = detailEntries.length - displayed.length;
+          if (remaining > 0) {
+            stdout.write(`  ... and ${remaining} more\n`);
           }
         }
         if (shareLink) {
@@ -2463,6 +2541,8 @@ async function runCli(argv, io = {}) {
               ...response,
               skippedHidden,
               skippedSymlinks,
+              skippedSymlinkDetails,
+              excludedCount,
               serverStarted: serverState.started,
               ...(rememberedHost ? { rememberedHost } : {}),
               ...buildShareLinkJson(),
