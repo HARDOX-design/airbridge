@@ -120,6 +120,11 @@ function IncomingFolderHarness({ folderPickerEnabled, pickMode }) {
 
   const handlePickFolder = async (initialPath) => {
     setPickCalls((prev) => [...prev, initialPath ?? '']);
+    if (pickMode === 'delayed') {
+      return await new Promise((resolve) => {
+        window.__resolvePendingPick = resolve;
+      });
+    }
     if (pickMode === 'cancel') {
       return { ok: true, cancelled: true };
     }
@@ -375,7 +380,15 @@ async function run() {
         waitUntil: 'domcontentloaded',
       });
 
-      await page.getByRole('button', { name: 'Browse for destination folder' }).waitFor({ state: 'visible' });
+      const browseBtn = page.getByRole('button', { name: 'Browse', exact: true });
+      await browseBtn.waitFor({ state: 'visible' });
+      const describedById = await browseBtn.getAttribute('aria-describedby');
+      assert.ok(describedById, 'Browse button must expose supplemental context via aria-describedby');
+      const describedText = await page.evaluate(
+        (id) => document.getElementById(id)?.textContent?.trim() || '',
+        describedById
+      );
+      assert.equal(describedText, 'Browse for destination folder');
       assert.equal(await page.getByText('Conflict', { exact: true }).count(), 1);
 
       if (captureScreenshots) {
@@ -383,7 +396,7 @@ async function run() {
         await page.screenshot({ path: '/tmp/incoming-transfer-folder-picker.png' });
       }
 
-      await page.getByRole('button', { name: 'Browse for destination folder' }).click();
+      await browseBtn.click();
       await page.getByText('~/Desktop/DesignDrop', { exact: true }).waitFor({ state: 'visible' });
       await page.getByText('Conflict', { exact: true }).waitFor({ state: 'hidden' });
 
@@ -395,6 +408,45 @@ async function run() {
       console.log('PASS: IncomingTransferModal Browse selection triggers collision preview');
     }
 
+    // 4b. IncomingTransferModal: Browse retains focus with aria-busy/aria-disabled (no native disabled) and ignores repeat clicks while picking
+    {
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await page.goto(`${baseUrl}/__save_folder_picker_harness?view=incoming&folderPicker=true&pickMode=delayed`, {
+        waitUntil: 'domcontentloaded',
+      });
+
+      const browseBtn = page.getByRole('button', { name: 'Browse', exact: true });
+      await browseBtn.waitFor({ state: 'visible' });
+      await browseBtn.focus();
+      await page.keyboard.press('Enter');
+
+      const browsingBtn = page.getByRole('button', { name: 'Browsing...', exact: true });
+      await browsingBtn.waitFor({ state: 'visible' });
+
+      assert.equal(await browsingBtn.getAttribute('aria-busy'), 'true', 'Browse button must set aria-busy="true" while picking');
+      assert.equal(await browsingBtn.getAttribute('aria-disabled'), 'true', 'Browse button must set aria-disabled="true" while picking');
+      const hasNativeDisabled = await browsingBtn.evaluate((el) => el.hasAttribute('disabled') || el.disabled);
+      assert.equal(hasNativeDisabled, false, 'Browse button must not set native disabled while picking');
+
+      const focusRetained = await browsingBtn.evaluate((el) => document.activeElement === el);
+      assert.equal(focusRetained, true, 'Browse button must retain keyboard focus while native folder picker is open');
+
+      // Repeat click while busy must be ignored
+      await browsingBtn.evaluate((el) => el.click());
+      const pickCallsWhileBusy = JSON.parse(await page.getByTestId('pick-calls-json').textContent());
+      assert.equal(pickCallsWhileBusy.length, 1, 'Repeat clicks while picking must be ignored');
+
+      // Resolve picker and verify recovery
+      await page.evaluate(() => {
+        window.__resolvePendingPick({ ok: true, cancelled: false, path: '~/Desktop/DesignDrop' });
+      });
+      await page.getByRole('button', { name: 'Browse', exact: true }).waitFor({ state: 'visible' });
+      await page.getByText('~/Desktop/DesignDrop', { exact: true }).waitFor({ state: 'visible' });
+
+      await page.close();
+      console.log('PASS: IncomingTransferModal Browse retains focus with aria-busy/aria-disabled and ignores repeat clicks');
+    }
+
     // 5. IncomingTransferModal: Browse cancellation leaves destination unchanged
     {
       const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
@@ -402,7 +454,7 @@ async function run() {
         waitUntil: 'domcontentloaded',
       });
 
-      await page.getByRole('button', { name: 'Browse for destination folder' }).click();
+      await page.getByRole('button', { name: 'Browse', exact: true }).click();
       await page.waitForFunction(
         () => JSON.parse(document.querySelector('[data-testid="pick-calls-json"]')?.textContent || '[]').length === 1
       );
@@ -422,7 +474,7 @@ async function run() {
       });
 
       await page.getByRole('button', { name: 'Override folder' }).waitFor({ state: 'visible' });
-      assert.equal(await page.getByRole('button', { name: 'Browse for destination folder' }).count(), 0);
+      assert.equal(await page.getByRole('button', { name: 'Browse', exact: true }).count(), 0);
 
       await page.close();
       console.log('PASS: IncomingTransferModal hides Browse when folderPicker is false');

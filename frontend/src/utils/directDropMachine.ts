@@ -1,3 +1,5 @@
+import { sanitizeThumbnailDataUrl } from './directThumbnail.ts';
+
 export interface DirectPipeOffer {
   pipeId: string;
   senderId: string;
@@ -53,6 +55,7 @@ export interface DirectDropTransferMeta {
   errorLang?: 'en';
   pipeOffer?: DirectPipeOffer;
   downloadToken?: string;
+  thumbnailDataUrl?: string;
 }
 
 export type DirectDropState =
@@ -104,6 +107,7 @@ export type DirectDropAction =
       batchTotal: number;
       autoAccept: boolean;
       trusted: boolean;
+      thumbnailDataUrl?: string;
     }
   | {
       type: 'RECEIVE_PIPE_OFFER';
@@ -321,6 +325,7 @@ function extractMeta(state: Exclude<DirectDropState, { phase: 'idle' }>): Direct
     serverProgressSeen: state.serverProgressSeen,
     pipeOffer: state.pipeOffer,
     downloadToken: state.downloadToken,
+    thumbnailDataUrl: state.thumbnailDataUrl,
   };
 }
 
@@ -374,6 +379,7 @@ export function directDropReducer(state: DirectDropState, action: DirectDropActi
         batchTotal: action.batchTotal,
         autoAccepted: action.trusted,
         serverProgressSeen: false,
+        thumbnailDataUrl: sanitizeThumbnailDataUrl(action.thumbnailDataUrl),
       };
       if (action.autoAccept) {
         return { phase: 'negotiating', ...baseMeta };

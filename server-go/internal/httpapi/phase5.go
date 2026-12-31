@@ -10,10 +10,12 @@ import (
 
 	"github.com/ursishant/airbridge/server-go/internal/diskinfo"
 	"github.com/ursishant/airbridge/server-go/internal/preflight"
+	"github.com/ursishant/airbridge/server-go/internal/tlscert"
 )
 
 func (s *Server) registerPhase5Routes() {
 	s.mux.HandleFunc("GET /api/office/tls-cert", s.handleTLSCert)
+	s.mux.HandleFunc("GET /api/office/tls-cert.mobileconfig", s.handleTLSCert)
 	s.mux.HandleFunc("POST /api/update/check", s.handleUpdateCheck)
 	s.mux.HandleFunc("GET /api/office/room-directory", s.handleRoomDirectoryList)
 	s.mux.HandleFunc("PATCH /api/office/room-directory/{deviceId}", s.handleRoomDirectoryPatch)
@@ -350,17 +352,36 @@ func (s *Server) handleRoomDirectoryDelete(w http.ResponseWriter, r *http.Reques
 	})
 }
 
-func (s *Server) handleTLSCert(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleTLSCert(w http.ResponseWriter, r *http.Request) {
 	s.runtimeMu.RLock()
 	pemBytes := s.tlsCertPEM
+	fingerprint := s.tlsFingerprint
 	s.runtimeMu.RUnlock()
 	if len(pemBytes) == 0 {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "HTTPS is not enabled"})
 		return
 	}
-	w.Header().Set("Content-Type", "application/x-pem-file")
-	w.Header().Set("Content-Disposition", `attachment; filename="airbridge-cert.pem"`)
+	if fingerprint != "" {
+		w.Header().Set("X-Certificate-SHA256", fingerprint)
+	}
 	w.Header().Set("Cache-Control", "no-store")
+
+	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
+	if format == "mobileconfig" || strings.HasSuffix(r.URL.Path, ".mobileconfig") {
+		profile, err := tlscert.BuildMobileConfig(pemBytes, s.net.Hostname)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Unable to build iOS configuration profile"})
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-apple-aspen-config")
+		w.Header().Set("Content-Disposition", `inline; filename="airbridge-local-ca.mobileconfig"`)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(profile)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/x-x509-ca-cert")
+	w.Header().Set("Content-Disposition", `inline; filename="airbridge-root-ca.crt"`)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(pemBytes)
 }

@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import {
   getActiveTransferCount,
+  getWakeLockStatus,
   subscribeActiveTransferCount,
+  subscribeWakeLockStatus,
   withTransferGuard,
 } from '../src/utils/transferGuard.ts';
 
@@ -325,5 +327,52 @@ describe('transferGuard', () => {
     await withTransferGuard(async () => {});
 
     assert.deepEqual(observedCounts, [1, 2, 1, 0]);
+  });
+
+  it('tracks wake lock status transitions across active, release, re-acquire, and end', async () => {
+    const statuses: string[] = [];
+    const unsubscribe = subscribeWakeLockStatus(() => {
+      statuses.push(getWakeLockStatus());
+    });
+
+    assert.equal(getWakeLockStatus(), 'inactive');
+    const task = createDeferred<void>();
+    const guardPromise = withTransferGuard(() => task.promise);
+
+    await Promise.resolve();
+    assert.equal(getWakeLockStatus(), 'active');
+
+    wakeLockRequests[0].sentinel.triggerExternalRelease();
+    assert.equal(getWakeLockStatus(), 'inactive');
+
+    dispatchVisibilityChange('visible');
+    await Promise.resolve();
+    assert.equal(getWakeLockStatus(), 'active');
+
+    task.resolve();
+    await guardPromise;
+    unsubscribe();
+
+    assert.equal(getWakeLockStatus(), 'inactive');
+    assert.deepEqual(statuses, ['pending', 'active', 'inactive', 'pending', 'active', 'inactive']);
+  });
+
+  it('reports wake lock status unavailable when API is absent or rejected', async () => {
+    setMockNavigator({});
+    await withTransferGuard(async () => {
+      assert.equal(getWakeLockStatus(), 'unavailable');
+    });
+    assert.equal(getWakeLockStatus(), 'inactive');
+
+    setMockNavigator({
+      wakeLock: {
+        request: () => Promise.reject(new Error('NotAllowedError')),
+      },
+    });
+    await withTransferGuard(async () => {
+      await Promise.resolve();
+      assert.equal(getWakeLockStatus(), 'unavailable');
+    });
+    assert.equal(getWakeLockStatus(), 'inactive');
   });
 });

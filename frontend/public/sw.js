@@ -4,6 +4,7 @@ const SHARE_DB_NAME = 'airbridge-share-target';
 const SHARE_DB_VERSION = 1;
 const SHARE_STORE_NAME = 'pending-shares';
 const SHARE_TTL_MS = 15 * 60 * 1000; // 15 minutes
+const SHARE_TARGET_MESSAGE_TYPE = 'AIRBRIDGE_SHARE_TARGET';
 const DOWNLOAD_STREAM_PREFIX = '/sw-download/';
 const DOWNLOAD_STREAM_TTL_MS = 2 * 60 * 1000; // 2 minutes to initiate navigation
 const activeDownloadStreams = new Map();
@@ -184,6 +185,25 @@ function stageShareRecord(record) {
   });
 }
 
+async function notifyShareTargetClients(payload) {
+  if (!self.clients || typeof self.clients.matchAll !== 'function') {
+    return;
+  }
+  try {
+    const clients = await self.clients.matchAll({
+      type: 'window',
+      includeUncontrolled: true,
+    });
+    for (const client of clients) {
+      if (client && typeof client.postMessage === 'function') {
+        try {
+          client.postMessage(payload);
+        } catch {}
+      }
+    }
+  } catch {}
+}
+
 async function handleShareTarget(request) {
   try {
     const formData = await request.formData();
@@ -215,10 +235,20 @@ async function handleShareTarget(request) {
     };
 
     await stageShareRecord(record);
+    await notifyShareTargetClients({
+      type: SHARE_TARGET_MESSAGE_TYPE,
+      shareTarget: kind,
+      shareError: null,
+    });
 
     const redirectUrl = new URL(`/?share_target=${kind}`, self.location.origin).toString();
     return Response.redirect(redirectUrl, 303);
   } catch {
+    await notifyShareTargetClients({
+      type: SHARE_TARGET_MESSAGE_TYPE,
+      shareTarget: null,
+      shareError: 'storage_failed',
+    });
     const errorUrl = new URL('/?share_error=storage_failed', self.location.origin).toString();
     return Response.redirect(errorUrl, 303);
   }

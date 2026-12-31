@@ -105,40 +105,44 @@ function probeOsMediaCapabilities({
 }
 
 // Fixed AppleScript snippets for macOS media transport and state.
+function buildMacMediaScript(command) {
+  return [
+    'if application "Spotify" is running then',
+    `tell application "Spotify" to ${command}`,
+    'else if application "Music" is running then',
+    `tell application "Music" to ${command}`,
+    'end if',
+  ].join('\n');
+}
+
 const MAC_MEDIA_SCRIPTS = {
-  play: 'if application "Spotify" is running then\ntell application "Spotify" to play\nelse if application "Music" is running then\ntell application "Music" to play\nend if',
-  pause:
-    'if application "Spotify" is running then\ntell application "Spotify" to pause\nelse if application "Music" is running then\ntell application "Music" to pause\nend if',
-  play_pause:
-    'if application "Spotify" is running then\ntell application "Spotify" to playpause\nelse if application "Music" is running then\ntell application "Music" to playpause\nend if',
-  next: 'if application "Spotify" is running then\ntell application "Spotify" to next track\nelse if application "Music" is running then\ntell application "Music" to next track\nend if',
-  previous:
-    'if application "Spotify" is running then\ntell application "Spotify" to previous track\nelse if application "Music" is running then\ntell application "Music" to previous track\nend if',
+  play: buildMacMediaScript('play'),
+  pause: buildMacMediaScript('pause'),
+  play_pause: buildMacMediaScript('playpause'),
+  next: buildMacMediaScript('next track'),
+  previous: buildMacMediaScript('previous track'),
 };
+
+function buildMacAppStateBlock(appName) {
+  return [
+    `  tell application "${appName}"`,
+    '    set st to player state as string',
+    '    set t to ""',
+    '    set a to ""',
+    '    try',
+    '      set t to name of current track as string',
+    '      set a to artist of current track as string',
+    '    end try',
+    '    return st & tab & t & tab & a',
+    '  end tell',
+  ];
+}
 
 const MAC_MEDIA_STATE_SCRIPT = [
   'if application "Spotify" is running then',
-  '  tell application "Spotify"',
-  '    set st to player state as string',
-  '    set t to ""',
-  '    set a to ""',
-  '    try',
-  '      set t to name of current track as string',
-  '      set a to artist of current track as string',
-  '    end try',
-  '    return st & tab & t & tab & a',
-  '  end tell',
+  ...buildMacAppStateBlock('Spotify'),
   'else if application "Music" is running then',
-  '  tell application "Music"',
-  '    set st to player state as string',
-  '    set t to ""',
-  '    set a to ""',
-  '    try',
-  '      set t to name of current track as string',
-  '      set a to artist of current track as string',
-  '    end try',
-  '    return st & tab & t & tab & a',
-  '  end tell',
+  ...buildMacAppStateBlock('Music'),
   'else',
   '  return "stopped\t\t"',
   'end if',
@@ -223,6 +227,20 @@ function buildWinAudioScript(callExpr) {
   return `Add-Type -TypeDefinition @'\n${WIN_AUDIO_CSHARP}\n'@; ${callExpr}`;
 }
 
+function buildPowerShellCommand(script) {
+  return {
+    file: 'powershell.exe',
+    args: [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-Command',
+      script,
+    ],
+  };
+}
+
 function buildMediaCommandArgs(platform, action) {
   const normalized = normalizeMediaAction(action);
   if (!normalized) return null;
@@ -240,17 +258,7 @@ function buildMediaCommandArgs(platform, action) {
     };
   }
   if (platform === 'win32') {
-    return {
-      file: 'powershell.exe',
-      args: [
-        '-NoProfile',
-        '-NonInteractive',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-Command',
-        buildWinMediaCommandScript(normalized),
-      ],
-    };
+    return buildPowerShellCommand(buildWinMediaCommandScript(normalized));
   }
   return null;
 }
@@ -272,17 +280,9 @@ function buildVolumeSetArgs(platform, volume) {
     };
   }
   if (platform === 'win32') {
-    return {
-      file: 'powershell.exe',
-      args: [
-        '-NoProfile',
-        '-NonInteractive',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-Command',
-        buildWinAudioScript(`[AbAudio]::SetVol(${clamped})`),
-      ],
-    };
+    return buildPowerShellCommand(
+      buildWinAudioScript(`[AbAudio]::SetVol(${clamped})`),
+    );
   }
   return null;
 }
@@ -312,17 +312,7 @@ function buildVolumeMuteArgs(platform, muted) {
       explicit === null
         ? '[AbAudio]::ToggleMute()'
         : `[AbAudio]::SetMute($${explicit ? 'true' : 'false'})`;
-    return {
-      file: 'powershell.exe',
-      args: [
-        '-NoProfile',
-        '-NonInteractive',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-Command',
-        buildWinAudioScript(callExpr),
-      ],
-    };
+    return buildPowerShellCommand(buildWinAudioScript(callExpr));
   }
   return null;
 }
@@ -341,17 +331,7 @@ function buildMediaStateArgs(platform) {
     };
   }
   if (platform === 'win32') {
-    return {
-      file: 'powershell.exe',
-      args: [
-        '-NoProfile',
-        '-NonInteractive',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-Command',
-        WIN_MEDIA_STATE_SCRIPT,
-      ],
-    };
+    return buildPowerShellCommand(WIN_MEDIA_STATE_SCRIPT);
   }
   return null;
 }
@@ -379,17 +359,9 @@ function buildVolumeStateArgs(platform) {
   }
   if (platform === 'win32') {
     return [
-      {
-        file: 'powershell.exe',
-        args: [
-          '-NoProfile',
-          '-NonInteractive',
-          '-ExecutionPolicy',
-          'Bypass',
-          '-Command',
-          buildWinAudioScript('Write-Output ([AbAudio]::Get())'),
-        ],
-      },
+      buildPowerShellCommand(
+        buildWinAudioScript('Write-Output ([AbAudio]::Get())'),
+      ),
     ];
   }
   return [];
@@ -566,31 +538,27 @@ function createOsMediaController({
     };
   }
 
-  async function executeMediaCommand(action) {
-    const normalized = normalizeMediaAction(action);
-    if (!normalized) {
-      return {
-        ok: false,
-        code: 'INVALID_ARGUMENT',
-        reason: 'invalid_action',
-        message: 'Unsupported media command action',
-      };
-    }
-    if (!capabilities.media) {
+  async function runControllerCommand({
+    capability,
+    buildCommand,
+    unavailableMessage,
+    failureMessage,
+  }) {
+    if (!capabilities[capability]) {
       return {
         ok: false,
         code: 'CAPABILITY_UNAVAILABLE',
         reason: 'capability_unavailable',
-        message: 'Media playback control is unavailable on this host',
+        message: unavailableMessage,
       };
     }
-    const cmd = buildMediaCommandArgs(platform, normalized);
+    const cmd = buildCommand();
     if (!cmd) {
       return {
         ok: false,
         code: 'CAPABILITY_UNAVAILABLE',
         reason: 'capability_unavailable',
-        message: 'Media playback control is unavailable on this host',
+        message: unavailableMessage,
       };
     }
     try {
@@ -602,9 +570,27 @@ function createOsMediaController({
         ok: false,
         code: 'EXECUTION_FAILED',
         reason: 'execution_failed',
-        message: 'Failed to execute host media command',
+        message: failureMessage,
       };
     }
+  }
+
+  async function executeMediaCommand(action) {
+    const normalized = normalizeMediaAction(action);
+    if (!normalized) {
+      return {
+        ok: false,
+        code: 'INVALID_ARGUMENT',
+        reason: 'invalid_action',
+        message: 'Unsupported media command action',
+      };
+    }
+    return runControllerCommand({
+      capability: 'media',
+      buildCommand: () => buildMediaCommandArgs(platform, normalized),
+      unavailableMessage: 'Media playback control is unavailable on this host',
+      failureMessage: 'Failed to execute host media command',
+    });
   }
 
   async function setVolume(rawVolume) {
@@ -617,35 +603,12 @@ function createOsMediaController({
         message: 'Volume must be a number between 0 and 100',
       };
     }
-    if (!capabilities.volume) {
-      return {
-        ok: false,
-        code: 'CAPABILITY_UNAVAILABLE',
-        reason: 'capability_unavailable',
-        message: 'Volume control is unavailable on this host',
-      };
-    }
-    const cmd = buildVolumeSetArgs(platform, clamped);
-    if (!cmd) {
-      return {
-        ok: false,
-        code: 'CAPABILITY_UNAVAILABLE',
-        reason: 'capability_unavailable',
-        message: 'Volume control is unavailable on this host',
-      };
-    }
-    try {
-      await execFileAsync(cmd.file, cmd.args, timeoutMs);
-      const state = await readState({ enabled: true });
-      return { ok: true, state };
-    } catch {
-      return {
-        ok: false,
-        code: 'EXECUTION_FAILED',
-        reason: 'execution_failed',
-        message: 'Failed to update host volume',
-      };
-    }
+    return runControllerCommand({
+      capability: 'volume',
+      buildCommand: () => buildVolumeSetArgs(platform, clamped),
+      unavailableMessage: 'Volume control is unavailable on this host',
+      failureMessage: 'Failed to update host volume',
+    });
   }
 
   async function setMute(rawMuted) {
@@ -661,38 +624,16 @@ function createOsMediaController({
         message: 'Mute value must be a boolean or omitted to toggle',
       };
     }
-    if (!capabilities.volume) {
-      return {
-        ok: false,
-        code: 'CAPABILITY_UNAVAILABLE',
-        reason: 'capability_unavailable',
-        message: 'Volume mute control is unavailable on this host',
-      };
-    }
-    const cmd = buildVolumeMuteArgs(
-      platform,
-      typeof rawMuted === 'boolean' ? rawMuted : null,
-    );
-    if (!cmd) {
-      return {
-        ok: false,
-        code: 'CAPABILITY_UNAVAILABLE',
-        reason: 'capability_unavailable',
-        message: 'Volume mute control is unavailable on this host',
-      };
-    }
-    try {
-      await execFileAsync(cmd.file, cmd.args, timeoutMs);
-      const state = await readState({ enabled: true });
-      return { ok: true, state };
-    } catch {
-      return {
-        ok: false,
-        code: 'EXECUTION_FAILED',
-        reason: 'execution_failed',
-        message: 'Failed to toggle host mute',
-      };
-    }
+    return runControllerCommand({
+      capability: 'volume',
+      buildCommand: () =>
+        buildVolumeMuteArgs(
+          platform,
+          typeof rawMuted === 'boolean' ? rawMuted : null,
+        ),
+      unavailableMessage: 'Volume mute control is unavailable on this host',
+      failureMessage: 'Failed to toggle host mute',
+    });
   }
 
   return {

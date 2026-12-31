@@ -5,8 +5,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
+const require = createRequire(import.meta.url);
+const { INTERNAL_WORKER_FLAG } = require('../server/lib/autoUpdater.js');
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const STANDALONE_ENTRY = path.join(__dirname, 'standalone-entry.cjs');
 
@@ -110,17 +113,67 @@ Module._load = function patchedLoad(request, parent, isMain) {
     return mockSea;
   }
   if (
+    request === '../server/lib/autoUpdater' &&
+    config.mockUpdater &&
+    parent &&
+    path.basename(parent.filename) === 'standalone-entry.cjs'
+  ) {
+    const actual = origLoad.apply(this, arguments);
+    return {
+      ...actual,
+      runAutoUpdaterWorker: async () => {
+        fs.writeFileSync(
+          resultPath,
+          JSON.stringify({ updaterCalled: true, argv: process.argv.slice(2) }),
+          'utf8',
+        );
+        return typeof config.mockUpdaterExitCode === 'number'
+          ? config.mockUpdaterExitCode
+          : 0;
+      },
+    };
+  }
+  if (
+    request === '../bin/airbridge.js' &&
+    config.mockCli &&
+    parent &&
+    path.basename(parent.filename) === 'standalone-entry.cjs'
+  ) {
+    return {
+      runCli: async (args) => {
+        fs.writeFileSync(
+          resultPath,
+          JSON.stringify({
+            cliCalled: true,
+            args,
+            mkdtempCalls,
+            renameCalls,
+            chmodCalls,
+          }),
+          'utf8',
+        );
+        return typeof config.mockCliExitCode === 'number'
+          ? config.mockCliExitCode
+          : 0;
+      },
+    };
+  }
+  if (
     request === '../server/index.js' &&
     parent &&
     path.basename(parent.filename) === 'standalone-entry.cjs'
   ) {
     const summary = {
+      serverLoaded: true,
       env: {
         AIRBRIDGE_PUBLIC_DIR: process.env.AIRBRIDGE_PUBLIC_DIR,
         AIRBRIDGE_TRAY_HELPER_PATH: process.env.AIRBRIDGE_TRAY_HELPER_PATH,
         AIRBRIDGE_FALLBACK_UPLOADS_DIR:
           process.env.AIRBRIDGE_FALLBACK_UPLOADS_DIR,
         AIRBRIDGE_STANDALONE: process.env.AIRBRIDGE_STANDALONE,
+        AIRBRIDGE_HIDDEN: process.env.AIRBRIDGE_HIDDEN,
+        AIRBRIDGE_NO_TRAY: process.env.AIRBRIDGE_NO_TRAY,
+        AUTO_OPEN: process.env.AUTO_OPEN,
       },
       chmodCalls,
       renameCalls,
@@ -136,12 +189,16 @@ Module._load = function patchedLoad(request, parent, isMain) {
   );
 
   let runCounter = 0;
-  function runEntry({
-    manifest,
-    assets,
+  function runEntryRaw({
+    manifest = [],
+    assets = {},
     failRename = false,
     failChmod = false,
     extraArgs = [],
+    mockCli = false,
+    mockCliExitCode = 0,
+    mockUpdater = false,
+    mockUpdaterExitCode = 0,
   }) {
     runCounter += 1;
     const configPath = path.join(tmpDir, `config-${runCounter}.json`);
@@ -157,6 +214,10 @@ Module._load = function patchedLoad(request, parent, isMain) {
         assets: encodedAssets,
         failRename,
         failChmod,
+        mockCli,
+        mockCliExitCode,
+        mockUpdater,
+        mockUpdaterExitCode,
       }),
       'utf8',
     );
@@ -174,6 +235,9 @@ Module._load = function patchedLoad(request, parent, isMain) {
     delete env.AIRBRIDGE_TRAY_HELPER_PATH;
     delete env.AIRBRIDGE_FALLBACK_UPLOADS_DIR;
     delete env.AIRBRIDGE_STANDALONE;
+    delete env.AIRBRIDGE_HIDDEN;
+    delete env.AIRBRIDGE_NO_TRAY;
+    delete env.AUTO_OPEN;
 
     const proc = spawnSync(
       process.execPath,
@@ -184,13 +248,23 @@ Module._load = function patchedLoad(request, parent, isMain) {
       },
     );
 
+    const result = fs.existsSync(resultPath)
+      ? JSON.parse(fs.readFileSync(resultPath, 'utf8'))
+      : null;
+
+    return { proc, result };
+  }
+
+  function runEntry(options) {
+    const { proc, result } = runEntryRaw(options);
+
     assert.equal(
       proc.status,
       0,
       `standalone-entry exited with ${proc.status}: ${proc.stderr || proc.stdout}`,
     );
 
-    return JSON.parse(fs.readFileSync(resultPath, 'utf8'));
+    return result;
   }
 
   const cacheBase =
@@ -200,7 +274,7 @@ Module._load = function patchedLoad(request, parent, isMain) {
         ? path.join(localAppData, 'AirBridge')
         : path.join(xdgCacheHome, 'airbridge');
 
-  return { runEntry, homeDir, cacheBase };
+  return { runEntry, runEntryRaw, homeDir, cacheBase };
 }
 
 test('extracts public/ and tray/ SEA assets, computes digests, and reuses cache on hit', (t) => {
@@ -404,4 +478,135 @@ test('ignores fs.chmodSync errors on non-Windows platforms', (t) => {
     result.env.AIRBRIDGE_TRAY_HELPER_PATH,
   );
   assert.equal(result.chmodCalls[0].mode, 0o755);
+});
+
+test('keeps --hidden and --no-tray server flags on the server path', (t) => {
+  const { runEntry } = createHarness(t);
+  const assets = {
+    'public/index.html': '<h1>server-flags</h1>',
+  };
+  const manifest = Object.keys(assets);
+
+  const hiddenResult = runEntry({
+    manifest,
+    assets,
+    extraArgs: ['--hidden'],
+  });
+  assert.equal(hiddenResult.serverLoaded, true);
+  assert.equal(hiddenResult.env.AIRBRIDGE_HIDDEN, '1');
+  assert.equal(hiddenResult.env.AUTO_OPEN, 'false');
+  assert.equal(hiddenResult.env.AIRBRIDGE_NO_TRAY, undefined);
+
+  const noTrayResult = runEntry({
+    manifest,
+    assets,
+    extraArgs: ['--no-tray'],
+  });
+  assert.equal(noTrayResult.serverLoaded, true);
+  assert.equal(noTrayResult.env.AIRBRIDGE_HIDDEN, undefined);
+  assert.equal(noTrayResult.env.AIRBRIDGE_NO_TRAY, '1');
+
+  const bothResult = runEntry({
+    manifest,
+    assets,
+    extraArgs: ['--no-tray', '--hidden'],
+  });
+  assert.equal(bothResult.serverLoaded, true);
+  assert.equal(bothResult.env.AIRBRIDGE_HIDDEN, '1');
+  assert.equal(bothResult.env.AUTO_OPEN, 'false');
+  assert.equal(bothResult.env.AIRBRIDGE_NO_TRAY, '1');
+});
+
+test('routes CLI subcommands and flags to bin/airbridge.js without booting server or extracting SEA assets', (t) => {
+  const { runEntryRaw } = createHarness(t);
+  const assets = {
+    'public/index.html': '<h1>should-not-extract</h1>',
+  };
+  const manifest = Object.keys(assets);
+
+  // Real CLI: --help
+  const helpRun = runEntryRaw({
+    manifest,
+    assets,
+    extraArgs: ['--help'],
+  });
+  assert.equal(helpRun.proc.status, 0);
+  assert.equal(helpRun.proc.stderr, '');
+  assert.match(helpRun.proc.stdout, /Usage:/);
+  assert.equal(helpRun.result, null);
+
+  // Real CLI: completions bash
+  const compRun = runEntryRaw({
+    manifest,
+    assets,
+    extraArgs: ['completions', 'bash'],
+  });
+  assert.equal(compRun.proc.status, 0);
+  assert.equal(compRun.proc.stderr, '');
+  assert.match(compRun.proc.stdout, /_airbridge_completions|complete -F/);
+  assert.equal(compRun.result, null);
+
+  // Real CLI: unknown flag exits non-zero, writes nothing to stdout, does not boot server
+  const unknownRun = runEntryRaw({
+    manifest,
+    assets,
+    extraArgs: ['--definitely-unknown-flag'],
+  });
+  assert.equal(unknownRun.proc.status, 1);
+  assert.equal(unknownRun.proc.stdout, '');
+  assert.match(unknownRun.proc.stderr, /Error:/);
+  assert.equal(unknownRun.result, null);
+
+  // Real CLI: mixed server flag + subcommand does NOT boot server
+  const mixedRun = runEntryRaw({
+    manifest,
+    assets,
+    extraArgs: ['--hidden', 'discover'],
+  });
+  assert.equal(mixedRun.proc.status, 1);
+  assert.equal(mixedRun.proc.stdout, '');
+  assert.match(mixedRun.proc.stderr, /Error:/);
+  assert.equal(mixedRun.result, null);
+
+  // Mocked CLI: discover and send pass exact args and propagate exit code without SEA extraction
+  const discoverRun = runEntryRaw({
+    manifest,
+    assets,
+    extraArgs: ['discover', '--json'],
+    mockCli: true,
+    mockCliExitCode: 0,
+  });
+  assert.equal(discoverRun.proc.status, 0);
+  assert.equal(discoverRun.result.cliCalled, true);
+  assert.deepEqual(discoverRun.result.args, ['discover', '--json']);
+  assert.equal(discoverRun.result.mkdtempCalls.length, 0);
+
+  const sendRun = runEntryRaw({
+    manifest,
+    assets,
+    extraArgs: ['send', './report.pdf'],
+    mockCli: true,
+    mockCliExitCode: 1,
+  });
+  assert.equal(sendRun.proc.status, 1);
+  assert.equal(sendRun.result.cliCalled, true);
+  assert.deepEqual(sendRun.result.args, ['send', './report.pdf']);
+  assert.equal(sendRun.result.mkdtempCalls.length, 0);
+});
+
+test('keeps INTERNAL_WORKER_FLAG routed to the auto-updater worker', (t) => {
+  const { runEntryRaw } = createHarness(t);
+
+  const workerRun = runEntryRaw({
+    extraArgs: [INTERNAL_WORKER_FLAG, '/tmp/source', '/tmp/target'],
+    mockUpdater: true,
+    mockUpdaterExitCode: 0,
+  });
+  assert.equal(workerRun.proc.status, 0);
+  assert.equal(workerRun.result.updaterCalled, true);
+  assert.deepEqual(workerRun.result.argv, [
+    INTERNAL_WORKER_FLAG,
+    '/tmp/source',
+    '/tmp/target',
+  ]);
 });
