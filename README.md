@@ -322,7 +322,9 @@ environment:
 
 ### Command-Line Interface (CLI)
 
-AirBridge includes a terminal CLI (`bin/airbridge.js`) for bidirectional transfers, live clipboard sync, and peer discovery against local or remote AirBridge hosts:
+The stable standalone `airbridge` binary (installed via `install.sh` or downloaded from [Releases](https://github.com/ursishant/airbridge/releases/latest)) bundles the full terminal CLI (`bin/airbridge.js`) with no separate Node.js setup required. Running `airbridge` with no arguments (or with `--hidden` / `--no-tray`) starts the server, while passing any CLI subcommand or flag runs the CLI directly for bidirectional transfers, live clipboard sync, peer discovery, and shell completions against local or remote AirBridge hosts:
+
+> **Go beta binary (`server-go/`):** The experimental Go beta binary currently supports server startup (`--hidden`, `--no-tray`), `install`, `uninstall`, `autostart`, `--help`/`-h`, and `--version`/`-v`. Transfer, discovery, clipboard, peer, and shell completion subcommands are not yet ported to Go and exit non-zero with guidance on `stderr` rather than starting the server.
 
 ```bash
 # Discover AirBridge servers on the local network via mDNS (_airbridge._tcp.local)
@@ -520,6 +522,25 @@ AirBridge uses a resumable parallel chunked streaming pipeline supporting indivi
 
 ### Is AirBridge safe to use on shared office or co-working Wi-Fi?
 Yes. Enable **Office Room Protection** from the Dynamic Island header to require a 4-digit Room PIN and optional **Host Approval** before any peer on the same Wi-Fi subnet can access files, chat, or clipboard history. For sensitive transfers, enable optional browser-side `AES-256-GCM` encryption (`PBKDF2-SHA256`, 310,000 iterations).
+
+---
+
+## iOS Share Sheet Shortcut
+
+Because iOS Safari does not implement the Web Share Target API (`share_target`), iPhone and iPad users can send photos, files, URLs, and text directly to AirBridge from the native iOS Share Sheet using an Apple Shortcut backed by a scoped upload token (so your Room PIN is never stored in Shortcuts):
+
+1. Open AirBridge in **iOS Safari** and tap **Share Sheet** on the install banner to mint a scoped **Shortcut Token** and copy your **Upload URL** (`http://<LAN-IP>:5050/api/shortcut-share` or your HTTPS URL).
+2. Open **Apple Shortcuts**, tap **+**, and enable **Show in Share Sheet** for **Images**, **Files**, **URLs**, and **Text**.
+3. Add **Get Contents of URL**:
+   - **URL**: your copied Upload URL (`/api/shortcut-share`)
+   - **Method**: `POST`
+   - **Headers**: `X-AirBridge-Shortcut-Token` set to your minted Shortcut Token
+   - **Request Body**:
+     - For photos/files: **Form** with key `files` (type **File**) set to **Shortcut Input**
+     - For links/text: **JSON** with keys `text` and/or `url` set to **Shortcut Input**
+4. *(Optional deep-link handoff)* Add **Get Dictionary Value** for key `deepLink` from **Contents of URL**, then add **Open URLs** pointing to `http://<LAN-IP>:5050` + `deepLink` so AirBridge opens directly to the **Files**, **Clipboard**, or **Chat** tab.
+
+> **Security:** Shortcut tokens are scoped exclusively to `POST /api/shortcut-share`, respect Office Room PIN / Host Approval and peer upload permissions, and are immediately invalidated whenever the host rotates Office sessions or revokes the device.
 
 ---
 

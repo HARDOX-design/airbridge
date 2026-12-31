@@ -17,9 +17,9 @@ import { useDisclosure } from '../hooks/useDisclosure';
 import { usePairingState } from '../hooks/usePairingState';
 import { useTabList } from '../hooks/useTabList';
 import { SlidingIndicator } from './SlidingIndicator';
-import { copyToClipboard } from '../utils/clipboard';
 import { isCapabilitySupported } from '../utils/serverCapabilities';
 import { serverUrl } from '../utils/serverUrl';
+import { buildTlsCertInstallTarget, detectTlsTrustPlatform } from '../utils/tlsTrust';
 import {
   PairingAddressModeToggle,
   PairingIpSelector,
@@ -29,6 +29,7 @@ import {
 } from './PairingControls';
 import { useTranslation } from '../i18n';
 import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
+import { AccessibleCopyButton } from './AccessibleCopyButton';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { TlsFingerprintCard } from './TlsFingerprintCard';
 
@@ -60,7 +61,6 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
     getTriggerProps: getRecoveryTriggerProps,
     getPanelProps: getRecoveryPanelProps,
   } = useDisclosure({ defaultOpen: true });
-  const [copied, setCopied] = useState(false);
 
   const isHost = Boolean(serverInfo?.isHost);
   const hasTlsCert = Boolean(serverInfo?.tlsFingerprint);
@@ -122,17 +122,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
     'polite'
   );
 
-  const handleCopy = async () => {
-    if (!linkToCopy) return;
-    const success = await copyToClipboard(linkToCopy);
-    if (success) {
-      setCopied(true);
-      showToast?.(t('pairing.linkCopied'), 'success');
-      setTimeout(() => setCopied(false), 1800);
-    } else {
-      showToast?.(t('pairing.linkCopyFailed'), 'error');
-    }
-  };
+  const shouldAnnounceCopyLocally = !showToast;
 
   return (
     <section
@@ -262,31 +252,25 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                         : t('pairing.ticketLoading')
                       : baseUrl || t('pairing.detectingAddress')}
                   </span>
-                  <button
-                    type="button"
-                    onClick={handleCopy}
+                  <AccessibleCopyButton
+                    data-testid="first-run-qr-copy"
+                    statusTestId="first-run-qr-copy-status"
+                    text={linkToCopy}
                     disabled={!linkToCopy}
-                    aria-label={t('pairing.copyJoinLink')}
+                    resetDelayMs={1800}
+                    description={t('pairing.copyJoinLink')}
                     title={t('pairing.copyJoinLink')}
+                    copiedStatusMessage={t('pairing.linkCopied')}
+                    failedStatusMessage={t('pairing.linkCopyFailed')}
+                    announceStatus={shouldAnnounceCopyLocally}
+                    onCopied={() => showToast?.(t('pairing.linkCopied'), 'success')}
+                    onCopyFailed={() => showToast?.(t('pairing.linkCopyFailed'), 'error')}
+                    idleIcon={<Copy className="w-3 h-3" aria-hidden="true" />}
+                    copiedIcon={<Check className="w-3 h-3" aria-hidden="true" />}
                     className="apple-press shrink-0 inline-flex items-center gap-1 h-7 px-2.5 rounded-full text-[11px] font-semibold transition-colors disabled:opacity-40"
-                    style={
-                      copied
-                        ? { background: 'rgba(16, 185, 129, 0.14)', color: 'var(--status-success-text)' }
-                        : { background: 'var(--surface-alt)', color: 'var(--text-primary)' }
-                    }
-                  >
-                    {copied ? (
-                      <>
-                        <Check className="w-3 h-3" aria-hidden="true" />
-                        <span>{t('common.copied')}</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3 h-3" aria-hidden="true" />
-                        <span>{t('common.copy')}</span>
-                      </>
-                    )}
-                  </button>
+                    style={{ background: 'var(--surface-alt)', color: 'var(--text-primary)' }}
+                    copiedStyle={{ background: 'rgba(16, 185, 129, 0.14)', color: 'var(--status-success-text)' }}
+                  />
                 </div>
 
                 {useMdns && fallbackIpPort && (
@@ -411,24 +395,30 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                 />
               )}
               {isHost && activeTab === 'code' && (
-                <button
-                  type="button"
-                  onClick={handleCopy}
+                <AccessibleCopyButton
+                  data-testid="first-run-code-copy"
+                  statusTestId="first-run-code-copy-status"
+                  text={linkToCopy}
                   disabled={!linkToCopy}
+                  resetDelayMs={1800}
+                  idleLabel={t('pairing.copyJoinLink')}
+                  copiedLabel={t('common.copied')}
+                  copiedStatusMessage={t('pairing.linkCopied')}
+                  failedStatusMessage={t('pairing.linkCopyFailed')}
+                  announceStatus={shouldAnnounceCopyLocally}
+                  onCopied={() => showToast?.(t('pairing.linkCopied'), 'success')}
+                  onCopyFailed={() => showToast?.(t('pairing.linkCopyFailed'), 'error')}
+                  idleIcon={<Copy className="w-3.5 h-3.5" aria-hidden="true" />}
+                  copiedIcon={
+                    <Check
+                      className="w-3.5 h-3.5"
+                      style={{ color: 'var(--status-success-text)' }}
+                      aria-hidden="true"
+                    />
+                  }
+                  copiedLabelStyle={{ color: 'var(--status-success-text)' }}
                   className="ab-btn ab-btn-ghost h-8 px-3.5 text-xs rounded-full"
-                >
-                  {copied ? (
-                    <>
-                      <Check className="w-3.5 h-3.5" style={{ color: 'var(--status-success-text)' }} aria-hidden="true" />
-                      <span style={{ color: 'var(--status-success-text)' }}>{t('common.copied')}</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>{t('pairing.copyJoinLink')}</span>
-                    </>
-                  )}
-                </button>
+                />
               )}
             </div>
           )}
@@ -439,7 +429,9 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
               fingerprint={serverInfo.tlsFingerprint}
               label={t('pairing.tlsFingerprint')}
               certDownloadHref={serverUrl('/api/office/tls-cert')}
+              profileDownloadHref={serverUrl('/api/office/tls-cert?format=mobileconfig')}
               onCopied={() => showToast?.(t('officeSecurity.tlsFingerprintCopied'), 'success')}
+              announceCopyStatus={shouldAnnounceCopyLocally}
             />
           )}
 
@@ -543,38 +535,59 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                   </div>
                 </button>
 
-                {/* Tile 2: TLS Certificate (gated on local TLS certificate availability) */}
+                {/* Tile 2: TLS Certificate (OS-aware: iOS .mobileconfig profile or inline Root CA) */}
                 {hasTlsCert ? (
-                  <a
-                    href={serverUrl('/api/office/tls-cert')}
-                    download="airbridge-local-cert.pem"
-                    className="apple-press flex items-start gap-3 p-3 rounded-lg border text-start transition-colors group hover:border-[#94A3B8] dark:hover:border-[#3F3F46]"
-                    style={{
-                      background: 'var(--surface)',
-                      borderColor: 'var(--border)',
-                    }}
-                  >
-                    <span
-                      className="mt-0.5 w-7 h-7 rounded-md border flex items-center justify-center shrink-0 text-ab-textSecondary group-hover:text-[#0F172A] dark:group-hover:text-white transition-colors"
-                      style={{
-                        background: 'var(--surface-alt)',
-                        borderColor: 'var(--border)',
-                      }}
-                    >
-                      <Shield className="w-3.5 h-3.5" aria-hidden="true" />
-                    </span>
-                    <div className="min-w-0">
-                      <div
-                        className="text-xs font-semibold mb-0.5"
-                        style={{ color: 'var(--text-primary)' }}
+                  (() => {
+                    const trustTarget = buildTlsCertInstallTarget(
+                      detectTlsTrustPlatform(),
+                      serverUrl('/api/office/tls-cert'),
+                      serverUrl('/api/office/tls-cert?format=mobileconfig'),
+                    );
+                    const tileTitle =
+                      trustTarget.platform === 'ios'
+                        ? t('tlsTrust.installIosProfileBtn')
+                        : trustTarget.platform === 'android'
+                          ? t('tlsTrust.installAndroidCaBtn')
+                          : t('pairing.troubleTlsTitle');
+                    const tileDesc =
+                      trustTarget.platform === 'ios'
+                        ? t('tlsTrust.iosRecoveryDesc')
+                        : trustTarget.platform === 'android'
+                          ? t('tlsTrust.androidRecoveryDesc')
+                          : t('pairing.troubleTlsDesc');
+                    return (
+                      <a
+                        href={trustTarget.href}
+                        data-testid="first-run-tls-install-link"
+                        className="apple-press flex items-start gap-3 p-3 rounded-lg border text-start transition-colors group hover:border-[#94A3B8] dark:hover:border-[#3F3F46]"
+                        style={{
+                          background: 'var(--surface)',
+                          borderColor: 'var(--border)',
+                        }}
                       >
-                        {t('pairing.troubleTlsTitle')}
-                      </div>
-                      <p className="text-[11px] text-ab-textSecondary leading-snug">
-                        {t('pairing.troubleTlsDesc')}
-                      </p>
-                    </div>
-                  </a>
+                        <span
+                          className="mt-0.5 w-7 h-7 rounded-md border flex items-center justify-center shrink-0 text-ab-textSecondary group-hover:text-[#0F172A] dark:group-hover:text-white transition-colors"
+                          style={{
+                            background: 'var(--surface-alt)',
+                            borderColor: 'var(--border)',
+                          }}
+                        >
+                          <Shield className="w-3.5 h-3.5" aria-hidden="true" />
+                        </span>
+                        <div className="min-w-0">
+                          <div
+                            className="text-xs font-semibold mb-0.5"
+                            style={{ color: 'var(--text-primary)' }}
+                          >
+                            {tileTitle}
+                          </div>
+                          <p className="text-[11px] text-ab-textSecondary leading-snug">
+                            {tileDesc}
+                          </p>
+                        </div>
+                      </a>
+                    );
+                  })()
                 ) : (
                   <div
                     data-testid="first-run-tls-unavailable"

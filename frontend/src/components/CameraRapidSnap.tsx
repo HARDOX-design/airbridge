@@ -125,7 +125,7 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
               type="button"
               onClick={handleClearPhoto}
               aria-label={t('camera.clearPhoto')}
-              className="apple-press absolute top-2 end-2 p-2 rounded-full bg-black/60 text-white hover:bg-black/80 backdrop-blur-sm"
+              className="apple-press absolute top-2 end-2 p-2 rounded-full bg-black/60 text-white hover:bg-black/80 backdrop-blur-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
             >
               <RefreshCw className="w-4 h-4" aria-hidden="true" />
             </button>
@@ -164,7 +164,7 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
           <button
             type="button"
             onClick={handleRetake}
-            className="apple-press w-24 h-24 rounded-2xl bg-[#F1F5F9] dark:bg-[#181C26] hover:bg-[#E2E8F0] dark:hover:bg-[#1F2430] border border-[#E2E8F0] dark:border-white/[0.1] flex flex-col items-center justify-center gap-2 text-[#10B981] transition-colors"
+            className="apple-press w-24 h-24 rounded-2xl bg-[#F1F5F9] dark:bg-[#181C26] hover:bg-[#E2E8F0] dark:hover:bg-[#1F2430] border border-[#E2E8F0] dark:border-white/[0.1] flex flex-col items-center justify-center gap-2 text-[#10B981] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
           >
             <M3CameraIcon className="w-8 h-8" />
             <span className="text-[11px] font-semibold">{t('camera.capture')}</span>

@@ -12,6 +12,8 @@ const {
   extractVerifiedSession,
   verifyDownloadToken,
   isDownloadTokenAllowedRoute,
+  verifyShortcutToken,
+  isShortcutTokenAllowedRoute,
   isSessionApproved,
   isCurrentSession,
 } = require('./session');
@@ -22,6 +24,25 @@ const {
   getPinLockoutInfo,
   getClientDeviceId,
 } = require('./deviceRegistry');
+
+function extractBearerToken(authHeader) {
+  if (typeof authHeader !== 'string') return '';
+  const trimmed = authHeader.trim();
+  if (trimmed.length <= 7) return '';
+  if (trimmed.slice(0, 6).toLowerCase() !== 'bearer') return '';
+  const sep = trimmed.charCodeAt(6);
+  if (sep !== 32 && sep !== 9) return '';
+  return trimmed.slice(7).trim();
+}
+
+function extractRawShortcutToken(req) {
+  if (!req || !req.headers || typeof req.headers !== 'object') return '';
+  const explicit = req.headers['x-airbridge-shortcut-token'];
+  if (typeof explicit === 'string' && explicit.trim()) {
+    return explicit.trim();
+  }
+  return extractBearerToken(req.headers.authorization);
+}
 
 /**
  * Office security request authorization validator:
@@ -76,6 +97,23 @@ function isAuthorizedRequest(req, state, options = {}) {
     isPinAuthed = true;
   }
 
+  const allowShortcutTokenOption = options && options.allowShortcutToken;
+  const allowShortcutToken =
+    typeof allowShortcutTokenOption === 'function'
+      ? Boolean(allowShortcutTokenOption(req))
+      : Boolean(allowShortcutTokenOption);
+  const rawShortcutToken =
+    allowShortcutToken && reqMethod === 'POST'
+      ? extractRawShortcutToken(req)
+      : '';
+  // Always verify outside user-controlled presence checks
+  const shortcutPayload = !isPinAuthed
+    ? verifyShortcutToken(rawShortcutToken, getNormalizedRemoteAddress(req))
+    : null;
+  if (shortcutPayload) {
+    isPinAuthed = true;
+  }
+
   if (!isPinAuthed) {
     const rawPin =
       req.headers['x-airbridge-pin'] ||
@@ -115,6 +153,16 @@ function isAuthorizedRequest(req, state, options = {}) {
         approvedList.includes(dlPayload.deviceId),
       );
     }
+    if (shortcutPayload) {
+      const approvedList = Array.isArray(state.approvedDevices)
+        ? state.approvedDevices
+        : [];
+      return Boolean(
+        shortcutPayload.approved &&
+        shortcutPayload.deviceId &&
+        approvedList.includes(shortcutPayload.deviceId),
+      );
+    }
     return false;
   }
 
@@ -126,13 +174,23 @@ function isAuthorizedRequest(req, state, options = {}) {
  */
 function createRequireOfficeAuth(getState, options = {}) {
   const allowDownloadTokenOption = options && options.allowDownloadToken;
+  const allowShortcutTokenOption = options && options.allowShortcutToken;
   return function requireOfficeAuth(req, res, next) {
     const state = typeof getState === 'function' ? getState() : getState;
     const allowDownloadToken =
       typeof allowDownloadTokenOption === 'function'
         ? Boolean(allowDownloadTokenOption(req))
         : Boolean(allowDownloadTokenOption);
-    if (isAuthorizedRequest(req, state, { allowDownloadToken })) {
+    const allowShortcutToken =
+      typeof allowShortcutTokenOption === 'function'
+        ? Boolean(allowShortcutTokenOption(req))
+        : Boolean(allowShortcutTokenOption);
+    if (
+      isAuthorizedRequest(req, state, {
+        allowDownloadToken,
+        allowShortcutToken,
+      })
+    ) {
       return next();
     }
 
@@ -357,6 +415,7 @@ module.exports = {
   isAuthorizedRequest,
   createRequireOfficeAuth,
   isDownloadTokenAllowedRoute,
+  isShortcutTokenAllowedRoute,
   isRestrictedTargetedMeta,
   isClientPermittedForFile,
   resolveWsRequestAuth,

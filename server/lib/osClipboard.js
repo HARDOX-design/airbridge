@@ -548,6 +548,155 @@ function readOsClipboard({
   });
 }
 
+function buildWinReadClipboardWithStatusCommand({
+  excludePasswords = true,
+} = {}) {
+  if (!excludePasswords) {
+    return '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-Clipboard -Raw';
+  }
+  return [
+    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;',
+    'Add-Type -TypeDefinition \'using System; using System.Runtime.InteropServices; public static class AirBridgeClipFilter { [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern uint RegisterClipboardFormat(string lpszFormat); [DllImport("user32.dll")] public static extern bool IsClipboardFormatAvailable(uint format); }\';',
+    '$fmtExclude = [AirBridgeClipFilter]::RegisterClipboardFormat("ExcludeClipboardContentFromMonitorProcessing");',
+    '$fmtHistory = [AirBridgeClipFilter]::RegisterClipboardFormat("CanIncludeInClipboardHistory");',
+    'if (($fmtExclude -ne 0 -and [AirBridgeClipFilter]::IsClipboardFormatAvailable($fmtExclude)) -or ($fmtHistory -ne 0 -and [AirBridgeClipFilter]::IsClipboardFormatAvailable($fmtHistory))) { exit 3 };',
+    'Get-Clipboard -Raw',
+  ].join(' ');
+}
+
+function readOsClipboardWithStatus({
+  platform = process.platform,
+  env = process.env,
+  execFile = defaultExecFile,
+  excludePasswords = true,
+  lookPath = null,
+} = {}) {
+  return new Promise((resolve) => {
+    const finishText = (err, stdout, { emptyOnExit1 = false } = {}) => {
+      if (err) {
+        if (err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+          resolve({ status: 'too_large', text: '' });
+          return;
+        }
+        if (err.code === 'ENOENT') {
+          resolve({ status: 'unavailable', text: '' });
+          return;
+        }
+        if (emptyOnExit1 && err.code === 1 && !String(stdout || '').trim()) {
+          resolve({ status: 'empty', text: '' });
+          return;
+        }
+        resolve({ status: 'error', text: '' });
+        return;
+      }
+      const text = String(stdout || '');
+      if (Buffer.byteLength(text, 'utf8') > MAX_CLIPBOARD_TEXT_BYTES) {
+        resolve({ status: 'too_large', text: '' });
+        return;
+      }
+      if (!text.trim()) {
+        resolve({ status: 'empty', text: '' });
+        return;
+      }
+      resolve({ status: 'ok', text });
+    };
+
+    if (platform === 'darwin') {
+      const macEnv = buildMacUtf8Env(env);
+      const readMacText = () => {
+        execFile(
+          'pbpaste',
+          [],
+          {
+            timeout: 1000,
+            maxBuffer: DEFAULT_MAX_BUFFER,
+            encoding: 'utf8',
+            env: macEnv,
+          },
+          (err, stdout) => {
+            finishText(err, stdout);
+          },
+        );
+      };
+      if (!excludePasswords) {
+        readMacText();
+        return;
+      }
+      execFile(
+        'osascript',
+        ['-l', 'JavaScript', '-e', buildMacConcealedCheckScript()],
+        {
+          timeout: 1000,
+          maxBuffer: 64 * 1024,
+          encoding: 'utf8',
+          env: macEnv,
+        },
+        (checkErr, checkStdout) => {
+          if (checkErr || isMacConcealedCheckOutput(checkStdout)) {
+            resolve({ status: 'excluded', text: '' });
+            return;
+          }
+          readMacText();
+        },
+      );
+    } else if (platform === 'win32') {
+      execFile(
+        'powershell',
+        [
+          '-NoProfile',
+          '-Command',
+          buildWinReadClipboardWithStatusCommand({ excludePasswords }),
+        ],
+        {
+          timeout: 1500,
+          maxBuffer: DEFAULT_MAX_BUFFER,
+          encoding: 'utf8',
+          env,
+        },
+        (err, stdout) => {
+          if (err && err.code === 3) {
+            resolve({ status: 'excluded', text: '' });
+            return;
+          }
+          finishText(err, stdout);
+        },
+      );
+    } else if (platform === 'linux') {
+      const tools = probeLinuxClipboardTools({ env, lookPath });
+      let cmd = '';
+      let args = [];
+      if (tools.readTool === 'wl-paste') {
+        cmd = tools.readPath || 'wl-paste';
+        args = ['--no-newline'];
+      } else if (tools.readTool === 'xclip') {
+        cmd = tools.readPath || 'xclip';
+        args = ['-selection', 'clipboard', '-o'];
+      } else if (tools.readTool === 'xsel') {
+        cmd = tools.readPath || 'xsel';
+        args = ['--clipboard', '--output'];
+      } else {
+        resolve({ status: 'unavailable', text: '' });
+        return;
+      }
+      execFile(
+        cmd,
+        args,
+        {
+          timeout: 1500,
+          maxBuffer: MAX_CLIPBOARD_TEXT_BYTES + 1024,
+          encoding: 'utf8',
+          env,
+        },
+        (err, stdout) => {
+          finishText(err, stdout, { emptyOnExit1: true });
+        },
+      );
+    } else {
+      resolve({ status: 'unavailable', text: '' });
+    }
+  });
+}
+
 function runClipboardCommand(
   spawn,
   cmd,
@@ -1421,6 +1570,7 @@ module.exports = {
   parseMacClipboardImageClass,
   parseMacClipboardImageSignature,
   readOsClipboard,
+  readOsClipboardWithStatus,
   runClipboardCommand,
   writeOsClipboard,
   getOsClipboardImageSignature,

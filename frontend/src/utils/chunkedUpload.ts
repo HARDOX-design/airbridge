@@ -599,7 +599,7 @@ export async function notifyServerAbortChunkedUpload(fileId: string): Promise<vo
 /**
  * Notifies the server to mark an active chunked upload as paused and extend its idle TTL.
  */
-async function notifyServerPauseChunkedUpload(fileId: string): Promise<void> {
+export async function notifyServerPauseChunkedUpload(fileId: string): Promise<void> {
   if (!fileId || typeof fetch !== 'function') return;
   try {
     await fetch(serverUrl(`/api/upload-parallel/${encodeURIComponent(fileId)}/pause`), {
@@ -650,6 +650,16 @@ async function fetchChunkedUploadStatus(
   }
 }
 
+const MAX_VALID_FILE_MTIME_MS = 8640000000000000;
+
+function getValidFileMtimeMs(file: File | null | undefined): number | null {
+  const mtime = file?.lastModified;
+  if (typeof mtime !== 'number' || !Number.isFinite(mtime) || mtime < 0 || mtime > MAX_VALID_FILE_MTIME_MS) {
+    return null;
+  }
+  return Math.trunc(mtime);
+}
+
 /**
  * Uploads a single chunk via XHR with AbortSignal support and automatic retry logic.
  */
@@ -692,6 +702,10 @@ function uploadOneChunk(
     formData.append('fileSize', String(effectiveFileSize));
     if (expectedSha256) {
       formData.append('expectedSha256', expectedSha256);
+    }
+    const validMtimeMs = getValidFileMtimeMs(file);
+    if (validMtimeMs !== null) {
+      formData.append('mtimeMs', String(validMtimeMs));
     }
     appendUploadOptions(formData, options);
     formData.append('chunk', chunkBlob, effectiveFileName);
@@ -1043,7 +1057,9 @@ async function uploadSmallBatch(
   if (signal?.aborted) throw createAbortError();
   const formData = new FormData();
   const paths = batch.map((item) => item.relativePath);
+  const mtimes = batch.map((item) => getValidFileMtimeMs(item.file));
   formData.append('paths', JSON.stringify(paths));
+  formData.append('mtimes', JSON.stringify(mtimes));
   if (!skipBatchHash) {
     formData.append('expectedSha256s', JSON.stringify(expectedSha256s));
   }

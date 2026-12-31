@@ -527,10 +527,56 @@ try {
   const modalEvents = await page.evaluate(() => window.__pairingEvents);
   assert.deepEqual(modalEvents, ['modal-diagnostics']);
 
-  // Verify DevicePairingQR HTTPS mode renders the 4x4 visual TLS fingerprint card & hex toggle
+  // Verify DevicePairingQR join link copy announces polite status and preserves Label in Name
+  const modalCopyBtn = page.getByTestId('pairing-modal-copy-link');
+  assert.equal(await modalCopyBtn.getAttribute('aria-label'), null, 'DevicePairingQR copy button must not set static aria-label');
+  const modalCopyDescId = await modalCopyBtn.getAttribute('aria-describedby');
+  assert.ok(modalCopyDescId, 'DevicePairingQR copy button must expose aria-describedby');
+  await modalCopyBtn.click();
+  await page.waitForFunction(() => {
+    const btn = document.querySelector('[data-testid="pairing-modal-copy-link"]');
+    return btn && btn.textContent?.includes('Copied');
+  });
+  await page.waitForFunction(() => {
+    const status = document.querySelector('[data-testid="pairing-modal-copy-link-status"]');
+    return (
+      status &&
+      status.getAttribute('role') === 'status' &&
+      status.getAttribute('aria-live') === 'polite' &&
+      status.classList.contains('sr-only') &&
+      status.textContent?.trim() === 'Pairing link copied'
+    );
+  });
+
+  // Verify DevicePairingQR HTTPS mode renders the 4x4 visual TLS fingerprint card, unique grid aria-describedby while collapsed, and copy live region
   await page.getByRole('button', { name: /HTTPS \(PWA\)/i }).click();
-  await page.getByTestId('tls-fingerprint-grid').waitFor({ state: 'visible' });
-  assert.equal(await page.getByTestId('tls-fingerprint-grid').locator('[data-testid="tls-fingerprint-cell"]').count(), 16);
+  const modalFpGrid = page.getByTestId('tls-fingerprint-grid');
+  await modalFpGrid.waitFor({ state: 'visible' });
+  assert.equal(await modalFpGrid.locator('[data-testid="tls-fingerprint-cell"]').count(), 16);
+  const modalFpDescId = await modalFpGrid.getAttribute('aria-describedby');
+  assert.ok(modalFpDescId, 'TLS visual grid must expose aria-describedby while hex panel is collapsed');
+  const modalFpDescText = await page.evaluate(
+    (id) => document.getElementById(id)?.textContent?.trim() || '',
+    modalFpDescId
+  );
+  assert.ok(
+    modalFpDescText.includes('AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99'),
+    `Expected TLS visual grid description to include fingerprint digest, got: ${modalFpDescText}`
+  );
+  const modalFpCopyBtn = page.getByTestId('tls-fingerprint-copy');
+  assert.equal(await modalFpCopyBtn.getAttribute('aria-label'), null, 'TlsFingerprintCard copy button must not set static aria-label');
+  await modalFpCopyBtn.click();
+  await page.waitForFunction(() => {
+    const status = document.querySelector('[data-testid="tls-fingerprint-copy-status"]');
+    return (
+      status &&
+      status.getAttribute('role') === 'status' &&
+      status.getAttribute('aria-live') === 'polite' &&
+      status.classList.contains('sr-only') &&
+      status.textContent?.trim() === 'Copied TLS SHA-256 fingerprint'
+    );
+  });
+
   await page.getByTestId('tls-fingerprint-toggle').click();
   await page.getByTestId('tls-fingerprint-hex').waitFor({ state: 'visible' });
   assert.equal((await page.getByTestId('tls-fingerprint-hex').textContent())?.trim(), 'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99');
@@ -633,6 +679,11 @@ try {
     const btn = document.querySelector('[data-testid="tls-fingerprint-copy"]');
     return btn && btn.textContent?.includes('Copied');
   });
+  assert.equal(
+    await page.getByTestId('tls-fingerprint-copy-status').count(),
+    0,
+    'SecurityTabPanel must suppress local TlsFingerprintCard live status region when showToast handles confirmation'
+  );
   const remoteEvents = await page.evaluate(() => window.__pairingEvents);
   assert.deepEqual(remoteEvents, ['remote-copy-fingerprint']);
   assert.equal(await page.getByText('Live Security Audit Log').count(), 0, 'Host-only Live Security Audit Log must remain hidden for remote clients');
@@ -641,6 +692,124 @@ try {
   }
 
   await context.close();
+
+  // 7. Test OS-aware HTTPS trust setup drawer for iOS (.mobileconfig) and Android (inline CA cert)
+  for (const scenario of [
+    {
+      name: 'ios',
+      theme: 'dark',
+      userAgent:
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
+      expectedHrefSuffix: '/api/office/tls-cert?format=mobileconfig',
+      expectedOsTab: 'tls-trust-os-ios',
+      expectedStepText: 'Certificate Trust Settings',
+    },
+    {
+      name: 'android',
+      theme: 'light',
+      userAgent:
+        'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36',
+      expectedHrefSuffix: '/api/office/tls-cert',
+      expectedOsTab: 'tls-trust-os-android',
+      expectedStepText: 'Encryption & credentials',
+    },
+  ]) {
+    const osCtx = await browser.newContext({
+      viewport: { width: 1280, height: 860 },
+      userAgent: scenario.userAgent,
+      serviceWorkers: 'block',
+      reducedMotion: 'reduce',
+    });
+    const osPage = await osCtx.newPage();
+    await osPage.route('**/api/office/join-ticket', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, ticket: 'tkt_os_test', expiresInMs: 300000 }),
+      });
+    });
+    await osPage.route('**/api/office/pairing-code', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, code: '482917', expiresInMs: 120000 }),
+      });
+    });
+
+    await osPage.goto(
+      `${baseUrl}/pairing-stage-harness.html?mode=stage&theme=${scenario.theme}`,
+      { waitUntil: 'domcontentloaded' },
+    );
+    await osPage.getByRole('button', { name: /HTTPS \(PWA\)/i }).click();
+    const headerInstallLink = osPage.getByTestId('tls-cert-install-link');
+    await headerInstallLink.waitFor({ state: 'visible' });
+    const headerHref = await headerInstallLink.getAttribute('href');
+    assert.ok(
+      headerHref && headerHref.endsWith(scenario.expectedHrefSuffix),
+      `Expected ${scenario.name} header install href ending with ${scenario.expectedHrefSuffix}, got ${headerHref}`,
+    );
+    assert.equal(
+      await headerInstallLink.getAttribute('download'),
+      null,
+      `Expected ${scenario.name} install link to omit forced download attribute`,
+    );
+
+    const recoveryInstallLink = osPage.getByTestId('first-run-tls-install-link');
+    await recoveryInstallLink.waitFor({ state: 'visible' });
+    const recoveryHref = await recoveryInstallLink.getAttribute('href');
+    assert.ok(
+      recoveryHref && recoveryHref.endsWith(scenario.expectedHrefSuffix),
+      `Expected ${scenario.name} recovery tile href ending with ${scenario.expectedHrefSuffix}, got ${recoveryHref}`,
+    );
+
+    // Open Trust Setup drawer and verify OS default tab, ARIA semantics, and contrast
+    const trustToggle = osPage.getByTestId('tls-trust-drawer-toggle');
+    assert.equal(await trustToggle.getAttribute('aria-expanded'), 'false');
+    await trustToggle.click();
+    const trustDrawer = osPage.getByTestId('tls-trust-drawer');
+    await trustDrawer.waitFor({ state: 'visible' });
+    assert.equal(await trustToggle.getAttribute('aria-expanded'), 'true');
+    assert.equal(
+      await trustToggle.getAttribute('aria-controls'),
+      await trustDrawer.getAttribute('id'),
+    );
+    assert.equal(
+      await osPage.getByTestId(scenario.expectedOsTab).getAttribute('aria-pressed'),
+      'true',
+    );
+    assert.ok(
+      ((await trustDrawer.textContent()) || '').includes(scenario.expectedStepText),
+      `Expected ${scenario.name} trust step text containing "${scenario.expectedStepText}"`,
+    );
+    const drawerInstallHref = await osPage
+      .getByTestId('tls-trust-drawer-install-link')
+      .getAttribute('href');
+    assert.ok(
+      drawerInstallHref && drawerInstallHref.endsWith(scenario.expectedHrefSuffix),
+      `Expected ${scenario.name} drawer install href ending with ${scenario.expectedHrefSuffix}, got ${drawerInstallHref}`,
+    );
+
+    const axeTrust = await new AxeBuilder({ page: osPage })
+      .include('[data-testid="tls-fingerprint-card"]')
+      .withRules(['aria-allowed-attr', 'color-contrast'])
+      .analyze();
+    assert.deepEqual(
+      axeTrust.violations,
+      [],
+      `Expected zero axe violations in trust setup drawer (${scenario.name}/${scenario.theme}), got: ${JSON.stringify(axeTrust.violations, null, 2)}`,
+    );
+
+    if (SCREENSHOT_DIR) {
+      fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
+      await osPage.screenshot({
+        path: path.join(SCREENSHOT_DIR, `tls-trust-drawer-${scenario.name}-${scenario.theme}.png`),
+        fullPage: true,
+      });
+    }
+
+    await osCtx.close();
+  }
+
   console.log('[PASS] FirstRunPairingStage & DevicePairingQR 6-digit code and guided recovery drawer tests');
 } finally {
   await browser.close();

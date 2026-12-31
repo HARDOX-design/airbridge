@@ -107,6 +107,97 @@ function buildFirewallCommands(httpPort, httpsPort) {
   return { macos, windows, linux };
 }
 
+const WINDOWS_FIREWALL_APPLY_TIMEOUT_MS = 60000;
+const WINDOWS_FIREWALL_VERIFY_TIMEOUT_MS = 10000;
+
+function buildWindowsFirewallRules(httpPort, httpsPort) {
+  const safeHttp = normalizePort(httpPort, 5050);
+  const safeHttps = normalizePort(httpsPort, null);
+  const rules = [
+    {
+      key: 'http',
+      name: `AirBridge HTTP (${safeHttp})`,
+      protocol: 'TCP',
+      port: safeHttp,
+    },
+  ];
+  if (safeHttps) {
+    rules.push({
+      key: 'https',
+      name: `AirBridge HTTPS (${safeHttps})`,
+      protocol: 'TCP',
+      port: safeHttps,
+    });
+  }
+  rules.push({
+    key: 'mdns',
+    name: 'AirBridge mDNS (5353)',
+    protocol: 'UDP',
+    port: 5353,
+  });
+  return rules;
+}
+
+function buildWindowsElevatedNetshArgs(rules) {
+  const netshCmds = rules.map(
+    (rule) =>
+      `(netsh advfirewall firewall delete rule name="${rule.name}" >nul 2>&1 || ver >nul) && netsh advfirewall firewall add rule name="${rule.name}" dir=in action=allow protocol=${rule.protocol} localport=${rule.port}`,
+  );
+  const joined = netshCmds.join(' && ');
+  const psCommand = `$p = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', '${joined}' -Verb RunAs -WindowStyle Hidden -Wait -PassThru; exit $p.ExitCode`;
+  return ['-NoProfile', '-NonInteractive', '-Command', psCommand];
+}
+
+function isUacCancelError(err, stderr = '') {
+  const combined = `${err?.message || ''} ${stderr || ''} ${err?.code || ''}`;
+  return /cancel(?:l)?ed by the user|1223|ERROR_CANCELLED|elevation.*cancel/i.test(
+    combined,
+  );
+}
+
+function isTimeoutError(err) {
+  return Boolean(
+    err &&
+    (err.killed ||
+      err.code === 'ETIMEDOUT' ||
+      /timed?\s*out/i.test(String(err.message || ''))),
+  );
+}
+
+function execFileAsync(execFileImpl, file, args, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const callback = (err, stdout = '', stderr = '') => {
+      if (err) {
+        err.stdout = stdout;
+        err.stderr = stderr;
+        return reject(err);
+      }
+      return resolve({
+        stdout: String(stdout || ''),
+        stderr: String(stderr || ''),
+      });
+    };
+    if (execFileImpl === execFile || execFileImpl.length >= 4) {
+      execFileImpl(
+        file,
+        args,
+        { timeout: timeoutMs, windowsHide: true },
+        callback,
+      );
+    } else {
+      execFileImpl(file, args, callback);
+    }
+  });
+}
+
+function isWindowsRuleVerified(stdout, ruleName) {
+  const text = String(stdout || '');
+  if (!text.trim() || /no rules match/i.test(text)) {
+    return false;
+  }
+  return text.includes(ruleName);
+}
+
 const DEFAULT_ROOM_SETTINGS = {
   roomName: 'AirBridge Room',
   maxParticipants: 0,
@@ -251,7 +342,8 @@ function createServerInfoBuilder(options) {
       allIps: net.allIps,
       port: activeHttpPort,
       httpsPort: activeHttpsPort,
-      tlsFingerprint: certInfo?.fingerprint256 || undefined,
+      tlsFingerprint:
+        certInfo?.caFingerprint256 || certInfo?.fingerprint256 || undefined,
       tls: tlsStatus,
       url,
       httpsUrl,
@@ -554,6 +646,129 @@ function createInfoRouter(options) {
       ok: true,
       supported: false,
       platform: isLinux ? 'linux' : process.platform,
+    });
+  });
+
+  router.post('/diagnostics/apply-firewall-rule', async (req, res) => {
+    if (!isHostRequest(req, true)) {
+      return res
+        .status(403)
+        .json({ error: 'Only the host machine can apply firewall rules' });
+    }
+
+    if (!isWindows) {
+      return res.json({
+        ok: true,
+        supported: false,
+        platform: isMac ? 'macos' : isLinux ? 'linux' : process.platform,
+        applied: false,
+        verified: false,
+        rules: [],
+      });
+    }
+
+    const configuredHttpPort =
+      typeof getHttpPort === 'function' ? getHttpPort() : PORT;
+    const httpsPort =
+      typeof getHttpsPort === 'function' ? getHttpsPort() : null;
+    const isEncrypted = Boolean(req.socket && req.socket.encrypted);
+    const localPort =
+      req.socket && req.socket.localPort ? req.socket.localPort : null;
+    const activeHttpPort = normalizePort(
+      !isEncrypted && localPort ? localPort : configuredHttpPort,
+      5050,
+    );
+    const activeHttpsPort = normalizePort(
+      isEncrypted && localPort ? localPort : httpsPort,
+      null,
+    );
+
+    const ruleSpecs = buildWindowsFirewallRules(
+      activeHttpPort,
+      activeHttpsPort,
+    );
+    const unverifiedRules = ruleSpecs.map((rule) => ({
+      ...rule,
+      verified: false,
+    }));
+
+    try {
+      await execFileAsync(
+        execFileImpl,
+        'powershell.exe',
+        buildWindowsElevatedNetshArgs(ruleSpecs),
+        WINDOWS_FIREWALL_APPLY_TIMEOUT_MS,
+      );
+    } catch (err) {
+      if (isUacCancelError(err, err?.stderr)) {
+        return res.status(400).json({
+          ok: false,
+          supported: true,
+          platform: 'windows',
+          applied: false,
+          verified: false,
+          canceled: true,
+          code: 'UAC_CANCELED',
+          error:
+            'Administrator permission was canceled. You can retry or run the commands below manually.',
+          rules: unverifiedRules,
+        });
+      }
+      if (isTimeoutError(err)) {
+        return res.status(504).json({
+          ok: false,
+          supported: true,
+          platform: 'windows',
+          applied: false,
+          verified: false,
+          code: 'TIMEOUT',
+          error:
+            'Timed out waiting for Windows Firewall rule update. You can retry or run the commands below manually.',
+          rules: unverifiedRules,
+        });
+      }
+      return res.status(500).json({
+        ok: false,
+        supported: true,
+        platform: 'windows',
+        applied: false,
+        verified: false,
+        code: 'APPLY_FAILED',
+        error: 'Failed to apply Windows Defender Firewall rules',
+        rules: unverifiedRules,
+      });
+    }
+
+    const verifiedRules = [];
+    for (const rule of ruleSpecs) {
+      let ruleVerified = false;
+      try {
+        const { stdout } = await execFileAsync(
+          execFileImpl,
+          'netsh',
+          ['advfirewall', 'firewall', 'show', 'rule', `name=${rule.name}`],
+          WINDOWS_FIREWALL_VERIFY_TIMEOUT_MS,
+        );
+        ruleVerified = isWindowsRuleVerified(stdout, rule.name);
+      } catch {
+        ruleVerified = false;
+      }
+      verifiedRules.push({
+        ...rule,
+        verified: ruleVerified,
+      });
+    }
+
+    const allVerified =
+      verifiedRules.length > 0 && verifiedRules.every((rule) => rule.verified);
+
+    return res.json({
+      ok: true,
+      supported: true,
+      platform: 'windows',
+      applied: true,
+      verified: allVerified,
+      rules: verifiedRules,
     });
   });
 

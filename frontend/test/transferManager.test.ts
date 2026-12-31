@@ -1855,5 +1855,204 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       assert.equal(finalJob.files?.[2].status, 'skipped');
       manager.destroy();
     });
+
+    it('auto-pauses active upload on screen lock network error and auto-resumes on return', async () => {
+      const docListeners = new Map<string, Set<() => void>>();
+      const pauseCalls: string[] = [];
+      let visibilityState: 'visible' | 'hidden' = 'visible';
+
+      (globalThis as any).document = {
+        ...(globalThis as any).document,
+        get visibilityState() {
+          return visibilityState;
+        },
+        addEventListener(type: string, listener: () => void) {
+          if (!docListeners.has(type)) docListeners.set(type, new Set());
+          docListeners.get(type)!.add(listener);
+        },
+        removeEventListener(type: string, listener: () => void) {
+          docListeners.get(type)?.delete(listener);
+        },
+      };
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.includes('/api/upload-parallel/') && url.endsWith('/pause')) {
+          pauseCalls.push(url);
+        }
+        return new Response(JSON.stringify({ success: true }), { status: 200 });
+      }) as typeof fetch;
+
+      const emitVisibility = (next: 'visible' | 'hidden') => {
+        visibilityState = next;
+        for (const fn of docListeners.get('visibilitychange') ?? []) fn();
+      };
+
+      const bigFile = new File([new Uint8Array(uploadMod.LARGE_FILE_THRESHOLD)], 'movie.mp4', {
+        type: 'video/mp4',
+      });
+      const item = { file: bigFile, relativePath: 'Trip/movie.mp4' };
+      let calls = 0;
+      let releaseFirstCall!: () => void;
+
+      const manager = managerMod.createTransferManager({
+        uploadFn: async (runItems, _sender, onProgress, options) => {
+          calls += 1;
+          options?.onChunkedFileId?.('chunk_lock_test_1');
+          if (calls === 1) {
+            onProgress?.({
+              fileIndex: 1,
+              totalFiles: 1,
+              currentFileName: 'movie.mp4',
+              percent: 40,
+              loadedBytes: 40,
+              totalBytes: bigFile.size,
+              speedMBs: 10,
+              elapsedSecs: 1,
+              etaSecs: 2,
+            });
+            await new Promise<void>((resolve) => {
+              releaseFirstCall = resolve;
+            });
+            throw new Error('Load failed');
+          }
+          assert.equal(runItems.length, 1);
+          return {
+            ok: true,
+            status: 'completed',
+            totalBytes: bigFile.size,
+            durationMs: 100,
+            avgSpeedMBs: 12,
+            uploadedCount: 1,
+            failedItems: [],
+            failures: [],
+          };
+        },
+      });
+
+      const jobId = manager.enqueueUpload({
+        items: [item],
+        sender: 'iPhone',
+      });
+
+      await waitFor(() => calls === 1 && typeof releaseFirstCall === 'function');
+      // Simulate screen lock: tab goes hidden, server receives pause TTL ping, then socket throws.
+      emitVisibility('hidden');
+      await delay(5);
+      assert.ok(pauseCalls.some((u) => u.includes('chunk_lock_test_1/pause')));
+
+      releaseFirstCall();
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status === 'paused');
+      const pausedJob = manager.getSnapshot().jobs.find((j) => j.id === jobId)!;
+      assert.equal(pausedJob.pausedReason, 'background');
+      assert.equal(pausedJob.canRetry, false);
+
+      // Unlocking the phone auto-resumes the paused upload without user action.
+      emitVisibility('visible');
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status === 'completed');
+      assert.equal(calls, 2);
+
+      // Verify destroy cleans up visibility listener.
+      manager.destroy();
+      assert.equal(docListeners.get('visibilitychange')?.size ?? 0, 0);
+    });
+
+    it('caps background auto-resumes without progress and skips non-transient rejections', async () => {
+      const docListeners = new Map<string, Set<() => void>>();
+      let visibilityState: 'visible' | 'hidden' = 'visible';
+
+      (globalThis as any).document = {
+        ...(globalThis as any).document,
+        get visibilityState() {
+          return visibilityState;
+        },
+        addEventListener(type: string, listener: () => void) {
+          if (!docListeners.has(type)) docListeners.set(type, new Set());
+          docListeners.get(type)!.add(listener);
+        },
+        removeEventListener(type: string, listener: () => void) {
+          docListeners.get(type)?.delete(listener);
+        },
+      };
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ success: true }), { status: 200 })) as typeof fetch;
+
+      const emitVisibility = (next: 'visible' | 'hidden') => {
+        visibilityState = next;
+        for (const fn of docListeners.get('visibilitychange') ?? []) fn();
+      };
+
+      const bigFile = new File([new Uint8Array(uploadMod.LARGE_FILE_THRESHOLD)], 'clip.mov', {
+        type: 'video/quicktime',
+      });
+      let calls = 0;
+      let shouldThrowForbidden = false;
+      let failAttempt: (() => void) | null = null;
+
+      const manager = managerMod.createTransferManager({
+        uploadFn: async () => {
+          calls += 1;
+          await new Promise<void>((resolve) => {
+            failAttempt = resolve;
+          });
+          throw new Error(shouldThrowForbidden ? 'Forbidden: connection refused by policy' : 'Network error during chunk upload');
+        },
+      });
+
+      const jobId = manager.enqueueUpload({
+        items: [{ file: bigFile, relativePath: 'clip.mov' }],
+        sender: 'iPhone',
+      });
+
+      // Trigger 5 background auto-pauses + resumes without byte progress; 6th failure stays failed.
+      for (let i = 1; i <= 5; i++) {
+        await waitFor(() => calls === i && failAttempt !== null);
+        emitVisibility('hidden');
+        const trigger = failAttempt!;
+        failAttempt = null;
+        trigger();
+        await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status === 'paused');
+        assert.equal(manager.getSnapshot().jobs.find((j) => j.id === jobId)?.pausedReason, 'background');
+        emitVisibility('visible');
+      }
+      await waitFor(() => calls === 6 && failAttempt !== null);
+      emitVisibility('hidden');
+      const finalTrigger = failAttempt!;
+      failAttempt = null;
+      finalTrigger();
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status === 'failed');
+      assert.equal(calls, 6);
+
+      // Non-transient Forbidden error must fail immediately even while hidden.
+      shouldThrowForbidden = true;
+      visibilityState = 'visible';
+      const jobId2 = manager.enqueueUpload({
+        items: [{ file: bigFile, relativePath: 'clip2.mov' }],
+        sender: 'iPhone',
+      });
+      await waitFor(() => calls === 7 && failAttempt !== null);
+      emitVisibility('hidden');
+      const forbiddenTrigger = failAttempt!;
+      failAttempt = null;
+      forbiddenTrigger();
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId2)?.status === 'failed');
+
+      // Manual pause must NOT auto-resume on visibilitychange -> visible.
+      const jobId3 = manager.enqueueUpload({
+        items: [{ file: bigFile, relativePath: 'clip3.mov' }],
+        sender: 'iPhone',
+      });
+      await waitFor(() => calls === 8 && failAttempt !== null);
+      manager.pauseTransfer(jobId3);
+      const manualTrigger = failAttempt!;
+      failAttempt = null;
+      manualTrigger();
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId3)?.pausedReason === 'manual');
+      emitVisibility('visible');
+      await delay(30);
+      assert.equal(manager.getSnapshot().jobs.find((j) => j.id === jobId3)?.status, 'paused');
+      assert.equal(manager.getSnapshot().jobs.find((j) => j.id === jobId3)?.pausedReason, 'manual');
+
+      manager.destroy();
+    });
   });
 });

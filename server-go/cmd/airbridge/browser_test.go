@@ -23,7 +23,7 @@ func TestBrowserCommand(t *testing.T) {
 		"Brave Browser",
 		"Microsoft Edge",
 		"Safari",
-		"open -a",
+		"open -n -a",
 		"--user-data-dir=",
 		"Library/Application Support/AirBridge/chrome-profile",
 	} {
@@ -31,8 +31,11 @@ func TestBrowserCommand(t *testing.T) {
 			t.Errorf("darwin browser script missing %q", want)
 		}
 	}
-	if strings.Contains(script, "open -na") {
-		t.Errorf("darwin browser script must not use open -na")
+
+	// Additional candidate origins (HTTPS, LAN) are forwarded to the darwin helper.
+	_, multiArgs := browserCommand("darwin", url, "https://localhost:5443", "http://192.168.1.42:5050")
+	if len(multiArgs) != 6 || multiArgs[3] != url || multiArgs[4] != "https://localhost:5443" || multiArgs[5] != "http://192.168.1.42:5050" {
+		t.Fatalf("browserCommand(darwin, multi-origin) args = %v", multiArgs)
 	}
 
 	tests := []struct {

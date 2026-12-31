@@ -512,3 +512,311 @@ func TestPeerRingActionIDBoundsAndDeterminism(t *testing.T) {
 		t.Fatalf("expected bare prefix without target not to match IsPeerRingAction")
 	}
 }
+
+func TestBuildMenuWithCapabilitiesSubmenuMatchesSharedContract(t *testing.T) {
+	rawSchema, err := os.ReadFile(filepath.Join("..", "..", "..", "tools", "tray-helper", "common", "tray-contract.schema.json"))
+	if err != nil {
+		t.Fatalf("failed to read shared tray contract schema: %v", err)
+	}
+	var parsed struct {
+		Contract struct {
+			ProtocolVersion int `json:"protocolVersion"`
+			Limits          struct {
+				MaxTopLevelItems       int `json:"maxTopLevelItems"`
+				MaxSubmenuItems        int `json:"maxSubmenuItems"`
+				MaxTotalSubmenuItems   int `json:"maxTotalSubmenuItems"`
+				MaxActionIDBytes       int `json:"maxActionIdBytes"`
+				MaxTextBytes           int `json:"maxTextBytes"`
+				MaxVisiblePeersFlat    int `json:"maxVisiblePeersFlat"`
+				MaxVisiblePeersSubmenu int `json:"maxVisiblePeersSubmenu"`
+			} `json:"limits"`
+			ActionIDs     map[string]string `json:"actionIds"`
+			SubmenuLabels map[string]string `json:"submenuLabels"`
+		} `json:"x-airbridge-contract"`
+	}
+	if err := json.Unmarshal(rawSchema, &parsed); err != nil {
+		t.Fatalf("failed to parse shared tray contract schema: %v", err)
+	}
+	c := parsed.Contract
+	if c.ProtocolVersion != ProtocolVersion {
+		t.Fatalf("protocolVersion mismatch: schema=%d go=%d", c.ProtocolVersion, ProtocolVersion)
+	}
+	if c.Limits.MaxVisiblePeersFlat != MaxVisiblePeers || c.Limits.MaxVisiblePeersSubmenu != MaxVisibleSubmenuPeers {
+		t.Fatalf("visible peer limits mismatch: schema=(%d,%d) go=(%d,%d)",
+			c.Limits.MaxVisiblePeersFlat, c.Limits.MaxVisiblePeersSubmenu, MaxVisiblePeers, MaxVisibleSubmenuPeers)
+	}
+	if c.Limits.MaxActionIDBytes != MaxActionIDBytes {
+		t.Fatalf("maxActionIdBytes mismatch: schema=%d go=%d", c.Limits.MaxActionIDBytes, MaxActionIDBytes)
+	}
+
+	longID := strings.Repeat("p", 70) + "_ios"
+	cmd := BuildMenuWithCapabilities(Snapshot{
+		LANURL:              "http://192.168.1.10:5050",
+		HTTPSURL:            "https://192.168.1.10:5443",
+		ConnectedPeers:      3,
+		OfficePINEnabled:    true,
+		OfficePIN:           "731942",
+		HostClipboardPaused: false,
+		ExcludePasswords:    true,
+		AllowClipboard:      true,
+		AutostartEnabled:    true,
+		Peers: []Peer{
+			{ID: "dev_android", Name: "Pixel 9 (731942)", OS: "Android"},
+			{ID: "dev_mac", Name: "Studio Mac", OS: "macOS"},
+			{ID: longID, Name: "iPhone 16 Pro", OS: "iOS"},
+		},
+	}, Capabilities{Submenu: true})
+
+	if len(cmd.Items) > c.Limits.MaxTopLevelItems {
+		t.Fatalf("top-level items %d exceed contract max %d", len(cmd.Items), c.Limits.MaxTopLevelItems)
+	}
+	if strings.Contains(cmd.Tooltip, "731942") {
+		t.Fatalf("room PIN leaked into tooltip: %q", cmd.Tooltip)
+	}
+
+	var (
+		androidSub   *MenuItem
+		macSub       *MenuItem
+		longPhoneSub *MenuItem
+		clipSub      *MenuItem
+		totalSub     int
+	)
+	for i := range cmd.Items {
+		it := &cmd.Items[i]
+		if len(it.ID) > c.Limits.MaxActionIDBytes {
+			t.Fatalf("top-level ID %q exceeds max %d", it.ID, c.Limits.MaxActionIDBytes)
+		}
+		if strings.Contains(it.Label, "731942") {
+			t.Fatalf("room PIN leaked into label %q", it.Label)
+		}
+		if it.Type == "submenu" {
+			if len(it.Items) > c.Limits.MaxSubmenuItems {
+				t.Fatalf("submenu %q child count %d exceeds max %d", it.ID, len(it.Items), c.Limits.MaxSubmenuItems)
+			}
+			totalSub += len(it.Items)
+			for _, child := range it.Items {
+				if child.Type == "submenu" {
+					t.Fatalf("nested submenu forbidden under %q", it.ID)
+				}
+				if len(child.ID) > c.Limits.MaxActionIDBytes {
+					t.Fatalf("child ID %q exceeds max %d", child.ID, c.Limits.MaxActionIDBytes)
+				}
+				if strings.Contains(child.Label, "731942") {
+					t.Fatalf("room PIN leaked into child label %q", child.Label)
+				}
+			}
+			switch it.ID {
+			case PeerMenuActionID("dev_android"):
+				androidSub = it
+			case PeerMenuActionID("dev_mac"):
+				macSub = it
+			case PeerMenuActionID(longID):
+				longPhoneSub = it
+			case c.ActionIDs["clipboardSettingsSubmenu"]:
+				clipSub = it
+			}
+		}
+	}
+	if totalSub > c.Limits.MaxTotalSubmenuItems {
+		t.Fatalf("total submenu items %d exceed max %d", totalSub, c.Limits.MaxTotalSubmenuItems)
+	}
+
+	if androidSub == nil {
+		t.Fatal("missing Android peer submenu")
+	}
+	if androidSub.Label != "Pixel 9 ([redacted])" {
+		t.Fatalf("expected PIN-redacted Android submenu label, got %q", androidSub.Label)
+	}
+	if len(androidSub.Items) != 2 ||
+		androidSub.Items[0].ID != PeerRingActionID("dev_android") ||
+		androidSub.Items[0].Label != c.SubmenuLabels["ringDevice"] ||
+		androidSub.Items[1].ID != c.ActionIDs["openDashboard"] ||
+		androidSub.Items[1].Label != c.SubmenuLabels["openInAirBridge"] {
+		t.Fatalf("unexpected Android submenu children: %+v", androidSub.Items)
+	}
+
+	if macSub == nil || len(macSub.Items) != 1 || macSub.Items[0].ID != c.ActionIDs["openDashboard"] {
+		t.Fatalf("unexpected macOS submenu: %+v", macSub)
+	}
+	if longPhoneSub == nil || len(longPhoneSub.Items) != 2 || longPhoneSub.Items[0].ID != PeerRingActionID(longID) {
+		t.Fatalf("unexpected long-ID iOS submenu: %+v", longPhoneSub)
+	}
+
+	if clipSub == nil || clipSub.Label != c.SubmenuLabels["clipboardSettings"] {
+		t.Fatalf("missing or mislabeled Clipboard Settings submenu: %+v", clipSub)
+	}
+	if len(clipSub.Items) != 5 ||
+		clipSub.Items[0].ID != c.ActionIDs["sendClipboardToPeers"] || !clipSub.Items[0].Enabled ||
+		clipSub.Items[1].Type != "separator" ||
+		clipSub.Items[2].ID != c.ActionIDs["toggleHostClipboardSync"] || !clipSub.Items[2].Checked ||
+		clipSub.Items[3].ID != c.ActionIDs["toggleExcludePasswords"] || !clipSub.Items[3].Checked ||
+		clipSub.Items[4].ID != c.ActionIDs["toggleRoomClipboard"] || !clipSub.Items[4].Checked {
+		t.Fatalf("unexpected Clipboard Settings submenu items: %+v", clipSub.Items)
+	}
+
+	// Stress bound in submenu mode: 100 peers stay within contract limits.
+	many := make([]Peer, 100)
+	for i := range many {
+		many[i] = Peer{
+			ID:   strings.Repeat("x", 80) + string(rune('a'+(i%26))),
+			Name: "Device",
+			OS:   "Android",
+		}
+	}
+	stress := BuildMenuWithCapabilities(Snapshot{
+		LANURL:         "http://192.168.1.10:5050",
+		ConnectedPeers: 100,
+		Peers:          many,
+		AllowClipboard: true,
+	}, Capabilities{Submenu: true})
+	if len(stress.Items) > c.Limits.MaxTopLevelItems {
+		t.Fatalf("submenu stress items %d exceed max %d", len(stress.Items), c.Limits.MaxTopLevelItems)
+	}
+	stressChildren := 0
+	for _, it := range stress.Items {
+		if it.Type == "submenu" {
+			stressChildren += len(it.Items)
+		}
+	}
+	if stressChildren > c.Limits.MaxTotalSubmenuItems {
+		t.Fatalf("submenu stress child items %d exceed max %d", stressChildren, c.Limits.MaxTotalSubmenuItems)
+	}
+}
+
+func TestManagerCapabilityNegotiationAndLegacyFallback(t *testing.T) {
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	updates := make(chan UpdateCommand, 16)
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		scanner := bufio.NewScanner(inR)
+		scanner.Buffer(make([]byte, 0, 4096), 64*1024)
+		for scanner.Scan() {
+			var cmd UpdateCommand
+			if err := json.Unmarshal(scanner.Bytes(), &cmd); err == nil && cmd.Type == "update" {
+				updates <- cmd
+			}
+		}
+	}()
+
+	m := New(Config{
+		Snapshot: func() Snapshot {
+			return Snapshot{
+				LANURL:         "http://192.168.1.10:5050",
+				ConnectedPeers: 1,
+				AllowClipboard: true,
+				Peers:          []Peer{{ID: "dev_1", Name: "Pixel 9", OS: "Android"}},
+			}
+		},
+	})
+	m.mu.Lock()
+	m.stdin = inW
+	m.mu.Unlock()
+
+	loopDone := make(chan struct{})
+	go func() {
+		defer close(loopDone)
+		m.readLoop(outR)
+	}()
+
+	defer func() {
+		_ = outW.Close()
+		<-loopDone
+		m.Stop()
+		_ = inR.Close()
+		<-readDone
+	}()
+
+	nextUpdate := func() UpdateCommand {
+		t.Helper()
+		select {
+		case cmd := <-updates:
+			return cmd
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for tray update")
+			return UpdateCommand{}
+		}
+	}
+
+	hasSubmenu := func(cmd UpdateCommand) bool {
+		for _, it := range cmd.Items {
+			if it.Type == "submenu" {
+				return true
+			}
+		}
+		return false
+	}
+
+	// 1. Legacy ready without capabilities emits flat menu.
+	_, _ = io.WriteString(outW, "{\"type\":\"ready\",\"backend\":\"appindicator\"}\n")
+	legacyCmd := nextUpdate()
+	if hasSubmenu(legacyCmd) {
+		t.Fatal("expected flat menu for legacy ready event")
+	}
+	if m.Capabilities().Submenu {
+		t.Fatal("expected Submenu capability to remain false for legacy ready")
+	}
+
+	// 2. v2 ready with submenu capability switches to nested submenus.
+	_, _ = io.WriteString(outW, "{\"type\":\"ready\",\"backend\":\"appindicator\",\"protocolVersion\":2,\"capabilities\":{\"submenu\":true}}\n")
+	v2Cmd := nextUpdate()
+	if !hasSubmenu(v2Cmd) {
+		t.Fatal("expected submenu items after v2 ready event")
+	}
+	if !m.Capabilities().Submenu {
+		t.Fatal("expected Submenu capability to be true after v2 ready")
+	}
+}
+
+func TestManagerRefreshDoesNotEscapeHTMLCharacters(t *testing.T) {
+	pr, pw := io.Pipe()
+	rawLines := make(chan string, 4)
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		scanner := bufio.NewScanner(pr)
+		for scanner.Scan() {
+			rawLines <- scanner.Text()
+		}
+	}()
+
+	m := New(Config{
+		Snapshot: func() Snapshot {
+			return Snapshot{
+				LANURL:         "http://192.168.1.10:5050",
+				ConnectedPeers: 1,
+				AllowClipboard: true,
+				Peers: []Peer{
+					{ID: "peer_1", Name: "Alice & Bob <Studio>", OS: "Android"},
+				},
+			}
+		},
+	})
+	m.mu.Lock()
+	m.stdin = pw
+	m.mu.Unlock()
+	defer func() {
+		m.Stop()
+		_ = pr.Close()
+		<-readDone
+	}()
+
+	m.Refresh()
+
+	select {
+	case line := <-rawLines:
+		if strings.Contains(line, `\u0026`) || strings.Contains(line, `\u003c`) || strings.Contains(line, `\u003e`) {
+			t.Fatalf("expected unescaped HTML characters in tray JSON payload, got: %s", line)
+		}
+		if !strings.Contains(line, "Ring Alice & Bob <Studio>") {
+			t.Fatalf("expected literal peer label in tray JSON payload, got: %s", line)
+		}
+		var cmd UpdateCommand
+		if err := json.Unmarshal([]byte(line), &cmd); err != nil {
+			t.Fatalf("expected valid JSON line, got error %v for: %s", err, line)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for tray JSON payload")
+	}
+}

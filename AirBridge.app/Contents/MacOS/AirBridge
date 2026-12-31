@@ -1,8 +1,34 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-# Resolve project location dynamically
-APP_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )/../../.." >/dev/null 2>&1 && pwd )"
+# Resolve repository root dynamically from AirBridge.app/Contents/MacOS/AirBridge
+APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." >/dev/null 2>&1 && pwd)"
 
+# Delegate to the native Go CLI helper whenever a compiled Go binary is available.
+find_go_airbridge() {
+    if [ -n "${AIRBRIDGE_GO_BIN:-}" ] && [ -x "${AIRBRIDGE_GO_BIN}" ]; then
+        printf '%s' "${AIRBRIDGE_GO_BIN}"
+        return 0
+    fi
+    local cand
+    for cand in \
+        "$APP_DIR/server-go/airbridge" \
+        "$HOME/.local/bin/airbridge" \
+        "/opt/homebrew/bin/airbridge" \
+        "/usr/local/bin/airbridge"; do
+        if [ -x "$cand" ] && ! head -n 1 "$cand" 2>/dev/null | grep -qi "node"; then
+            printf '%s' "$cand"
+            return 0
+        fi
+    done
+    return 1
+}
+
+if GO_BIN="$(find_go_airbridge)"; then
+    exec "$GO_BIN" mac-launch "$@"
+fi
+
+# Minimal fallback for Node-only repository checkouts without a compiled Go binary.
 if [ -f "$APP_DIR/server/index.js" ]; then
     cd "$APP_DIR"
 elif [ -f "./server/index.js" ]; then
@@ -10,21 +36,49 @@ elif [ -f "./server/index.js" ]; then
 fi
 
 # Ensure node is in PATH for GUI launch
-export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.nvm/versions/node/$(ls $HOME/.nvm/versions/node 2>/dev/null | tail -n 1)/bin:$PATH"
+NVM_LATEST=""
+if [ -d "$HOME/.nvm/versions/node" ]; then
+    NVM_LATEST="$(find "$HOME/.nvm/versions/node" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort | tail -n 1 || true)"
+fi
+if [ -n "$NVM_LATEST" ]; then
+    export PATH="/opt/homebrew/bin:/usr/local/bin:${NVM_LATEST}/bin:$PATH"
+else
+    export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+fi
 
-NODE_BIN=$(command -v node || echo "/opt/homebrew/bin/node")
+NODE_BIN="$(command -v node || echo "/opt/homebrew/bin/node")"
 
 if [ ! -x "$NODE_BIN" ]; then
     osascript -e 'display alert "Node.js Not Found" message "Please install Node.js from https://nodejs.org to run AirBridge."'
     exit 1
 fi
 
+LOG_DIR="$HOME/Library/Logs/AirBridge"
+mkdir -p "$LOG_DIR"
+chmod 700 "$LOG_DIR"
+LOG_FILE="$LOG_DIR/airbridge.log"
+
+log_error() {
+    local event="$1"
+    local detail="$2"
+    printf '%s [AirBridge.app] level=error event=%s detail=%q\n' \
+        "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$event" "$detail" >> "$LOG_FILE"
+}
+
+notify_user() {
+    local message="$1"
+    osascript -e 'on run argv' \
+        -e 'display notification (item 2 of argv) with title (item 1 of argv)' \
+        -e 'end run' \
+        "AirBridge" "$message" >/dev/null 2>&1 || true
+}
+
 # Resolve persisted HTTP port (or respect explicit PORT env override)
 TARGET_PORT="${PORT:-}"
 if [ -z "$TARGET_PORT" ]; then
-    TARGET_PORT=$("$NODE_BIN" ./bin/airbridge.js service port 2>/dev/null || echo "5050")
+    TARGET_PORT="$("$NODE_BIN" ./bin/airbridge.js service port 2>/dev/null || echo "5050")"
 fi
-TARGET_PORT=${TARGET_PORT:-5050}
+TARGET_PORT="${TARGET_PORT:-5050}"
 
 HIDDEN_MODE=0
 CLIPBOARD_TEXT=""
@@ -48,6 +102,9 @@ for arg in "$@"; do
         --clipboard-text)
             EXPECT_CLIPBOARD_TEXT=1
             ;;
+        --clipboard-text=*)
+            CLIPBOARD_TEXT="${arg#--clipboard-text=}"
+            ;;
         -psn_*)
             ;;
         *)
@@ -57,20 +114,24 @@ for arg in "$@"; do
 done
 
 # Check if server is already running
-if ! curl -s "http://127.0.0.1:${TARGET_PORT}/api/info" > /dev/null 2>&1; then
-    # Start server in background
-    LOG_DIR="$HOME/Library/Logs/AirBridge"
-    mkdir -p "$LOG_DIR"
-    chmod 700 "$LOG_DIR"
-    AUTO_OPEN=false "$NODE_BIN" server/index.js "${SERVER_ARGS[@]}" > "$LOG_DIR/airbridge.log" 2>&1 &
-    
-    # Wait up to 5s for server to start
-    for _ in {1..20}; do
-        if curl -s "http://127.0.0.1:${TARGET_PORT}/api/info" > /dev/null 2>&1; then
+SERVER_READY=0
+if curl -sf "http://127.0.0.1:${TARGET_PORT}/api/info" >/dev/null 2>&1; then
+    SERVER_READY=1
+else
+    AUTO_OPEN=false "$NODE_BIN" server/index.js "${SERVER_ARGS[@]}" >> "$LOG_FILE" 2>&1 &
+    for _ in $(seq 1 24); do
+        if curl -sf "http://127.0.0.1:${TARGET_PORT}/api/info" >/dev/null 2>&1; then
+            SERVER_READY=1
             break
         fi
         sleep 0.25
     done
+fi
+
+if [ "$SERVER_READY" -ne 1 ]; then
+    log_error "startup_timeout" "Server did not become healthy on port ${TARGET_PORT}"
+    notify_user "AirBridge did not start in time on port ${TARGET_PORT}. Check airbridge.log for details."
+    exit 1
 fi
 
 json_escape() {
@@ -90,25 +151,38 @@ curl_form_escape() {
     printf '%s' "$s"
 }
 
+UPLOAD_FAILURES=0
+UPLOAD_TOTAL=0
+
 upload_file_to_airbridge() {
     local abs_path="$1"
     local rel_path="$2"
     local json_rel
     local form_abs
+    local http_status
+    UPLOAD_TOTAL=$((UPLOAD_TOTAL + 1))
     json_rel="$(json_escape "$rel_path")"
     form_abs="$(curl_form_escape "$abs_path")"
-    curl -sf -X POST \
+    http_status="$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
         --form-string "paths=[\"${json_rel}\"]" \
         -F "files=@\"${form_abs}\"" \
-        "http://127.0.0.1:${TARGET_PORT}/api/upload" > /dev/null 2>&1 || true
+        "http://127.0.0.1:${TARGET_PORT}/api/upload" 2>>"$LOG_FILE" || echo "000")"
+    if [ "${http_status#2}" = "$http_status" ] || [ "${#http_status}" -ne 3 ]; then
+        UPLOAD_FAILURES=$((UPLOAD_FAILURES + 1))
+        log_error "upload_failed" "path=${rel_path} status=${http_status}"
+    fi
 }
 
 if [ -n "$CLIPBOARD_TEXT" ]; then
     ESCAPED_TEXT="$(json_escape "$CLIPBOARD_TEXT")"
-    curl -sf -X POST \
+    CLIP_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
         -H "Content-Type: application/json" \
         -d "{\"text\":\"${ESCAPED_TEXT}\",\"from\":\"macOS Services\"}" \
-        "http://127.0.0.1:${TARGET_PORT}/api/clipboard" > /dev/null 2>&1 || true
+        "http://127.0.0.1:${TARGET_PORT}/api/clipboard" 2>>"$LOG_FILE" || echo "000")"
+    if [ "${CLIP_STATUS#2}" = "$CLIP_STATUS" ] || [ "${#CLIP_STATUS}" -ne 3 ]; then
+        log_error "clipboard_failed" "status=${CLIP_STATUS}"
+        notify_user "Failed to send text to AirBridge clipboard (HTTP ${CLIP_STATUS}). Check airbridge.log for details."
+    fi
 fi
 
 if [ "${#DROP_PATHS[@]}" -gt 0 ]; then
@@ -122,39 +196,59 @@ if [ "${#DROP_PATHS[@]}" -gt 0 ]; then
                 sub_rel="${file_path#"$clean_dir"/}"
                 upload_file_to_airbridge "$file_path" "${base_dir}/${sub_rel}"
             done < <(find "$clean_dir" -type f -print0)
+        else
+            UPLOAD_TOTAL=$((UPLOAD_TOTAL + 1))
+            UPLOAD_FAILURES=$((UPLOAD_FAILURES + 1))
+            log_error "drop_stat_failed" "path=${item}"
         fi
     done
+    if [ "$UPLOAD_FAILURES" -gt 0 ]; then
+        notify_user "Failed to upload ${UPLOAD_FAILURES} of ${UPLOAD_TOTAL} items to AirBridge. Check airbridge.log for details."
+    fi
 fi
 
 if [ "$HIDDEN_MODE" -eq 1 ]; then
     exit 0
 fi
 
+URL="http://localhost:${TARGET_PORT}"
+CANDIDATE_ORIGINS=("$URL" "http://127.0.0.1:${TARGET_PORT}")
+
+INFO_JSON="$(curl -sf "http://127.0.0.1:${TARGET_PORT}/api/info" 2>/dev/null || true)"
+if [ -n "$INFO_JSON" ]; then
+    while IFS= read -r extra_origin; do
+        if [ -n "$extra_origin" ]; then
+            CANDIDATE_ORIGINS+=("$extra_origin")
+        fi
+    done < <(printf '%s' "$INFO_JSON" | grep -Eo 'https?://[A-Za-z0-9._-]+:[0-9]+' | sort -u || true)
+fi
+
 focus_chromium_browser() {
     local app_name="$1"
-    local target_url="$2"
-    pgrep -f "${app_name}.app/Contents/MacOS/" > /dev/null 2>&1 || return 1
+    shift
+    pgrep -f "${app_name}.app/Contents/MacOS/" >/dev/null 2>&1 || return 1
     local result
-    result="$(osascript - "$app_name" "$target_url" <<'APPLESCRIPT' 2>/dev/null || true
+    result="$(osascript - "$app_name" "$@" <<'APPLESCRIPT' 2>/dev/null || true
 on run argv
     set appName to item 1 of argv
-    set baseURL to item 2 of argv
-    set altURL to ""
-    if baseURL starts with "http://localhost:" then
-        set altURL to "http://127.0.0.1:" & text 18 thru -1 of baseURL
-    end if
+    set originList to items 2 thru -1 of argv
     try
         tell application appName
             repeat with w in windows
                 set tabCount to count of tabs of w
                 repeat with tIdx from 1 to tabCount
                     set tabURL to URL of tab tIdx of w
-                    if (tabURL is baseURL) or (tabURL starts with (baseURL & "/")) or (tabURL starts with (baseURL & "?")) or (tabURL starts with (baseURL & "#")) or (altURL is not "" and ((tabURL is altURL) or (tabURL starts with (altURL & "/")) or (tabURL starts with (altURL & "?")) or (tabURL starts with (altURL & "#")))) then
-                        set active tab index of w to tIdx
-                        set index of w to 1
-                        activate
-                        return "focused"
-                    end if
+                    repeat with orig in originList
+                        set baseOrigin to contents of orig
+                        if baseOrigin is not "" then
+                            if (tabURL is baseOrigin) or (tabURL starts with (baseOrigin & "/")) or (tabURL starts with (baseOrigin & "?")) or (tabURL starts with (baseOrigin & "#")) then
+                                set active tab index of w to tIdx
+                                set index of w to 1
+                                activate
+                                return "focused"
+                            end if
+                        end if
+                    end repeat
                 end repeat
             end repeat
         end tell
@@ -167,27 +261,27 @@ APPLESCRIPT
 }
 
 focus_safari_browser() {
-    local target_url="$1"
-    pgrep -f "Safari.app/Contents/MacOS/Safari" > /dev/null 2>&1 || return 1
+    pgrep -f "Safari.app/Contents/MacOS/Safari" >/dev/null 2>&1 || return 1
     local result
-    result="$(osascript - "$target_url" <<'APPLESCRIPT' 2>/dev/null || true
+    result="$(osascript - "$@" <<'APPLESCRIPT' 2>/dev/null || true
 on run argv
-    set baseURL to item 1 of argv
-    set altURL to ""
-    if baseURL starts with "http://localhost:" then
-        set altURL to "http://127.0.0.1:" & text 18 thru -1 of baseURL
-    end if
+    set originList to argv
     try
         tell application "Safari"
             repeat with w in windows
                 repeat with t in tabs of w
                     set tabURL to URL of t
-                    if (tabURL is baseURL) or (tabURL starts with (baseURL & "/")) or (tabURL starts with (baseURL & "?")) or (tabURL starts with (baseURL & "#")) or (altURL is not "" and ((tabURL is altURL) or (tabURL starts with (altURL & "/")) or (tabURL starts with (altURL & "?")) or (tabURL starts with (altURL & "#")))) then
-                        set current tab of w to t
-                        set index of w to 1
-                        activate
-                        return "focused"
-                    end if
+                    repeat with orig in originList
+                        set baseOrigin to contents of orig
+                        if baseOrigin is not "" then
+                            if (tabURL is baseOrigin) or (tabURL starts with (baseOrigin & "/")) or (tabURL starts with (baseOrigin & "?")) or (tabURL starts with (baseOrigin & "#")) then
+                                set current tab of w to t
+                                set index of w to 1
+                                activate
+                                return "focused"
+                            end if
+                        end if
+                    end repeat
                 end repeat
             end repeat
         end tell
@@ -199,26 +293,23 @@ APPLESCRIPT
     [ "$result" = "focused" ]
 }
 
-URL="http://localhost:${TARGET_PORT}"
-
-if focus_chromium_browser "Google Chrome" "$URL" \
-    || focus_chromium_browser "Brave Browser" "$URL" \
-    || focus_chromium_browser "Microsoft Edge" "$URL" \
-    || focus_safari_browser "$URL"; then
+if focus_chromium_browser "Google Chrome" "${CANDIDATE_ORIGINS[@]}" \
+    || focus_chromium_browser "Brave Browser" "${CANDIDATE_ORIGINS[@]}" \
+    || focus_chromium_browser "Microsoft Edge" "${CANDIDATE_ORIGINS[@]}" \
+    || focus_safari_browser "${CANDIDATE_ORIGINS[@]}"; then
     exit 0
 fi
 
 CHROME_PROFILE="$HOME/Library/Application Support/AirBridge/chrome-profile"
 mkdir -p "$CHROME_PROFILE"
 
-# Open as a dedicated standalone App Window using an isolated profile without spawning duplicate app instances
+# Open a visible AirBridge window with an isolated profile even when the browser is already running
 if [ -d "/Applications/Google Chrome.app" ]; then
-    open -a "/Applications/Google Chrome.app" --args --user-data-dir="$CHROME_PROFILE" --app="$URL" --window-size=1150,820
+    open -n -a "/Applications/Google Chrome.app" --args --user-data-dir="$CHROME_PROFILE" --app="$URL" --window-size=1150,820
 elif [ -d "/Applications/Brave Browser.app" ]; then
-    open -a "/Applications/Brave Browser.app" --args --user-data-dir="$CHROME_PROFILE" --app="$URL" --window-size=1150,820
+    open -n -a "/Applications/Brave Browser.app" --args --user-data-dir="$CHROME_PROFILE" --app="$URL" --window-size=1150,820
 elif [ -d "/Applications/Microsoft Edge.app" ]; then
-    open -a "/Applications/Microsoft Edge.app" --args --user-data-dir="$CHROME_PROFILE" --app="$URL" --window-size=1150,820
+    open -n -a "/Applications/Microsoft Edge.app" --args --user-data-dir="$CHROME_PROFILE" --app="$URL" --window-size=1150,820
 else
-    # Default browser
     open "$URL"
 fi

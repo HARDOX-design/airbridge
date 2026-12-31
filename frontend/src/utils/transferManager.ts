@@ -4,6 +4,7 @@ import {
   getUploadFileKey,
   LARGE_FILE_THRESHOLD,
   notifyServerAbortChunkedUpload,
+  notifyServerPauseChunkedUpload,
   uploadFilesSmartly,
   type UploadFileProgressUpdate,
   type UploadFileStatus,
@@ -47,7 +48,37 @@ export interface TransferEncryptedSource {
   name: string;
   size?: number;
 }
-export type TransferPauseReason = 'manual' | 'offline';
+export type TransferPauseReason = 'manual' | 'offline' | 'background';
+
+const BACKGROUND_FAILURE_GRACE_MS = 10_000;
+const MAX_BACKGROUND_AUTO_RESUMES = 5;
+const BACKGROUND_RESUME_DELAY_MS = 150;
+
+function isLikelyBackgroundNetworkFailure(message: string | undefined): boolean {
+  if (!message) return false;
+  const lower = message.toLowerCase();
+  if (
+    lower.includes('forbidden') ||
+    lower.includes('unauthorized') ||
+    lower.includes('disk full') ||
+    lower.includes('insufficient storage') ||
+    lower.includes('too large') ||
+    lower.includes('access denied')
+  ) {
+    return false;
+  }
+  return (
+    lower.includes('network error') ||
+    lower.includes('timed out') ||
+    lower.includes('timeout') ||
+    lower.includes('failed to fetch') ||
+    lower.includes('load failed') ||
+    lower.includes('connection') ||
+    lower.includes('socket') ||
+    lower.includes('err_network') ||
+    lower.includes('aborted')
+  );
+}
 
 export type TransferFileStatus = UploadFileStatus;
 
@@ -237,6 +268,11 @@ interface InternalJobState {
   queuedRetryKeys?: Set<string>;
   originalTotalBytes?: number;
   downloadCheckpoint?: DownloadSessionCheckpoint;
+  backgroundedDuringRun?: boolean;
+  lastBackgroundAt?: number;
+  backgroundAutoResumes?: number;
+  highWaterBytes?: number;
+  backgroundResumeTimer?: ReturnType<typeof setTimeout>;
 }
 
 export interface TransferManagerSnapshot {
@@ -610,6 +646,127 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
     }
   };
 
+  const clearBackgroundResumeTimer = (state: InternalJobState) => {
+    if (state.backgroundResumeTimer !== undefined) {
+      clearTimeout(state.backgroundResumeTimer);
+      state.backgroundResumeTimer = undefined;
+    }
+  };
+
+  const pauseToastMessage = (reason: TransferPauseReason, jobLabel: string): string => {
+    if (reason === 'offline') return `Connection lost: paused ${jobLabel}`;
+    if (reason === 'background') return `Screen locked: paused ${jobLabel} (auto-resumes on return)`;
+    return `Paused ${jobLabel}`;
+  };
+
+  const shouldAutoPauseForBackground = (
+    job: TransferJob | undefined,
+    state: InternalJobState,
+    errorMessage: string | undefined
+  ): boolean => {
+    if (!job || job.kind !== 'upload' || !job.canPause || state.pauseRequested) return false;
+    if (!state.backgroundedDuringRun) return false;
+    if ((state.backgroundAutoResumes ?? 0) >= MAX_BACKGROUND_AUTO_RESUMES) return false;
+    const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+    const withinGrace =
+      state.lastBackgroundAt !== undefined &&
+      Date.now() - state.lastBackgroundAt <= BACKGROUND_FAILURE_GRACE_MS;
+    if (!isHidden && !withinGrace) return false;
+    return isLikelyBackgroundNetworkFailure(errorMessage);
+  };
+
+  const applyBackgroundAutoPause = (
+    id: string,
+    state: InternalJobState,
+    myController: AbortController,
+    meta: Extract<RetryMetadata, { kind: 'upload' }>,
+    label: string,
+    reconciledFiles: TransferFileEntry[] | undefined,
+    originalTotalBytes: number
+  ) => {
+    state.backgroundAutoResumes = (state.backgroundAutoResumes ?? 0) + 1;
+    state.backgroundedDuringRun = false;
+    state.lastBackgroundAt = undefined;
+    clearBackgroundResumeTimer(state);
+
+    const liveJob = jobs.find((j) => j.id === id);
+    let nextFiles = reconciledFiles;
+    if (nextFiles) {
+      nextFiles = nextFiles.map((entry) =>
+        entry.status === 'failed' || entry.status === 'uploading' || entry.status === 'encrypting'
+          ? {
+              ...entry,
+              status: 'queued' as const,
+              percent: 0,
+              loadedBytes: 0,
+              error: undefined,
+              canRetry: false,
+            }
+          : entry
+      );
+      const retryItems = syncRetryItemsFromFiles(
+        state,
+        nextFiles,
+        new Set<TransferFileStatus>(['queued', 'failed'])
+      );
+      state.retryMeta = {
+        ...meta,
+        items: retryItems.length > 0 ? retryItems : meta.items,
+      };
+    }
+
+    if (state.chunkedFileIds && state.chunkedFileIds.size > 0) {
+      for (const fileId of state.chunkedFileIds) {
+        void notifyServerPauseChunkedUpload(fileId);
+      }
+    }
+
+    const completedBytes = nextFiles
+      ? nextFiles.reduce(
+          (sum, entry) => (entry.status === 'completed' ? sum + entry.size : sum),
+          0
+        )
+      : undefined;
+    const preservedLoadedBytes =
+      completedBytes !== undefined
+        ? Math.min(originalTotalBytes || Number.MAX_SAFE_INTEGER, Math.max(completedBytes, liveJob?.loadedBytes ?? 0))
+        : liveJob?.loadedBytes;
+
+    updateJob(id, {
+      status: 'paused',
+      pausedReason: 'background',
+      speedMBs: undefined,
+      etaSecs: undefined,
+      error: undefined,
+      canRetry: false,
+      ...(nextFiles
+        ? {
+            files: nextFiles,
+            loadedBytes: preservedLoadedBytes,
+            percent: liveJob?.percent ?? 0,
+            totalBytes: originalTotalBytes,
+            uploadedCount: nextFiles.filter((f) => f.status === 'completed').length,
+            failedCount: nextFiles.filter((f) => f.status === 'failed').length,
+            skippedCount: nextFiles.filter((f) => f.status === 'skipped').length,
+          }
+        : {}),
+    });
+
+    callbacks.onToast?.(pauseToastMessage('background', label), 'info');
+
+    // If the phone unlocked just as the suspended socket threw, resume cleanly right away.
+    const isVisibleNow = typeof document !== 'undefined' && document.visibilityState === 'visible';
+    if (isVisibleNow && state.controller === myController) {
+      state.backgroundResumeTimer = setTimeout(() => {
+        state.backgroundResumeTimer = undefined;
+        const latest = jobs.find((j) => j.id === id);
+        if (latest && latest.status === 'paused' && latest.pausedReason === 'background') {
+          resumeTransfer(id);
+        }
+      }, BACKGROUND_RESUME_DELAY_MS);
+    }
+  };
+
   const runUploadJob = async (id: string, state: InternalJobState) => {
     const meta = state.retryMeta;
     if (meta.kind !== 'upload') return;
@@ -622,6 +779,9 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
 
     const currentJob = jobs.find((j) => j.id === id);
     const label = currentJob?.label || deriveUploadLabel(runItems);
+    state.backgroundedDuringRun = false;
+    state.lastBackgroundAt = undefined;
+    clearBackgroundResumeTimer(state);
     const preservedPercent = currentJob?.percent ?? 0;
     const totalFilesCount = currentJob?.files?.length || runItems.length;
     const originalTotalBytes = state.originalTotalBytes ?? currentJob?.totalBytes ?? estimateUploadBytes(runItems, meta.options);
@@ -787,6 +947,13 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
             ? Math.min(batchTotalFiles, previouslyCompletedCount + info.fileIndex)
             : info.fileIndex;
           tracker?.update(effectivePercent);
+          if (
+            effectiveLoadedBytes !== undefined &&
+            effectiveLoadedBytes > (state.highWaterBytes ?? 0)
+          ) {
+            state.highWaterBytes = effectiveLoadedBytes;
+            state.backgroundAutoResumes = 0;
+          }
           updateJob(id, {
             percent: effectivePercent,
             currentFileName: info.currentFileName,
@@ -822,10 +989,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
           error: undefined,
           canRetry: false,
         });
-        callbacks.onToast?.(
-          pauseReason === 'offline' ? `Connection lost: paused ${label}` : `Paused ${label}`,
-          'info'
-        );
+        callbacks.onToast?.(pauseToastMessage(pauseReason, label), 'info');
         return;
       }
 
@@ -946,6 +1110,9 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
             ...meta,
             items: nextRunItems,
           };
+          clearBackgroundResumeTimer(state);
+          state.backgroundedDuringRun = false;
+          state.lastBackgroundAt = undefined;
           state.controller = new AbortController();
           state.started = false;
           updateJob(id, {
@@ -968,8 +1135,6 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
         const failedFiles = reconciledFiles.filter((f) => f.status === 'failed');
 
         if (failedFiles.length > 0) {
-          const remainingRetryItems = syncRetryItemsFromFiles(state, reconciledFiles);
-          const nextStatus: TransferStatus = completedCount > 0 ? 'partial' : 'failed';
           const fallbackMsg =
             summarizeUploadFailures(reconciledFiles) ||
             `${failedFiles.length} file(s) failed to upload`;
@@ -977,6 +1142,26 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
             result.error && failedFiles.length === (result.failedItems?.length ?? 0)
               ? result.error
               : fallbackMsg;
+          const allFailuresLookTransient = failedFiles.every((entry) =>
+            isLikelyBackgroundNetworkFailure(entry.error ?? result.error)
+          );
+          if (
+            allFailuresLookTransient &&
+            shouldAutoPauseForBackground(liveJob, state, msg)
+          ) {
+            applyBackgroundAutoPause(
+              id,
+              state,
+              myController,
+              meta,
+              label,
+              reconciledFiles,
+              originalTotalBytes
+            );
+            return;
+          }
+          const remainingRetryItems = syncRetryItemsFromFiles(state, reconciledFiles);
+          const nextStatus: TransferStatus = completedCount > 0 ? 'partial' : 'failed';
           const completedBytes = reconciledFiles.reduce(
             (sum, entry) => (entry.status === 'completed' ? sum + entry.size : sum),
             0
@@ -1053,6 +1238,33 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
       }
 
       if (result.status === 'partial') {
+        const msg = result.error || `${result.failedItems.length} file(s) failed to upload`;
+        const failureList =
+          result.failures && result.failures.length > 0
+            ? result.failures
+            : [{ error: result.error }];
+        const allFailuresLookTransient = failureList.every((f) =>
+          isLikelyBackgroundNetworkFailure(f.error || result.error)
+        );
+        if (
+          allFailuresLookTransient &&
+          shouldAutoPauseForBackground(jobs.find((j) => j.id === id), state, msg)
+        ) {
+          state.retryMeta = {
+            ...meta,
+            items: result.failedItems,
+          };
+          applyBackgroundAutoPause(
+            id,
+            state,
+            myController,
+            meta,
+            label,
+            undefined,
+            originalTotalBytes
+          );
+          return;
+        }
         state.retryMeta = {
           ...meta,
           items: result.failedItems,
@@ -1064,25 +1276,42 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
           avgSpeedMBs: result.avgSpeedMBs,
           uploadedCount: result.uploadedCount,
           failedCount: result.failedItems.length,
-          error: result.error || `${result.failedItems.length} file(s) failed to upload`,
+          error: msg,
           canRetry: result.failedItems.length > 0,
           speedMBs: undefined,
           etaSecs: undefined,
         });
-        const msg = result.error || `${result.failedItems.length} file(s) failed to upload`;
         tracker?.fail(msg);
         callbacks.onToast?.(msg, 'warning');
         return;
       }
 
       if (result.status === 'failed' || !result.ok) {
+        const msg = result.error || 'Upload failed';
+        if (shouldAutoPauseForBackground(jobs.find((j) => j.id === id), state, msg)) {
+          if (result.failedItems.length > 0) {
+            state.retryMeta = {
+              ...meta,
+              items: result.failedItems,
+            };
+          }
+          applyBackgroundAutoPause(
+            id,
+            state,
+            myController,
+            meta,
+            label,
+            undefined,
+            originalTotalBytes
+          );
+          return;
+        }
         if (result.failedItems.length > 0) {
           state.retryMeta = {
             ...meta,
             items: result.failedItems,
           };
         }
-        const msg = result.error || 'Upload failed';
         updateJob(id, {
           status: 'failed',
           waitingApproval: false,
@@ -1153,10 +1382,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
           error: undefined,
           canRetry: false,
         });
-        callbacks.onToast?.(
-          pauseReason === 'offline' ? `Connection lost: paused ${label}` : `Paused ${label}`,
-          'info'
-        );
+        callbacks.onToast?.(pauseToastMessage(pauseReason, label), 'info');
         return;
       }
       if (myController.signal.aborted) {
@@ -1179,6 +1405,18 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
       }
       const message = err?.message || 'Upload failed';
       const liveJob = jobs.find((j) => j.id === id);
+      if (shouldAutoPauseForBackground(liveJob, state, message)) {
+        applyBackgroundAutoPause(
+          id,
+          state,
+          myController,
+          meta,
+          label,
+          liveJob?.files,
+          originalTotalBytes
+        );
+        return;
+      }
       const failedFiles = liveJob?.files?.map((entry) =>
         runItemKeys.has(entry.fileKey) && entry.status !== 'completed' && entry.status !== 'skipped'
           ? {
@@ -1780,6 +2018,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
     if ((job.kind !== 'upload' && job.kind !== 'download') || !job.canPause) return;
     if (job.status !== 'active' && job.status !== 'queued') return;
 
+    clearBackgroundResumeTimer(state);
     state.pauseRequested = true;
     state.pauseReason = reason;
 
@@ -1823,10 +2062,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
       error: undefined,
       canRetry: false,
     });
-    callbacks.onToast?.(
-      reason === 'offline' ? `Connection lost: paused ${job.label}` : `Paused ${job.label}`,
-      'info'
-    );
+    callbacks.onToast?.(pauseToastMessage(reason, job.label), 'info');
     pumpQueue();
   };
 
@@ -1841,6 +2077,9 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
     if (job.kind !== 'upload' && !(job.kind === 'download' && job.canPause)) return;
     if (job.status !== 'paused' && job.status !== 'failed' && job.status !== 'partial') return;
 
+    clearBackgroundResumeTimer(state);
+    state.backgroundedDuringRun = false;
+    state.lastBackgroundAt = undefined;
     state.controller = new AbortController();
     state.started = false;
     state.pauseRequested = false;
@@ -1887,6 +2126,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
     if (!job || !state) return;
     if (job.status !== 'queued' && job.status !== 'active' && job.status !== 'paused') return;
 
+    clearBackgroundResumeTimer(state);
     state.pauseRequested = false;
     state.pauseReason = undefined;
 
@@ -1951,6 +2191,9 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
     if (state.retryMeta.kind === 'encrypted') return;
 
     revokeStateBlobUrl(state);
+    clearBackgroundResumeTimer(state);
+    state.backgroundedDuringRun = false;
+    state.lastBackgroundAt = undefined;
     const nextController = new AbortController();
     state.controller = nextController;
     state.started = false;
@@ -2071,6 +2314,9 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
     }
 
     revokeStateBlobUrl(state);
+    clearBackgroundResumeTimer(state);
+    state.backgroundedDuringRun = false;
+    state.lastBackgroundAt = undefined;
     state.controller = new AbortController();
     state.started = false;
     state.pauseRequested = false;
@@ -2201,6 +2447,9 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
     if (job.status === 'active' || job.status === 'queued') return;
 
     revokeStateBlobUrl(state);
+    clearBackgroundResumeTimer(state);
+    state.backgroundedDuringRun = false;
+    state.lastBackgroundAt = undefined;
     state.controller = new AbortController();
     state.started = false;
 
@@ -2273,10 +2522,55 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
       if (
         (job.kind === 'upload' || job.kind === 'download') &&
         job.status === 'paused' &&
-        job.pausedReason === 'offline'
+        (job.pausedReason === 'offline' || (job.kind === 'upload' && job.pausedReason === 'background'))
       ) {
         resumeTransfer(job.id);
       }
+    }
+  };
+
+  const handlePageHidden = () => {
+    const now = Date.now();
+    for (const job of [...jobs]) {
+      if (job.kind !== 'upload' || !job.canPause || job.status !== 'active') continue;
+      const state = internals.get(job.id);
+      if (!state) continue;
+      state.backgroundedDuringRun = true;
+      state.lastBackgroundAt = now;
+      // Extend server chunk TTL before iOS Safari suspends the tab.
+      if (state.chunkedFileIds && state.chunkedFileIds.size > 0) {
+        for (const fileId of state.chunkedFileIds) {
+          void notifyServerPauseChunkedUpload(fileId);
+        }
+      }
+    }
+  };
+
+  const handlePageVisible = () => {
+    const now = Date.now();
+    for (const job of [...jobs]) {
+      const state = internals.get(job.id);
+      if (!state) continue;
+      if (job.kind === 'upload' && job.status === 'active' && state.backgroundedDuringRun) {
+        // Refresh grace window so sockets that fail immediately upon screen unlock still auto-recover.
+        state.lastBackgroundAt = now;
+      }
+      if (
+        job.kind === 'upload' &&
+        job.status === 'paused' &&
+        (job.pausedReason === 'background' || job.pausedReason === 'offline')
+      ) {
+        resumeTransfer(job.id);
+      }
+    }
+  };
+
+  const handleVisibilityChange = () => {
+    if (typeof document === 'undefined') return;
+    if (document.visibilityState === 'hidden') {
+      handlePageHidden();
+    } else if (document.visibilityState === 'visible') {
+      handlePageVisible();
     }
   };
 
@@ -2285,15 +2579,34 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
     typeof window.addEventListener === 'function' &&
     typeof window.removeEventListener === 'function';
 
+  const hasDocumentEvents =
+    typeof document !== 'undefined' &&
+    typeof document.addEventListener === 'function' &&
+    typeof document.removeEventListener === 'function';
+
   if (hasWindowEvents) {
     window.addEventListener('offline', handleOffline);
     window.addEventListener('online', handleOnline);
+    window.addEventListener('pagehide', handlePageHidden);
+    window.addEventListener('pageshow', handlePageVisible);
+  }
+
+  if (hasDocumentEvents) {
+    document.addEventListener('visibilitychange', handleVisibilityChange);
   }
 
   const destroy = () => {
+    for (const state of internals.values()) {
+      clearBackgroundResumeTimer(state);
+    }
     if (hasWindowEvents) {
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('online', handleOnline);
+      window.removeEventListener('pagehide', handlePageHidden);
+      window.removeEventListener('pageshow', handlePageVisible);
+    }
+    if (hasDocumentEvents) {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     }
   };
 
