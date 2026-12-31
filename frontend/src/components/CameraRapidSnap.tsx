@@ -67,6 +67,8 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
     onClose();
   };
 
+  const safePreviewUrl = previewUrl && previewUrl.startsWith('blob:') ? encodeURI(previewUrl) : null;
+
   return (
     <AccessibleModal
       isOpen={isOpen}
@@ -111,11 +113,11 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
         onChange={handleCapture}
       />
 
-      {capturedFile && previewUrl ? (
+      {capturedFile && safePreviewUrl ? (
         <div className="space-y-4">
           <div className="relative max-h-72 rounded-2xl overflow-hidden bg-black/[0.04] dark:bg-white/[0.04] border border-black/[0.08] dark:border-white/[0.08]">
             <img
-              src={previewUrl}
+              src={safePreviewUrl}
               alt={t('camera.previewAlt')}
               className="w-full h-auto max-h-72 object-contain mx-auto"
             />
