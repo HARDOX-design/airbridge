@@ -22,20 +22,20 @@ function resolveChromiumExecutable() {
   return undefined;
 }
 
-// 1x1 PNG sample buffer (valid image for DataURL preview)
+// Minimal 1x1 PNG bytes for deterministic test captures
 const SAMPLE_PNG_BASE64 =
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 
 const HARNESS_HTML = `<!doctype html>
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>AirBridge CameraRapidSnap Harness</title>
+    <title>AirBridge CameraRapidSnap Shared Upload Pipeline Harness</title>
   </head>
-  <body class="bg-[#F8FAFC] dark:bg-[#0B0F17] min-h-screen">
+  <body>
     <div id="root"></div>
-    <script type="module" src="/@camera-rapid-snap-harness"></script>
+    <script type="module" src="/@camera-rapid-snap-harness.tsx"></script>
   </body>
 </html>`;
 
@@ -45,344 +45,374 @@ import { createRoot } from 'react-dom/client';
 import { LazyMotion, MotionConfig, domAnimation } from 'framer-motion';
 import '/src/index.css';
 import { I18nProvider, useTranslation } from '/src/i18n/index.ts';
+import { LiveAnnouncerProvider } from '/src/components/LiveAnnouncer.tsx';
+import { TransferManagerProvider } from '/src/contexts/TransferManagerContext.tsx';
+import { useTransferManager } from '/src/hooks/useTransferManager.ts';
 import { CameraRapidSnap } from '/src/components/CameraRapidSnap.tsx';
+import { TransferTray } from '/src/components/TransferTray.tsx';
 
 function HarnessInner() {
-  const params = new URLSearchParams(window.location.search);
-  const initialLang = params.get('lang') || 'en';
-  const theme = params.get('theme') === 'dark' ? 'dark' : 'light';
-  const { setLanguagePreference } = useTranslation();
-
-  const [isOpen, setIsOpen] = useState(true);
+  const { t } = useTranslation();
+  const [isCameraOpen, setIsCameraOpen] = useState(true);
   const [toasts, setToasts] = useState([]);
+  const { jobs, enqueueUpload, setCallbacks } = useTransferManager();
 
-  useEffect(() => {
-    document.documentElement.classList.toggle('dark', theme === 'dark');
-  }, [theme]);
-
-  useEffect(() => {
-    setLanguagePreference(initialLang);
-  }, [initialLang, setLanguagePreference]);
-
-  const showToast = useCallback((msg, type = 'info') => {
-    setToasts((prev) => [...prev, { msg, type }]);
-    window.__CAMERA_SNAP_TOASTS__ = [...(window.__CAMERA_SNAP_TOASTS__ || []), { msg, type }];
+  const showToast = useCallback((message, type = 'info') => {
+    setToasts((prev) => [...prev, { message, type }]);
   }, []);
 
-  window.__CAMERA_SNAP_OPEN__ = () => setIsOpen(true);
+  useEffect(() => {
+    setCallbacks({ onToast: showToast });
+  }, [setCallbacks, showToast]);
 
-  return React.createElement(
-    'div',
-    { className: 'min-h-screen p-4 bg-[#F8FAFC] dark:bg-[#0B0F17] text-[#0F1115] dark:text-[#F3F4F6]' },
-    React.createElement(
-      'div',
-      { 'data-testid': 'harness-status', className: 'text-xs' },
-      isOpen ? 'open' : 'closed'
-    ),
-    React.createElement(
-      'button',
-      {
-        type: 'button',
-        'data-testid': 'reopen-modal-btn',
-        onClick: () => setIsOpen(true),
-        className: 'mt-2 px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs',
-      },
-      'Reopen'
-    ),
-    React.createElement(
-      'div',
-      { 'data-testid': 'toast-log', className: 'sr-only' },
-      JSON.stringify(toasts)
-    ),
-    React.createElement(CameraRapidSnap, {
-      isOpen,
-      onClose: () => setIsOpen(false),
-      deviceName: 'Pixel 9 Pro',
-      showToast,
-      confettiEnabled: false,
-    })
+  const handleSendSnap = useCallback(
+    (files) => {
+      if (!files.length) return;
+      enqueueUpload({
+        items: files,
+        sender: 'Pixel 9 Pro',
+        label: files[0].file.name,
+        targetIds: [],
+      });
+    },
+    [enqueueUpload]
+  );
+
+  return (
+    <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#0B0D12] text-[#0F1115] dark:text-[#F3F4F6] p-4 pb-44">
+      <header className="flex items-center justify-between pb-3 mb-4 border-b border-black/[0.08] dark:border-white/[0.08]">
+        <div className="flex items-center gap-2">
+          <span className="font-display font-bold text-base">AirBridge</span>
+          <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-medium">
+            Host Vault
+          </span>
+        </div>
+        <button
+          type="button"
+          data-testid="open-camera-btn"
+          onClick={() => setIsCameraOpen(true)}
+          className="ab-btn ab-btn-ghost h-8 px-3 text-xs"
+        >
+          {t('camera.title')}
+        </button>
+      </header>
+
+      <main className="space-y-3">
+        <p className="text-xs font-semibold uppercase tracking-wider text-[#64748B] dark:text-[#94A3B8]">
+          Shared Files (2)
+        </p>
+        <div className="rounded-xl border border-black/[0.08] dark:border-white/[0.08] bg-white dark:bg-[#131722] divide-y divide-black/[0.06] dark:divide-white/[0.06]">
+          <div className="px-4 py-3 text-sm font-medium">Q3_Product_Roadmap.pdf</div>
+          <div className="px-4 py-3 text-sm font-medium">Whiteboard_Architecture.png</div>
+        </div>
+
+        <div data-testid="toast-log" className="space-y-1.5 pt-2">
+          {toasts.map((toast, idx) => (
+            <div
+              key={idx}
+              data-testid="toast-item"
+              data-toast-type={toast.type}
+              className="text-xs px-3 py-2 rounded-lg border"
+              style={{
+                borderColor:
+                  toast.type === 'error'
+                    ? 'rgba(244, 63, 94, 0.35)'
+                    : toast.type === 'success'
+                      ? 'rgba(16, 185, 129, 0.35)'
+                      : 'var(--border)',
+                background:
+                  toast.type === 'error'
+                    ? 'rgba(244, 63, 94, 0.08)'
+                    : toast.type === 'success'
+                      ? 'rgba(16, 185, 129, 0.08)'
+                      : 'var(--surface)',
+              }}
+            >
+              {toast.message}
+            </div>
+          ))}
+        </div>
+      </main>
+
+      {jobs.length > 0 && <TransferTray showToast={showToast} />}
+
+      {isCameraOpen && (
+        <CameraRapidSnap
+          isOpen={isCameraOpen}
+          onClose={() => setIsCameraOpen(false)}
+          onSendSnap={handleSendSnap}
+        />
+      )}
+    </div>
   );
 }
 
-function HarnessRoot() {
-  return React.createElement(
-    LazyMotion,
-    { features: domAnimation },
-    React.createElement(
-      MotionConfig,
-      { reducedMotion: 'always' },
-      React.createElement(
-        I18nProvider,
-        null,
-        React.createElement(HarnessInner)
-      )
-    )
-  );
-}
-
-createRoot(document.getElementById('root')).render(React.createElement(HarnessRoot));
+createRoot(document.getElementById('root')).render(
+  <LazyMotion features={domAnimation}>
+    <MotionConfig reducedMotion="user">
+      <I18nProvider>
+        <LiveAnnouncerProvider>
+          <TransferManagerProvider>
+            <HarnessInner />
+          </TransferManagerProvider>
+        </LiveAnnouncerProvider>
+      </I18nProvider>
+    </MotionConfig>
+  </LazyMotion>
+);
 `;
 
-async function startHarnessServer() {
-  const server = await createServer({
-    root: frontendRoot,
-    configFile: path.join(frontendRoot, 'vite.config.ts'),
-    logLevel: 'silent',
-    server: { host: '127.0.0.1', port: 0 },
-    plugins: [
-      {
-        name: 'camera-rapid-snap-harness',
-        configureServer(viteServer) {
-          viteServer.middlewares.use(async (req, res, next) => {
-            if (req.url && req.url.split('?')[0] === '/camera-snap-harness') {
-              const transformed = await viteServer.transformIndexHtml(req.url, HARNESS_HTML);
-              res.statusCode = 200;
-              res.setHeader('Content-Type', 'text/html');
-              res.end(transformed);
-              return;
-            }
-            next();
-          });
-        },
-        resolveId(id) {
-          if (id === '/@camera-rapid-snap-harness') return '\0camera-rapid-snap-harness';
-          return null;
-        },
-        load(id) {
-          if (id === '\0camera-rapid-snap-harness') return HARNESS_ENTRY;
-          return null;
-        },
-      },
-    ],
-  });
-  await server.listen();
-  const address = server.httpServer.address();
-  const port = typeof address === 'object' && address ? address.port : 5173;
-  return { server, baseUrl: `http://127.0.0.1:${port}` };
+function createHarnessPlugin() {
+  return {
+    name: 'camera-rapid-snap-harness',
+    configureServer(server) {
+      server.middlewares.use(async (req, res, next) => {
+        if (req.url === '/camera-rapid-snap-harness.html') {
+          const html = await server.transformIndexHtml(req.url, HARNESS_HTML);
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'text/html');
+          res.end(html);
+          return;
+        }
+        next();
+      });
+    },
+    resolveId(id) {
+      if (id === '/@camera-rapid-snap-harness.tsx') return id;
+      return null;
+    },
+    load(id) {
+      if (id === '/@camera-rapid-snap-harness.tsx') return HARNESS_ENTRY;
+      return null;
+    },
+  };
 }
 
-async function runTests() {
-  const { server, baseUrl } = await startHarnessServer();
+async function run() {
+  const viteServer = await createServer({
+    root: frontendRoot,
+    configFile: path.join(frontendRoot, 'vite.config.ts'),
+    plugins: [createHarnessPlugin()],
+    server: { host: '127.0.0.1', port: 0, strictPort: false },
+    logLevel: 'silent',
+    optimizeDeps: { force: false },
+  });
+
+  await viteServer.listen();
+  const address = viteServer.httpServer.address();
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
   const executablePath = resolveChromiumExecutable();
   const browser = await chromium.launch({
     headless: true,
-    executablePath,
-    args: ['--no-sandbox', '--disable-dev-shm-usage'],
+    ...(executablePath ? { executablePath } : {}),
+    args: ['--no-sandbox', '--disable-setuid-sandbox'],
   });
+
+  const samplePath = path.join('/tmp', `airbridge-camera-snap-test-${Date.now()}.png`);
+  fs.writeFileSync(samplePath, Buffer.from(SAMPLE_PNG_BASE64, 'base64'));
 
   try {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
     const page = await context.newPage();
+    page.on('pageerror', (err) => console.error('PAGEERROR:', err));
 
-    // Scenario 1: Shutter state, post-capture Send Photo CTA, Receive Review pending + Cancel + Approve
-    let preflightMode = 'pending-then-cancel';
-    let statusPollCount = 0;
-    let lastUploadToken = null;
-    let releasePendingPoll = null;
+    let preflightDecision = 'hold';
+    let sessionSeq = 0;
+    const uploadHeadersSeen = [];
+    const uploadSnapHits = [];
+
+    await page.route('**/api/upload-snap', async (route) => {
+      uploadSnapHits.push(route.request().url());
+      await route.fulfill({ status: 500, body: 'Should not call /api/upload-snap' });
+    });
 
     await page.route('**/api/upload-preflight', async (route) => {
-      if (preflightMode === 'pending-then-cancel' || preflightMode === 'pending-then-approve') {
-        await route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({ status: 'pending', sessionId: 'sess-ui-1' }),
-        });
-        return;
-      }
-      if (preflightMode === 'decline') {
-        await route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({ status: 'pending', sessionId: 'sess-ui-decline' }),
-        });
-        return;
-      }
+      sessionSeq += 1;
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ status: 'approved', transferToken: 'tok-direct-507' }),
+        body: JSON.stringify({ status: 'pending', sessionId: `snap_sess_${sessionSeq}` }),
       });
     });
 
     await page.route('**/api/upload-preflight/*/status*', async (route) => {
-      statusPollCount += 1;
-      if (preflightMode === 'pending-then-cancel') {
-        await new Promise((resolve) => {
-          releasePendingPoll = resolve;
-          setTimeout(resolve, 4000);
-        });
-        try {
-          await route.fulfill({
-            status: 200,
-            contentType: 'application/json',
-            body: JSON.stringify({ status: 'pending' }),
-          });
-        } catch {
-          // Route may already be aborted by Cancel button
-        }
-        return;
-      }
-      if (preflightMode === 'pending-then-approve') {
+      if (preflightDecision === 'hold') {
+        await new Promise((r) => setTimeout(r, 120));
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
-          body: JSON.stringify({ status: 'approved', transferToken: 'tok-approved-123' }),
+          body: JSON.stringify({ status: 'pending' }),
         });
         return;
       }
-      if (preflightMode === 'decline') {
+      if (preflightDecision === 'approve') {
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
-          body: JSON.stringify({ status: 'declined', errorCode: 'PREFLIGHT_TRANSFER_DECLINED' }),
-        });
-      }
-    });
-
-    await page.route('**/api/upload-snap', async (route) => {
-      lastUploadToken = route.request().headers()['x-airbridge-preflight-token'] || null;
-      if (preflightMode === 'disk-507') {
-        await route.fulfill({
-          status: 507,
-          contentType: 'application/json',
-          body: JSON.stringify({ error: 'Insufficient disk space on host storage' }),
+          body: JSON.stringify({
+            status: 'approved',
+            transferToken: `tok_snap_${sessionSeq}`,
+          }),
         });
         return;
       }
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ success: true }),
+        body: JSON.stringify({
+          status: 'declined',
+          errorCode: 'PREFLIGHT_TRANSFER_DECLINED',
+          error: 'Transfer declined by host',
+        }),
       });
     });
 
-    await page.goto(`${baseUrl}/camera-snap-harness?lang=en&theme=light`, {
-      waitUntil: 'networkidle',
+    await page.route('**/api/upload', async (route) => {
+      uploadHeadersSeen.push(route.request().headers());
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          files: [{ name: 'Receipt - Team Lunch.png', size: 68 }],
+        }),
+      });
     });
 
-    // Verify initial shutter state copy
-    await page.getByText('Rapid Camera Snap').waitFor({ state: 'visible' });
-    await page.getByText('Capture & Beam').waitFor({ state: 'visible' });
-    await page.getByText('Tap to open camera and take picture').waitFor({ state: 'visible' });
+    await page.goto(`${baseUrl}/camera-rapid-snap-harness.html`, { waitUntil: 'networkidle' });
 
-    // Select a photo via hidden file input
-    const sampleBuffer = Buffer.from(SAMPLE_PNG_BASE64, 'base64');
-    const fileInput = page.locator('input[type="file"]');
-    await fileInput.setInputFiles({
-      name: 'receipt.png',
-      mimeType: 'image/png',
-      buffer: sampleBuffer,
-    });
-
-    // Verify post-capture CTA is "Send Photo" (NOT "Capture & Beam")
-    await page.getByRole('button', { name: 'Send Photo' }).waitFor({ state: 'visible' });
-    assert.equal(await page.getByText('Capture & Beam').count(), 0);
-
-    // Fill optional note
-    const noteInput = page.getByPlaceholder('Optional label (e.g. Receipt, Passport, Note)...');
-    await noteInput.fill('Receipt - Team Lunch');
-
-    // Click Send Photo -> Receive Review pending banner appears
-    await page.getByRole('button', { name: 'Send Photo' }).click();
-    const pendingBanner = page.getByTestId('camera-snap-pending-banner');
-    await pendingBanner.waitFor({ state: 'visible' });
-    await page.getByText('Waiting for host approval...').waitFor({ state: 'visible' });
-    await page.getByText('Receive Review is active on Host Vault').waitFor({ state: 'visible' });
-
-    if (captureScreenshots) {
-      await page.screenshot({ path: '/tmp/camera-rapid-snap-pending-mobile.png' });
-    }
-
-    // Cancel during host approval -> stops polling, keeps modal open, preview + note intact
-    await pendingBanner.getByRole('button', { name: 'Cancel' }).click();
-    if (releasePendingPoll) releasePendingPoll();
-    await pendingBanner.waitFor({ state: 'hidden' });
-    assert.equal(await page.getByTestId('harness-status').textContent(), 'open');
-    assert.equal(await noteInput.inputValue(), 'Receipt - Team Lunch');
-    assert.equal(await page.getByRole('button', { name: 'Send Photo' }).isEnabled(), true);
-    assert.equal(await page.getByRole('button', { name: 'Retake' }).isEnabled(), true);
-
-    // Scenario 2: Declined Receive Review shows inline error banner + error toast, preserves preview & note
-    preflightMode = 'decline';
-    await page.getByRole('button', { name: 'Send Photo' }).click();
-    const errorBanner = page.getByTestId('camera-snap-error-banner');
-    await errorBanner.waitFor({ state: 'visible' });
-    assert.match(
-      (await errorBanner.textContent()) || '',
-      /declined by the host/i
+    // 1. Verify localized initial modal state
+    const dialog = page.getByRole('dialog');
+    await dialog.waitFor({ state: 'visible' });
+    assert.ok(await dialog.getByText('Capture & Beam').isVisible(), 'Expected camera.capture on initial shutter');
+    assert.ok(
+      await dialog.getByText('Tap to open camera and take picture').isVisible(),
+      'Expected localized camera.tapHint'
     );
-    assert.equal(await noteInput.inputValue(), 'Receipt - Team Lunch');
-    await page.getByRole('button', { name: 'Retry Send' }).waitFor({ state: 'visible' });
 
-    let toasts = await page.evaluate(() => window.__CAMERA_SNAP_TOASTS__ || []);
-    assert.equal(toasts[toasts.length - 1]?.type, 'error');
+    // 2. Select photo, verify post-capture uses camera.send ("Send to Vault") and camera.retake
+    const fileInput = dialog.locator('input[type="file"]');
+    await fileInput.setInputFiles(samplePath);
+    await dialog.getByRole('button', { name: 'Send to Vault' }).waitFor({ state: 'visible' });
+    assert.equal(
+      await dialog.getByRole('button', { name: 'Capture & Beam' }).count(),
+      0,
+      'Post-capture CTA must use camera.send instead of camera.capture'
+    );
+    assert.ok(
+      await dialog.getByRole('button', { name: 'Retake' }).isVisible(),
+      'Expected localized Retake button'
+    );
 
-    // Scenario 3: HTTP 507 disk quota error shows server message inline + error toast
-    preflightMode = 'disk-507';
-    await errorBanner.getByRole('button', { name: 'Retry' }).click();
-    await errorBanner.getByText('Insufficient disk space on host storage').waitFor({ state: 'visible' });
-    assert.equal(await noteInput.inputValue(), 'Receipt - Team Lunch');
+    // 3. Click Retake -> verify file input value is reset so re-selecting the same file succeeds
+    await page.evaluate(() => {
+      const input = document.querySelector('input[type="file"]');
+      if (input) {
+        input.addEventListener(
+          'click',
+          (e) => {
+            e.preventDefault();
+          },
+          { once: true }
+        );
+      }
+    });
+    await dialog.getByRole('button', { name: 'Retake' }).click();
+    const inputValueAfterRetake = await fileInput.evaluate((el) => el.value);
+    assert.equal(inputValueAfterRetake, '', 'Expected fileInputRef.current.value to reset on Retake');
+    await fileInput.setInputFiles(samplePath);
+
+    // 4. Add label note and click Send to Vault -> modal closes immediately, TransferTray shows Waiting for host approval
+    await dialog.getByLabel('Optional photo label').fill('Receipt - Team Lunch');
+    await dialog.getByRole('button', { name: 'Send to Vault' }).click();
+
+    await dialog.waitFor({ state: 'hidden' });
+
+    const tray = page.getByTestId('transfer-tray');
+    await tray.waitFor({ state: 'visible' });
+    await tray.getByText('Waiting for host approval...').waitFor({ state: 'visible' });
+    assert.ok(await tray.getByText('Pending').isVisible(), 'Expected Pending badge while awaiting Receive Review');
+    assert.ok(
+      await tray.getByText(/Receipt - Team Lunch_\d+\.png/).isVisible(),
+      'Expected sanitized label prefix in TransferTray card'
+    );
+    assert.ok(
+      await tray.getByRole('button', { name: /Cancel/i }).isVisible(),
+      'Expected Cancel button while awaiting approval'
+    );
 
     if (captureScreenshots) {
-      await page.screenshot({ path: '/tmp/camera-rapid-snap-error-mobile.png' });
+      await page.screenshot({ path: '/tmp/camera-snap-waiting-approval.png' });
     }
 
-    toasts = await page.evaluate(() => window.__CAMERA_SNAP_TOASTS__ || []);
-    assert.equal(toasts[toasts.length - 1]?.type, 'error');
-    assert.equal(toasts[toasts.length - 1]?.msg, 'Insufficient disk space on host storage');
-
-    // Scenario 4: Clear photo resets fileInput.value = '' so re-selecting same file triggers onChange
-    await page.getByRole('button', { name: 'Clear photo' }).click();
-    assert.equal(await fileInput.evaluate((el) => el.value), '');
-    await fileInput.setInputFiles({
-      name: 'receipt.png',
-      mimeType: 'image/png',
-      buffer: sampleBuffer,
+    // 5. Approve preflight -> verify X-Airbridge-Preflight-Token attached, upload completes, success toast emitted
+    preflightDecision = 'approve';
+    await page.locator('[data-testid="transfer-tray-item"][data-transfer-status="completed"]').waitFor({
+      state: 'visible',
+      timeout: 5000,
     });
-    await page.getByRole('button', { name: 'Send Photo' }).waitFor({ state: 'visible' });
+    assert.equal(uploadSnapHits.length, 0, 'Must never call isolated /api/upload-snap');
+    assert.equal(uploadHeadersSeen.length, 1, 'Expected one shared /api/upload request');
+    assert.equal(
+      uploadHeadersSeen[0]['x-airbridge-preflight-token'],
+      'tok_snap_1',
+      'Expected X-Airbridge-Preflight-Token header on shared upload'
+    );
+    await page.locator('[data-testid="toast-item"][data-toast-type="success"]').waitFor({
+      state: 'visible',
+    });
 
-    // Scenario 5: Approved Receive Review attaches X-Airbridge-Preflight-Token, emits success toast, closes modal
-    preflightMode = 'pending-then-approve';
-    await page.getByRole('button', { name: 'Send Photo' }).click();
+    // 6. Second snap: host declines -> localized error in TransferTray, error toast, Retry succeeds
+    preflightDecision = 'decline';
+    await page.getByTestId('open-camera-btn').click();
+    await dialog.waitFor({ state: 'visible' });
+    await dialog.locator('input[type="file"]').setInputFiles(samplePath);
+    await dialog.getByLabel('Optional photo label').fill('Passport');
+    await dialog.getByRole('button', { name: 'Send to Vault' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+
+    const failedItem = page.locator('[data-testid="transfer-tray-item"][data-transfer-status="failed"]');
+    await failedItem.waitFor({ state: 'visible', timeout: 5000 });
+    assert.ok(
+      await failedItem.getByText('Transfer was declined by the host.').isVisible(),
+      'Expected localized decline error in TransferTray'
+    );
+    assert.ok(
+      await failedItem.getByRole('button', { name: /Retry/i }).isVisible(),
+      'Expected Retry button on declined transfer'
+    );
+    await page.locator('[data-testid="toast-item"][data-toast-type="error"]').waitFor({
+      state: 'visible',
+    });
+
+    if (captureScreenshots) {
+      await page.screenshot({ path: '/tmp/camera-snap-declined-retry.png' });
+    }
+
+    // Retry and approve
+    preflightDecision = 'approve';
+    await failedItem.getByRole('button', { name: /Retry/i }).click();
     await page.waitForFunction(
-      () => document.querySelector('[data-testid="harness-status"]')?.textContent === 'closed'
+      () => document.querySelectorAll('[data-testid="transfer-tray-item"][data-transfer-status="completed"]').length === 2,
+      { timeout: 5000 }
     );
-    assert.equal(lastUploadToken, 'tok-approved-123');
-    assert.ok(statusPollCount >= 1);
-    toasts = await page.evaluate(() => window.__CAMERA_SNAP_TOASTS__ || []);
-    assert.equal(toasts[toasts.length - 1]?.type, 'success');
-    assert.equal(toasts[toasts.length - 1]?.msg, 'Photo beamed straight to your Host Vault');
+    assert.equal(uploadHeadersSeen.length, 2, 'Expected retry to execute shared /api/upload');
+    assert.ok(
+      uploadHeadersSeen[1]['x-airbridge-preflight-token']?.startsWith('tok_snap_'),
+      'Expected fresh preflight token on retry'
+    );
 
-    // Scenario 6: RTL Arabic localization renders localized copy with zero English strings
-    await page.goto(`${baseUrl}/camera-snap-harness?lang=ar&theme=light`, {
-      waitUntil: 'networkidle',
-    });
-    await page.getByText('التقاط سريع بالكاميرا').waitFor({ state: 'visible' });
-    await page.getByText('انقر لفتح الكاميرا والتقاط صورة').waitFor({ state: 'visible' });
-    await page.locator('input[type="file"]').setInputFiles({
-      name: 'receipt.png',
-      mimeType: 'image/png',
-      buffer: sampleBuffer,
-    });
-    await page.getByRole('button', { name: 'إرسال الصورة' }).waitFor({ state: 'visible' });
-    await page.getByRole('button', { name: 'إعادة الالتقاط' }).waitFor({ state: 'visible' });
-    preflightMode = 'pending-then-cancel';
-    await page.getByRole('button', { name: 'إرسال الصورة' }).click();
-    await page.getByText('بانتظار موافقة المضيف...').waitFor({ state: 'visible' });
-
-    if (captureScreenshots) {
-      await page.screenshot({ path: '/tmp/camera-rapid-snap-ar-mobile.png' });
-    }
-    if (releasePendingPoll) releasePendingPoll();
-
-    console.log('PASS: CameraRapidSnap preflight, error handling, reset, and i18n checks succeeded.');
+    console.log('CameraRapidSnap shared upload pipeline Playwright suite passed.');
+    await context.close();
   } finally {
+    fs.rmSync(samplePath, { force: true });
     await browser.close();
-    await server.close();
+    await viteServer.close();
   }
 }
 
-runTests().catch((err) => {
+run().catch((err) => {
   console.error(err);
   process.exit(1);
 });

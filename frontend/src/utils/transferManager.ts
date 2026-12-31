@@ -128,6 +128,7 @@ export interface TransferJob {
   canPause?: boolean;
   hasCheckpoint?: boolean;
   pausedReason?: TransferPauseReason;
+  waitingApproval?: boolean;
   canRetry: boolean;
   createdAt: number;
   updatedAt: number;
@@ -803,6 +804,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
       updateJob(id, {
         status: 'paused',
         pausedReason: pauseReason,
+        waitingApproval: false,
         speedMBs: undefined,
         etaSecs: undefined,
         error: undefined,
@@ -831,6 +833,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
         status: 'completed',
         percent: 100,
         currentFileName: 'Complete',
+        waitingApproval: false,
         ...(files !== undefined ? { files } : {}),
         loadedBytes,
         totalBytes,
@@ -1042,6 +1045,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
             speedMBs: info.speedMBs,
             elapsedSecs: info.elapsedSecs,
             etaSecs: info.etaSecs,
+            waitingApproval: Boolean(info.waitingApproval),
           });
         },
         uploadOptions
@@ -1085,6 +1089,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
           speedMBs: undefined,
           etaSecs: undefined,
           pausedReason: undefined,
+          waitingApproval: false,
           error: undefined,
           canRetry,
           ...(nextFiles
@@ -1238,6 +1243,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
             canRetry: remainingRetryItems.length > 0,
             speedMBs: undefined,
             etaSecs: undefined,
+            waitingApproval: false,
           });
           tracker?.fail(msg);
           callbacks.onToast?.(msg, nextStatus === 'partial' ? 'warning' : 'error');
@@ -1294,6 +1300,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
         };
         updateJob(id, {
           status: 'partial',
+          waitingApproval: false,
           durationMs: result.durationMs,
           avgSpeedMBs: result.avgSpeedMBs,
           uploadedCount: result.uploadedCount,
@@ -1336,6 +1343,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
         }
         updateJob(id, {
           status: 'failed',
+          waitingApproval: false,
           durationMs: result.durationMs,
           uploadedCount: result.uploadedCount,
           failedCount: result.failedItems.length || runItems.length,
@@ -1369,6 +1377,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
           speedMBs: undefined,
           etaSecs: undefined,
           pausedReason: undefined,
+          waitingApproval: false,
           canRetry: true,
         });
         tracker?.fail(`Cancelled ${label}`);
@@ -1409,6 +1418,7 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
       const nextStatus: TransferStatus = completedCount > 0 ? 'partial' : 'failed';
       updateJob(id, {
         status: nextStatus,
+        waitingApproval: false,
         error: message,
         canRetry: true,
         speedMBs: undefined,

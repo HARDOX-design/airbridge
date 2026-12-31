@@ -1683,7 +1683,6 @@ describe('i18n core locale resolution & typed catalogs', () => {
     // 2. Component-wide showToast regression guard across frontend/src/components/
     // Explicit allowlist for pre-existing legacy components (do not expand; localize instead).
     const legacyToastAllowlist = new Set([
-      'CameraRapidSnap.tsx',
       'NetworkTroubleshooterModal.tsx',
     ]);
     const toastViolations: string[] = [];

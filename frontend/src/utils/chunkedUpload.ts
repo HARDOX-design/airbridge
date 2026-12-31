@@ -75,6 +75,7 @@ export interface UploadProgressInfo {
   speedMBs?: number;
   elapsedSecs?: number;
   etaSecs?: number;
+  waitingApproval?: boolean;
 }
 
 export type UploadOutcomeStatus = 'completed' | 'partial' | 'failed' | 'cancelled' | 'paused';
@@ -442,6 +443,7 @@ async function requestUploadPreflight(
         totalFiles: items.length,
         speedMBs: 0,
         elapsedSecs: 0,
+        waitingApproval: true,
       });
     },
     signal: options?.signal,
@@ -465,7 +467,7 @@ async function requestUploadPreflight(
     return {
       proceed: false,
       skippedPaths: outcome.skippedPaths,
-      outcomeStatus: 'cancelled',
+      outcomeStatus: 'failed',
       error: outcome.error,
     };
   }
