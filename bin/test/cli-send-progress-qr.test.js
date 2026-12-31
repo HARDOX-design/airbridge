@@ -2369,7 +2369,7 @@ describe('CLI send --qr --wait and --ephemeral flows', () => {
           '--no-autostart',
           '--ephemeral',
           '--wait-timeout',
-          '120ms',
+          '400ms',
           '--json',
         ],
         {
