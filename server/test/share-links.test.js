@@ -7803,4 +7803,432 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       }
     }
   });
+
+  it('tracks byte-range leases across sequential, out-of-order, parallel, aborted, 416, multi-client, and expired transfers', async () => {
+    const {
+      server: mainServer,
+      BOOT_HOST_SECRET,
+      UPLOADS_DIR,
+    } = require('../index');
+    const shareLinksModule = require('../security/shareLinks');
+
+    await new Promise((resolve) => mainServer.listen(0, '127.0.0.1', resolve));
+    const port = mainServer.address().port;
+    const url = `http://127.0.0.1:${port}`;
+    const peerHeaders = { 'x-airbridge-simulated-peer': '1' };
+
+    const seqFile = path.join(UPLOADS_DIR, 'node-seq-ephemeral.bin');
+    const probeFile = path.join(UPLOADS_DIR, 'node-probe-ephemeral.bin');
+    const parFile = path.join(UPLOADS_DIR, 'node-parallel-ephemeral.bin');
+    const abortFile = path.join(UPLOADS_DIR, 'node-abort-ephemeral.bin');
+    const multiFile = path.join(UPLOADS_DIR, 'node-multi-two.bin');
+    const payload = Buffer.from('0123456789abcdefghijklmnopqrstuvwxyzABCD'); // 40 bytes
+
+    const waitUntil = async (fn, timeoutMs = 2000) => {
+      const start = Date.now();
+      while (Date.now() - start < timeoutMs) {
+        if (fn()) return true;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      return fn();
+    };
+
+    try {
+      // 1. Sequential 206 Range requests on single-use ephemeral link + 416 validation
+      fs.writeFileSync(seqFile, payload);
+      const link1 = await (
+        await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({
+            path: 'node-seq-ephemeral.bin',
+            singleUse: true,
+            ephemeral: true,
+          }),
+        })
+      ).json();
+
+      // Unsatisfiable / invalid Range requests return 416 without consuming quota
+      for (const badRange of [
+        'bytes=40-50',
+        'bytes=20-10',
+        'bytes=abc-def',
+        'bytes=0-5, 10-15',
+      ]) {
+        const r416 = await fetch(
+          `${url}/api/share/${encodeURIComponent(link1.token)}/download`,
+          { headers: { ...peerHeaders, Range: badRange } },
+        );
+        assert.equal(r416.status, 416, `Expected 416 for ${badRange}`);
+        assert.equal(r416.headers.get('content-range'), 'bytes */40');
+      }
+      const after416 = shareLinksModule.getShareLinkById(link1.id);
+      assert.equal(after416.downloadCount, 0);
+      assert.equal(after416.completedDownloads, 0);
+
+      // Subscribe to SSE before chunks
+      const sseController = new AbortController();
+      const sseEvents = [];
+      const ssePromise = (async () => {
+        try {
+          const sseRes = await fetch(
+            `${url}/api/share/${encodeURIComponent(link1.token)}/events`,
+            { headers: peerHeaders, signal: sseController.signal },
+          );
+          const reader = sseRes.body.getReader();
+          const decoder = new TextDecoder();
+          let buf = '';
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            const frames = buf.split('\n\n');
+            buf = frames.pop();
+            for (const frame of frames) {
+              const dataLine = frame
+                .split('\n')
+                .find((l) => l.startsWith('data: '));
+              if (dataLine) {
+                sseEvents.push(JSON.parse(dataLine.slice(6)));
+              }
+            }
+          }
+        } catch {}
+      })();
+      await waitUntil(() => sseEvents.length >= 1);
+
+      // Chunk 1: bytes=0-19
+      const c1 = await fetch(
+        `${url}/api/share/${encodeURIComponent(link1.token)}/download`,
+        { headers: { ...peerHeaders, Range: 'bytes=0-19' } },
+      );
+      assert.equal(c1.status, 206);
+      assert.equal(await c1.text(), payload.subarray(0, 20).toString());
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(
+        fs.existsSync(seqFile),
+        true,
+        'Ephemeral file must stay intact between sequential Range chunks',
+      );
+      const midLink1 = shareLinksModule.getShareLinkById(link1.id);
+      assert.equal(midLink1.downloadCount, 1);
+      assert.equal(midLink1.completedDownloads, 0);
+      assert.equal(
+        sseEvents.some((e) => e.status === 'exhausted'),
+        false,
+        'Must not emit exhausted after partial 206 chunk',
+      );
+
+      // Chunk 2: bytes=20-39 completes full coverage -> download_completed + exhausted + purge
+      const c2 = await fetch(
+        `${url}/api/share/${encodeURIComponent(link1.token)}/download`,
+        { headers: { ...peerHeaders, Range: 'bytes=20-39' } },
+      );
+      assert.equal(c2.status, 206);
+      assert.equal(await c2.text(), payload.subarray(20).toString());
+      assert.equal(
+        await waitUntil(() => !fs.existsSync(seqFile)),
+        true,
+        'Ephemeral file must purge once full byte range [0, size-1] is committed',
+      );
+      assert.equal(
+        await waitUntil(() => sseEvents.some((e) => e.status === 'exhausted')),
+        true,
+      );
+      sseController.abort();
+      await ssePromise;
+      const doneLink1 = shareLinksModule.getShareLinkById(link1.id);
+      assert.equal(doneLink1.downloadCount, 1);
+      assert.equal(doneLink1.completedDownloads, 1);
+      assert.equal(
+        sseEvents.filter((e) => e.status === 'download_completed').length,
+        1,
+      );
+      assert.equal(sseEvents.filter((e) => e.status === 'exhausted').length, 1);
+
+      // Subsequent request is 410 Gone
+      const afterDone = await fetch(
+        `${url}/api/share/${encodeURIComponent(link1.token)}/download`,
+        { headers: peerHeaders },
+      );
+      assert.equal(afterDone.status, 410);
+
+      // 2. Out-of-order / media-player suffix tail probe (bytes=-10) then head (bytes=0-29)
+      fs.writeFileSync(probeFile, payload);
+      const linkProbe = await (
+        await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({
+            path: 'node-probe-ephemeral.bin',
+            singleUse: true,
+            ephemeral: true,
+          }),
+        })
+      ).json();
+
+      const tailRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(linkProbe.token)}/download`,
+        { headers: { ...peerHeaders, Range: 'bytes=-10' } },
+      );
+      assert.equal(tailRes.status, 206);
+      assert.equal(await tailRes.text(), payload.subarray(30).toString());
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(fs.existsSync(probeFile), true);
+      assert.equal(
+        shareLinksModule.getShareLinkById(linkProbe.id).completedDownloads,
+        0,
+      );
+
+      const headRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(linkProbe.token)}/download`,
+        { headers: { ...peerHeaders, Range: 'bytes=0-29' } },
+      );
+      assert.equal(headRes.status, 206);
+      assert.equal(await headRes.text(), payload.subarray(0, 30).toString());
+      assert.equal(await waitUntil(() => !fs.existsSync(probeFile)), true);
+
+      // 3. Parallel non-overlapping Range requests from one client consume 1 download and complete once
+      fs.writeFileSync(parFile, payload);
+      const linkPar = await (
+        await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({
+            path: 'node-parallel-ephemeral.bin',
+            singleUse: true,
+            ephemeral: true,
+          }),
+        })
+      ).json();
+      const parResponses = await Promise.all(
+        ['bytes=0-9', 'bytes=10-19', 'bytes=20-29', 'bytes=30-39'].map((rg) =>
+          fetch(
+            `${url}/api/share/${encodeURIComponent(linkPar.token)}/download`,
+            { headers: { ...peerHeaders, Range: rg } },
+          ).then(async (r) => ({ status: r.status, text: await r.text() })),
+        ),
+      );
+      for (const r of parResponses) {
+        assert.equal(r.status, 206);
+      }
+      assert.equal(await waitUntil(() => !fs.existsSync(parFile)), true);
+      const donePar = shareLinksModule.getShareLinkById(linkPar.id);
+      assert.equal(donePar.downloadCount, 1);
+      assert.equal(donePar.completedDownloads, 1);
+
+      // 4. Aborted 200 OK full download and aborted 206 chunk release/refund and allow retry
+      fs.writeFileSync(abortFile, payload);
+      const linkAbort = await (
+        await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({
+            path: 'node-abort-ephemeral.bin',
+            singleUse: true,
+            ephemeral: true,
+          }),
+        })
+      ).json();
+      const recAbort = shareLinksModule.getShareLinkById(linkAbort.id);
+      // Simulate aborted 200 OK via consume + begin + finish(completed: false)
+      const fullLeaseMeta = { deferCommit: true };
+      const fakeReqA = {
+        method: 'GET',
+        ip: '10.99.0.1',
+        socket: { remoteAddress: '10.99.0.1' },
+      };
+      assert.equal(
+        shareLinksModule.consumeShareDownload(
+          fakeReqA,
+          recAbort,
+          null,
+          fullLeaseMeta,
+        ),
+        true,
+      );
+      shareLinksModule.beginShareDownload(recAbort);
+      const abortedFull = shareLinksModule.finishShareDownload(recAbort, {
+        completed: false,
+        leaseMeta: fullLeaseMeta,
+      });
+      assert.equal(abortedFull.downloadCount, 0);
+      assert.equal(abortedFull.completedDownloads, 0);
+      assert.equal(abortedFull.exhausted, false);
+
+      // Simulate aborted 206 middle chunk after committing [0, 19]: retry [20, 39] succeeds
+      const r1Meta = { deferCommit: true };
+      assert.equal(
+        shareLinksModule.consumeShareDownload(
+          fakeReqA,
+          recAbort,
+          { start: 0, end: 19, fileSize: 40 },
+          r1Meta,
+        ),
+        true,
+      );
+      shareLinksModule.beginShareDownload(recAbort);
+      shareLinksModule.finishShareDownload(recAbort, {
+        completed: true,
+        leaseMeta: r1Meta,
+      });
+
+      const r2AbortMeta = { deferCommit: true };
+      assert.equal(
+        shareLinksModule.consumeShareDownload(
+          fakeReqA,
+          recAbort,
+          { start: 20, end: 39, fileSize: 40 },
+          r2AbortMeta,
+        ),
+        true,
+      );
+      shareLinksModule.beginShareDownload(recAbort);
+      const r2Aborted = shareLinksModule.finishShareDownload(recAbort, {
+        completed: false,
+        leaseMeta: r2AbortMeta,
+      });
+      assert.equal(r2Aborted.completedDownloads, 0);
+      assert.equal(r2Aborted.hasActiveLeases, true);
+
+      // Retry [20, 39] succeeds without overlap error and completes the file
+      const r2RetryMeta = { deferCommit: true };
+      assert.equal(
+        shareLinksModule.consumeShareDownload(
+          fakeReqA,
+          recAbort,
+          { start: 20, end: 39, fileSize: 40 },
+          r2RetryMeta,
+        ),
+        true,
+      );
+      shareLinksModule.beginShareDownload(recAbort);
+      const r2Done = shareLinksModule.finishShareDownload(recAbort, {
+        completed: true,
+        leaseMeta: r2RetryMeta,
+      });
+      assert.equal(r2Done.downloadCompleted, true);
+      assert.equal(r2Done.completedDownloads, 1);
+      assert.equal(r2Done.exhausted, true);
+      assert.equal(r2Done.hasActiveLeases, false);
+
+      // 5. Multi-download (maxDownloads: 2) allows 2 distinct clients and blocks 3rd with exhausted
+      fs.writeFileSync(multiFile, payload);
+      const linkMulti = shareLinksModule.createShareLink({
+        relPath: 'node-multi-two.bin',
+        maxDownloads: 2,
+        createdBy: { isHost: true },
+      });
+      for (const ip of ['10.88.0.1', '10.88.0.2']) {
+        const reqClient = {
+          method: 'GET',
+          ip,
+          socket: { remoteAddress: ip },
+        };
+        for (const rg of [
+          { start: 0, end: 19, fileSize: 40 },
+          { start: 20, end: 39, fileSize: 40 },
+        ]) {
+          const m = { deferCommit: true };
+          assert.equal(
+            shareLinksModule.consumeShareDownload(reqClient, linkMulti, rg, m),
+            true,
+          );
+          shareLinksModule.beginShareDownload(linkMulti);
+          shareLinksModule.finishShareDownload(linkMulti, {
+            completed: true,
+            leaseMeta: m,
+          });
+        }
+      }
+      assert.equal(linkMulti.downloadCount, 2);
+      assert.equal(linkMulti.completedDownloads, 2);
+      const thirdReq = {
+        method: 'GET',
+        ip: '10.88.0.3',
+        socket: { remoteAddress: '10.88.0.3' },
+      };
+      assert.equal(
+        shareLinksModule.resolveShareToken(linkMulti.token, {
+          allowExhaustedWithLease: true,
+          req: thirdReq,
+        }).status,
+        'exhausted',
+      );
+
+      // 6. Expired uncompleted ranged lease refunds downloadCount slot
+      const originalDateNow = Date.now;
+      let fakeNow = Date.now();
+      Date.now = () => fakeNow;
+      try {
+        const expLink = shareLinksModule.createShareLink({
+          relPath: 'node-multi-two.bin',
+          singleUse: true,
+          ephemeral: true,
+          createdBy: { isHost: true },
+        });
+        const reqExp = {
+          method: 'GET',
+          ip: '10.77.0.1',
+          socket: { remoteAddress: '10.77.0.1' },
+        };
+        const expMeta = { deferCommit: true };
+        assert.equal(
+          shareLinksModule.consumeShareDownload(
+            reqExp,
+            expLink,
+            { start: 0, end: 19, fileSize: 40 },
+            expMeta,
+          ),
+          true,
+        );
+        shareLinksModule.beginShareDownload(expLink);
+        shareLinksModule.finishShareDownload(expLink, {
+          completed: true,
+          leaseMeta: expMeta,
+        });
+        assert.equal(expLink.downloadCount, 1);
+        assert.equal(expLink.completedDownloads, 0);
+
+        // Advance past 5m lease TTL: resolveShareToken lazily prunes and refunds downloadCount
+        fakeNow += 6 * 60 * 1000;
+        const resolvedAfterExpiry = shareLinksModule.resolveShareToken(
+          expLink.token,
+          {
+            allowExhaustedWithLease: true,
+            req: {
+              method: 'GET',
+              ip: '10.77.0.2',
+              socket: { remoteAddress: '10.77.0.2' },
+            },
+          },
+        );
+        assert.equal(resolvedAfterExpiry.ok, true);
+        assert.equal(expLink.downloadCount, 0);
+        assert.equal(expLink.completedDownloads, 0);
+      } finally {
+        Date.now = originalDateNow;
+      }
+    } finally {
+      mainServer.closeAllConnections?.();
+      await new Promise((resolve) => mainServer.close(resolve));
+      for (const fp of [seqFile, probeFile, parFile, abortFile, multiFile]) {
+        try {
+          fs.unlinkSync(fp);
+        } catch {}
+      }
+    }
+  });
 });
