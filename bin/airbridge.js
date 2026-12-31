@@ -273,6 +273,80 @@ async function runWithTransferAbortSignal(externalSignal, fn) {
   }
 }
 
+function createWaitProgressHandler(stdout) {
+  return (ev) => {
+    if (ev.event === 'download_started') {
+      stdout.write(
+        `Download ${ev.downloadCount}/${ev.targetDownloads} started...\n`,
+      );
+    } else if (ev.event === 'download_completed') {
+      stdout.write(
+        `Download ${ev.completedDownloads}/${ev.targetDownloads} completed.\n`,
+      );
+    }
+  };
+}
+
+function reportWaitReceipt(receipt, { parsed, stdout, stderr }) {
+  if (receipt.status === 'completed') {
+    if (!parsed.json) {
+      const purgeNote = receipt.ephemeral
+        ? ' Vault file(s) scheduled for automatic cleanup.'
+        : '';
+      stdout.write(
+        `Transfer confirmed (${receipt.completedDownloads}/${receipt.targetDownloads} completed).${purgeNote}\n`,
+      );
+    }
+    return 0;
+  }
+
+  if (receipt.status === 'aborted') {
+    if (!parsed.json) {
+      const revokeNote = receipt.revoked
+        ? ' Share link revoked and ephemeral file(s) purged.'
+        : receipt.ephemeral
+          ? ' Warning: failed to revoke ephemeral share link; the link may still be active.'
+          : '';
+      stderr.write(`Aborted waiting for download.${revokeNote}\n`);
+    }
+    return 130;
+  }
+
+  if (receipt.status === 'timeout') {
+    if (!parsed.json) {
+      const durationLabel = parsed.waitTimeout || `${parsed.waitTimeoutMs}ms`;
+      if (receipt.ephemeral) {
+        const statusNote = receipt.revoked
+          ? ' Share link revoked and ephemeral file(s) purged.'
+          : ' Warning: failed to revoke ephemeral share link; the link may still be active.';
+        stderr.write(
+          `Timed out waiting for recipient download after ${durationLabel}.${statusNote}\n`,
+        );
+      } else {
+        stderr.write(
+          `Timed out waiting for recipient download after ${durationLabel}. Share link remains active.\n`,
+        );
+      }
+    }
+    return 124;
+  }
+
+  if (receipt.status === 'error') {
+    if (!parsed.json) {
+      const reason = receipt.error || 'unknown error';
+      stderr.write(`Failed while waiting for recipient download: ${reason}\n`);
+    }
+    return 1;
+  }
+
+  if (!parsed.json) {
+    stderr.write(
+      `Share link ended with status "${receipt.status}" (${receipt.completedDownloads}/${receipt.targetDownloads} completed).\n`,
+    );
+  }
+  return 1;
+}
+
 async function runCli(argv, io = {}) {
   const stdout = io.stdout || process.stdout;
   const stderr = io.stderr || process.stderr;
@@ -1829,6 +1903,106 @@ async function runCli(argv, io = {}) {
       return 0;
     }
 
+    if (parsed.command === 'wait') {
+      const {
+        resolveShareLinkForWait,
+        waitForShareReceipts,
+      } = require('./lib/shareWait');
+      const { target, serverState, effectiveFetchImpl } =
+        await connectCommandTarget(parsed, profileOptions, {
+          projectRoot,
+          env,
+          io,
+          stdin,
+          stderr,
+          configureTlsClient,
+        });
+
+      const identifier = parsed.paths[0];
+      const shareLink = await resolveShareLinkForWait({
+        baseUrl: target.baseUrl,
+        identifier,
+        pin: target.pin,
+        fetchImpl: effectiveFetchImpl,
+      });
+
+      const targetDownloads =
+        typeof parsed.qrMaxDownloads === 'number' && parsed.qrMaxDownloads > 0
+          ? parsed.qrMaxDownloads
+          : typeof shareLink.maxDownloads === 'number' &&
+              shareLink.maxDownloads > 0
+            ? shareLink.maxDownloads
+            : 1;
+      const ephemeral = Boolean(parsed.ephemeral || shareLink.ephemeral);
+
+      if (!parsed.json) {
+        if (serverState.started) {
+          stdout.write(`Started local AirBridge server at ${target.baseUrl}\n`);
+        }
+        const waitSuffix = parsed.waitTimeout
+          ? ` (timeout: ${parsed.waitTimeout})`
+          : '';
+        stdout.write(
+          `Waiting for ${targetDownloads === 1 ? 'recipient download' : `${targetDownloads} recipient downloads`}${waitSuffix}...\n`,
+        );
+      }
+
+      const receipt = await waitForShareReceipts({
+        baseUrl: target.baseUrl,
+        shareLink,
+        pin: target.pin,
+        targetDownloads,
+        waitTimeoutMs: parsed.waitTimeoutMs,
+        ephemeral,
+        fetchImpl: effectiveFetchImpl,
+        signalTarget: io.signalTarget || process,
+        pollIntervalMs:
+          typeof io.waitPollIntervalMs === 'number'
+            ? io.waitPollIntervalMs
+            : 500,
+        maxPollErrors:
+          typeof io.waitMaxPollErrors === 'number'
+            ? io.waitMaxPollErrors
+            : undefined,
+        maxPollBackoffMs:
+          typeof io.waitMaxPollBackoffMs === 'number'
+            ? io.waitMaxPollBackoffMs
+            : undefined,
+        revokeTimeoutMs:
+          typeof io.waitRevokeTimeoutMs === 'number'
+            ? io.waitRevokeTimeoutMs
+            : undefined,
+        onProgress: parsed.json ? null : createWaitProgressHandler(stdout),
+      });
+
+      const exitCode = reportWaitReceipt(receipt, { parsed, stdout, stderr });
+
+      if (parsed.json) {
+        stdout.write(
+          `${JSON.stringify(
+            {
+              ...receipt,
+              shareLink: {
+                id: shareLink.id || null,
+                token: shareLink.token || null,
+                maxDownloads:
+                  typeof shareLink.maxDownloads === 'number'
+                    ? shareLink.maxDownloads
+                    : null,
+                singleUse: Boolean(shareLink.singleUse),
+                ephemeral,
+              },
+              serverStarted: serverState.started,
+            },
+            null,
+            2,
+          )}\n`,
+        );
+      }
+
+      return exitCode;
+    }
+
     if (parsed.command === 'peers') {
       const { fetchPeers } = require('./lib/wsPeers');
       const { target, serverState, wsTlsOptions } = await connectCommandTarget(
@@ -2484,54 +2658,22 @@ async function runCli(argv, io = {}) {
             typeof io.waitPollIntervalMs === 'number'
               ? io.waitPollIntervalMs
               : 500,
-          onProgress: parsed.json
-            ? null
-            : (ev) => {
-                if (ev.event === 'download_started') {
-                  stdout.write(
-                    `Download ${ev.downloadCount}/${ev.targetDownloads} started...\n`,
-                  );
-                } else if (ev.event === 'download_completed') {
-                  stdout.write(
-                    `Download ${ev.completedDownloads}/${ev.targetDownloads} completed.\n`,
-                  );
-                }
-              },
+          maxPollErrors:
+            typeof io.waitMaxPollErrors === 'number'
+              ? io.waitMaxPollErrors
+              : undefined,
+          maxPollBackoffMs:
+            typeof io.waitMaxPollBackoffMs === 'number'
+              ? io.waitMaxPollBackoffMs
+              : undefined,
+          revokeTimeoutMs:
+            typeof io.waitRevokeTimeoutMs === 'number'
+              ? io.waitRevokeTimeoutMs
+              : undefined,
+          onProgress: parsed.json ? null : createWaitProgressHandler(stdout),
         });
 
-        if (receipt.status === 'completed') {
-          exitCode = 0;
-          if (!parsed.json) {
-            const purgeNote = receipt.ephemeral
-              ? ' Vault file(s) scheduled for automatic cleanup.'
-              : '';
-            stdout.write(
-              `Transfer confirmed (${receipt.completedDownloads}/${receipt.targetDownloads} completed).${purgeNote}\n`,
-            );
-          }
-        } else if (receipt.status === 'aborted') {
-          exitCode = 130;
-          if (!parsed.json) {
-            const revokeNote = receipt.revoked
-              ? ' Share link revoked and ephemeral file(s) purged.'
-              : '';
-            stderr.write(`Aborted waiting for download.${revokeNote}\n`);
-          }
-        } else if (receipt.status === 'timeout') {
-          exitCode = 124;
-          if (!parsed.json) {
-            stderr.write(
-              `Timed out waiting for recipient download after ${parsed.waitTimeout || `${parsed.waitTimeoutMs}ms`}.\n`,
-            );
-          }
-        } else {
-          exitCode = 1;
-          if (!parsed.json) {
-            stderr.write(
-              `Share link ended with status "${receipt.status}" (${receipt.completedDownloads}/${receipt.targetDownloads} completed).\n`,
-            );
-          }
-        }
+        exitCode = reportWaitReceipt(receipt, { parsed, stdout, stderr });
       }
 
       if (parsed.json) {

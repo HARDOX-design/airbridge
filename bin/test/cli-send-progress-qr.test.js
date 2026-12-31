@@ -2028,27 +2028,47 @@ describe('CLI send --qr --wait and --ephemeral flows', () => {
         'Ephemeral file must be purged when aborted via SIGINT',
       );
 
-      // 4. --wait --json with SSE drop falls back to polling GET /api/share-links/:id and emits valid JSON receipt
+      // 4. Rejects send --qr --wait --json immediately before uploading files
+      const rejectFile = path.join(workDir, 'never-uploaded.txt');
+      fs.writeFileSync(rejectFile, 'should-not-upload');
+      const stdoutReject = createCaptureStream();
+      const stderrReject = createCaptureStream();
+      const codeReject = await runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--qr',
+          '--wait',
+          '--json',
+          rejectFile,
+        ],
+        {
+          stdout: stdoutReject,
+          stderr: stderrReject,
+          cwd: workDir,
+          qrModule: null,
+        },
+      );
+      assert.equal(codeReject, 1);
+      assert.equal(stdoutReject.getText(), '');
+      assert.match(
+        stderrReject.getText(),
+        /Cannot combine --wait with --json.*airbridge wait/i,
+      );
+      assert.equal(
+        fs.existsSync(path.join(uploadsDir, 'never-uploaded.txt')),
+        false,
+        'Rejected send --qr --wait --json must not upload files',
+      );
+
+      // 5. Two-step send --qr --json + wait <id> --json with SSE drop falls back to polling GET /api/share-links/:id and emits one valid JSON object per command
       const pollFile = path.join(workDir, 'poll-receipt.txt');
       fs.writeFileSync(pollFile, 'poll-payload');
-      const stdout4 = createCaptureStream();
-      const stderr4 = createCaptureStream();
-      let capturedToken = null;
-      const droppingSseFetch = async (input, init) => {
-        const urlStr = String(input);
-        if (urlStr.includes('/events')) {
-          throw new Error('simulated SSE disconnect');
-        }
-        const res = await fetch(input, init);
-        if (urlStr.endsWith('/api/share-links') && init?.method === 'POST') {
-          const clone = res.clone();
-          const data = await clone.json();
-          capturedToken = data.token;
-        }
-        return res;
-      };
-
-      const cliPromise4 = runCli(
+      const stdoutSend = createCaptureStream();
+      const stderrSend = createCaptureStream();
+      const codeSend = await runCli(
         [
           'send',
           '--url',
@@ -2056,23 +2076,56 @@ describe('CLI send --qr --wait and --ephemeral flows', () => {
           '--no-autostart',
           '--qr',
           '--qr-single-use',
-          '--wait',
           '--json',
           pollFile,
+        ],
+        {
+          stdout: stdoutSend,
+          stderr: stderrSend,
+          cwd: workDir,
+          qrModule: null,
+        },
+      );
+      assert.equal(codeSend, 0, stderrSend.getText());
+      const sendJson = JSON.parse(stdoutSend.getText());
+      assert.ok(sendJson.shareLink && sendJson.shareLink.id);
+      assert.ok(sendJson.shareLink.token);
+
+      const stdout4 = createCaptureStream();
+      const stderr4 = createCaptureStream();
+      let pollStarted = false;
+      const droppingSseFetch = async (input, init) => {
+        const urlStr = String(input);
+        if (urlStr.includes('/events')) {
+          throw new Error('simulated SSE disconnect');
+        }
+        if (urlStr.includes(`/api/share-links/${sendJson.shareLink.id}`)) {
+          pollStarted = true;
+        }
+        return fetch(input, init);
+      };
+
+      const cliPromise4 = runCli(
+        [
+          'wait',
+          sendJson.shareLink.id,
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--json',
         ],
         {
           stdout: stdout4,
           stderr: stderr4,
           cwd: workDir,
-          qrModule: null,
           fetchImpl: droppingSseFetch,
           waitPollIntervalMs: 30,
         },
       );
 
-      assert.equal(await waitUntil(() => Boolean(capturedToken)), true);
+      assert.equal(await waitUntil(() => pollStarted), true);
       const dl4 = await fetch(
-        `${baseUrl}/api/share/${encodeURIComponent(capturedToken)}/download`,
+        `${baseUrl}/api/share/${encodeURIComponent(sendJson.shareLink.token)}/download`,
       );
       assert.equal(dl4.status, 200);
       assert.equal(await dl4.text(), 'poll-payload');
@@ -2080,14 +2133,481 @@ describe('CLI send --qr --wait and --ephemeral flows', () => {
       const code4 = await cliPromise4;
       assert.equal(code4, 0, stderr4.getText());
       const jsonOut = JSON.parse(stdout4.getText());
-      assert.equal(jsonOut.receipt.status, 'completed');
-      assert.equal(jsonOut.receipt.completedDownloads, 1);
-      assert.equal(jsonOut.receipt.targetDownloads, 1);
+      assert.equal(jsonOut.status, 'completed');
+      assert.equal(jsonOut.completedDownloads, 1);
+      assert.equal(jsonOut.targetDownloads, 1);
+      assert.equal(jsonOut.shareLink.id, sendJson.shareLink.id);
+
+      // 6. wait <token> --json resolves by token and completes on download
+      const tokenFile = path.join(workDir, 'wait-by-token.txt');
+      fs.writeFileSync(tokenFile, 'token-payload');
+      const stdoutSendTok = createCaptureStream();
+      const stderrSendTok = createCaptureStream();
+      assert.equal(
+        await runCli(
+          [
+            'send',
+            '--url',
+            baseUrl,
+            '--no-autostart',
+            '--qr',
+            '--qr-single-use',
+            '--json',
+            tokenFile,
+          ],
+          {
+            stdout: stdoutSendTok,
+            stderr: stderrSendTok,
+            cwd: workDir,
+            qrModule: null,
+          },
+        ),
+        0,
+      );
+      const tokJson = JSON.parse(stdoutSendTok.getText());
+      const stdoutWaitTok = createCaptureStream();
+      const stderrWaitTok = createCaptureStream();
+      const waitTokPromise = runCli(
+        [
+          'wait',
+          tokJson.shareLink.token,
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--json',
+        ],
+        {
+          stdout: stdoutWaitTok,
+          stderr: stderrWaitTok,
+          cwd: workDir,
+          waitPollIntervalMs: 30,
+        },
+      );
+      await new Promise((r) => setTimeout(r, 40));
+      const dlTok = await fetch(
+        `${baseUrl}/api/share/${encodeURIComponent(tokJson.shareLink.token)}/download`,
+      );
+      assert.equal(dlTok.status, 200);
+      assert.equal(await dlTok.text(), 'token-payload');
+      assert.equal(await waitTokPromise, 0, stderrWaitTok.getText());
+      const waitTokOut = JSON.parse(stdoutWaitTok.getText());
+      assert.equal(waitTokOut.status, 'completed');
+      assert.equal(waitTokOut.shareLink.id, tokJson.shareLink.id);
+
+      // 7. Ephemeral timeout on send --qr --ephemeral --wait revokes link, purges file, reports revocation, exits 124
+      const ephTimeoutFile = path.join(workDir, 'ephemeral-timeout.txt');
+      fs.writeFileSync(ephTimeoutFile, 'timeout-purge-data');
+      const stdoutEphTo = createCaptureStream();
+      const stderrEphTo = createCaptureStream();
+      const codeEphTo = await runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--qr',
+          '--ephemeral',
+          '--wait',
+          '--wait-timeout',
+          '150ms',
+          ephTimeoutFile,
+        ],
+        {
+          stdout: stdoutEphTo,
+          stderr: stderrEphTo,
+          cwd: workDir,
+          qrModule: null,
+        },
+      );
+      assert.equal(codeEphTo, 124);
+      assert.match(
+        stderrEphTo.getText(),
+        /Timed out waiting for recipient download.*Share link revoked and ephemeral file\(s\) purged/i,
+      );
+      assert.equal(
+        await waitUntil(
+          () => !fs.existsSync(path.join(uploadsDir, 'ephemeral-timeout.txt')),
+        ),
+        true,
+        'Ephemeral file must be purged when send --wait times out',
+      );
+
+      // 8. Ephemeral timeout on wait <id> --ephemeral --wait-timeout --json revokes link, purges file, sets revoked: true, exits 124
+      const ephWaitFile = path.join(workDir, 'ephemeral-wait-timeout.txt');
+      fs.writeFileSync(ephWaitFile, 'wait-timeout-purge');
+      const stdoutSendEph = createCaptureStream();
+      const stderrSendEph = createCaptureStream();
+      assert.equal(
+        await runCli(
+          [
+            'send',
+            '--url',
+            baseUrl,
+            '--no-autostart',
+            '--qr',
+            '--ephemeral',
+            '--json',
+            ephWaitFile,
+          ],
+          {
+            stdout: stdoutSendEph,
+            stderr: stderrSendEph,
+            cwd: workDir,
+            qrModule: null,
+          },
+        ),
+        0,
+      );
+      const sendEphJson = JSON.parse(stdoutSendEph.getText());
+      const stdoutWaitEph = createCaptureStream();
+      const stderrWaitEph = createCaptureStream();
+      const codeWaitEph = await runCli(
+        [
+          'wait',
+          sendEphJson.shareLink.id,
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--ephemeral',
+          '--wait-timeout',
+          '150ms',
+          '--json',
+        ],
+        { stdout: stdoutWaitEph, stderr: stderrWaitEph, cwd: workDir },
+      );
+      assert.equal(codeWaitEph, 124);
+      const waitEphJson = JSON.parse(stdoutWaitEph.getText());
+      assert.equal(waitEphJson.status, 'timeout');
+      assert.equal(waitEphJson.ephemeral, true);
+      assert.equal(waitEphJson.revoked, true);
+      assert.equal(
+        await waitUntil(
+          () =>
+            !fs.existsSync(path.join(uploadsDir, 'ephemeral-wait-timeout.txt')),
+        ),
+        true,
+        'Ephemeral file must be purged when wait times out',
+      );
+
+      // 9. When ephemeral revocation fails on timeout, human mode warns link may still be active and JSON sets revoked: false (exit 124)
+      const ephFailFile = path.join(workDir, 'ephemeral-revoke-fail.txt');
+      fs.writeFileSync(ephFailFile, 'revoke-fail-data');
+      const failingRevokeFetch = async (input, init) => {
+        if (
+          String(input).includes('/api/share-links/') &&
+          init?.method === 'DELETE'
+        ) {
+          return new Response(
+            JSON.stringify({ error: 'simulated revoke failure' }),
+            {
+              status: 500,
+              headers: { 'Content-Type': 'application/json' },
+            },
+          );
+        }
+        return fetch(input, init);
+      };
+      const stdoutRevFail = createCaptureStream();
+      const stderrRevFail = createCaptureStream();
+      const codeRevFail = await runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--qr',
+          '--ephemeral',
+          '--wait',
+          '--wait-timeout',
+          '120ms',
+          ephFailFile,
+        ],
+        {
+          stdout: stdoutRevFail,
+          stderr: stderrRevFail,
+          cwd: workDir,
+          qrModule: null,
+          fetchImpl: failingRevokeFetch,
+        },
+      );
+      assert.equal(codeRevFail, 124);
+      assert.match(
+        stderrRevFail.getText(),
+        /failed to revoke ephemeral share link.*still be active/i,
+      );
+
+      const stdoutSendRevFailJson = createCaptureStream();
+      assert.equal(
+        await runCli(
+          [
+            'send',
+            '--url',
+            baseUrl,
+            '--no-autostart',
+            '--qr',
+            '--ephemeral',
+            '--json',
+            ephFailFile,
+          ],
+          {
+            stdout: stdoutSendRevFailJson,
+            stderr: createCaptureStream(),
+            cwd: workDir,
+            qrModule: null,
+          },
+        ),
+        0,
+      );
+      const revFailLink = JSON.parse(stdoutSendRevFailJson.getText()).shareLink;
+      const stdoutWaitRevFail = createCaptureStream();
+      const codeWaitRevFail = await runCli(
+        [
+          'wait',
+          revFailLink.id,
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--ephemeral',
+          '--wait-timeout',
+          '120ms',
+          '--json',
+        ],
+        {
+          stdout: stdoutWaitRevFail,
+          stderr: createCaptureStream(),
+          cwd: workDir,
+          fetchImpl: failingRevokeFetch,
+        },
+      );
+      assert.equal(codeWaitRevFail, 124);
+      const waitRevFailJson = JSON.parse(stdoutWaitRevFail.getText());
+      assert.equal(waitRevFailJson.status, 'timeout');
+      assert.equal(waitRevFailJson.ephemeral, true);
+      assert.equal(waitRevFailJson.revoked, false);
     } finally {
       clearShareLinks();
       server.closeAllConnections?.();
       await new Promise((resolve) => server.close(resolve));
       fs.rmSync(workDir, { recursive: true, force: true });
     }
+  });
+
+  it('terminates polling fallback on HTTP 401, 403, repeated 5xx, and network errors with bounded backoff', async () => {
+    const { waitForShareReceipts } = require('../lib/shareWait');
+    const baseUrl = 'http://127.0.0.1:5050';
+    const shareLink = { id: 'link-err-1', token: 'tok-err-1' };
+
+    // 1. HTTP 401 terminates immediately on first poll
+    let polls401 = 0;
+    const receipt401 = await waitForShareReceipts({
+      baseUrl,
+      shareLink,
+      pollIntervalMs: 10,
+      fetchImpl: async (input) => {
+        if (String(input).includes('/events')) {
+          throw new Error('sse disconnected');
+        }
+        polls401 += 1;
+        return new Response(JSON.stringify({ error: 'PIN required' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+    });
+    assert.equal(polls401, 1);
+    assert.equal(receipt401.status, 'error');
+    assert.equal(receipt401.statusCode, 401);
+    assert.match(receipt401.error, /PIN required/i);
+
+    // 2. HTTP 403 terminates immediately on first poll
+    let polls403 = 0;
+    const receipt403 = await waitForShareReceipts({
+      baseUrl,
+      shareLink,
+      pollIntervalMs: 10,
+      fetchImpl: async (input) => {
+        if (String(input).includes('/events')) {
+          throw new Error('sse disconnected');
+        }
+        polls403 += 1;
+        return new Response(JSON.stringify({ error: 'Forbidden' }), {
+          status: 403,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+    });
+    assert.equal(polls403, 1);
+    assert.equal(receipt403.status, 'error');
+    assert.equal(receipt403.statusCode, 403);
+    assert.match(receipt403.error, /Forbidden/i);
+
+    // 3. Repeated HTTP 5xx uses bounded exponential backoff and terminates after maxPollErrors
+    let polls5xx = 0;
+    const timestamps5xx = [];
+    const receipt5xx = await waitForShareReceipts({
+      baseUrl,
+      shareLink,
+      pollIntervalMs: 15,
+      maxPollErrors: 3,
+      maxPollBackoffMs: 60,
+      fetchImpl: async (input) => {
+        if (String(input).includes('/events')) {
+          throw new Error('sse disconnected');
+        }
+        polls5xx += 1;
+        timestamps5xx.push(Date.now());
+        return new Response(JSON.stringify({ error: 'Service unavailable' }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+    });
+    assert.equal(polls5xx, 3);
+    assert.equal(receipt5xx.status, 'error');
+    assert.equal(receipt5xx.statusCode, 503);
+    assert.match(receipt5xx.error, /3 consecutive errors/i);
+    assert.ok(
+      timestamps5xx[2] - timestamps5xx[0] >= 35,
+      'Expected exponential backoff delay across consecutive 5xx responses',
+    );
+
+    // 4. Repeated network exceptions terminate after maxPollErrors
+    let pollsNet = 0;
+    const receiptNet = await waitForShareReceipts({
+      baseUrl,
+      shareLink,
+      pollIntervalMs: 10,
+      maxPollErrors: 3,
+      maxPollBackoffMs: 40,
+      fetchImpl: async (input) => {
+        if (String(input).includes('/events')) {
+          throw new Error('sse disconnected');
+        }
+        pollsNet += 1;
+        throw new Error('ECONNREFUSED');
+      },
+    });
+    assert.equal(pollsNet, 3);
+    assert.equal(receiptNet.status, 'error');
+    assert.match(
+      receiptNet.error,
+      /3 consecutive network errors.*ECONNREFUSED/i,
+    );
+
+    // 5. Transient 5xx errors followed by 200 reset failure count and complete cleanly
+    let pollsRecover = 0;
+    const receiptRecover = await waitForShareReceipts({
+      baseUrl,
+      shareLink,
+      pollIntervalMs: 10,
+      maxPollErrors: 3,
+      maxPollBackoffMs: 40,
+      fetchImpl: async (input) => {
+        if (String(input).includes('/events')) {
+          throw new Error('sse disconnected');
+        }
+        pollsRecover += 1;
+        if (pollsRecover <= 2) {
+          return new Response(JSON.stringify({ error: 'temporary' }), {
+            status: 502,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            downloadCount: 1,
+            completedDownloads: 1,
+            activeDownloads: 0,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+    });
+    assert.equal(pollsRecover, 3);
+    assert.equal(receiptRecover.status, 'completed');
+    assert.equal(receiptRecover.completedDownloads, 1);
+
+    // 6. runCli wait exits 1 on polling 401/403/5xx in both human and --json modes
+    const makeWaitErrorFetch = (pollStatus, pollError) => {
+      let pollCalls = 0;
+      return async (input) => {
+        const urlStr = String(input);
+        if (urlStr.endsWith('/api/info')) {
+          return new Response(JSON.stringify({ ok: true }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (urlStr.includes('/events')) {
+          throw new Error('sse disconnected');
+        }
+        if (urlStr.endsWith('/api/share-links/link-cli-err')) {
+          pollCalls += 1;
+          if (pollCalls === 1) {
+            return new Response(
+              JSON.stringify({
+                id: 'link-cli-err',
+                token: 'tok-cli-err',
+                maxDownloads: 1,
+                singleUse: true,
+                ephemeral: false,
+                downloadCount: 0,
+                completedDownloads: 0,
+                activeDownloads: 0,
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          return new Response(JSON.stringify({ error: pollError }), {
+            status: pollStatus,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        throw new Error(`Unexpected URL: ${urlStr}`);
+      };
+    };
+
+    const okProbeImpl = async () => ({
+      status: 'ready',
+      info: { hostname: 'test-host' },
+    });
+
+    const stdoutCli401 = createCaptureStream();
+    const stderrCli401 = createCaptureStream();
+    const codeCli401 = await runCli(
+      ['wait', 'link-cli-err', '--url', baseUrl, '--no-autostart'],
+      {
+        stdout: stdoutCli401,
+        stderr: stderrCli401,
+        probeImpl: okProbeImpl,
+        fetchImpl: makeWaitErrorFetch(401, 'Room PIN required'),
+        waitPollIntervalMs: 10,
+      },
+    );
+    assert.equal(codeCli401, 1);
+    assert.match(
+      stderrCli401.getText(),
+      /Failed while waiting for recipient download: Room PIN required/i,
+    );
+
+    const stdoutCli5xxJson = createCaptureStream();
+    const stderrCli5xxJson = createCaptureStream();
+    const codeCli5xxJson = await runCli(
+      ['wait', 'link-cli-err', '--url', baseUrl, '--no-autostart', '--json'],
+      {
+        stdout: stdoutCli5xxJson,
+        stderr: stderrCli5xxJson,
+        probeImpl: okProbeImpl,
+        fetchImpl: makeWaitErrorFetch(503, 'Backend unavailable'),
+        waitPollIntervalMs: 10,
+        waitMaxPollErrors: 2,
+        waitMaxPollBackoffMs: 20,
+      },
+    );
+    assert.equal(codeCli5xxJson, 1);
+    const cli5xxOut = JSON.parse(stdoutCli5xxJson.getText());
+    assert.equal(cli5xxOut.status, 'error');
+    assert.equal(cli5xxOut.statusCode, 503);
+    assert.match(cli5xxOut.error, /2 consecutive errors.*Backend unavailable/i);
   });
 });
