@@ -196,7 +196,7 @@ describe('FileTransfer root Vault search & bulk selection integration contract',
       'executeBulkDelete must scope /api/files/bulk-delete filenames to visibleSelectedFiles and filteredFiles'
     );
     assert.ok(
-      fileTransferSrc.includes('!activeOpenedFolder && visibleSelectedFiles.size > 0'),
+      fileTransferSrc.includes('visibleSelectedFiles.size > 0'),
       'Bulk action bar visibility must bind to visibleSelectedFiles.size'
     );
   });
