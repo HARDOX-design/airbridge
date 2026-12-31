@@ -12,6 +12,8 @@ import {
   persistPwaInstallDismissed,
   readPwaInstallDismissed,
   resolvePwaInstallBannerMode,
+  triggerPwaInstallPrompt,
+  type BeforeInstallPromptEvent,
 } from '../src/utils/pwaInstall.ts';
 import { SUPPORTED_LOCALES, loadLocaleCatalog, translate } from '../src/i18n/locale.ts';
 import type { TranslationKey } from '../src/i18n/types.ts';
@@ -239,5 +241,79 @@ describe('PWA install eligibility and helpers', () => {
     assert.equal('orientation' in manifest, false, 'manifest.webmanifest must not lock orientation');
     assert.ok(manifest.share_target && typeof manifest.share_target === 'object');
     assert.equal((manifest.share_target as Record<string, unknown>).action, '/share-target');
+  });
+
+  it('clears deferredPrompt on accepted, dismissed, and rejected install prompt outcomes', async () => {
+    // 1. Accepted outcome
+    let currentPrompt: BeforeInstallPromptEvent | null = {
+      prompt: async () => {},
+      userChoice: Promise.resolve({ outcome: 'accepted' }),
+    } as unknown as BeforeInstallPromptEvent;
+
+    const acceptedOutcome = await triggerPwaInstallPrompt(currentPrompt, () => {
+      currentPrompt = null;
+    });
+    assert.equal(acceptedOutcome, 'accepted');
+    assert.equal(currentPrompt, null);
+
+    // 2. Dismissed outcome clears deferredPrompt and hides native banner
+    let promptCalls = 0;
+    currentPrompt = {
+      prompt: async () => {
+        promptCalls += 1;
+        if (promptCalls > 1) {
+          throw new DOMException('Prompt already used', 'InvalidStateError');
+        }
+      },
+      userChoice: Promise.resolve({ outcome: 'dismissed' }),
+    } as unknown as BeforeInstallPromptEvent;
+
+    const dismissedOutcome = await triggerPwaInstallPrompt(currentPrompt, () => {
+      currentPrompt = null;
+    });
+    assert.equal(dismissedOutcome, 'dismissed');
+    assert.equal(currentPrompt, null);
+    assert.equal(
+      resolvePwaInstallBannerMode({
+        hasDeferredPrompt: Boolean(currentPrompt),
+        isStandalone: false,
+        isDismissed: false,
+        isIosSafari: false,
+      }),
+      'hidden',
+    );
+
+    // Retrying after dismissal sees null deferredPrompt and never invokes spent prompt()
+    const retryOutcome = await triggerPwaInstallPrompt(currentPrompt, () => {
+      currentPrompt = null;
+    });
+    assert.equal(retryOutcome, 'unavailable');
+    assert.equal(promptCalls, 1);
+
+    // 3. Rejected prompt() clears deferredPrompt without throwing
+    currentPrompt = {
+      prompt: async () => {
+        throw new DOMException('The prompt() method was already called.', 'InvalidStateError');
+      },
+      userChoice: Promise.resolve({ outcome: 'dismissed' }),
+    } as unknown as BeforeInstallPromptEvent;
+
+    const rejectedPromptOutcome = await triggerPwaInstallPrompt(currentPrompt, () => {
+      currentPrompt = null;
+    });
+    assert.equal(rejectedPromptOutcome, 'error');
+    assert.equal(currentPrompt, null);
+
+    // 4. Rejected userChoice clears deferredPrompt without throwing
+    currentPrompt = {
+      prompt: async () => {},
+      userChoice: Promise.reject(new Error('Prompt aborted')),
+    } as unknown as BeforeInstallPromptEvent;
+
+    const rejectedChoiceOutcome = await triggerPwaInstallPrompt(currentPrompt, () => {
+      currentPrompt = null;
+    });
+    assert.equal(rejectedChoiceOutcome, 'error');
+    assert.equal(currentPrompt, null);
   });
 });

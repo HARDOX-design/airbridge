@@ -15,13 +15,18 @@ The machine-readable JSON Schema and canonical constants live in [`common/tray-c
 On startup, once the native tray icon is created, the helper emits a `ready` event:
 
 ```json
-{"type":"ready","backend":"nsstatusbar","protocolVersion":2,"capabilities":{"submenu":true}}
+{
+  "type": "ready",
+  "backend": "nsstatusbar",
+  "protocolVersion": 2,
+  "capabilities": { "submenu": true }
+}
 ```
 
 Legacy v1 helpers emit only:
 
 ```json
-{"type":"ready","backend":"nsstatusbar"}
+{ "type": "ready", "backend": "nsstatusbar" }
 ```
 
 Server engines determine submenu support as follows:
@@ -32,18 +37,18 @@ Server engines determine submenu support as follows:
 
 ## 3. Menu Item Types & Bounds
 
-| Limit | Value | C Constant (`tray_protocol.h`) |
-| --- | --- | --- |
-| Protocol version | `2` | `TRAY_PROTOCOL_VERSION` |
-| Max top-level items | `64` | `MAX_MENU_ITEMS` |
-| Max items per submenu | `16` | `MAX_SUBMENU_ITEMS` |
-| Max total submenu child items | `128` | `MAX_SUBMENU_TOTAL_ITEMS` |
-| Max action ID bytes (UTF-8) | `63` | `MAX_ID_LEN - 1` |
-| Max tooltip / label bytes (UTF-8) | `255` | `MAX_TEXT_LEN - 1` |
-| Max peer display name runes | `48` | — |
-| Max visible peers (flat mode) | `3` | — |
-| Max visible peers (submenu mode) | `12` | — |
-| Max submenu nesting depth | `1` | — |
+| Limit                             | Value | C Constant (`tray_protocol.h`) |
+| --------------------------------- | ----- | ------------------------------ |
+| Protocol version                  | `2`   | `TRAY_PROTOCOL_VERSION`        |
+| Max top-level items               | `64`  | `MAX_MENU_ITEMS`               |
+| Max items per submenu             | `16`  | `MAX_SUBMENU_ITEMS`            |
+| Max total submenu child items     | `128` | `MAX_SUBMENU_TOTAL_ITEMS`      |
+| Max action ID bytes (UTF-8)       | `63`  | `MAX_ID_LEN - 1`               |
+| Max tooltip / label bytes (UTF-8) | `255` | `MAX_TEXT_LEN - 1`             |
+| Max peer display name runes       | `48`  | —                              |
+| Max visible peers (flat mode)     | `3`   | —                              |
+| Max visible peers (submenu mode)  | `12`  | —                              |
+| Max submenu nesting depth         | `1`   | —                              |
 
 Supported menu item `type` values:
 
@@ -54,19 +59,19 @@ Supported menu item `type` values:
 
 ## 4. Canonical Action IDs
 
-| Action ID | Purpose |
-| --- | --- |
-| `open_dashboard` | Open AirBridge web UI in the default browser |
-| `copy_lan_url` | Copy the host LAN URL to the OS clipboard |
-| `copy_room_pin` | Copy the Office Mode Room PIN to the OS clipboard |
-| `peer:ring:<id-or-sha>` | Ring a specific connected mobile peer (`Android`/`iOS`) |
-| `send_clipboard_to_peers` | Push current host OS clipboard text to connected peers |
-| `toggle_host_clipboard_sync` | Toggle host OS clipboard auto-sync (`checked = !paused`) |
-| `toggle_exclude_passwords` | Toggle password manager exclusion (`checked = excludePasswords`) |
-| `toggle_room_clipboard` | Toggle room clipboard sharing (`checked = allowClipboard`) |
-| `toggle_autostart` | Toggle launch-at-startup (`checked = autostartEnabled`) |
-| `restart_server` | Restart/rebind the AirBridge server |
-| `quit_airbridge` | Gracefully stop the AirBridge server |
+| Action ID                    | Purpose                                                          |
+| ---------------------------- | ---------------------------------------------------------------- |
+| `open_dashboard`             | Open AirBridge web UI in the default browser                     |
+| `copy_lan_url`               | Copy the host LAN URL to the OS clipboard                        |
+| `copy_room_pin`              | Copy the Office Mode Room PIN to the OS clipboard                |
+| `peer:ring:<id-or-sha>`      | Ring a specific connected mobile peer (`Android`/`iOS`)          |
+| `send_clipboard_to_peers`    | Push current host OS clipboard text to connected peers           |
+| `toggle_host_clipboard_sync` | Toggle host OS clipboard auto-sync (`checked = !paused`)         |
+| `toggle_exclude_passwords`   | Toggle password manager exclusion (`checked = excludePasswords`) |
+| `toggle_room_clipboard`      | Toggle room clipboard sharing (`checked = allowClipboard`)       |
+| `toggle_autostart`           | Toggle launch-at-startup (`checked = autostartEnabled`)          |
+| `restart_server`             | Restart/rebind the AirBridge server                              |
+| `quit_airbridge`             | Gracefully stop the AirBridge server                             |
 
 Container IDs:
 

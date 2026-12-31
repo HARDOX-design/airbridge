@@ -10,7 +10,12 @@ const {
 } = require('node:child_process');
 const { readHostRuntimeToken } = require('../security/hostRuntimeToken');
 const { openBrowserUrl } = require('./openBrowserUrl');
-const { runClipboardCommand, writeOsClipboard } = require('./osClipboard');
+const {
+  MAX_CLIPBOARD_TEXT_BYTES,
+  readOsClipboardWithStatus,
+  runClipboardCommand,
+  writeOsClipboard,
+} = require('./osClipboard');
 
 const SUPPORTED_TRAY_PLATFORMS = new Set(['darwin', 'win32', 'linux']);
 const DEFAULT_POLL_INTERVAL_MS = 5000;
@@ -18,9 +23,9 @@ const DEFAULT_FALLBACK_POLL_INTERVAL_MS = 60000;
 const DEFAULT_REFRESH_DEBOUNCE_MS = 50;
 const REQUEST_TIMEOUT_MS = 3000;
 const DEFAULT_FEEDBACK_DURATION_MS = 6000;
-
 const TRAY_PROTOCOL_VERSION = 2;
-const MAX_VISIBLE_PEERS_FLAT = 3;
+const MAX_VISIBLE_PEERS = 3;
+const MAX_VISIBLE_PEERS_FLAT = MAX_VISIBLE_PEERS;
 const MAX_VISIBLE_PEERS_SUBMENU = 12;
 const MAX_ACTION_ID_BYTES = 63;
 const MAX_PEER_LABEL_RUNES = 48;
@@ -75,48 +80,37 @@ function isPeerRingAction(actionId) {
   );
 }
 
-function sanitizeMenuLabel(raw, maxRunes = MAX_PEER_LABEL_RUNES) {
+function sanitizeMenuLabel(raw, maxChars = 0) {
   if (typeof raw !== 'string') return '';
-  let out = '';
-  let lastSpace = false;
-  for (const ch of raw.trim()) {
-    const code = ch.codePointAt(0);
-    const isCtrl =
-      (code >= 0x00 && code <= 0x1f) || (code >= 0x7f && code <= 0x9f);
-    if (isCtrl || /\s/u.test(ch)) {
-      if (!lastSpace) {
-        out += ' ';
-        lastSpace = true;
-      }
-      continue;
-    }
-    out += ch;
-    lastSpace = false;
-  }
-  const cleaned = out.trim();
-  if (!maxRunes || maxRunes <= 0) {
+  // Collapse control characters and whitespace into single spaces.
+  const cleaned = raw
+    .trim()
+    .replace(/[\p{Cc}\s]+/gu, ' ')
+    .trim();
+  if (!cleaned || !Number.isInteger(maxChars) || maxChars <= 0) {
     return cleaned;
   }
-  const runes = Array.from(cleaned);
-  if (runes.length <= maxRunes) {
+  const chars = Array.from(cleaned);
+  if (chars.length <= maxChars) {
     return cleaned;
   }
-  if (maxRunes <= 3) {
-    return runes.slice(0, maxRunes).join('');
+  if (maxChars <= 3) {
+    return chars.slice(0, maxChars).join('');
   }
-  return `${runes
-    .slice(0, maxRunes - 3)
+  return `${chars
+    .slice(0, maxChars - 3)
     .join('')
-    .trim()}...`;
+    .trimEnd()}...`;
 }
 
 function redactPin(text, pin) {
-  if (typeof text !== 'string' || !text) return text || '';
-  if (typeof pin !== 'string' || !pin) return text;
+  if (typeof text !== 'string' || !text || typeof pin !== 'string' || !pin) {
+    return text;
+  }
   let out = text.split(pin).join('[redacted]');
-  const trimmed = pin.trim();
-  if (trimmed && trimmed !== pin) {
-    out = out.split(trimmed).join('[redacted]');
+  const trimmedPin = pin.trim();
+  if (trimmedPin && trimmedPin !== pin) {
+    out = out.split(trimmedPin).join('[redacted]');
   }
   return out;
 }
@@ -139,7 +133,6 @@ function parseHelperCapabilities(msg) {
   }
   return { submenu: false };
 }
-
 function sanitizeLogDetail(errOrMessage, secrets = []) {
   let raw = '';
   if (errOrMessage instanceof Error) {
@@ -322,11 +315,13 @@ function buildTrayMenuModel({
     typeof info?.httpsUrl === 'string' && info.httpsUrl.trim()
       ? info.httpsUrl.trim()
       : null;
-  const peers = Array.isArray(info?.peers) ? info.peers : [];
-  const rawConnectedCount = Number.isInteger(info?.connectedCount)
+  const rawPeers = Array.isArray(info?.peers)
+    ? info.peers.filter((peer) => peer && typeof peer === 'object')
+    : [];
+  const reportedCount = Number.isInteger(info?.connectedCount)
     ? Math.max(0, info.connectedCount)
     : 0;
-  const connectedCount = Math.max(rawConnectedCount, peers.length);
+  const connectedCount = Math.max(reportedCount, rawPeers.length);
   const officeSecurityEnabled = Boolean(info?.officeSecurity?.enabled);
   const roomPin =
     typeof info?.officeSecurity?.pin === 'string' &&
@@ -357,7 +352,9 @@ function buildTrayMenuModel({
     ? 'AirBridge — Restarting...'
     : normalizedFeedback
       ? `AirBridge — ${normalizedFeedback}`
-      : `AirBridge — Running (${lanUrl}, ${peerLabel})`;
+      : hostClipboardPaused
+        ? `AirBridge — Running (${lanUrl}, ${peerLabel}) — Clipboard paused`
+        : `AirBridge — Running (${lanUrl}, ${peerLabel})`;
 
   const items = [
     { type: 'item', id: 'status_header', label: statusLabel, enabled: false },
@@ -388,10 +385,9 @@ function buildTrayMenuModel({
   const maxVisiblePeers = submenuSupported
     ? MAX_VISIBLE_PEERS_SUBMENU
     : MAX_VISIBLE_PEERS_FLAT;
-  const visiblePeers = peers.slice(0, maxVisiblePeers);
+  const visiblePeers = rawPeers.slice(0, maxVisiblePeers);
 
   for (const peer of visiblePeers) {
-    if (!peer || typeof peer !== 'object') continue;
     let displayName = sanitizeMenuLabel(peer.name, MAX_PEER_LABEL_RUNES);
     if (!displayName) {
       displayName = sanitizeMenuLabel(peer.id, 32);
@@ -399,7 +395,9 @@ function buildTrayMenuModel({
     if (!displayName) {
       displayName = 'LAN Device';
     }
-    displayName = redactPin(displayName, roomPin);
+    if (roomPin) {
+      displayName = redactPin(displayName, roomPin);
+    }
 
     const ringActionId = isMobileOs(peer.os) ? peerRingActionId(peer.id) : '';
     if (submenuSupported) {
@@ -718,6 +716,9 @@ function createTrayController(options = {}) {
     getHostToken = null,
     ringPeer = null,
     sendClipboardToPeers = null,
+    sendToDevice = null,
+    getHostName = null,
+    shareClipboardText = null,
     updateHostClipboardSync = null,
     updateRoomClipboard = null,
     helperPath: explicitHelperPath = null,
@@ -725,6 +726,7 @@ function createTrayController(options = {}) {
     execFileImpl = defaultExecFile,
     requestLocalApi = defaultRequestLocalApi,
     readHostTokenImpl = readHostRuntimeToken,
+    readClipboardWithStatusImpl = readOsClipboardWithStatus,
     writeClipboardImpl = defaultWriteClipboard,
     openUrlImpl = defaultOpenUrl,
     logger = console,
@@ -1165,97 +1167,284 @@ function createTrayController(options = {}) {
       }
 
       if (isPeerRingAction(actionId)) {
-        if (typeof ringPeer !== 'function') {
-          setFeedback('Peer is offline');
+        if (typeof ringPeer === 'function') {
+          const res = await ringPeer(actionId);
+          if (res && typeof res.feedback === 'string' && res.feedback.trim()) {
+            setFeedback(res.feedback);
+          } else if (!res || !res.ok) {
+            setFeedback('Peer is offline');
+          }
+          if (!res || !res.ok) {
+            scheduleRefresh();
+          }
           return;
         }
-        const res = await ringPeer(actionId);
-        if (res && typeof res.feedback === 'string' && res.feedback.trim()) {
-          setFeedback(res.feedback);
-        } else if (!res || !res.ok) {
+        if (hasInProcessSnapshot) {
+          await readInProcessSnapshot();
+        }
+        if (typeof sendToDevice !== 'function') {
           setFeedback('Peer is offline');
+          void refresh();
+          return;
         }
-        if (!res || !res.ok) {
-          scheduleRefresh();
+        const peers = Array.isArray(lastInfo?.peers)
+          ? lastInfo.peers.filter((peer) => peer && typeof peer === 'object')
+          : [];
+        const target = peers.find(
+          (peer) => peerRingActionId(peer.id) === actionId,
+        );
+        if (!target) {
+          setFeedback('Peer is offline');
+          void refresh();
+          return;
         }
+        const displayName =
+          sanitizeMenuLabel(target.name, 48) ||
+          sanitizeMenuLabel(target.id, 32) ||
+          'LAN Device';
+        const osLower =
+          typeof target.os === 'string' ? target.os.trim().toLowerCase() : '';
+        const ringTarget =
+          osLower === 'ios'
+            ? 'ios'
+            : osLower === 'android'
+              ? 'android'
+              : 'mobile';
+        const hostName =
+          typeof getHostName === 'function'
+            ? String(getHostName() || '').trim() || 'Host'
+            : 'Host';
+        const sent = Boolean(
+          sendToDevice(target.id, {
+            type: 'ring_device',
+            target: ringTarget,
+            targetDeviceId: target.id,
+            deviceId: target.id,
+            from: hostName,
+            fromId: 'host',
+            fromName: hostName,
+            timestamp: Date.now(),
+          }),
+        );
+        if (!sent) {
+          setFeedback(`${displayName} is offline`);
+          void refresh();
+          return;
+        }
+        setFeedback(`Ringing ${displayName}...`);
         return;
       }
 
       if (actionId === ACTION_SEND_CLIPBOARD_TO_PEERS) {
-        if (typeof sendClipboardToPeers !== 'function') {
+        if (typeof sendClipboardToPeers === 'function') {
+          const res = await sendClipboardToPeers();
+          if (res && typeof res.feedback === 'string' && res.feedback.trim()) {
+            setFeedback(res.feedback);
+          } else if (res && res.ok) {
+            setFeedback('Sent clipboard to peers');
+          } else {
+            setFeedback(
+              ACTION_FAILURE_MESSAGES[ACTION_SEND_CLIPBOARD_TO_PEERS],
+            );
+          }
+          return;
+        }
+        if (hasInProcessSnapshot) {
+          await readInProcessSnapshot();
+        }
+        const allowClipboard = lastInfo?.roomSettings?.allowClipboard !== false;
+        if (!allowClipboard) {
+          setFeedback('Room clipboard sync is disabled');
+          return;
+        }
+        const rawPeers = Array.isArray(lastInfo?.peers) ? lastInfo.peers : [];
+        const totalPeers = Math.max(
+          0,
+          Number.isInteger(lastInfo?.connectedCount)
+            ? lastInfo.connectedCount
+            : 0,
+          rawPeers.length,
+        );
+        if (totalPeers <= 0) {
+          setFeedback('No connected peers');
+          return;
+        }
+        const excludePasswords =
+          lastInfo?.hostClipboardSync?.excludePasswords !== false;
+        const clipResult = await readClipboardWithStatusImpl({
+          platform,
+          env,
+          execFile: execFileImpl,
+          excludePasswords,
+        });
+        if (!clipResult || clipResult.status === 'unavailable') {
           setFeedback('Host clipboard unavailable');
           return;
         }
-        const res = await sendClipboardToPeers();
-        if (res && typeof res.feedback === 'string' && res.feedback.trim()) {
-          setFeedback(res.feedback);
-        } else if (res && res.ok) {
-          setFeedback('Sent clipboard to peers');
-        } else {
-          setFeedback(ACTION_FAILURE_MESSAGES[ACTION_SEND_CLIPBOARD_TO_PEERS]);
-        }
-        return;
-      }
-
-      if (
-        actionId === 'toggle_host_clipboard_sync' ||
-        actionId === 'toggle_exclude_passwords'
-      ) {
-        const currentPaused = Boolean(
-          lastInfo?.hostClipboardSync?.paused === true,
-        );
-        const currentExclude =
-          lastInfo?.hostClipboardSync?.excludePasswords !== false;
-        const patch =
-          actionId === 'toggle_host_clipboard_sync'
-            ? { paused: !currentPaused }
-            : { excludePasswords: !currentExclude };
-
-        if (typeof updateHostClipboardSync === 'function') {
-          await updateHostClipboardSync(patch);
-          clearFeedback();
-          await refresh();
+        if (clipResult.status === 'excluded') {
+          setFeedback('Clipboard excluded (password protection)');
           return;
         }
-
+        if (clipResult.status === 'too_large') {
+          setFeedback('Host clipboard text is too large');
+          return;
+        }
+        if (clipResult.status === 'error') {
+          warnActionFailure(actionId, 'clipboard_read_failed');
+          setFeedback('Failed to read host clipboard');
+          return;
+        }
+        const text = typeof clipResult.text === 'string' ? clipResult.text : '';
+        if (clipResult.status === 'empty' || !text.trim()) {
+          setFeedback('Host clipboard is empty');
+          return;
+        }
+        if (Buffer.byteLength(text, 'utf8') > MAX_CLIPBOARD_TEXT_BYTES) {
+          setFeedback('Host clipboard text is too large');
+          return;
+        }
+        if (typeof shareClipboardText === 'function') {
+          await shareClipboardText(text);
+          setFeedback('Sent clipboard to peers');
+          return;
+        }
         token = readTokenForPort(port);
         if (!token) {
           warnActionFailure(actionId, 'missing_host_token');
           setFeedback('Host auth token unavailable');
           return;
         }
-        const policyRes = await requestLocalApi({
+        const clipRes = await requestLocalApi({
+          port,
+          method: 'POST',
+          pathname: '/api/clipboard',
+          token,
+          body: { text },
+        });
+        if (!clipRes || !clipRes.ok) {
+          warnActionFailure(
+            actionId,
+            'api_error',
+            `status=${clipRes?.status || 0}`,
+          );
+          setFeedback(ACTION_FAILURE_MESSAGES.send_clipboard_to_peers);
+          return;
+        }
+        setFeedback('Sent clipboard to peers');
+        return;
+      }
+
+      if (actionId === 'toggle_host_clipboard_sync') {
+        if (hasInProcessSnapshot) {
+          await readInProcessSnapshot();
+        }
+        const currentPaused = Boolean(
+          lastInfo?.hostClipboardSync?.paused === true,
+        );
+        const nextPaused = !currentPaused;
+        if (typeof updateHostClipboardSync === 'function') {
+          await updateHostClipboardSync({ paused: nextPaused });
+          clearFeedback();
+          await refresh();
+          return;
+        }
+        token = readTokenForPort(port);
+        if (!token) {
+          warnActionFailure(actionId, 'missing_host_token');
+          setFeedback('Host auth token unavailable');
+          return;
+        }
+        const syncRes = await requestLocalApi({
           port,
           method: 'PATCH',
           pathname: '/api/clipboard/host-sync',
           token,
-          body: patch,
+          body: { paused: nextPaused },
         });
-        if (!policyRes || !policyRes.ok) {
+        if (!syncRes || !syncRes.ok) {
           warnActionFailure(
             actionId,
             'api_error',
-            `status=${policyRes?.status || 0}`,
+            `status=${syncRes?.status || 0}`,
           );
-          setFeedback(ACTION_FAILURE_MESSAGES[actionId]);
+          setFeedback(ACTION_FAILURE_MESSAGES.toggle_host_clipboard_sync);
           return;
         }
+        if (lastInfo && typeof lastInfo === 'object') {
+          lastInfo = {
+            ...lastInfo,
+            hostClipboardSync: {
+              paused: Boolean(syncRes.data?.paused === true),
+              excludePasswords: syncRes.data?.excludePasswords !== false,
+            },
+          };
+        }
         clearFeedback();
-        await refresh();
+        pushMenuUpdate();
+        return;
+      }
+
+      if (actionId === 'toggle_exclude_passwords') {
+        if (hasInProcessSnapshot) {
+          await readInProcessSnapshot();
+        }
+        const currentExclude =
+          lastInfo?.hostClipboardSync?.excludePasswords !== false;
+        const nextExclude = !currentExclude;
+        if (typeof updateHostClipboardSync === 'function') {
+          await updateHostClipboardSync({ excludePasswords: nextExclude });
+          clearFeedback();
+          await refresh();
+          return;
+        }
+        token = readTokenForPort(port);
+        if (!token) {
+          warnActionFailure(actionId, 'missing_host_token');
+          setFeedback('Host auth token unavailable');
+          return;
+        }
+        const syncRes = await requestLocalApi({
+          port,
+          method: 'PATCH',
+          pathname: '/api/clipboard/host-sync',
+          token,
+          body: { excludePasswords: nextExclude },
+        });
+        if (!syncRes || !syncRes.ok) {
+          warnActionFailure(
+            actionId,
+            'api_error',
+            `status=${syncRes?.status || 0}`,
+          );
+          setFeedback(ACTION_FAILURE_MESSAGES.toggle_exclude_passwords);
+          return;
+        }
+        if (lastInfo && typeof lastInfo === 'object') {
+          lastInfo = {
+            ...lastInfo,
+            hostClipboardSync: {
+              paused: Boolean(syncRes.data?.paused === true),
+              excludePasswords: syncRes.data?.excludePasswords !== false,
+            },
+          };
+        }
+        clearFeedback();
+        pushMenuUpdate();
         return;
       }
 
       if (actionId === 'toggle_room_clipboard') {
+        if (hasInProcessSnapshot) {
+          await readInProcessSnapshot();
+        }
         const currentAllow = lastInfo?.roomSettings?.allowClipboard !== false;
         const nextAllow = !currentAllow;
-
         if (typeof updateRoomClipboard === 'function') {
           await updateRoomClipboard(nextAllow);
           clearFeedback();
           await refresh();
           return;
         }
-
         token = readTokenForPort(port);
         if (!token) {
           warnActionFailure(actionId, 'missing_host_token');
@@ -1278,8 +1467,18 @@ function createTrayController(options = {}) {
           setFeedback(ACTION_FAILURE_MESSAGES.toggle_room_clipboard);
           return;
         }
+        if (lastInfo && typeof lastInfo === 'object') {
+          lastInfo = {
+            ...lastInfo,
+            roomSettings: {
+              ...lastInfo.roomSettings,
+              allowClipboard:
+                roomRes.data?.roomSettings?.allowClipboard !== false,
+            },
+          };
+        }
         clearFeedback();
-        await refresh();
+        pushMenuUpdate();
         return;
       }
 
@@ -1592,6 +1791,7 @@ module.exports = {
   DEFAULT_FALLBACK_POLL_INTERVAL_MS,
   DEFAULT_REFRESH_DEBOUNCE_MS,
   TRAY_PROTOCOL_VERSION,
+  MAX_VISIBLE_PEERS,
   MAX_VISIBLE_PEERS_FLAT,
   MAX_VISIBLE_PEERS_SUBMENU,
   MAX_ACTION_ID_BYTES,

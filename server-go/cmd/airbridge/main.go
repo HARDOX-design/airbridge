@@ -443,7 +443,7 @@ func main() {
 					off := sec.OfficeStatus()
 					hc := st.HostClipboardSync()
 					rs := st.RoomSettings()
-					devs := hb.Devices()
+					devs := hb.RemoteDevices()
 					return tray.Snapshot{
 						LANURL:              lanURL,
 						HTTPSURL:            httpsURL,
@@ -471,8 +471,8 @@ func main() {
 							off := sec.OfficeStatus()
 							return off.Enabled, off.PIN
 						},
-						devices:        hb.Devices,
-						connectedCount: hb.ConnectedCount,
+						devices:        hb.RemoteDevices,
+						connectedCount: hb.RemoteConnectedCount,
 						sendToDevice:   hb.SendToDevice,
 						hostName:       info.Hostname,
 						roomAllowClipboard: func() bool {

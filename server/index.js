@@ -71,7 +71,6 @@ const { createHostBatteryProvider } = require('./lib/hostBattery');
 const {
   createTrayController,
   parseServerCliFlags,
-  peerRingActionId,
 } = require('./lib/trayController');
 const { openBrowserUrl } = require('./lib/openBrowserUrl');
 const autostart = require('../bin/lib/autostart');
@@ -3184,15 +3183,16 @@ function getTrayStateSnapshot() {
     httpsUrl: httpsPort ? `https://${net.primaryIp}:${httpsPort}` : undefined,
     connectedCount: devices.length,
     peers: devices.map((dev) => ({
-      id: dev.id || '',
-      name: dev.roomAlias || dev.name || '',
-      os: dev.os || '',
-      deviceType: dev.deviceType || '',
+      id: typeof dev.id === 'string' ? dev.id : '',
+      name:
+        typeof dev.roomAlias === 'string' && dev.roomAlias.trim()
+          ? dev.roomAlias.trim()
+          : typeof dev.name === 'string'
+            ? dev.name
+            : '',
+      os: typeof dev.os === 'string' ? dev.os : '',
+      deviceType: typeof dev.deviceType === 'string' ? dev.deviceType : '',
     })),
-    officeSecurity: {
-      enabled: isSecEnabled,
-      pin: isSecEnabled ? state.officeSecurity?.pin : undefined,
-    },
     hostClipboardSync: {
       paused: Boolean(hostClipboardSync?.paused === true),
       excludePasswords: hostClipboardSync?.excludePasswords !== false,
@@ -3200,66 +3200,19 @@ function getTrayStateSnapshot() {
     roomSettings: {
       allowClipboard,
     },
+    officeSecurity: {
+      enabled: isSecEnabled,
+      pin: isSecEnabled ? state.officeSecurity?.pin : undefined,
+    },
   };
 }
 
-function handleTrayRingPeer(actionId) {
-  const devices = getUniqueDevices();
-  const target = devices.find(
-    (dev) => dev && dev.id && peerRingActionId(dev.id) === actionId,
-  );
-  if (!target) {
-    return { ok: false, feedback: 'Peer is offline' };
-  }
-  const displayName =
-    (typeof target.roomAlias === 'string' && target.roomAlias.trim()) ||
-    (typeof target.name === 'string' && target.name.trim()) ||
-    target.id;
-  const osLower =
-    typeof target.os === 'string' ? target.os.trim().toLowerCase() : '';
-  const ringTarget =
-    osLower === 'ios' ? 'ios' : osLower === 'android' ? 'android' : 'mobile';
-  const hostName = getSanitizedHostname() || 'Host';
-  const delivered = sendToDevice(target.id, {
-    type: 'ring_device',
-    target: ringTarget,
-    targetDeviceId: target.id,
-    deviceId: target.id,
-    from: hostName,
-    fromId: 'host',
-    fromName: hostName,
-    timestamp: Date.now(),
-  });
-  if (!delivered) {
-    return { ok: false, feedback: `${displayName} is offline` };
-  }
-  return { ok: true, feedback: `Ringing ${displayName}...` };
-}
-
-async function handleTraySendClipboardToPeers() {
-  const state = stateStore.getState();
-  if (state.roomSettings && state.roomSettings.allowClipboard === false) {
-    return { ok: false, feedback: 'Room clipboard sync is disabled' };
-  }
-  if (getUniqueDevices().length <= 0) {
-    return { ok: false, feedback: 'No connected peers' };
-  }
-  const policy = getHostClipboardSyncPolicy();
-  const text = await readOsClipboard({
-    excludePasswords: policy?.excludePasswords !== false,
-  });
-  if (typeof text !== 'string' || !text.trim()) {
-    return { ok: false, feedback: 'Host clipboard is empty' };
-  }
-  if (Buffer.byteLength(text, 'utf8') > 256 * 1024) {
-    return { ok: false, feedback: 'Host clipboard text is too large' };
-  }
+async function shareHostClipboardText(text) {
   const clipItem = {
     id: generateClipboardItemId(),
     kind: 'text',
     text,
-    from: getSanitizedHostname() || 'Host',
-    fromId: 'host',
+    from: getSanitizedHostname(),
     timestamp: Date.now(),
     isUrl: /^https?:\/\//i.test(text.trim()),
     isPhone: /^\+?[0-9\s-]{7,15}$/.test(text.trim()),
@@ -3270,10 +3223,10 @@ async function handleTraySendClipboardToPeers() {
     type: 'clipboard_sync',
     payload: clipItem,
   });
-  return { ok: true, feedback: 'Sent clipboard to peers' };
+  return clipItem;
 }
 
-async function handleTrayUpdateRoomClipboard(allowClipboard) {
+async function updateRoomClipboardSetting(allowClipboard) {
   const state = stateStore.getState();
   if (!state.roomSettings || typeof state.roomSettings !== 'object') {
     state.roomSettings = {
@@ -3281,22 +3234,21 @@ async function handleTrayUpdateRoomClipboard(allowClipboard) {
       maxParticipants: 0,
       allowUploads: true,
       allowChat: true,
-      allowClipboard: Boolean(allowClipboard),
+      allowClipboard: true,
       collisionPolicy: 'auto_suffix',
       requireReceiveReview: false,
       allowRemoteMediaControl: false,
     };
-  } else {
-    state.roomSettings.allowClipboard = Boolean(allowClipboard);
   }
+  state.roomSettings.allowClipboard = Boolean(allowClipboard);
   await stateStore.save();
   osClipboardPoller?.refresh();
   broadcast({
     type: 'room_settings_updated',
     roomSettings: state.roomSettings,
   });
-  trayController?.scheduleRefresh();
-  return state.roomSettings;
+  trayController.scheduleRefresh();
+  return state.roomSettings.allowClipboard;
 }
 
 const trayController = createTrayController({
@@ -3307,10 +3259,11 @@ const trayController = createTrayController({
   getStateSnapshot: getTrayStateSnapshot,
   getAutostartStatus: () => autostart.getAutostartStatus(),
   getHostToken: () => BOOT_HOST_SECRET,
-  ringPeer: handleTrayRingPeer,
-  sendClipboardToPeers: handleTraySendClipboardToPeers,
+  sendToDevice,
+  getHostName: () => getSanitizedHostname(),
+  shareClipboardText: shareHostClipboardText,
   updateHostClipboardSync: updateHostClipboardSyncPolicy,
-  updateRoomClipboard: handleTrayUpdateRoomClipboard,
+  updateRoomClipboard: updateRoomClipboardSetting,
 });
 
 const serverLifecycle = createServerLifecycleManager({
@@ -3430,7 +3383,7 @@ app.use(
     onRoomSettingsUpdated: () => {
       osClipboardPoller?.refresh();
       osMediaPoller?.refresh({ forceBroadcast: true });
-      trayController?.scheduleRefresh();
+      trayController.scheduleRefresh();
     },
     onOfficeSecurityUpdated: () => {
       trayController.scheduleRefresh();
@@ -3466,6 +3419,9 @@ app.use(
     },
     getHostClipboardSyncPolicy,
     updateHostClipboardSyncPolicy,
+    onHostClipboardSyncUpdated: () => {
+      trayController.scheduleRefresh();
+    },
   }),
 );
 

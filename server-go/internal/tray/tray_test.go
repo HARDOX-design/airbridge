@@ -768,3 +768,55 @@ func TestManagerCapabilityNegotiationAndLegacyFallback(t *testing.T) {
 		t.Fatal("expected Submenu capability to be true after v2 ready")
 	}
 }
+
+func TestManagerRefreshDoesNotEscapeHTMLCharacters(t *testing.T) {
+	pr, pw := io.Pipe()
+	rawLines := make(chan string, 4)
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		scanner := bufio.NewScanner(pr)
+		for scanner.Scan() {
+			rawLines <- scanner.Text()
+		}
+	}()
+
+	m := New(Config{
+		Snapshot: func() Snapshot {
+			return Snapshot{
+				LANURL:         "http://192.168.1.10:5050",
+				ConnectedPeers: 1,
+				AllowClipboard: true,
+				Peers: []Peer{
+					{ID: "peer_1", Name: "Alice & Bob <Studio>", OS: "Android"},
+				},
+			}
+		},
+	})
+	m.mu.Lock()
+	m.stdin = pw
+	m.mu.Unlock()
+	defer func() {
+		m.Stop()
+		_ = pr.Close()
+		<-readDone
+	}()
+
+	m.Refresh()
+
+	select {
+	case line := <-rawLines:
+		if strings.Contains(line, `\u0026`) || strings.Contains(line, `\u003c`) || strings.Contains(line, `\u003e`) {
+			t.Fatalf("expected unescaped HTML characters in tray JSON payload, got: %s", line)
+		}
+		if !strings.Contains(line, "Ring Alice & Bob <Studio>") {
+			t.Fatalf("expected literal peer label in tray JSON payload, got: %s", line)
+		}
+		var cmd UpdateCommand
+		if err := json.Unmarshal([]byte(line), &cmd); err != nil {
+			t.Fatalf("expected valid JSON line, got error %v for: %s", err, line)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for tray JSON payload")
+	}
+}

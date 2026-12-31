@@ -10,10 +10,14 @@
  * `WakeLockSentinel` is released.
  */
 
+export type WakeLockStatus = 'inactive' | 'pending' | 'active' | 'unavailable';
+
 let activeTransferCount = 0;
 let wakeLockSentinel: WakeLockSentinel | null = null;
 let wakeLockRequestInFlight = false;
+let wakeLockStatus: WakeLockStatus = 'inactive';
 const activeTransferListeners = new Set<() => void>();
+const wakeLockStatusListeners = new Set<() => void>();
 
 function notifyActiveTransferListeners(): void {
   for (const listener of activeTransferListeners) {
@@ -21,6 +25,18 @@ function notifyActiveTransferListeners(): void {
       listener();
     } catch {
       // Ignore subscriber errors so transfer guards always complete cleanly.
+    }
+  }
+}
+
+function setWakeLockStatus(next: WakeLockStatus): void {
+  if (wakeLockStatus === next) return;
+  wakeLockStatus = next;
+  for (const listener of wakeLockStatusListeners) {
+    try {
+      listener();
+    } catch {
+      // Ignore subscriber errors so wake lock transitions always complete cleanly.
     }
   }
 }
@@ -49,27 +65,37 @@ async function acquireWakeLock(): Promise<void> {
     !('wakeLock' in navigator) ||
     typeof navigator.wakeLock?.request !== 'function'
   ) {
+    setWakeLockStatus('unavailable');
     return;
   }
 
   wakeLockRequestInFlight = true;
+  setWakeLockStatus('pending');
   try {
     const sentinel = await navigator.wakeLock.request('screen');
     if (activeTransferCount <= 0) {
       await sentinel.release().catch(() => {});
+      setWakeLockStatus('inactive');
       return;
     }
 
     wakeLockSentinel = sentinel;
+    setWakeLockStatus('active');
     if (typeof sentinel.addEventListener === 'function') {
       sentinel.addEventListener('release', () => {
         if (wakeLockSentinel === sentinel) {
           wakeLockSentinel = null;
+          setWakeLockStatus('inactive');
         }
       });
     }
   } catch {
     // Plain HTTP LAN origins, denied permissions, or background tabs may reject wake lock requests.
+    if (activeTransferCount > 0) {
+      setWakeLockStatus('unavailable');
+    } else {
+      setWakeLockStatus('inactive');
+    }
   } finally {
     wakeLockRequestInFlight = false;
   }
@@ -78,6 +104,7 @@ async function acquireWakeLock(): Promise<void> {
 function releaseWakeLock(): void {
   const sentinel = wakeLockSentinel;
   wakeLockSentinel = null;
+  setWakeLockStatus('inactive');
   if (!sentinel) return;
 
   try {
@@ -127,6 +154,17 @@ export function subscribeActiveTransferCount(listener: () => void): () => void {
   activeTransferListeners.add(listener);
   return () => {
     activeTransferListeners.delete(listener);
+  };
+}
+
+export function getWakeLockStatus(): WakeLockStatus {
+  return wakeLockStatus;
+}
+
+export function subscribeWakeLockStatus(listener: () => void): () => void {
+  wakeLockStatusListeners.add(listener);
+  return () => {
+    wakeLockStatusListeners.delete(listener);
   };
 }
 
