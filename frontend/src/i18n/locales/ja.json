@@ -1627,6 +1627,7 @@
   "ws.urlErrorInvalidTarget": "先に送信先デバイスを選択してください",
   "ws.urlOpenFailed": "リンクを開けませんでした",
   "tlsFingerprint.visualGridAriaLabel": "4×4 の視覚的 TLS 証明書フィンガープリントパターン",
+  "tlsFingerprint.visualGridDescription": "SHA-256 フィンガープリント: {fingerprint}",
   "tlsFingerprint.compareHint": "両方のデバイスでこの 4×4 アイコンパターンを比較し、HTTPS 接続を確認してください。",
   "tlsFingerprint.showHex": "SHA-256 を表示",
   "tlsFingerprint.hideHex": "SHA-256 を隠す",

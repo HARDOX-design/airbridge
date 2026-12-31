@@ -1627,6 +1627,7 @@
   "ws.urlErrorInvalidTarget": "Sélectionnez d’abord un appareil cible",
   "ws.urlOpenFailed": "Impossible d’ouvrir le lien",
   "tlsFingerprint.visualGridAriaLabel": "Motif visuel 4 par 4 de l’empreinte du certificat TLS",
+  "tlsFingerprint.visualGridDescription": "Empreinte SHA-256 : {fingerprint}",
   "tlsFingerprint.compareHint": "Comparez ce motif d’icônes 4×4 sur les deux appareils pour vérifier votre connexion HTTPS.",
   "tlsFingerprint.showHex": "Afficher SHA-256",
   "tlsFingerprint.hideHex": "Masquer SHA-256",

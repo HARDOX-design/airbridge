@@ -1,13 +1,11 @@
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useId, useMemo, useState } from 'react';
 import {
   Anchor,
   Bell,
-  Check,
   ChevronDown,
   ChevronUp,
   Cloud,
   Compass,
-  Copy,
   Download,
   Feather,
   Flame,
@@ -23,7 +21,7 @@ import {
   Zap,
   type LucideIcon,
 } from 'lucide-react';
-import { copyToClipboard } from '../utils/clipboard';
+import { AccessibleCopyButton } from './AccessibleCopyButton';
 import {
   buildTlsVisualFingerprint,
   type TlsVisualColorToken,
@@ -68,6 +66,7 @@ export interface TlsFingerprintCardProps {
   onCopy?: () => void | Promise<void>;
   copied?: boolean;
   onCopied?: () => void;
+  announceCopyStatus?: boolean;
   defaultShowHex?: boolean;
   className?: string;
 }
@@ -79,14 +78,14 @@ export const TlsFingerprintCard: React.FC<TlsFingerprintCardProps> = ({
   onCopy,
   copied: controlledCopied,
   onCopied,
+  announceCopyStatus = true,
   defaultShowHex = false,
   className = '',
 }) => {
   const { t } = useTranslation();
   const hexPanelId = useId();
+  const visualGridDescriptionId = useId();
   const [showHex, setShowHex] = useState(defaultShowHex);
-  const [internalCopied, setInternalCopied] = useState(false);
-  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const trimmedFingerprint = typeof fingerprint === 'string' ? fingerprint.trim() : '';
   const cells = useMemo(
@@ -94,38 +93,9 @@ export const TlsFingerprintCard: React.FC<TlsFingerprintCardProps> = ({
     [trimmedFingerprint],
   );
 
-  useEffect(() => {
-    return () => {
-      if (copiedTimerRef.current) {
-        clearTimeout(copiedTimerRef.current);
-      }
-    };
-  }, []);
-
   if (!trimmedFingerprint || cells.length === 0) {
     return null;
   }
-
-  const isCopied = controlledCopied !== undefined ? controlledCopied : internalCopied;
-
-  const handleCopy = async () => {
-    if (onCopy) {
-      await onCopy();
-      return;
-    }
-    const ok = await copyToClipboard(trimmedFingerprint);
-    if (ok) {
-      setInternalCopied(true);
-      onCopied?.();
-      if (copiedTimerRef.current) {
-        clearTimeout(copiedTimerRef.current);
-      }
-      copiedTimerRef.current = setTimeout(() => {
-        setInternalCopied(false);
-        copiedTimerRef.current = null;
-      }, 2000);
-    }
-  };
 
   return (
     <div
@@ -155,29 +125,19 @@ export const TlsFingerprintCard: React.FC<TlsFingerprintCardProps> = ({
               <span>{t('pairing.certDownload')}</span>
             </a>
           )}
-          <button
-            type="button"
+          <AccessibleCopyButton
             data-testid="tls-fingerprint-copy"
-            onClick={() => void handleCopy()}
-            aria-label={t('officeSecurity.copyTlsFingerprint')}
+            statusTestId="tls-fingerprint-copy-status"
+            text={onCopy ? undefined : trimmedFingerprint}
+            onCopy={onCopy}
+            copied={controlledCopied}
+            onCopied={onCopied}
+            description={t('officeSecurity.copyTlsFingerprint')}
+            copiedStatusMessage={t('officeSecurity.tlsFingerprintCopied')}
+            announceStatus={announceCopyStatus}
+            copiedLabelStyle={{ color: 'var(--status-success-text)' }}
             className="ab-btn ab-btn-ghost ab-target-min px-2 py-1 min-h-[24px] rounded-lg text-[11px] shrink-0 inline-flex items-center gap-1"
-          >
-            {isCopied ? (
-              <>
-                <Check
-                  className="w-3 h-3"
-                  style={{ color: 'var(--status-success-text)' }}
-                  aria-hidden="true"
-                />
-                <span style={{ color: 'var(--status-success-text)' }}>{t('common.copied')}</span>
-              </>
-            ) : (
-              <>
-                <Copy className="w-3 h-3" aria-hidden="true" />
-                <span>{t('common.copy')}</span>
-              </>
-            )}
-          </button>
+          />
         </div>
       </div>
 
@@ -187,6 +147,7 @@ export const TlsFingerprintCard: React.FC<TlsFingerprintCardProps> = ({
           dir="ltr"
           role="img"
           aria-label={t('tlsFingerprint.visualGridAriaLabel')}
+          aria-describedby={visualGridDescriptionId}
           data-testid="tls-fingerprint-grid"
           className="grid grid-cols-4 gap-1 p-1.5 rounded-lg border shrink-0"
           style={{
@@ -210,6 +171,9 @@ export const TlsFingerprintCard: React.FC<TlsFingerprintCardProps> = ({
             );
           })}
         </div>
+        <span id={visualGridDescriptionId} className="sr-only">
+          {t('tlsFingerprint.visualGridDescription', { fingerprint: trimmedFingerprint })}
+        </span>
 
         <div className="min-w-0 flex-1 space-y-2 text-start">
           <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>

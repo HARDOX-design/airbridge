@@ -1627,6 +1627,7 @@
   "ws.urlErrorInvalidTarget": "Select a target device first",
   "ws.urlOpenFailed": "Could not open link",
   "tlsFingerprint.visualGridAriaLabel": "4 by 4 visual TLS certificate fingerprint pattern",
+  "tlsFingerprint.visualGridDescription": "SHA-256 fingerprint: {fingerprint}",
   "tlsFingerprint.compareHint": "Compare this 4×4 icon pattern on both devices to verify your HTTPS connection.",
   "tlsFingerprint.showHex": "Show SHA-256",
   "tlsFingerprint.hideHex": "Hide SHA-256",

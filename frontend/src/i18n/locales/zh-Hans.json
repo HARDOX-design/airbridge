@@ -1627,6 +1627,7 @@
   "ws.urlErrorInvalidTarget": "请先选择目标设备",
   "ws.urlOpenFailed": "无法打开链接",
   "tlsFingerprint.visualGridAriaLabel": "4×4 可视化 TLS 证书指纹图案",
+  "tlsFingerprint.visualGridDescription": "SHA-256 指纹：{fingerprint}",
   "tlsFingerprint.compareHint": "在两台设备上比对此 4×4 图标图案，以验证 HTTPS 连接。",
   "tlsFingerprint.showHex": "显示 SHA-256",
   "tlsFingerprint.hideHex": "隐藏 SHA-256",

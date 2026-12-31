@@ -1627,6 +1627,7 @@
   "ws.urlErrorInvalidTarget": "اختر جهازًا مستهدفًا أولاً",
   "ws.urlOpenFailed": "تعذر فتح الرابط",
   "tlsFingerprint.visualGridAriaLabel": "نمط بصري 4 في 4 لبصمة شهادة TLS",
+  "tlsFingerprint.visualGridDescription": "بصمة SHA-256: {fingerprint}",
   "tlsFingerprint.compareHint": "قارن نمط الأيقونات 4×4 على كلا الجهازين للتحقق من اتصال HTTPS.",
   "tlsFingerprint.showHex": "إظهار SHA-256",
   "tlsFingerprint.hideHex": "إخفاء SHA-256",
