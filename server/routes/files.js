@@ -62,6 +62,7 @@ const {
 const {
   invalidateShareLinksForPath,
   invalidateShareLinksForPaths,
+  migrateShareLinksForPath,
 } = require('../security/shareLinks');
 const {
   HAS_NATIVE_CRC32,
@@ -4180,7 +4181,142 @@ function createFilesRouter(options) {
     return filtered;
   }
 
-  // List files (reuses shared async catalog for both host and peers, filtering targeted files in memory)
+  function encodeVaultRelPath(relPath) {
+    return String(relPath || '')
+      .split('/')
+      .filter(Boolean)
+      .map(encodeURIComponent)
+      .join('/');
+  }
+
+  function hasUnsafeRawRelPath(rawPath) {
+    const str = String(rawPath || '');
+    if (!str || str.includes('\0') || str.includes('\\')) return true;
+    if (path.isAbsolute(str) || str.startsWith('/')) return true;
+    const segments = str.split('/');
+    for (const seg of segments) {
+      if (seg === '..' || seg === '.') return true;
+      if (seg.startsWith('.')) return true;
+    }
+    return false;
+  }
+
+  async function scanDirectoryEntries(req, resolvedDir, needsPeerFilter) {
+    const ROOT = resolvedDir.ROOT;
+    const dirFullPath = resolvedDir.fullPath;
+    const dirRel = resolvedDir.relFromUploads;
+    const dirents = await fs.promises.readdir(dirFullPath);
+    const records = [];
+
+    await mapWithConcurrency(
+      dirents,
+      CATALOG_SCAN_CONCURRENCY,
+      async (item) => {
+        if (!item || item.startsWith('.')) return;
+        const childFullPath = path.resolve(dirFullPath, item);
+        if (!childFullPath.startsWith(ROOT + path.sep)) return;
+        try {
+          const stats = await fs.promises.lstat(childFullPath);
+          if (stats.isSymbolicLink()) return;
+          const childRel = `${dirRel}/${item}`;
+          const encodedChildRel = encodeVaultRelPath(childRel);
+          if (stats.isDirectory()) {
+            const dirStats = await getDirectoryStatsAsync(
+              childFullPath,
+              stats.mtimeMs,
+            );
+            records.push({
+              item: {
+                name: item,
+                relPath: childRel,
+                isDirectory: true,
+                fileCount: dirStats.count,
+                size: dirStats.totalBytes,
+                modifiedAt: stats.mtimeMs,
+                path: `/api/download-folder/${encodedChildRel}`,
+              },
+              fullPath: childFullPath,
+              dirStats,
+            });
+          } else if (stats.isFile()) {
+            records.push({
+              item: {
+                name: item,
+                relPath: childRel,
+                isDirectory: false,
+                size: stats.size,
+                modifiedAt: stats.mtimeMs,
+                path: `/api/files/${encodedChildRel}`,
+              },
+              fullPath: childFullPath,
+              dirStats: null,
+            });
+          }
+        } catch {}
+      },
+    );
+
+    records.sort((a, b) => b.item.modifiedAt - a.item.modifiedAt);
+
+    if (!needsPeerFilter) {
+      return { files: records.map((r) => r.item), forbidden: false };
+    }
+
+    const filtered = [];
+    let excludedAny = 0;
+    let permittedAny = 0;
+
+    for (const { item, dirStats } of records) {
+      if (item.isDirectory) {
+        const entries =
+          dirStats && Array.isArray(dirStats.entries) ? dirStats.entries : [];
+        let permittedCount = 0;
+        let permittedBytes = 0;
+        let excludedCount = 0;
+        for (let j = 0; j < entries.length; j++) {
+          const entry = entries[j];
+          const relFromUploads =
+            entry.relFromUploads || `${item.relPath}/${entry.archiveName}`;
+          const access = isClientPermittedForFile(req, relFromUploads);
+          if (access.permitted) {
+            permittedCount++;
+            permittedBytes += Number(entry.size) || 0;
+          } else {
+            excludedCount++;
+          }
+        }
+        if (excludedCount > 0 && permittedCount === 0) {
+          excludedAny++;
+          continue;
+        }
+        permittedAny++;
+        if (excludedCount === 0) {
+          filtered.push(item);
+        } else {
+          filtered.push({
+            ...item,
+            fileCount: permittedCount,
+            size: permittedBytes,
+          });
+        }
+      } else {
+        const access = isClientPermittedForFile(req, item.relPath);
+        if (access.permitted) {
+          permittedAny++;
+          filtered.push(item);
+        } else {
+          excludedAny++;
+        }
+      }
+    }
+
+    if (excludedAny > 0 && permittedAny === 0) {
+      return { files: [], forbidden: true };
+    }
+    return { files: filtered, forbidden: false };
+  }
+
+  // List files (supports optional ?dir={rel_path} for recursive browsing, while keeping root catalog cache intact)
   router.get('/files', async (req, res) => {
     const isHost =
       isHostRequest(req) &&
@@ -4189,6 +4325,44 @@ function createFilesRouter(options) {
       stateStore.targetedFiles && stateStore.targetedFiles.size > 0,
     );
     const needsPeerFilter = !isHost && hasTargeted;
+
+    const rawDirParam =
+      typeof req.query?.dir === 'string' ? req.query.dir.trim() : '';
+    if (rawDirParam) {
+      if (hasUnsafeRawRelPath(rawDirParam)) {
+        return res.status(403).json({ error: 'Forbidden' });
+      }
+      try {
+        const resolvedDir = await resolveSafeVaultEntry(req, rawDirParam, {
+          alreadyDecoded: true,
+          invalidPathMessage: 'Forbidden',
+          notFoundMessage: 'Folder not found',
+          expectedType: 'directory',
+          wrongTypeMessage: 'Requested path is not a folder',
+          symlinkDetailPrefix: 'Directory listing blocked',
+        });
+        if (!resolvedDir.ok) {
+          return res
+            .status(resolvedDir.status)
+            .json({ error: resolvedDir.error });
+        }
+        const { files, forbidden } = await scanDirectoryEntries(
+          req,
+          resolvedDir,
+          needsPeerFilter,
+        );
+        if (forbidden) {
+          return res.status(403).json({ error: 'Forbidden' });
+        }
+        return res.json({
+          dir: resolvedDir.relFromUploads,
+          files,
+        });
+      } catch {
+        return res.status(500).json({ error: 'Failed to read directory' });
+      }
+    }
+
     const now = Date.now();
 
     if (cachedFilesList && now - lastFilesListTime < 5000) {
@@ -5925,8 +6099,8 @@ function createFilesRouter(options) {
 
   const handleDeleteFileRequest = async (req, res) => {
     let filename = '';
-    if (req.body && req.body.filename) {
-      filename = req.body.filename;
+    if (req.body && (req.body.path || req.body.filename)) {
+      filename = req.body.path || req.body.filename;
     } else if (req.params && req.params.filename) {
       const raw = req.params.filename;
       filename = Array.isArray(raw) ? raw.join('/') : raw;
@@ -6037,7 +6211,13 @@ function createFilesRouter(options) {
 
   // Bulk / Batch Delete Endpoint
   const handleBulkDeleteFilesRequest = async (req, res) => {
-    const rawFiles = req.body && req.body.filenames;
+    const rawFiles =
+      req.body &&
+      (Array.isArray(req.body.filenames) && req.body.filenames.length > 0
+        ? req.body.filenames
+        : Array.isArray(req.body.paths)
+          ? req.body.paths
+          : req.body.filenames);
     if (!Array.isArray(rawFiles) || rawFiles.length === 0) {
       return res.status(400).json({ error: 'Array of filenames is required' });
     }
@@ -6914,6 +7094,460 @@ function createFilesRouter(options) {
       return res
         .status(500)
         .json({ error: err?.message || 'Failed to rename item' });
+    }
+  });
+
+  // Create a subfolder at Vault root or inside an existing nested directory
+  router.post(
+    '/files/mkdir',
+    checkUploadAllowedMiddleware,
+    async (req, res) => {
+      try {
+        const body = req.body || {};
+        let parentRel =
+          typeof body.dir === 'string'
+            ? body.dir.trim()
+            : typeof body.parentDir === 'string'
+              ? body.parentDir.trim()
+              : '';
+        let rawLeafName = typeof body.name === 'string' ? body.name : '';
+
+        if (!rawLeafName && typeof body.path === 'string' && body.path.trim()) {
+          const rawFull = body.path.trim();
+          if (hasUnsafeRawRelPath(rawFull)) {
+            return res
+              .status(403)
+              .json({ error: 'Access denied: Invalid path' });
+          }
+          const parts = rawFull.split('/').filter(Boolean);
+          rawLeafName = parts.pop() || '';
+          parentRel = parts.join('/');
+        }
+
+        const nameCheck = validateFilenameSegment(rawLeafName, { trim: true });
+        if (!nameCheck.ok) {
+          return res.status(400).json({ error: nameCheck.error });
+        }
+        const leafName = nameCheck.name;
+
+        const ROOT = path.resolve(resolveUploadsDir());
+        let parentFullPath = ROOT;
+        let canonicalParentRel = '';
+
+        const isSimulatedPeer = Boolean(
+          req.headers && req.headers['x-airbridge-simulated-peer'],
+        );
+        const isHost = isHostRequest(req) && !isSimulatedPeer;
+
+        if (parentRel) {
+          if (hasUnsafeRawRelPath(parentRel)) {
+            return res
+              .status(403)
+              .json({ error: 'Access denied: Invalid path' });
+          }
+          const resolvedParent = await resolveSafeVaultEntry(req, parentRel, {
+            alreadyDecoded: true,
+            invalidPathMessage: 'Access denied: Invalid path',
+            notFoundMessage: 'Parent folder not found',
+            expectedType: 'directory',
+            wrongTypeMessage: 'Parent path is not a folder',
+            symlinkDetailPrefix: 'Mkdir parent blocked',
+          });
+          if (!resolvedParent.ok) {
+            return res
+              .status(resolvedParent.status)
+              .json({ error: resolvedParent.error });
+          }
+          parentFullPath = path.resolve(resolvedParent.fullPath);
+          canonicalParentRel = resolvedParent.relFromUploads;
+
+          if (!isHost && hasTargetedEntriesForRel(canonicalParentRel)) {
+            const { excludedCount, entries } =
+              await collectPermittedArchiveEntriesAsync(
+                parentFullPath,
+                req,
+                null,
+                resolvedParent.stat.mtimeMs,
+              );
+            if (excludedCount > 0 && entries.length === 0) {
+              return res.status(403).json({ error: 'Forbidden' });
+            }
+          }
+        }
+
+        const destFullPath = path.resolve(parentFullPath, leafName);
+        if (
+          path.dirname(destFullPath) !== parentFullPath ||
+          !destFullPath.startsWith(ROOT + path.sep)
+        ) {
+          return res
+            .status(403)
+            .json({ error: 'Access denied: Invalid destination path' });
+        }
+        if (!(await isSafeVaultPathAsync(ROOT, destFullPath))) {
+          recordSecurityEvent('symlink_blocked', {
+            ip: getNormalizedRemoteAddress(req),
+            detail: `Mkdir destination blocked: ${leafName.slice(0, 80)}`,
+          });
+          return res
+            .status(403)
+            .json({ error: 'Forbidden: symbolic links are not allowed' });
+        }
+
+        const newRel = path.relative(ROOT, destFullPath).replace(/\\/g, '/');
+        if (hasHiddenPathSegment(newRel)) {
+          return res.status(403).json({
+            error: 'Forbidden: hidden dot-prefixed paths are not allowed',
+          });
+        }
+
+        try {
+          await fs.promises.lstat(destFullPath);
+          return res
+            .status(409)
+            .json({ error: 'An item with that name already exists' });
+        } catch (err) {
+          if (!err || err.code !== 'ENOENT') {
+            throw err;
+          }
+        }
+
+        await fs.promises.mkdir(destFullPath);
+
+        const topFolder = getTopFolderFromRelativePath(newRel, true);
+        const affectedList = topFolder ? [topFolder] : [];
+        invalidateCache(canonicalParentRel ? affectedList : null);
+
+        if (typeof broadcast === 'function') {
+          broadcast({
+            type: 'vault_changed',
+            affectedFolders: affectedList,
+            fullRefresh: !canonicalParentRel,
+            created: {
+              path: newRel,
+              name: leafName,
+              isDirectory: true,
+            },
+          });
+        }
+
+        return res.status(201).json({
+          success: true,
+          path: newRel,
+          name: leafName,
+          isDirectory: true,
+        });
+      } catch (err) {
+        if (err && err.code === 'EEXIST') {
+          return res
+            .status(409)
+            .json({ error: 'An item with that name already exists' });
+        }
+        console.error('[Mkdir Error]', err);
+        return res
+          .status(500)
+          .json({ error: err?.message || 'Failed to create folder' });
+      }
+    },
+  );
+
+  // Move a file or folder between Vault directories with metadata migration
+  router.post('/files/move', checkUploadAllowedMiddleware, async (req, res) => {
+    try {
+      const body = req.body || {};
+      const rawSourcePath =
+        typeof body.sourcePath === 'string'
+          ? body.sourcePath
+          : typeof body.from === 'string'
+            ? body.from
+            : typeof body.path === 'string'
+              ? body.path
+              : '';
+
+      if (!rawSourcePath.trim()) {
+        return res.status(400).json({ error: 'Source path is required' });
+      }
+      if (hasUnsafeRawRelPath(rawSourcePath.trim())) {
+        return res.status(403).json({ error: 'Access denied: Invalid path' });
+      }
+
+      const resolved = await resolveSafeVaultEntry(req, rawSourcePath.trim(), {
+        alreadyDecoded: true,
+        invalidPathMessage: 'Access denied: Invalid path',
+        notFoundMessage: 'File or folder not found',
+        symlinkDetailPrefix: 'Move source blocked',
+      });
+      if (!resolved.ok) {
+        return res.status(resolved.status).json({ error: resolved.error });
+      }
+
+      const ROOT = resolved.ROOT;
+      const sourceFullPath = path.resolve(resolved.fullPath);
+      const oldRel = resolved.relFromUploads;
+      const isDirectory = resolved.stat.isDirectory();
+      const sourceLeafName = path.basename(sourceFullPath);
+
+      const isSimulatedPeer = Boolean(
+        req.headers && req.headers['x-airbridge-simulated-peer'],
+      );
+      const isHost = isHostRequest(req) && !isSimulatedPeer;
+
+      if (!sourceFullPath.startsWith(ROOT + path.sep)) {
+        return res.status(403).json({ error: 'Access denied: Invalid path' });
+      }
+
+      // Verify permissions for targeted files or directories containing targeted files
+      if (!isHost) {
+        if (isDirectory) {
+          if (hasTargetedEntriesForRel(oldRel)) {
+            const { excludedCount } = await collectPermittedArchiveEntriesAsync(
+              sourceFullPath,
+              req,
+              null,
+              resolved.stat.mtimeMs,
+            );
+            if (excludedCount > 0) {
+              return res.status(403).json({
+                error:
+                  'Forbidden: folder contains targeted files you do not have access to',
+              });
+            }
+          }
+        } else {
+          const access = isClientPermittedForFile(req, oldRel);
+          if (!access.permitted) {
+            return res
+              .status(403)
+              .json({ error: access.reason || 'Forbidden' });
+          }
+        }
+      }
+
+      const hasTargetDirField =
+        typeof body.targetDir === 'string' ||
+        typeof body.destinationDir === 'string';
+      let targetParentRel = '';
+      let destLeafName = sourceLeafName;
+
+      if (hasTargetDirField) {
+        targetParentRel = (
+          typeof body.targetDir === 'string'
+            ? body.targetDir
+            : body.destinationDir
+        ).trim();
+        if (typeof body.newName === 'string' && body.newName.trim()) {
+          const nameCheck = validateFilenameSegment(body.newName, {
+            trim: true,
+          });
+          if (!nameCheck.ok) {
+            return res.status(400).json({ error: nameCheck.error });
+          }
+          destLeafName = nameCheck.name;
+        }
+      } else {
+        const rawDestPath =
+          typeof body.destinationPath === 'string'
+            ? body.destinationPath.trim()
+            : typeof body.to === 'string'
+              ? body.to.trim()
+              : '';
+        if (!rawDestPath) {
+          return res
+            .status(400)
+            .json({ error: 'Destination directory or path is required' });
+        }
+        if (hasUnsafeRawRelPath(rawDestPath)) {
+          return res
+            .status(403)
+            .json({ error: 'Access denied: Invalid destination path' });
+        }
+        const parts = rawDestPath.split('/').filter(Boolean);
+        const leafCandidate = parts.pop() || '';
+        const nameCheck = validateFilenameSegment(leafCandidate, {
+          trim: true,
+        });
+        if (!nameCheck.ok) {
+          return res.status(400).json({ error: nameCheck.error });
+        }
+        destLeafName = nameCheck.name;
+        targetParentRel = parts.join('/');
+      }
+
+      let destParentFullPath = ROOT;
+      let canonicalTargetParentRel = '';
+
+      if (targetParentRel) {
+        if (hasUnsafeRawRelPath(targetParentRel)) {
+          return res
+            .status(403)
+            .json({ error: 'Access denied: Invalid destination path' });
+        }
+        const resolvedDestDir = await resolveSafeVaultEntry(
+          req,
+          targetParentRel,
+          {
+            alreadyDecoded: true,
+            invalidPathMessage: 'Access denied: Invalid destination path',
+            notFoundMessage: 'Destination folder not found',
+            expectedType: 'directory',
+            wrongTypeMessage: 'Destination is not a folder',
+            symlinkDetailPrefix: 'Move destination blocked',
+          },
+        );
+        if (!resolvedDestDir.ok) {
+          return res
+            .status(resolvedDestDir.status)
+            .json({ error: resolvedDestDir.error });
+        }
+        destParentFullPath = path.resolve(resolvedDestDir.fullPath);
+        canonicalTargetParentRel = resolvedDestDir.relFromUploads;
+
+        if (!isHost && hasTargetedEntriesForRel(canonicalTargetParentRel)) {
+          const { excludedCount, entries } =
+            await collectPermittedArchiveEntriesAsync(
+              destParentFullPath,
+              req,
+              null,
+              resolvedDestDir.stat.mtimeMs,
+            );
+          if (excludedCount > 0 && entries.length === 0) {
+            return res.status(403).json({ error: 'Forbidden' });
+          }
+        }
+      }
+
+      // Reject moving a folder into itself or any of its own descendants
+      if (isDirectory && canonicalTargetParentRel) {
+        const cmpOld = stateStore.caseInsensitive
+          ? oldRel.toLowerCase()
+          : oldRel;
+        const cmpTarget = stateStore.caseInsensitive
+          ? canonicalTargetParentRel.toLowerCase()
+          : canonicalTargetParentRel;
+        if (cmpTarget === cmpOld || cmpTarget.startsWith(`${cmpOld}/`)) {
+          return res.status(400).json({
+            error: 'Cannot move a folder into itself or a subfolder',
+          });
+        }
+      }
+
+      const destFullPath = path.resolve(destParentFullPath, destLeafName);
+      if (
+        path.dirname(destFullPath) !== destParentFullPath ||
+        !destFullPath.startsWith(ROOT + path.sep)
+      ) {
+        return res
+          .status(403)
+          .json({ error: 'Access denied: Invalid destination path' });
+      }
+      if (!(await isSafeVaultPathAsync(ROOT, destFullPath))) {
+        recordSecurityEvent('symlink_blocked', {
+          ip: getNormalizedRemoteAddress(req),
+          detail: `Move destination blocked: ${destLeafName.slice(0, 80)}`,
+        });
+        return res
+          .status(403)
+          .json({ error: 'Forbidden: symbolic links are not allowed' });
+      }
+
+      const newRel = path.relative(ROOT, destFullPath).replace(/\\/g, '/');
+      if (hasHiddenPathSegment(newRel)) {
+        return res.status(403).json({
+          error: 'Forbidden: hidden dot-prefixed paths are not allowed',
+        });
+      }
+
+      if (isDirectory) {
+        const cmpOld = stateStore.caseInsensitive
+          ? oldRel.toLowerCase()
+          : oldRel;
+        const cmpNew = stateStore.caseInsensitive
+          ? newRel.toLowerCase()
+          : newRel;
+        if (cmpNew.startsWith(`${cmpOld}/`)) {
+          return res.status(400).json({
+            error: 'Cannot move a folder into itself or a subfolder',
+          });
+        }
+      }
+
+      if (oldRel === newRel) {
+        return res.json({
+          success: true,
+          unchanged: true,
+          oldPath: oldRel,
+          newPath: newRel,
+          name: destLeafName,
+          isDirectory,
+        });
+      }
+
+      try {
+        await fs.promises.lstat(destFullPath);
+        return res
+          .status(409)
+          .json({ error: 'An item with that name already exists' });
+      } catch (err) {
+        if (!err || err.code !== 'ENOENT') {
+          throw err;
+        }
+      }
+
+      await fs.promises.rename(sourceFullPath, destFullPath);
+
+      renameCachedFileSha256(oldRel, newRel);
+      if (typeof stateStore.renameTargetedFile === 'function') {
+        const migrated = stateStore.renameTargetedFile(oldRel, newRel);
+        if (migrated) {
+          await stateStore.save();
+        }
+      }
+      migrateShareLinksForPath(oldRel, newRel, {
+        isDirectory,
+        caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive),
+      });
+
+      const affectedFolders = new Set();
+      const oldTop = getTopFolderFromRelativePath(oldRel, isDirectory);
+      const newTop = getTopFolderFromRelativePath(newRel, isDirectory);
+      if (oldTop) affectedFolders.add(oldTop);
+      if (newTop) affectedFolders.add(newTop);
+      const affectedList = Array.from(affectedFolders);
+      const touchesRoot = !oldRel.includes('/') || !newRel.includes('/');
+
+      invalidateCache(touchesRoot ? null : affectedList);
+
+      if (typeof broadcast === 'function') {
+        broadcast({
+          type: 'vault_changed',
+          affectedFolders: affectedList,
+          fullRefresh: touchesRoot,
+          moved: {
+            oldPath: oldRel,
+            newPath: newRel,
+            name: destLeafName,
+            isDirectory,
+          },
+        });
+      }
+
+      return res.json({
+        success: true,
+        oldPath: oldRel,
+        newPath: newRel,
+        name: destLeafName,
+        isDirectory,
+      });
+    } catch (err) {
+      if (err && (err.code === 'EEXIST' || err.code === 'ENOTEMPTY')) {
+        return res
+          .status(409)
+          .json({ error: 'An item with that name already exists' });
+      }
+      console.error('[Move Error]', err);
+      return res
+        .status(500)
+        .json({ error: err?.message || 'Failed to move item' });
     }
   });
 

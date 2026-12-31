@@ -2229,6 +2229,88 @@ function invalidateShareLinksForPath(relPath, options = {}) {
   return invalidateShareLinksForPaths([relPath], options);
 }
 
+function migrateShareLinksForPath(oldRelPath, newRelPath, options = {}) {
+  const caseInsensitive =
+    typeof options === 'boolean'
+      ? options
+      : Boolean(options && options.caseInsensitive);
+  const isDirectory = Boolean(
+    typeof options === 'object' && options && options.isDirectory,
+  );
+  const oldCanonical = normalizeCanonicalRelPath(oldRelPath);
+  const newCanonical = normalizeCanonicalRelPath(newRelPath);
+  if (!oldCanonical || !newCanonical || oldCanonical === newCanonical) {
+    return 0;
+  }
+
+  const oldMatch = normalizeMatchPath(oldCanonical, caseInsensitive);
+  const oldPrefix = `${oldMatch}/`;
+
+  const rewritePath = (candidate) => {
+    const canon = normalizeCanonicalRelPath(candidate);
+    if (!canon) return null;
+    const match = normalizeMatchPath(canon, caseInsensitive);
+    if (match === oldMatch) {
+      return newCanonical;
+    }
+    if (isDirectory && match.startsWith(oldPrefix)) {
+      const suffix = canon.slice(oldCanonical.length);
+      return `${newCanonical}${suffix}`;
+    }
+    return null;
+  };
+
+  let migrated = 0;
+  for (const link of shareLinksById.values()) {
+    if (link.revoked || link.mode === 'receive') continue;
+    let changed = false;
+
+    if (Array.isArray(link.items) && link.items.length > 0) {
+      for (const item of link.items) {
+        const updatedRel = rewritePath(item.relPath);
+        if (updatedRel) {
+          item.relPath = updatedRel;
+          const nextLeaf = updatedRel.split('/').pop();
+          if (nextLeaf) {
+            item.name = nextLeaf;
+          }
+          changed = true;
+        }
+      }
+      if (changed && link.items.length === 1) {
+        link.relPath = link.items[0].relPath;
+        if (link.items[0].name) {
+          link.name = link.items[0].name;
+        }
+      }
+    } else if (link.relPath) {
+      const updatedRel = rewritePath(link.relPath);
+      if (updatedRel) {
+        link.relPath = updatedRel;
+        const nextLeaf = updatedRel.split('/').pop();
+        if (nextLeaf) {
+          link.name = nextLeaf;
+        }
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      migrated++;
+    }
+  }
+
+  if (migrated > 0) {
+    emitShareLinksChanged({
+      type: 'share_links_updated',
+      action: 'migrated',
+      oldPath: oldCanonical,
+      newPath: newCanonical,
+    });
+  }
+  return migrated;
+}
+
 function listShareLinks({
   relPath = null,
   mode = null,
@@ -2357,6 +2439,7 @@ module.exports = {
   revokeShareLink,
   invalidateShareLinksForPath,
   invalidateShareLinksForPaths,
+  migrateShareLinksForPath,
   listShareLinks,
   serializeShareLinkForOwner,
   clearShareLinks,

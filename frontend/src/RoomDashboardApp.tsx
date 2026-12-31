@@ -20,6 +20,7 @@ import {
 import { SkipLink } from './components/SkipLink';
 import { AirDropRadar } from './components/AirDropRadar';
 import { FileTransfer, type TransferTimingRecord } from './components/FileTransfer';
+import { normalizeVaultDir, prefixUploadRelativePath } from './utils/vaultExplorer';
 import {
   M3AirDropIcon,
   M3ClipboardIcon,
@@ -1033,10 +1034,13 @@ const RoomDashboardContent: React.FC = () => {
     });
   }, [enqueueUpload, deviceName, encryptPassphrase, serverInfo?.skipClientUploadHash]);
 
+  const [currentVaultDir, setCurrentVaultDir] = useState('');
+
   const handleGlobalUpload = useCallback((
     items: TraversedFile[] | FileList | File[],
     _isFromInput = false,
-    explicitTargetIds?: string[]
+    explicitTargetIds?: string[],
+    explicitTargetDir?: string
   ) => {
     if (!items || (items as any).length === 0) return;
 
@@ -1065,11 +1069,25 @@ const RoomDashboardContent: React.FC = () => {
 
     if (normalized.length === 0) return;
 
-    const { shareable, skippedHidden } = partitionHiddenFiles(normalized);
-    if (shareable.length === 0) {
+    const { shareable: rawShareable, skippedHidden } = partitionHiddenFiles(normalized);
+    if (rawShareable.length === 0) {
       showToast(t('app.hiddenFilesBlocked'), 'error');
       return;
     }
+
+    const effectiveTargetDir = normalizeVaultDir(
+      explicitTargetDir !== undefined
+        ? explicitTargetDir
+        : activeTabRef.current === 'files'
+          ? currentVaultDir
+          : ''
+    );
+    const shareable = effectiveTargetDir
+      ? rawShareable.map((item) => ({
+          ...item,
+          relativePath: prefixUploadRelativePath(item.relativePath, effectiveTargetDir),
+        }))
+      : rawShareable;
 
     if (explicitTargetIds && explicitTargetIds.length > 0) {
       setSelectedTargetIds(explicitTargetIds);
@@ -1141,7 +1159,14 @@ const RoomDashboardContent: React.FC = () => {
         'info',
       );
     }
-  }, [isOfficeLocked, serverInfo?.isHost, serverInfo?.availableUploadBytes, roomSettings.allowUploads, instantSend, encryptEnabled, stagedItems.length, selectedTargetIds, dispatchUpload, stageFiles, refreshInfo, handleTabChange, showToast, t]);
+  }, [isOfficeLocked, serverInfo?.isHost, serverInfo?.availableUploadBytes, roomSettings.allowUploads, currentVaultDir, instantSend, encryptEnabled, stagedItems.length, selectedTargetIds, dispatchUpload, stageFiles, refreshInfo, handleTabChange, showToast, t]);
+
+  const handleVaultUploadFiles = useCallback(
+    (files: FileList | File[], targetDir?: string) => {
+      handleGlobalUpload(files, true, undefined, targetDir);
+    },
+    [handleGlobalUpload]
+  );
 
   useEffect(() => {
     stageIncomingFilesRef.current = handleGlobalUpload;
@@ -2611,6 +2636,9 @@ const RoomDashboardContent: React.FC = () => {
               pendingFolderToOpen={pendingFolderToOpen}
               onPendingFolderConsumed={handlePendingFolderConsumed}
               defaultFileView={uiPrefs.defaultFileView || 'table'}
+              currentDir={currentVaultDir}
+              onCurrentDirChange={setCurrentVaultDir}
+              onUploadFiles={handleVaultUploadFiles}
             />
           </m.div>
         )}

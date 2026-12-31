@@ -161,12 +161,14 @@ When Office Room PIN is enabled, all `/api/*` routes require authorization **exc
 
 | Method & Path | Notes |
 |:---|:---|
-| `GET /api/files` | Lists vault contents safely inside `os.Root`. |
+| `GET /api/files` | Lists vault root contents (or direct children of `?dir={rel_path}` including empty folders) safely inside `os.Root`. |
 | `GET /api/files/*`, `/api/files-ranged/*`, `/api/files-raw/*` | Serves files with full HTTP `Range` (`206`) support; `?download=1` sets `Content-Disposition: attachment`. |
 | `GET /api/thumbnails/*` | Serves generated image thumbnails for vault entries. |
 | `DELETE /api/files/*`, `POST /api/files/delete` | Deletes a non-symlink file or directory inside the vault. |
 | `POST /api/files/stat` | Returns metadata for up to `500` vault paths. |
-| `POST /api/files/rename` | Renames or moves a vault entry safely inside `os.Root`. |
+| `POST /api/files/rename` | Renames a vault entry safely inside `os.Root`. |
+| `POST /api/files/mkdir` | Creates a subfolder at Vault root or inside a nested directory safely inside `os.Root`. |
+| `POST /api/files/move` | Moves a file or folder between Vault directories safely inside `os.Root`, migrating targeted rules and active share links. |
 | `POST\|DELETE /api/files/bulk-delete` | Deletes multiple paths deepest-first. |
 | `GET /api/folder-manifest`, `GET /api/folder-manifest/*` | Returns recursive folder manifest with `folderName`, `totalBytes`, and `files`. |
 | `GET /api/download-zip`, `GET /api/download-folder/*`, `POST /api/download-batch-zip` | Streams store-only ZIP archives directly to the client (batch capped at `500` paths). |

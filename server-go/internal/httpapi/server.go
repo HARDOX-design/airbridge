@@ -794,6 +794,24 @@ func (s *Server) filePermitFunc(r *http.Request) func(relPath string) bool {
 func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 	store, release := s.acquireStore()
 	defer release()
+	if rawDir := strings.TrimSpace(r.URL.Query().Get("dir")); rawDir != "" {
+		dirRel, files, err := store.ListDirFiltered(rawDir, s.filePermitFunc(r))
+		if err != nil {
+			switch {
+			case errors.Is(err, vault.ErrNotFound):
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "Folder not found"})
+			case errors.Is(err, vault.ErrNotDir):
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Requested path is not a folder"})
+			case errors.Is(err, vault.ErrForbidden):
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+			default:
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to read directory"})
+			}
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"dir": dirRel, "files": files})
+		return
+	}
 	files, err := store.ListFiltered(s.filePermitFunc(r))
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to read directory"})

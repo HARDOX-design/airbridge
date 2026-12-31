@@ -26,6 +26,8 @@ const (
 func (s *Server) registerPhase3Routes() {
 	s.mux.HandleFunc("POST /api/files/stat", s.handleFilesStat)
 	s.mux.HandleFunc("POST /api/files/rename", s.handleFileRename)
+	s.mux.HandleFunc("POST /api/files/mkdir", s.handleFileMkdir)
+	s.mux.HandleFunc("POST /api/files/move", s.handleFileMove)
 	s.mux.HandleFunc("POST /api/files/bulk-delete", s.handleBulkDelete)
 	s.mux.HandleFunc("DELETE /api/files/bulk-delete", s.handleBulkDelete)
 	s.mux.HandleFunc("POST /api/files/delete", s.handlePostDelete)
@@ -156,6 +158,262 @@ func (s *Server) handleFileRename(w http.ResponseWriter, r *http.Request) {
 		"success":     true,
 		"oldPath":     trimmedOld,
 		"newPath":     newRel,
+		"isDirectory": isDir,
+	})
+}
+
+func (s *Server) handleFileMkdir(w http.ResponseWriter, r *http.Request) {
+	if !requireJSONContentType(w, r) {
+		return
+	}
+	if !s.requireUploadsAllowed(w, r) {
+		return
+	}
+	var body struct {
+		Dir       string `json:"dir"`
+		ParentDir string `json:"parentDir"`
+		Name      string `json:"name"`
+		Path      string `json:"path"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+		return
+	}
+
+	parentDir := strings.TrimSpace(body.Dir)
+	if parentDir == "" {
+		parentDir = strings.TrimSpace(body.ParentDir)
+	}
+	leafName := strings.TrimSpace(body.Name)
+	if leafName == "" && strings.TrimSpace(body.Path) != "" {
+		normFull, err := vault.NormalizeRelPath(strings.TrimSpace(body.Path))
+		if err != nil {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access denied: Invalid path"})
+			return
+		}
+		leafName = path.Base(normFull)
+		parentCandidate := path.Dir(normFull)
+		if parentCandidate != "." {
+			parentDir = parentCandidate
+		} else {
+			parentDir = ""
+		}
+	}
+
+	if parentDir != "" {
+		normParent, err := vault.NormalizeRelPath(parentDir)
+		if err != nil {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access denied: Invalid path"})
+			return
+		}
+		if !s.isPathOrPrefixPermitted(r, normParent) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+			return
+		}
+		parentDir = normParent
+	}
+
+	store, release := s.acquireStore()
+	defer release()
+
+	newRel, err := store.Mkdir(parentDir, leafName)
+	if err != nil {
+		switch {
+		case errors.Is(err, vault.ErrInvalidName):
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid folder name"})
+		case errors.Is(err, vault.ErrNotFound):
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "Parent folder not found"})
+		case errors.Is(err, vault.ErrNotDir):
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Parent path is not a folder"})
+		case errors.Is(err, vault.ErrConflict):
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "An item with that name already exists"})
+		default:
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access denied: Invalid path"})
+		}
+		return
+	}
+
+	topFolder := strings.Split(newRel, "/")[0]
+	s.hub.Broadcast(map[string]any{
+		"type":            "vault_changed",
+		"affectedFolders": []string{topFolder},
+		"fullRefresh":     parentDir == "",
+		"created": map[string]any{
+			"path":        newRel,
+			"name":        path.Base(newRel),
+			"isDirectory": true,
+		},
+	})
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"success":     true,
+		"path":        newRel,
+		"name":        path.Base(newRel),
+		"isDirectory": true,
+	})
+}
+
+func (s *Server) handleFileMove(w http.ResponseWriter, r *http.Request) {
+	if !requireJSONContentType(w, r) {
+		return
+	}
+	if !s.requireUploadsAllowed(w, r) {
+		return
+	}
+	var body struct {
+		SourcePath      string  `json:"sourcePath"`
+		From            string  `json:"from"`
+		Path            string  `json:"path"`
+		TargetDir       *string `json:"targetDir"`
+		DestinationDir  *string `json:"destinationDir"`
+		DestinationPath string  `json:"destinationPath"`
+		To              string  `json:"to"`
+		NewName         string  `json:"newName"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+		return
+	}
+
+	rawSource := strings.TrimSpace(body.SourcePath)
+	if rawSource == "" {
+		rawSource = strings.TrimSpace(body.From)
+	}
+	if rawSource == "" {
+		rawSource = strings.TrimSpace(body.Path)
+	}
+	if rawSource == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Source path is required"})
+		return
+	}
+
+	normOld, err := vault.NormalizeRelPath(rawSource)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access denied: Invalid path"})
+		return
+	}
+	if !s.isPathOrPrefixPermitted(r, normOld) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+		return
+	}
+
+	var destDir string
+	newLeaf := strings.TrimSpace(body.NewName)
+	if body.TargetDir != nil {
+		destDir = strings.TrimSpace(*body.TargetDir)
+	} else if body.DestinationDir != nil {
+		destDir = strings.TrimSpace(*body.DestinationDir)
+	} else {
+		rawDest := strings.TrimSpace(body.DestinationPath)
+		if rawDest == "" {
+			rawDest = strings.TrimSpace(body.To)
+		}
+		if rawDest == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Destination directory or path is required"})
+			return
+		}
+		normDest, err := vault.NormalizeRelPath(rawDest)
+		if err != nil {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access denied: Invalid destination path"})
+			return
+		}
+		newLeaf = path.Base(normDest)
+		parentCandidate := path.Dir(normDest)
+		if parentCandidate != "." {
+			destDir = parentCandidate
+		}
+	}
+
+	if destDir != "" {
+		normDestDir, err := vault.NormalizeRelPath(destDir)
+		if err != nil {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access denied: Invalid destination path"})
+			return
+		}
+		if !s.isPathOrPrefixPermitted(r, normDestDir) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+			return
+		}
+		destDir = normDestDir
+	}
+
+	store, release := s.acquireStore()
+	defer release()
+
+	oldRel, newRel, isDir, unchanged, err := store.Move(normOld, destDir, newLeaf)
+	if err != nil {
+		switch {
+		case errors.Is(err, vault.ErrSelfMove):
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Cannot move a folder into itself or a subfolder"})
+		case errors.Is(err, vault.ErrInvalidName):
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid destination filename"})
+		case errors.Is(err, vault.ErrNotFound):
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "File or folder not found"})
+		case errors.Is(err, vault.ErrNotDir):
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Destination is not a folder"})
+		case errors.Is(err, vault.ErrConflict):
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "An item with that name already exists"})
+		default:
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access denied: Invalid path"})
+		}
+		return
+	}
+
+	if unchanged {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"success":     true,
+			"unchanged":   true,
+			"oldPath":     oldRel,
+			"newPath":     newRel,
+			"name":        path.Base(newRel),
+			"isDirectory": isDir,
+		})
+		return
+	}
+
+	configDirty := false
+	if s.sec.RenameTargeted(oldRel, newRel, isDir) {
+		configDirty = true
+	}
+	if s.shares != nil && s.shares.MigratePath(oldRel, newRel, isDir) {
+		configDirty = true
+		s.hub.Broadcast(map[string]any{
+			"type":    "share_links_updated",
+			"action":  "migrated",
+			"oldPath": oldRel,
+			"newPath": newRel,
+		})
+	}
+	if configDirty {
+		s.persistConfig()
+	}
+
+	affected := make([]string, 0, 2)
+	oldTop := strings.Split(oldRel, "/")[0]
+	newTop := strings.Split(newRel, "/")[0]
+	if oldTop != "" {
+		affected = append(affected, oldTop)
+	}
+	if newTop != "" && newTop != oldTop {
+		affected = append(affected, newTop)
+	}
+	touchesRoot := !strings.Contains(oldRel, "/") || !strings.Contains(newRel, "/")
+
+	s.hub.Broadcast(map[string]any{
+		"type":            "vault_changed",
+		"affectedFolders": affected,
+		"fullRefresh":     touchesRoot,
+		"moved": map[string]any{
+			"oldPath":     oldRel,
+			"newPath":     newRel,
+			"name":        path.Base(newRel),
+			"isDirectory": isDir,
+		},
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":     true,
+		"oldPath":     oldRel,
+		"newPath":     newRel,
+		"name":        path.Base(newRel),
 		"isDirectory": isDir,
 	})
 }

@@ -130,6 +130,100 @@ func (s *Store) ListFiltered(permit func(relPath string) bool) ([]Entry, error) 
 	return filterListSnapshot(snap, permit), nil
 }
 
+func encodeVaultRelPath(rel string) string {
+	segs := strings.Split(rel, "/")
+	out := make([]string, 0, len(segs))
+	for _, seg := range segs {
+		if seg == "" {
+			continue
+		}
+		out = append(out, encodeVaultSegment(seg))
+	}
+	return strings.Join(out, "/")
+}
+
+// ListDirFiltered returns direct non-hidden child files and subdirectories
+// (including empty folders) inside rawDir, sorted newest-first. Returns
+// ErrForbidden if the peer has no access to any file in a targeted directory.
+func (s *Store) ListDirFiltered(rawDir string, permit func(relPath string) bool) (string, []Entry, error) {
+	clean, info, err := s.resolveSafeEntry(strings.TrimSpace(rawDir))
+	if err != nil {
+		return "", nil, err
+	}
+	if !info.IsDir() {
+		return "", nil, ErrNotDir
+	}
+	dirSlash := filepath.ToSlash(clean)
+
+	dirEntries, err := fs.ReadDir(s.root.FS(), dirSlash)
+	if err != nil {
+		return "", nil, err
+	}
+
+	entries := make([]Entry, 0, len(dirEntries))
+	excludedAny := 0
+	permittedAny := 0
+
+	for _, de := range dirEntries {
+		name := de.Name()
+		if shouldSkipName(name) {
+			continue
+		}
+		childClean := filepath.Join(clean, name)
+		childInfo, err := s.lstatSafe(childClean)
+		if err != nil {
+			continue
+		}
+		childSlash := dirSlash + "/" + name
+		encodedChild := encodeVaultRelPath(childSlash)
+		modMs := childInfo.ModTime().UnixMilli()
+
+		if childInfo.IsDir() {
+			count, total, excluded := s.dirStatsFiltered(childSlash, permit)
+			if permit != nil && excluded > 0 && count == 0 {
+				excludedAny++
+				continue
+			}
+			permittedAny++
+			entries = append(entries, Entry{
+				Name:        name,
+				RelPath:     childSlash,
+				IsDirectory: true,
+				FileCount:   count,
+				Size:        total,
+				ModifiedAt:  modMs,
+				Path:        "/api/download-folder/" + encodedChild,
+			})
+			continue
+		}
+
+		if childInfo.Mode().IsRegular() {
+			if permit != nil && !permit(childSlash) {
+				excludedAny++
+				continue
+			}
+			permittedAny++
+			entries = append(entries, Entry{
+				Name:        name,
+				RelPath:     childSlash,
+				IsDirectory: false,
+				Size:        childInfo.Size(),
+				ModifiedAt:  modMs,
+				Path:        "/api/files/" + encodedChild,
+			})
+		}
+	}
+
+	if permit != nil && excludedAny > 0 && permittedAny == 0 {
+		return "", nil, ErrForbidden
+	}
+
+	slices.SortFunc(entries, func(a, b Entry) int {
+		return cmp.Compare(b.ModifiedAt, a.ModifiedAt)
+	})
+	return dirSlash, entries, nil
+}
+
 func (s *Store) dirStatsFiltered(dirName string, permit func(relPath string) bool) (int, int64, int) {
 	var count int
 	var total int64

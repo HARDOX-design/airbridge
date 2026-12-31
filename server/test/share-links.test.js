@@ -3830,6 +3830,7 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       'revokeShareLink',
       'invalidateShareLinksForPath',
       'invalidateShareLinksForPaths',
+      'migrateShareLinksForPath',
       'listShareLinks',
       'serializeShareLinkForOwner',
       'clearShareLinks',

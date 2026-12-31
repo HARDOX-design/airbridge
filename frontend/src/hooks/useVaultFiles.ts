@@ -17,6 +17,7 @@ import {
 export type { VaultAsyncStatus };
 
 export interface VaultFileItem extends UploadedFileItem {
+  relPath?: string;
   isDirectory?: boolean;
   fileCount?: number;
 }

@@ -131,6 +131,40 @@ export const LazyVaultFolderModal = createLazyComponent(() =>
   import('../components/VaultFolderModal.tsx').then((m) => ({ default: m.VaultFolderModal }))
 );
 
+export const LazyVaultMoveModal = createLazyComponent(() =>
+  import('../components/VaultMoveModal.tsx').then((m) => ({ default: m.VaultMoveModal }))
+);
+
+export const LazyVaultExplorerChrome = createLazyComponent(() =>
+  import('../components/VaultExplorerChrome.tsx').then((m) => ({
+    default: m.VaultExplorerChrome,
+  }))
+);
+
+export const LazyVaultInlineRenameForm = createLazyComponent(() =>
+  import('../components/VaultInlineRenameForm.tsx').then((m) => ({
+    default: m.VaultInlineRenameForm,
+  }))
+);
+
+export const LazyConfirmModal = createLazyComponent(() =>
+  import('../components/ConfirmModal.tsx').then((m) => ({
+    default: m.ConfirmModal,
+  }))
+);
+
+export const LazyVaultGridCard = createLazyComponent(() =>
+  import('../components/VaultGridCard.tsx').then((m) => ({
+    default: m.VaultGridCard,
+  }))
+);
+
+export const LazyVaultBulkActionBar = createLazyComponent(() =>
+  import('../components/VaultBulkActionBar.tsx').then((m) => ({
+    default: m.VaultBulkActionBar,
+  }))
+);
+
 export const LazyVaultOptionsPopover = createLazyComponent(() =>
   import('../components/VaultOptionsPopover.tsx').then((m) => ({ default: m.VaultOptionsPopover }))
 );

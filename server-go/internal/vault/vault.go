@@ -11,13 +11,16 @@ var (
 	ErrForbidden   = errors.New("forbidden vault path")
 	ErrNotFound    = errors.New("vault item not found")
 	ErrIsDir       = errors.New("vault path is a directory")
+	ErrNotDir      = errors.New("vault path is not a directory")
 	ErrConflict    = errors.New("destination already exists")
 	ErrInvalidName = errors.New("invalid filename")
+	ErrSelfMove    = errors.New("cannot move a folder into itself or a subfolder")
 )
 
 // Entry mirrors the JSON schema emitted by Node's GET /api/files endpoint.
 type Entry struct {
 	Name        string `json:"name"`
+	RelPath     string `json:"relPath,omitempty"`
 	IsDirectory bool   `json:"isDirectory"`
 	FileCount   int    `json:"fileCount,omitempty"`
 	Size        int64  `json:"size"`
@@ -205,4 +208,120 @@ func (s *Store) Rename(rawOldRel, rawNewLeaf string) (string, bool, error) {
 	}
 	s.InvalidateListCache()
 	return filepath.ToSlash(newClean), info.IsDir(), nil
+}
+
+func validateLeafSegment(raw string) (string, error) {
+	leaf := strings.TrimSpace(raw)
+	if leaf == "" || leaf == "." || leaf == ".." ||
+		strings.ContainsRune(leaf, '\x00') ||
+		strings.ContainsAny(leaf, `/\`) ||
+		strings.HasPrefix(leaf, ".") ||
+		len(leaf) > 255 {
+		return "", ErrInvalidName
+	}
+	return leaf, nil
+}
+
+// Mkdir creates a new directory at rawParentDir/rawLeafName (or Vault root when
+// rawParentDir is empty) strictly inside os.Root.
+func (s *Store) Mkdir(rawParentDir, rawLeafName string) (string, error) {
+	leaf, err := validateLeafSegment(rawLeafName)
+	if err != nil {
+		return "", err
+	}
+
+	parentClean := ""
+	if strings.TrimSpace(rawParentDir) != "" {
+		var pInfo os.FileInfo
+		parentClean, pInfo, err = s.resolveSafeEntry(strings.TrimSpace(rawParentDir))
+		if err != nil {
+			return "", err
+		}
+		if !pInfo.IsDir() {
+			return "", ErrNotDir
+		}
+	}
+
+	destClean := leaf
+	if parentClean != "" {
+		destClean = filepath.Join(parentClean, leaf)
+	}
+	if _, err := s.root.Lstat(destClean); err == nil {
+		return "", ErrConflict
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", ErrForbidden
+	}
+
+	if err := s.root.Mkdir(destClean, 0o755); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return "", ErrConflict
+		}
+		return "", err
+	}
+	s.InvalidateListCache()
+	return filepath.ToSlash(destClean), nil
+}
+
+// Move moves a file or directory from rawOldRel into rawDestDir (empty string
+// means Vault root) with optional rawNewLeaf override, strictly inside os.Root.
+func (s *Store) Move(rawOldRel, rawDestDir, rawNewLeaf string) (string, string, bool, bool, error) {
+	oldClean, info, err := s.resolveSafeEntry(strings.TrimSpace(rawOldRel))
+	if err != nil {
+		return "", "", false, false, err
+	}
+	oldSlash := filepath.ToSlash(oldClean)
+
+	destLeaf := filepath.Base(oldClean)
+	if strings.TrimSpace(rawNewLeaf) != "" {
+		destLeaf, err = validateLeafSegment(rawNewLeaf)
+		if err != nil {
+			return "", "", false, false, err
+		}
+	}
+
+	destParentClean := ""
+	destParentSlash := ""
+	if strings.TrimSpace(rawDestDir) != "" {
+		var pInfo os.FileInfo
+		destParentClean, pInfo, err = s.resolveSafeEntry(strings.TrimSpace(rawDestDir))
+		if err != nil {
+			return "", "", false, false, err
+		}
+		if !pInfo.IsDir() {
+			return "", "", false, false, ErrNotDir
+		}
+		destParentSlash = filepath.ToSlash(destParentClean)
+	}
+
+	if info.IsDir() && destParentSlash != "" {
+		if destParentSlash == oldSlash || strings.HasPrefix(destParentSlash, oldSlash+"/") {
+			return "", "", false, false, ErrSelfMove
+		}
+	}
+
+	newClean := destLeaf
+	if destParentClean != "" {
+		newClean = filepath.Join(destParentClean, destLeaf)
+	}
+	newSlash := filepath.ToSlash(newClean)
+
+	if info.IsDir() && strings.HasPrefix(newSlash, oldSlash+"/") {
+		return "", "", false, false, ErrSelfMove
+	}
+
+	if newSlash == oldSlash {
+		return oldSlash, newSlash, info.IsDir(), true, nil
+	}
+
+	if _, err := s.root.Lstat(newClean); err == nil {
+		return "", "", false, false, ErrConflict
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", "", false, false, ErrForbidden
+	}
+
+	if err := s.root.Rename(oldClean, newClean); err != nil {
+		return "", "", false, false, err
+	}
+	s.InvalidateListCache()
+	return oldSlash, newSlash, info.IsDir(), false, nil
 }

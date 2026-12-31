@@ -1433,6 +1433,62 @@ func (s *Store) Restore(links []PersistedLink) {
 	}
 }
 
+// MigratePath rewrites active send share link paths when a file or folder is moved
+// from oldRel to newRel inside the vault. Returns true if any link was updated.
+func (s *Store) MigratePath(oldRel, newRel string, isDir bool) bool {
+	oldCanon := NormalizeCanonicalRelPath(oldRel)
+	newCanon := NormalizeCanonicalRelPath(newRel)
+	if oldCanon == "" || newCanon == "" || oldCanon == newCanon {
+		return false
+	}
+	oldPrefix := oldCanon + "/"
+	rewrite := func(candidate string) (string, bool) {
+		canon := NormalizeCanonicalRelPath(candidate)
+		if canon == "" {
+			return "", false
+		}
+		if canon == oldCanon {
+			return newCanon, true
+		}
+		if isDir && strings.HasPrefix(canon, oldPrefix) {
+			return newCanon + canon[len(oldCanon):], true
+		}
+		return "", false
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	migrated := false
+	for _, l := range s.byID {
+		if l.Revoked || l.Mode == "receive" {
+			continue
+		}
+		changed := false
+		if len(l.items) > 0 {
+			for i := range l.items {
+				if updated, ok := rewrite(l.items[i].RelPath); ok {
+					l.items[i].RelPath = updated
+					l.items[i].Name = path.Base(updated)
+					changed = true
+				}
+			}
+			if changed && len(l.items) == 1 {
+				l.Path = l.items[0].RelPath
+				l.Name = l.items[0].Name
+			}
+		} else if updated, ok := rewrite(l.Path); ok {
+			l.Path = updated
+			l.Name = path.Base(updated)
+			changed = true
+		}
+		if changed {
+			migrated = true
+		}
+	}
+	return migrated
+}
+
 // ReadABENC2HeaderPrefixForPath reads strictly the authenticated ABENC2 prefix for a specific
 // vault file path without consuming share link download quota.
 func ReadABENC2HeaderPrefixForPath(store *vault.Store, relPath, name string, isDir bool) ([]byte, error) {

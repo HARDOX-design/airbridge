@@ -2,6 +2,7 @@ import React from 'react';
 import {
   Download,
   Eye,
+  FolderInput,
   FolderOpen,
   Link2,
   Loader2,
@@ -40,6 +41,7 @@ export interface VaultItemActionBarProps {
   encryptedMenuCloseSignal?: number;
   revealTitle?: string;
   onRename?: () => void;
+  onMove?: () => void;
   onOpenFolder?: () => void;
   onPreview?: () => void;
   onDecrypt?: () => void;
@@ -68,6 +70,7 @@ const VaultItemActionBarComponent: React.FC<VaultItemActionBarProps> = ({
   encryptedMenuCloseSignal,
   revealTitle,
   onRename,
+  onMove,
   onOpenFolder,
   onPreview,
   onDecrypt,
@@ -96,6 +99,19 @@ const VaultItemActionBarComponent: React.FC<VaultItemActionBarProps> = ({
       aria-label={`${t('common.rename')} ${itemName}`}
     >
       <SquarePen className="w-4 h-4" />
+    </button>
+  ) : null;
+
+  const moveButton = onMove ? (
+    <button
+      type="button"
+      onClick={onMove}
+      className="apple-press w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
+      style={{ color: 'var(--text-secondary)' }}
+      title={t('fileTransfer.moveItem')}
+      aria-label={t('fileTransfer.moveItemAria', { name: itemName })}
+    >
+      <FolderInput className="w-4 h-4" />
     </button>
   ) : null;
 
@@ -262,6 +278,7 @@ const VaultItemActionBarComponent: React.FC<VaultItemActionBarProps> = ({
 
           <div className="flex items-center gap-1">
             {renameButton}
+            {moveButton}
             {overflowMenu}
             {previewButton}
             {shareButton}
@@ -303,6 +320,7 @@ const VaultItemActionBarComponent: React.FC<VaultItemActionBarProps> = ({
   return (
     <div className="flex items-center gap-1 shrink-0">
       {renameButton}
+      {moveButton}
       {openFolderButton}
       {previewButton}
       {primaryButton}
