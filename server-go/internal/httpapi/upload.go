@@ -74,6 +74,26 @@ func parseMtimesJSON(raw []byte) ([]optionalMtime, bool) {
 	return out, true
 }
 
+func parseMultipartMtimeField(formName string, val []byte, mtimesList []optionalMtime) []optionalMtime {
+	switch formName {
+	case "mtimes":
+		if parsed, ok := parseMtimesJSON(val); ok {
+			return parsed
+		}
+	case "mtimeMs":
+		trimmed := strings.TrimSpace(string(val))
+		if strings.HasPrefix(trimmed, "[") {
+			if parsed, ok := parseMtimesJSON(val); ok {
+				return parsed
+			}
+		} else {
+			t, ok := parseValidMtimeMs(trimmed)
+			return append(mtimesList, optionalMtime{t: t, valid: ok})
+		}
+	}
+	return mtimesList
+}
+
 type multipartUploadConfig struct {
 	singleFile        bool
 	parseFormFields   bool
@@ -225,7 +245,12 @@ func (s *Server) executeMultipartUpload(w http.ResponseWriter, r *http.Request, 
 	}
 	defer release()
 
+	type savedMtimeTarget struct {
+		rel     string
+		fileIdx int
+	}
 	saved := make([]uploadedItem, 0)
+	savedTargets := make([]savedMtimeTarget, 0)
 	skipped := make([]skippedItem, 0)
 	var pathsList []string
 	var mtimesList []optionalMtime
@@ -252,20 +277,8 @@ func (s *Server) executeMultipartUpload(w http.ResponseWriter, r *http.Request, 
 				switch part.FormName() {
 				case "paths":
 					_ = json.Unmarshal(val, &pathsList)
-				case "mtimes":
-					if parsed, ok := parseMtimesJSON(val); ok {
-						mtimesList = parsed
-					}
-				case "mtimeMs":
-					trimmed := strings.TrimSpace(string(val))
-					if strings.HasPrefix(trimmed, "[") {
-						if parsed, ok := parseMtimesJSON(val); ok {
-							mtimesList = parsed
-						}
-					} else {
-						t, ok := parseValidMtimeMs(trimmed)
-						mtimesList = append(mtimesList, optionalMtime{t: t, valid: ok})
-					}
+				case "mtimes", "mtimeMs":
+					mtimesList = parseMultipartMtimeField(part.FormName(), val, mtimesList)
 				case "collisionPolicy":
 					if p := strings.TrimSpace(string(val)); p != "" {
 						requestedPolicy = p
@@ -276,13 +289,10 @@ func (s *Server) executeMultipartUpload(w http.ResponseWriter, r *http.Request, 
 			}
 			continue
 		}
+		curIdx := fileIdx
 		relCandidate := name
-		if cfg.parseFormFields && fileIdx < len(pathsList) && strings.TrimSpace(pathsList[fileIdx]) != "" {
-			relCandidate = pathsList[fileIdx]
-		}
-		var fileMtime optionalMtime
-		if cfg.parseFormFields && fileIdx < len(mtimesList) {
-			fileMtime = mtimesList[fileIdx]
+		if cfg.parseFormFields && curIdx < len(pathsList) && strings.TrimSpace(pathsList[curIdx]) != "" {
+			relCandidate = pathsList[curIdx]
 		}
 		fileIdx++
 		effectivePolicy := s.resolveUploadCollisionPolicy(r, requestedPolicy)
@@ -337,9 +347,6 @@ func (s *Server) executeMultipartUpload(w http.ResponseWriter, r *http.Request, 
 				return
 			}
 		}
-		if !wasSkipped && fileMtime.valid {
-			_ = store.SetMtime(savedRel, fileMtime.t)
-		}
 		if cfg.singleFile {
 			item := uploadedItem{Name: path.Base(savedRel), RelativePath: savedRel, Size: written}
 			s.hub.Broadcast(map[string]any{"type": "files_uploaded", "files": []uploadedItem{item}})
@@ -350,7 +357,16 @@ func (s *Server) executeMultipartUpload(w http.ResponseWriter, r *http.Request, 
 			skipped = append(skipped, skippedItem{Name: path.Base(savedRel), RelativePath: savedRel})
 			continue
 		}
+		savedTargets = append(savedTargets, savedMtimeTarget{rel: savedRel, fileIdx: curIdx})
 		saved = append(saved, uploadedItem{Name: path.Base(savedRel), RelativePath: savedRel, Size: written})
+	}
+
+	if cfg.parseFormFields && len(mtimesList) > 0 {
+		for _, target := range savedTargets {
+			if target.fileIdx < len(mtimesList) && mtimesList[target.fileIdx].valid {
+				_ = store.SetMtime(target.rel, mtimesList[target.fileIdx].t)
+			}
+		}
 	}
 
 	if len(saved) == 0 && len(skipped) == 0 {

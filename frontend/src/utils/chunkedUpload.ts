@@ -31,6 +31,10 @@ import {
   watchUploadActivity,
 } from './uploadActivityWatchdog';
 import { runUploadPreflight } from './uploadPreflight.ts';
+import {
+  buildBatchUploadFormData,
+  buildChunkUploadFormData,
+} from './uploadMetadata.ts';
 
 export { computeServerPacedResponseTimeoutMs, watchUploadActivity };
 
@@ -564,19 +568,6 @@ async function prepareItemForUpload(
   }
 }
 
-function appendUploadOptions(formData: FormData, options?: UploadOptions) {
-  if (!options) return;
-  if (Array.isArray(options.recipients) && options.recipients.length > 0) {
-    formData.append('recipients', JSON.stringify(options.recipients));
-  }
-  if (options.maxDownloads && options.maxDownloads > 0) {
-    formData.append('maxDownloads', String(options.maxDownloads));
-  }
-  if (options.expiresMinutes && options.expiresMinutes > 0) {
-    formData.append('expiresMinutes', String(options.expiresMinutes));
-  }
-}
-
 /**
  * Notifies the server to delete temporary chunk/.part files for an aborted chunked upload.
  */
@@ -679,20 +670,20 @@ function uploadOneChunk(
       ? await encryptAbenc2Range(file, abenc2Session, start, end)
       : file.slice(start, end);
     if (signal?.aborted) throw createAbortError();
-    const formData = new FormData();
-    formData.append('fileId', fileId);
-    formData.append('chunkIndex', String(chunkIndex));
-    formData.append('totalChunks', String(totalChunks));
-    formData.append('chunkSize', String(chunkSize));
-    formData.append('filename', effectiveFileName);
-    formData.append('relativePath', relativePath);
-    formData.append('sender', sender);
-    formData.append('fileSize', String(effectiveFileSize));
-    if (expectedSha256) {
-      formData.append('expectedSha256', expectedSha256);
-    }
-    appendUploadOptions(formData, options);
-    formData.append('chunk', chunkBlob, effectiveFileName);
+    const formData = buildChunkUploadFormData({
+      fileId,
+      chunkIndex,
+      totalChunks,
+      chunkSize,
+      filename: effectiveFileName,
+      relativePath,
+      sender,
+      fileSize: effectiveFileSize,
+      chunkBlob,
+      file,
+      expectedSha256,
+      options,
+    });
 
     return sendXhrFormData<any>({
       endpoint: '/api/upload-parallel',
@@ -1039,16 +1030,11 @@ async function uploadSmallBatch(
     await Promise.all(hashWorkers);
   }
   if (signal?.aborted) throw createAbortError();
-  const formData = new FormData();
-  const paths = batch.map((item) => item.relativePath);
-  formData.append('paths', JSON.stringify(paths));
-  if (!skipBatchHash) {
-    formData.append('expectedSha256s', JSON.stringify(expectedSha256s));
-  }
-  formData.append('sender', sender);
-  appendUploadOptions(formData, options);
-  batch.forEach(({ file, relativePath }) => {
-    formData.append('files', file, relativePath);
+  const formData = buildBatchUploadFormData({
+    items: batch,
+    sender,
+    expectedSha256s: skipBatchHash ? null : expectedSha256s,
+    options,
   });
 
   await sendXhrFormData<void>({

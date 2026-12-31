@@ -31,6 +31,11 @@ export default defineConfig({
             { name: 'vendor-react', test: /node_modules\/(react|react-dom|scheduler)\// },
             { name: 'vendor-icons', test: /node_modules\/lucide-react/ },
             { name: 'vendor-qr', test: /node_modules\/(qrcode|qrcode\.react)/ },
+            {
+              name: 'uploadPreflight',
+              test: /src\/utils\/(uploadPreflight|uploadMetadata)\.ts$/,
+              includeDependenciesRecursively: false,
+            },
           ],
         },
       },

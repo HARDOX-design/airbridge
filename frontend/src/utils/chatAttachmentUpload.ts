@@ -6,6 +6,7 @@ import {
   type ChatAttachmentUploadResult,
 } from './chatAttachments.ts';
 import { runUploadPreflight } from './uploadPreflight.ts';
+import { buildBatchUploadFormData } from './uploadMetadata.ts';
 
 export interface ChatAttachmentUploadItem {
   file: File;
@@ -108,15 +109,12 @@ export async function uploadChatAttachmentsWithPreflight(
     phase: 'uploading',
   });
 
-  const formData = new FormData();
-  formData.append('sender', params.sender || 'Unknown Device');
-  if (Array.isArray(params.recipients) && params.recipients.length > 0) {
-    formData.append('recipients', JSON.stringify(params.recipients));
-  }
-  formData.append('paths', JSON.stringify(activeItems.map((item) => item.relativePath)));
-  for (const item of activeItems) {
-    formData.append('files', item.file, item.file.name);
-  }
+  const formData = buildBatchUploadFormData({
+    items: activeItems,
+    sender: params.sender || 'Unknown Device',
+    options: { recipients: params.recipients },
+    filePartName: 'fileName',
+  });
 
   const xhrFactory = params.createXhr ?? (() => new XMLHttpRequest());
 

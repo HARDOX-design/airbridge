@@ -1427,6 +1427,7 @@ func (s *Server) handleShareUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var pathsList []string
+	var mtimesList []optionalMtime
 	fileIdx := 0
 	var totalBytes int64
 
@@ -1447,8 +1448,11 @@ func (s *Server) handleShareUpload(w http.ResponseWriter, r *http.Request) {
 		if fileName == "" {
 			val, _ := io.ReadAll(io.LimitReader(part, 256*1024))
 			_ = part.Close()
-			if part.FormName() == "paths" {
+			switch part.FormName() {
+			case "paths":
 				_ = json.Unmarshal(val, &pathsList)
+			case "mtimes", "mtimeMs":
+				mtimesList = parseMultipartMtimeField(part.FormName(), val, mtimesList)
 			}
 			continue
 		}
@@ -1547,6 +1551,14 @@ func (s *Server) handleShareUpload(w http.ResponseWriter, r *http.Request) {
 			claim.Consume()
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": bErr.Error()})
 			return
+		}
+	}
+
+	if len(mtimesList) > 0 {
+		for i, rel := range writtenRels {
+			if i < len(mtimesList) && mtimesList[i].valid {
+				_ = store.SetMtime(rel, mtimesList[i].t)
+			}
 		}
 	}
 
