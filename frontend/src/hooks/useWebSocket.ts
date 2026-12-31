@@ -12,6 +12,7 @@ import {
   type MediaAction,
   type RemoteMediaState,
 } from '../utils/remoteMedia';
+import type { RemoteInputActivity } from '../utils/remoteInput';
 import type { HostClipboardStatus } from '../utils/networkDiagnostics';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { SoundEffects } from '../components/SoundEffects';
@@ -275,6 +276,7 @@ export interface RoomSettings {
   collisionPolicy?: CollisionPolicy;
   requireReceiveReview?: boolean;
   allowRemoteMediaControl?: boolean;
+  allowRemoteInput?: boolean;
 }
 
 export interface HostClipboardSyncPolicy {
@@ -624,9 +626,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     collisionPolicy: 'auto_suffix',
     requireReceiveReview: false,
     allowRemoteMediaControl: false,
+    allowRemoteInput: false,
   };
   const [roomSettings, setRoomSettings] = useState<RoomSettings>(defaultRoomSettings);
   const [mediaState, setMediaState] = useState<RemoteMediaState | null>(null);
+  const [remoteInputActivity, setRemoteInputActivity] = useState<RemoteInputActivity | null>(null);
+  const lastInputErrorToastAtRef = useRef<number>(0);
   const confirmedRoomSettingsRef = useRef<RoomSettings>(defaultRoomSettings);
   const roomSettingsRequestSeqRef = useRef(0);
   const lastConfirmedRoomSettingsSeqRef = useRef(0);
@@ -1477,6 +1482,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 if (data.roomSettings.allowRemoteMediaControl === false) {
                   setMediaState((prev) => (prev ? { ...prev, enabled: false } : prev));
                 }
+                if (data.roomSettings.allowRemoteInput === false) {
+                  setRemoteInputActivity(null);
+                }
               } else if (nextDownloadsDir) {
                 setServerInfo((prev) => prev ? { ...prev, downloadsDir: nextDownloadsDir } : prev);
               }
@@ -2004,6 +2012,31 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 data.reason === 'disabled_by_host'
               ) {
                 setMediaState((prev) => (prev ? { ...prev, enabled: false } : prev));
+              }
+              break;
+            }
+
+            case 'remote_input_activity': {
+              setRemoteInputActivity(
+                data.active
+                  ? {
+                      active: true,
+                      deviceName: typeof data.deviceName === 'string' ? data.deviceName : undefined,
+                      timestamp: typeof data.timestamp === 'number' ? data.timestamp : Date.now(),
+                    }
+                  : null
+              );
+              break;
+            }
+
+            case 'input_error': {
+              const now = Date.now();
+              if (now - lastInputErrorToastAtRef.current >= 1500) {
+                lastInputErrorToastAtRef.current = now;
+                const code = data.code;
+                void import('../utils/remoteInput').then(({ resolveInputErrorTranslationKey }) => {
+                  showToast(translate(getActiveLocale(), resolveInputErrorTranslationKey(code)), 'error');
+                });
               }
               break;
             }
@@ -3271,6 +3304,16 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     [isOfficeLocked, showToast]
   );
 
+  const sendRemoteInput = useCallback(
+    (payload: Record<string, unknown>): boolean => {
+      const ws = wsRef.current;
+      if (isOfficeLocked || !ws || ws.readyState !== WebSocket.OPEN) return false;
+      ws.send(JSON.stringify(payload));
+      return true;
+    },
+    [isOfficeLocked]
+  );
+
   const updateDeviceName = useCallback((newName: string) => {
     setDeviceName(newName);
     localStorage.setItem('airbridge_device_name', newName);
@@ -4100,6 +4143,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     sendMediaCommand,
     setHostVolume,
     setHostMute,
+    remoteInputActivity,
+    sendRemoteInput,
     sendChatMessage,
     queueChatMessage,
     updateOutboxMessage,

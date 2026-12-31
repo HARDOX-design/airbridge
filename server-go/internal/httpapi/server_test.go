@@ -275,7 +275,7 @@ func TestInfoCapabilitiesAndUnmatchedAPI(t *testing.T) {
 		t.Fatalf("expected 200 from /api/info, got %d", infoRes.StatusCode)
 	}
 	var info struct {
-		Capabilities map[string]bool `json:"capabilities"`
+		Capabilities map[string]any `json:"capabilities"`
 	}
 	if err := json.NewDecoder(infoRes.Body).Decode(&info); err != nil {
 		t.Fatal(err)
@@ -296,16 +296,30 @@ func TestInfoCapabilitiesAndUnmatchedAPI(t *testing.T) {
 		"openUrl":            true,
 		"remoteMediaControl": true,
 	}
-	if len(info.Capabilities) != len(expectedFlags) {
-		t.Fatalf("expected %d capability flags, got %d: %#v", len(expectedFlags), len(info.Capabilities), info.Capabilities)
+	if len(info.Capabilities) != len(expectedFlags)+1 {
+		t.Fatalf("expected %d capability entries, got %d: %#v", len(expectedFlags)+1, len(info.Capabilities), info.Capabilities)
 	}
 	for flag, want := range expectedFlags {
-		val, ok := info.Capabilities[flag]
+		rawVal, ok := info.Capabilities[flag]
 		if !ok {
 			t.Fatalf("missing capability flag %q in /api/info: %#v", flag, info.Capabilities)
 		}
-		if val != want {
-			t.Fatalf("expected capability flag %q to be %v on Go server, got %v", flag, want, val)
+		val, isBool := rawVal.(bool)
+		if !isBool || val != want {
+			t.Fatalf("expected capability flag %q to be %v on Go server, got %#v", flag, want, rawVal)
+		}
+	}
+	rawInputCap, ok := info.Capabilities["remoteInputControl"]
+	if !ok {
+		t.Fatalf("missing remoteInputControl capability object in /api/info: %#v", info.Capabilities)
+	}
+	inputCap, isMap := rawInputCap.(map[string]any)
+	if !isMap {
+		t.Fatalf("expected remoteInputControl to be an object, got %#v", rawInputCap)
+	}
+	for _, field := range []string{"pointer", "keyboard", "presenter", "permissionRequired"} {
+		if _, exists := inputCap[field]; !exists {
+			t.Fatalf("missing remoteInputControl.%s field: %#v", field, inputCap)
 		}
 	}
 

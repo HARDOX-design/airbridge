@@ -1,3 +1,12 @@
+export interface RemoteInputCapability {
+  pointer: boolean;
+  keyboard: boolean;
+  presenter: boolean;
+  permissionRequired?: boolean;
+  platform?: string;
+  backend?: string;
+}
+
 export interface ServerCapabilities {
   qrJoinTickets?: boolean;
   pairingEvents?: boolean;
@@ -13,6 +22,7 @@ export interface ServerCapabilities {
   folderPicker?: boolean;
   openUrl?: boolean;
   remoteMediaControl?: boolean;
+  remoteInputControl?: boolean | RemoteInputCapability;
 }
 
 export type ServerCapabilityKey = keyof ServerCapabilities;

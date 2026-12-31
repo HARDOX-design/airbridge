@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ursishant/airbridge/server-go/internal/clipimg"
+	"github.com/ursishant/airbridge/server-go/internal/osinput"
 	"github.com/ursishant/airbridge/server-go/internal/osmedia"
 	"github.com/ursishant/airbridge/server-go/internal/state"
 	"github.com/ursishant/airbridge/server-go/internal/ws"
@@ -33,15 +34,19 @@ type RoomDirectoryEntry struct {
 }
 
 const (
-	defaultSendQueueSize        = 64
-	defaultPingInterval         = 25 * time.Second
-	defaultPongWait             = 60 * time.Second
-	defaultWriteTimeout         = 10 * time.Second
-	maxOpenURLLength            = 2048
-	openURLRateLimitMax         = 5
-	openURLRateLimitWindow      = 10 * time.Second
-	mediaControlRateLimitMax    = 20
-	mediaControlRateLimitWindow = 10 * time.Second
+	defaultSendQueueSize         = 64
+	defaultPingInterval          = 25 * time.Second
+	defaultPongWait              = 60 * time.Second
+	defaultWriteTimeout          = 10 * time.Second
+	maxOpenURLLength             = 2048
+	openURLRateLimitMax          = 5
+	openURLRateLimitWindow       = 10 * time.Second
+	mediaControlRateLimitMax     = 20
+	mediaControlRateLimitWindow  = 10 * time.Second
+	inputPointerRateLimitMax     = 75
+	inputPointerRateLimitWindow  = time.Second
+	inputDiscreteRateLimitMax    = 40
+	inputDiscreteRateLimitWindow = time.Second
 )
 
 type outboundKind uint8
@@ -59,18 +64,23 @@ type outboundMsg struct {
 }
 
 type client struct {
-	initMu         sync.RWMutex
-	conn           *ws.Conn
-	isHost         bool
-	info           state.DeviceInfo
-	send           chan outboundMsg
-	done           chan struct{}
-	closeOnce      sync.Once
-	unregOnce      sync.Once
-	openURLMu      sync.Mutex
-	openURLTimes   []time.Time
-	mediaCtrlMu    sync.Mutex
-	mediaCtrlTimes []time.Time
+	initMu                sync.RWMutex
+	conn                  *ws.Conn
+	isHost                bool
+	info                  state.DeviceInfo
+	send                  chan outboundMsg
+	done                  chan struct{}
+	closeOnce             sync.Once
+	unregOnce             sync.Once
+	openURLMu             sync.Mutex
+	openURLTimes          []time.Time
+	mediaCtrlMu           sync.Mutex
+	mediaCtrlTimes        []time.Time
+	inputPtrMu            sync.Mutex
+	inputPtrTimes         []time.Time
+	lastInputPtrRateErrAt time.Time
+	inputDiscMu           sync.Mutex
+	inputDiscTimes        []time.Time
 }
 
 func (c *client) allowOpenURLRequest(now time.Time) bool {
@@ -106,6 +116,52 @@ func (c *client) allowMediaControlRequest(now time.Time) bool {
 		return false
 	}
 	c.mediaCtrlTimes = append(kept, now)
+	return true
+}
+
+func (c *client) allowInputPointerFrame(now time.Time) bool {
+	c.inputPtrMu.Lock()
+	defer c.inputPtrMu.Unlock()
+	cutoff := now.Add(-inputPointerRateLimitWindow)
+	kept := c.inputPtrTimes[:0]
+	for _, ts := range c.inputPtrTimes {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) >= inputPointerRateLimitMax {
+		c.inputPtrTimes = kept
+		return false
+	}
+	c.inputPtrTimes = append(kept, now)
+	return true
+}
+
+func (c *client) shouldEmitPointerRateLimitError(now time.Time) bool {
+	c.inputPtrMu.Lock()
+	defer c.inputPtrMu.Unlock()
+	if now.Sub(c.lastInputPtrRateErrAt) < 500*time.Millisecond {
+		return false
+	}
+	c.lastInputPtrRateErrAt = now
+	return true
+}
+
+func (c *client) allowInputDiscreteEvent(now time.Time) bool {
+	c.inputDiscMu.Lock()
+	defer c.inputDiscMu.Unlock()
+	cutoff := now.Add(-inputDiscreteRateLimitWindow)
+	kept := c.inputDiscTimes[:0]
+	for _, ts := range c.inputDiscTimes {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) >= inputDiscreteRateLimitMax {
+		c.inputDiscTimes = kept
+		return false
+	}
+	c.inputDiscTimes = append(kept, now)
 	return true
 }
 
@@ -201,6 +257,86 @@ type Hub struct {
 	mediaCtrl              *osmedia.Controller
 	onMediaSettingsChanged func()
 	onMediaStateBroadcast  func(osmedia.MediaState)
+	inputCtrl              *osinput.Controller
+	inputActivityMu        sync.Mutex
+	lastInputActivityAt    time.Time
+	lastInputActivityDevID string
+}
+
+// SetInputController attaches an OS input controller to the hub.
+func (h *Hub) SetInputController(ctrl *osinput.Controller) {
+	h.mu.Lock()
+	h.inputCtrl = ctrl
+	h.mu.Unlock()
+}
+
+func (h *Hub) activeInputController() *osinput.Controller {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.inputCtrl == nil {
+		h.inputCtrl = osinput.New(osinput.Config{})
+	}
+	return h.inputCtrl
+}
+
+// InputCapabilities returns the host's remote input capability descriptor.
+func (h *Hub) InputCapabilities() osinput.Capabilities {
+	return h.activeInputController().Capabilities()
+}
+
+// NotifyInputSettingsChanged shuts down idle input drivers and clears host activity when disabled.
+func (h *Hub) NotifyInputSettingsChanged(enabled bool) {
+	if !enabled {
+		h.activeInputController().Shutdown()
+		h.notifyHostRemoteInputActivity(false, "", "", "disabled_by_host", true)
+	}
+}
+
+func (h *Hub) notifyHostRemoteInputActivity(active bool, deviceID, deviceName, kind string, force bool) {
+	now := time.Now()
+	h.inputActivityMu.Lock()
+	if active && !force && deviceID == h.lastInputActivityDevID && now.Sub(h.lastInputActivityAt) < time.Second {
+		h.inputActivityMu.Unlock()
+		return
+	}
+	if active {
+		h.lastInputActivityAt = now
+		h.lastInputActivityDevID = deviceID
+	} else {
+		h.lastInputActivityAt = time.Time{}
+		h.lastInputActivityDevID = ""
+	}
+	h.inputActivityMu.Unlock()
+
+	msg := map[string]any{
+		"type":      "remote_input_activity",
+		"active":    active,
+		"timestamp": now.UnixMilli(),
+	}
+	if deviceID != "" {
+		msg["deviceId"] = deviceID
+	}
+	if deviceName != "" {
+		msg["deviceName"] = deviceName
+	}
+	if kind != "" {
+		msg["kind"] = kind
+	}
+	rawMsg, err := json.Marshal(msg)
+	if err != nil {
+		return
+	}
+	h.mu.RLock()
+	hosts := make([]*client, 0, len(h.clients))
+	for cl := range h.clients {
+		if cl.isHost {
+			hosts = append(hosts, cl)
+		}
+	}
+	h.mu.RUnlock()
+	for _, hc := range hosts {
+		h.sendText(hc, rawMsg)
+	}
 }
 
 // SetMediaHooks attaches an OS media controller and poller callbacks.
@@ -1617,6 +1753,178 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 			"type":    "media_state_update",
 			"payload": nextState,
 		})
+
+	case "input_session_end":
+		h.notifyHostRemoteInputActivity(false, c.info.ID, c.info.Name, "session_end", true)
+
+	case "input_pointer_delta", "input_mouse_action", "input_keyboard", "presenter_command":
+		now := time.Now()
+		isPointerFrame := env.Type == "input_pointer_delta"
+		allowed := false
+		if isPointerFrame {
+			allowed = c.allowInputPointerFrame(now)
+		} else {
+			allowed = c.allowInputDiscreteEvent(now)
+		}
+		if !allowed {
+			if !isPointerFrame || c.shouldEmitPointerRateLimitError(now) {
+				h.sendJSON(c, map[string]any{
+					"type":    "input_error",
+					"code":    "RATE_LIMITED",
+					"reason":  "rate_limited",
+					"message": "Too many remote input events. Please slow down slightly.",
+				})
+			}
+			return
+		}
+		rs := h.state.RoomSettings()
+		if !rs.AllowRemoteInput {
+			h.sendJSON(c, map[string]any{
+				"type":    "input_error",
+				"code":    "PERMISSION_DENIED",
+				"reason":  "disabled_by_host",
+				"message": "Remote input is disabled by the room host",
+			})
+			return
+		}
+		ctrl := h.activeInputController()
+		var cmdErr *osinput.CommandError
+		switch env.Type {
+		case "input_pointer_delta":
+			var top struct {
+				DX      *float64 `json:"dx"`
+				DY      *float64 `json:"dy"`
+				ScrollX *float64 `json:"scrollX"`
+				ScrollY *float64 `json:"scrollY"`
+			}
+			_ = json.Unmarshal(raw, &top)
+			if (top.DX == nil || top.DY == nil) && len(env.Payload) > 0 {
+				var sub struct {
+					DX      *float64 `json:"dx"`
+					DY      *float64 `json:"dy"`
+					ScrollX *float64 `json:"scrollX"`
+					ScrollY *float64 `json:"scrollY"`
+				}
+				_ = json.Unmarshal(env.Payload, &sub)
+				if top.DX == nil {
+					top.DX = sub.DX
+				}
+				if top.DY == nil {
+					top.DY = sub.DY
+				}
+				if top.ScrollX == nil {
+					top.ScrollX = sub.ScrollX
+				}
+				if top.ScrollY == nil {
+					top.ScrollY = sub.ScrollY
+				}
+			}
+			if top.DX == nil || top.DY == nil {
+				cmdErr = &osinput.CommandError{
+					Code:    "INVALID_ARGUMENT",
+					Reason:  "invalid_delta",
+					Message: "Pointer deltas dx and dy must be finite numbers",
+				}
+			} else {
+				var sx, sy float64
+				if top.ScrollX != nil {
+					sx = *top.ScrollX
+				}
+				if top.ScrollY != nil {
+					sy = *top.ScrollY
+				}
+				cmdErr = ctrl.MovePointerDelta(*top.DX, *top.DY, sx, sy)
+			}
+
+		case "input_mouse_action":
+			var top struct {
+				Action  string   `json:"action"`
+				Button  string   `json:"button"`
+				ScrollX *float64 `json:"scrollX"`
+				ScrollY *float64 `json:"scrollY"`
+			}
+			_ = json.Unmarshal(raw, &top)
+			if top.Action == "" && len(env.Payload) > 0 {
+				var sub struct {
+					Action  string   `json:"action"`
+					Button  string   `json:"button"`
+					ScrollX *float64 `json:"scrollX"`
+					ScrollY *float64 `json:"scrollY"`
+				}
+				_ = json.Unmarshal(env.Payload, &sub)
+				if top.Action == "" {
+					top.Action = sub.Action
+				}
+				if top.Button == "" {
+					top.Button = sub.Button
+				}
+				if top.ScrollX == nil {
+					top.ScrollX = sub.ScrollX
+				}
+				if top.ScrollY == nil {
+					top.ScrollY = sub.ScrollY
+				}
+			}
+			var sx, sy float64
+			if top.ScrollX != nil {
+				sx = *top.ScrollX
+			}
+			if top.ScrollY != nil {
+				sy = *top.ScrollY
+			}
+			cmdErr = ctrl.MouseAction(top.Action, top.Button, sx, sy)
+
+		case "input_keyboard":
+			var top struct {
+				Text      string   `json:"text"`
+				Key       string   `json:"key"`
+				Modifiers []string `json:"modifiers"`
+			}
+			_ = json.Unmarshal(raw, &top)
+			if top.Text == "" && top.Key == "" && len(env.Payload) > 0 {
+				var sub struct {
+					Text      string   `json:"text"`
+					Key       string   `json:"key"`
+					Modifiers []string `json:"modifiers"`
+				}
+				_ = json.Unmarshal(env.Payload, &sub)
+				if top.Text == "" {
+					top.Text = sub.Text
+				}
+				if top.Key == "" {
+					top.Key = sub.Key
+				}
+				if len(top.Modifiers) == 0 {
+					top.Modifiers = sub.Modifiers
+				}
+			}
+			cmdErr = ctrl.KeyboardInput(top.Text, top.Key, top.Modifiers)
+
+		case "presenter_command":
+			var top struct {
+				Action string `json:"action"`
+			}
+			_ = json.Unmarshal(raw, &top)
+			if top.Action == "" && len(env.Payload) > 0 {
+				var sub struct {
+					Action string `json:"action"`
+				}
+				_ = json.Unmarshal(env.Payload, &sub)
+				top.Action = sub.Action
+			}
+			cmdErr = ctrl.PresenterCommand(top.Action)
+		}
+
+		if cmdErr != nil {
+			h.sendJSON(c, map[string]any{
+				"type":    "input_error",
+				"code":    cmdErr.Code,
+				"reason":  cmdErr.Reason,
+				"message": cmdErr.Message,
+			})
+			return
+		}
+		h.notifyHostRemoteInputActivity(true, c.info.ID, c.info.Name, env.Type, false)
 
 	case "direct_signal":
 		var p struct {

@@ -155,6 +155,12 @@ func (s *Server) handleOfficeRoomSettings(w http.ResponseWriter, r *http.Request
 			cur.AllowRemoteMediaControl = b
 		}
 	}
+	if v, ok := raw["allowRemoteInput"]; ok {
+		var b bool
+		if err := json.Unmarshal(v, &b); err == nil {
+			cur.AllowRemoteInput = b
+		}
+	}
 
 	if v, ok := raw["collisionPolicy"]; ok {
 		var cp string
@@ -170,6 +176,7 @@ func (s *Server) handleOfficeRoomSettings(w http.ResponseWriter, r *http.Request
 	updated := s.state.SetRoomSettings(cur)
 	s.saveConfigState()
 	s.hub.NotifyMediaSettingsChanged()
+	s.hub.NotifyInputSettingsChanged(updated.AllowRemoteInput)
 
 	s.hub.Broadcast(map[string]any{
 		"type":         "room_settings_updated",

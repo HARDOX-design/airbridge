@@ -14,8 +14,8 @@ const INDEX_HTML_PATH = path.join(PUBLIC_DIR, 'index.html');
 // 350 kB entry bundle budget (decimal kilobytes, matching Vite build output)
 const ENTRY_BUDGET_BYTES = 350_000;
 // Initial dashboard static JS gzipped budget (adjusted for PRs #360, #413-#416, #420,
-// #425-#500, #477/#485/#495/#508/#510/#516/#522, and the lazy /join route registration)
-const INITIAL_DASHBOARD_GZIP_BUDGET_BYTES = 262_000;
+// #425-#500, #477/#485/#495/#508/#510/#516/#522, lazy /join, and lazy remote input banner)
+const INITIAL_DASHBOARD_GZIP_BUDGET_BYTES = 263_000;
 
 function listSourceFiles(dir: string): string[] {
   const results: string[] = [];
@@ -227,8 +227,8 @@ describe('frontend production bundle budget', () => {
       `RoomDashboardApp chunk (${(dashboardRawBytes / 1000).toFixed(2)} kB raw) exceeded 161.50 kB regression budget`
     );
     assert.ok(
-      dashboardGzipBytes <= 45_000,
-      `RoomDashboardApp chunk (${(dashboardGzipBytes / 1000).toFixed(2)} kB gzip) exceeded 45.00 kB regression budget`
+      dashboardGzipBytes <= 45_500,
+      `RoomDashboardApp chunk (${(dashboardGzipBytes / 1000).toFixed(2)} kB gzip) exceeded 45.50 kB regression budget`
     );
 
     // Verify dedicated lazy chunks were emitted

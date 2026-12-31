@@ -674,9 +674,9 @@ func (s *Server) currentUpdateStatus() updater.Status {
 	}
 }
 
-func (s *Server) serverCapabilities() map[string]bool {
+func (s *Server) serverCapabilities() map[string]any {
 	canApplyUpdateRestart := s.activeLifecycle() != nil && s.currentUpdateStatus().IsStandalone
-	return map[string]bool{
+	return map[string]any{
 		"qrJoinTickets":      true,
 		"pairingEvents":      true,
 		"roomSettings":       true,
@@ -691,6 +691,7 @@ func (s *Server) serverCapabilities() map[string]bool {
 		"folderPicker":       true,
 		"openUrl":            true,
 		"remoteMediaControl": true,
+		"remoteInputControl": s.hub.InputCapabilities(),
 	}
 }
 

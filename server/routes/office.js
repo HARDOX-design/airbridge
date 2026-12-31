@@ -1149,6 +1149,7 @@ function createOfficeRouter(options) {
         collisionPolicy: 'auto_suffix',
         requireReceiveReview: false,
         allowRemoteMediaControl: false,
+        allowRemoteInput: false,
       };
     }
 
@@ -1161,6 +1162,7 @@ function createOfficeRouter(options) {
       collisionPolicy,
       requireReceiveReview,
       allowRemoteMediaControl,
+      allowRemoteInput,
     } = req.body || {};
 
     if (typeof roomName === 'string') {
@@ -1188,6 +1190,8 @@ function createOfficeRouter(options) {
       state.roomSettings.requireReceiveReview = requireReceiveReview;
     if (typeof allowRemoteMediaControl === 'boolean')
       state.roomSettings.allowRemoteMediaControl = allowRemoteMediaControl;
+    if (typeof allowRemoteInput === 'boolean')
+      state.roomSettings.allowRemoteInput = allowRemoteInput;
 
     if (collisionPolicy !== undefined) {
       if (!isValidCollisionPolicy(collisionPolicy)) {

@@ -25,6 +25,7 @@ const {
   probeOsClipboardCapabilities,
   formatHostClipboardStatus,
 } = require('../lib/osClipboard');
+const { probeOsInputCapabilities } = require('../lib/osInput');
 
 function normalizeTlsStatus(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
@@ -116,6 +117,7 @@ const DEFAULT_ROOM_SETTINGS = {
   collisionPolicy: 'auto_suffix',
   requireReceiveReview: false,
   allowRemoteMediaControl: false,
+  allowRemoteInput: false,
 };
 
 function getOsDisplayForPlatform({ isWindows, isLinux }) {
@@ -146,12 +148,18 @@ function createServerInfoBuilder(options) {
     getPublicUrlInfo: getPublicUrlInfoOpt,
     getHostClipboardStatus: getHostClipboardStatusOpt,
     getHostClipboardSyncPolicy,
+    getRemoteInputCapabilities: getRemoteInputCapabilitiesOpt,
   } = options;
 
   const resolveHostClipboardStatus = () =>
     typeof getHostClipboardStatusOpt === 'function'
       ? formatHostClipboardStatus(getHostClipboardStatusOpt())
       : formatHostClipboardStatus(probeOsClipboardCapabilities());
+
+  const resolveRemoteInputCapabilities = () =>
+    typeof getRemoteInputCapabilitiesOpt === 'function'
+      ? getRemoteInputCapabilitiesOpt()
+      : probeOsInputCapabilities();
 
   return function buildServerInfo({
     req,
@@ -283,6 +291,10 @@ function createServerInfoBuilder(options) {
         ? connectedCount
         : getUniqueDevices().length,
       directDropSupported: true,
+      capabilities: {
+        remoteMediaControl: true,
+        remoteInputControl: resolveRemoteInputCapabilities(),
+      },
       hostClipboard: resolveHostClipboardStatus(),
       roomSettings: safeState.roomSettings || { ...DEFAULT_ROOM_SETTINGS },
       hostClipboardSync: (() => {

@@ -1,0 +1,186 @@
+'use strict';
+
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const {
+  MAX_POINTER_DELTA,
+  MAX_SCROLL_DELTA,
+  MAX_KEYBOARD_TEXT_BYTES,
+  clampPointerDelta,
+  clampScrollDelta,
+  normalizeMouseAction,
+  normalizeSpecialKey,
+  normalizeModifiers,
+  sanitizeKeyboardText,
+  normalizePresenterAction,
+  probeOsInputCapabilities,
+  formatXdotoolCommand,
+  createOsInputController,
+} = require('../lib/osInput');
+
+describe('osInput validation, clamping, and capability probing', () => {
+  it('clamps pointer deltas to [-MAX_POINTER_DELTA, MAX_POINTER_DELTA]', () => {
+    assert.deepEqual(clampPointerDelta(500, -999), {
+      dx: MAX_POINTER_DELTA,
+      dy: -MAX_POINTER_DELTA,
+    });
+    assert.deepEqual(clampPointerDelta(12.6, -4.4), { dx: 13, dy: -4 });
+    assert.equal(clampPointerDelta(NaN, 5), null);
+    assert.equal(clampPointerDelta(Infinity, 0), null);
+    assert.equal(clampPointerDelta('10', 0), null);
+  });
+
+  it('clamps scroll deltas to [-MAX_SCROLL_DELTA, MAX_SCROLL_DELTA]', () => {
+    assert.deepEqual(clampScrollDelta(100, -100), {
+      scrollX: MAX_SCROLL_DELTA,
+      scrollY: -MAX_SCROLL_DELTA,
+    });
+    assert.deepEqual(clampScrollDelta(undefined, 3.2), {
+      scrollX: 0,
+      scrollY: 3,
+    });
+    assert.equal(clampScrollDelta(NaN, 1), null);
+  });
+
+  it('normalizes mouse actions and buttons', () => {
+    assert.deepEqual(normalizeMouseAction('click'), {
+      action: 'click',
+      button: 'left',
+    });
+    assert.deepEqual(normalizeMouseAction('right_click'), {
+      action: 'right_click',
+      button: 'right',
+    });
+    assert.deepEqual(normalizeMouseAction('down', 'middle'), {
+      action: 'down',
+      button: 'middle',
+    });
+    assert.equal(normalizeMouseAction('click', 'invalid'), null);
+    assert.equal(normalizeMouseAction('teleport'), null);
+  });
+
+  it('sanitizes and caps keyboard UTF-8 text to MAX_KEYBOARD_TEXT_BYTES on codepoint boundaries', () => {
+    const emoji = '🚀'; // 4 bytes each
+    const longEmoji = emoji.repeat(100); // 400 bytes
+    const capped = sanitizeKeyboardText(longEmoji);
+    assert.ok(Buffer.byteLength(capped, 'utf8') <= MAX_KEYBOARD_TEXT_BYTES);
+    assert.equal(Buffer.byteLength(capped, 'utf8'), 256);
+    assert.equal(capped, emoji.repeat(64));
+
+    const withControls = 'hello\u0000\u0007world\t\n';
+    assert.equal(sanitizeKeyboardText(withControls), 'helloworld\t\n');
+  });
+
+  it('validates special keys, modifiers, and presenter actions', () => {
+    assert.equal(normalizeSpecialKey('Enter'), 'enter');
+    assert.equal(normalizeSpecialKey('Escape'), 'escape');
+    assert.equal(normalizeSpecialKey('invalid_key'), null);
+
+    assert.deepEqual(normalizeModifiers(['Ctrl', 'shift', 'ctrl']), [
+      'ctrl',
+      'shift',
+    ]);
+    assert.equal(normalizeModifiers(['unknown']), null);
+    assert.equal(normalizeModifiers('ctrl'), null);
+
+    assert.equal(normalizePresenterAction('Next'), 'next');
+    assert.equal(normalizePresenterAction('blank'), 'blank');
+    assert.equal(normalizePresenterAction('explode'), null);
+  });
+
+  it('reports permissionRequired on macOS when Accessibility is not granted', () => {
+    const caps = probeOsInputCapabilities({
+      platform: 'darwin',
+      whichSync: () => '/usr/bin/osascript',
+      checkMacAccessibility: () => ({ available: true, trusted: false }),
+    });
+    assert.deepEqual(caps, {
+      pointer: false,
+      keyboard: false,
+      presenter: false,
+      permissionRequired: true,
+      platform: 'darwin',
+      backend: 'quartz',
+    });
+
+    const ctrl = createOsInputController({
+      platform: 'darwin',
+      whichSync: () => '/usr/bin/osascript',
+      checkMacAccessibility: () => ({ available: true, trusted: false }),
+    });
+    const res = ctrl.movePointerDelta({ dx: 5, dy: 5 });
+    assert.equal(res.ok, false);
+    assert.equal(res.code, 'PERMISSION_REQUIRED');
+  });
+
+  it('reports permissionRequired on Linux when /dev/uinput access is denied and no xdotool is available', () => {
+    const caps = probeOsInputCapabilities({
+      platform: 'linux',
+      env: { WAYLAND_DISPLAY: 'wayland-0' },
+      whichSync: () => null,
+      checkUinputAccess: () => ({
+        exists: true,
+        writable: false,
+        permissionDenied: true,
+      }),
+    });
+    assert.deepEqual(caps, {
+      pointer: false,
+      keyboard: false,
+      presenter: false,
+      permissionRequired: true,
+      platform: 'linux',
+      backend: 'uinput',
+    });
+  });
+
+  it('formats xdotool commands safely and dispatches through a persistent backend', () => {
+    const sent = [];
+    let closed = false;
+    const ctrl = createOsInputController({
+      capabilitiesOverride: {
+        pointer: true,
+        keyboard: true,
+        presenter: true,
+        permissionRequired: false,
+        platform: 'linux',
+        backend: 'xdotool',
+      },
+      backend: {
+        send: (cmd) => {
+          sent.push(cmd);
+          return true;
+        },
+        close: () => {
+          closed = true;
+        },
+      },
+    });
+
+    const moveRes = ctrl.movePointerDelta({ dx: 250, dy: -250, scrollY: 99 });
+    assert.equal(moveRes.ok, true);
+    assert.deepEqual(sent[0], {
+      op: 'delta',
+      dx: MAX_POINTER_DELTA,
+      dy: -MAX_POINTER_DELTA,
+      scrollX: 0,
+      scrollY: MAX_SCROLL_DELTA,
+    });
+
+    const presRes = ctrl.presenterCommand({ action: 'next' });
+    assert.equal(presRes.ok, true);
+    assert.deepEqual(sent[1], { op: 'key', key: 'right', modifiers: [] });
+
+    assert.equal(
+      formatXdotoolCommand({ op: 'delta', dx: 10, dy: -5, scrollX: 0, scrollY: 0 }),
+      'mousemove_relative -- 10 -5',
+    );
+    assert.equal(
+      formatXdotoolCommand({ op: 'key', key: 'enter', modifiers: ['ctrl'] }),
+      'key --clearmodifiers ctrl+Return',
+    );
+
+    ctrl.shutdown();
+    assert.equal(closed, true);
+  });
+});

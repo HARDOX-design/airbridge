@@ -1545,6 +1545,7 @@ export const Header: React.FC<HeaderProps> = ({
                             { key: 'allowClipboard', label: t('header.perm.clipboard'), val: roomSettings.allowClipboard },
                             { key: 'allowChat', label: t('header.perm.chat'), val: roomSettings.allowChat },
                             { key: 'allowRemoteMediaControl', label: t('header.perm.remoteMedia'), val: Boolean(roomSettings.allowRemoteMediaControl) },
+                            { key: 'allowRemoteInput', label: t('header.perm.remoteInput'), val: Boolean(roomSettings.allowRemoteInput) },
                           ] as const
                         ).map((perm) => (
                           <button

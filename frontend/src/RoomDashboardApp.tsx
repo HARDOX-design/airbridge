@@ -58,6 +58,7 @@ import {
   LazyOfficeSecuritySettingsModal,
   LazyPeerChat,
   LazyPwaInstallBanner,
+  LazyRemoteInputHostBanner,
   LazyRingingModal,
   LazyStageTextModal,
   LazyTransferTray,
@@ -77,6 +78,7 @@ const DeviceRemoteTools = unwrapLazy(LazyDeviceRemoteTools);
 const DirectDropManager = unwrapLazy(LazyDirectDropManager);
 const PeerChat = unwrapLazy(LazyPeerChat);
 const PwaInstallBanner = unwrapLazy(LazyPwaInstallBanner);
+const RemoteInputHostBanner = unwrapLazy(LazyRemoteInputHostBanner);
 const CameraRapidSnap = unwrapLazy(LazyCameraRapidSnap);
 const RingingModal = unwrapLazy(LazyRingingModal);
 const NetworkTroubleshooterModal = unwrapLazy(LazyNetworkTroubleshooterModal);
@@ -435,6 +437,8 @@ const RoomDashboardContent: React.FC = () => {
     sendMediaCommand,
     setHostVolume,
     setHostMute,
+    remoteInputActivity,
+    sendRemoteInput,
     sendChatMessage,
     queueChatMessage,
     updateOutboxMessage,
@@ -2569,6 +2573,7 @@ const RoomDashboardContent: React.FC = () => {
                 onSendMediaCommand={sendMediaCommand}
                 onSetHostVolume={setHostVolume}
                 onSetHostMute={setHostMute}
+                onSendRemoteInput={sendRemoteInput}
                 onUpdateRoomSettings={updateRoomSettings}
                 onRingDevice={ringDevice}
                 onPingMac={pingMac}
@@ -2907,6 +2912,14 @@ const RoomDashboardContent: React.FC = () => {
             onClose={() =>
               setStageTextModal((prev) => ({ ...prev, isOpen: false, fallbackHint: null }))
             }
+          />
+        </Suspense>
+      )}
+      {serverInfo?.isHost && roomSettings?.allowRemoteInput && (
+        <Suspense fallback={<InlineLoadingShell title={t('header.perm.remoteInput')} />}>
+          <RemoteInputHostBanner
+            activity={remoteInputActivity}
+            onUpdateRoomSettings={updateRoomSettings}
           />
         </Suspense>
       )}

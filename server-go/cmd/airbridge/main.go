@@ -27,6 +27,7 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/lifecycle"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
 	"github.com/ursishant/airbridge/server-go/internal/osclip"
+	"github.com/ursishant/airbridge/server-go/internal/osinput"
 	"github.com/ursishant/airbridge/server-go/internal/osmedia"
 	"github.com/ursishant/airbridge/server-go/internal/persist"
 	"github.com/ursishant/airbridge/server-go/internal/ratelimit"
@@ -237,6 +238,9 @@ func main() {
 		},
 	})
 	hb.SetMediaHooks(mediaCtrl, mediaPoller.NotifyStateChanged, mediaPoller.RecordBroadcastState)
+	inputCtrl := osinput.New(osinput.Config{})
+	defer inputCtrl.Shutdown()
+	hb.SetInputController(inputCtrl)
 	hb.SetClipboardHooks(
 		func() {
 			clipWatcher.NotifyStateChanged()

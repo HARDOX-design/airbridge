@@ -389,6 +389,7 @@ class StateStore {
         collisionPolicy: DEFAULT_COLLISION_POLICY,
         requireReceiveReview: false,
         allowRemoteMediaControl: false,
+        allowRemoteInput: false,
       },
       networkSettings: {
         ...DEFAULT_NETWORK_SETTINGS,
@@ -1075,6 +1076,10 @@ class StateStore {
           this.state.roomSettings.allowRemoteMediaControl =
             parsed.roomSettings.allowRemoteMediaControl;
         }
+        if (typeof parsed.roomSettings.allowRemoteInput === 'boolean') {
+          this.state.roomSettings.allowRemoteInput =
+            parsed.roomSettings.allowRemoteInput;
+        }
       }
       if (
         parsed.networkSettings &&
@@ -1490,6 +1495,7 @@ class StateStore {
         allowRemoteMediaControl: Boolean(
           this.state.roomSettings?.allowRemoteMediaControl,
         ),
+        allowRemoteInput: Boolean(this.state.roomSettings?.allowRemoteInput),
       },
       networkSettings: normalizeNetworkSettings(this.state.networkSettings),
       hostClipboardSync: normalizeHostClipboardSync(

@@ -97,6 +97,7 @@ type RoomSettings struct {
 	CollisionPolicy         string `json:"collisionPolicy"`
 	RequireReceiveReview    bool   `json:"requireReceiveReview"`
 	AllowRemoteMediaControl bool   `json:"allowRemoteMediaControl"`
+	AllowRemoteInput        bool   `json:"allowRemoteInput"`
 }
 
 type HostClipboardSyncPolicy struct {
@@ -114,6 +115,7 @@ func DefaultRoomSettings() RoomSettings {
 		CollisionPolicy:         "auto_suffix",
 		RequireReceiveReview:    false,
 		AllowRemoteMediaControl: false,
+		AllowRemoteInput:        false,
 	}
 }
 
