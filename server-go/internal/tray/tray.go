@@ -2,6 +2,7 @@ package tray
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -589,11 +590,13 @@ func (m *Manager) Refresh() {
 		m.mu.Unlock()
 	}
 	update := BuildMenu(snap)
-	data, err := json.Marshal(update)
-	if err != nil {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(update); err != nil {
 		return
 	}
-	serialized := string(data)
+	serialized := strings.TrimSuffix(buf.String(), "\n")
 
 	m.mu.Lock()
 	if m.stopped || m.stdin == nil || serialized == m.lastPayload {

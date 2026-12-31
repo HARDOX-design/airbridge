@@ -793,11 +793,45 @@ async function fetchFolderManifest(options) {
   };
 }
 
+function createChecksumMismatchError({
+  isResume = false,
+  isStdout = false,
+  filename = '',
+  expected = null,
+  actual = null,
+} = {}) {
+  let message;
+  if (isStdout) {
+    message =
+      'SHA-256 verification failed (ECHECKSUM): downloaded stream did not match server checksum.';
+    if (expected && actual) {
+      message += ` Expected ${expected}, got ${actual}.`;
+    }
+    message +=
+      ' Bytes already written to stdout may be corrupted; retry the download or pass --no-verify to skip verification.';
+  } else if (isResume) {
+    message =
+      'Source file changed on host during pause (SHA-256 mismatch, ECHECKSUM). Discarded stale partial file; please restart download from 0% or pass --no-verify to skip verification.';
+  } else {
+    const label = filename ? ` for "${filename}"` : '';
+    message = `SHA-256 verification failed (ECHECKSUM)${label}: downloaded file did not match server checksum.`;
+    if (expected && actual) {
+      message += ` Expected ${expected}, got ${actual}.`;
+    }
+    message +=
+      ' Deleted corrupted local file; retry the download or pass --no-verify to skip verification.';
+  }
+  const err = new Error(message);
+  err.code = 'ECHECKSUM';
+  return err;
+}
+
 async function downloadUrlToStream(options) {
   const {
     url,
     pin = null,
     extraHeaders = {},
+    verify = true,
     destinationStream,
     fetchImpl = fetch,
     progress = null,
@@ -808,16 +842,29 @@ async function downloadUrlToStream(options) {
   } = options;
 
   const limiter = resolveReceiveLimiter(bandwidthLimiter, throttleBytesPerSec);
+  const requestHeaders = { ...extraHeaders };
+  if (verify) {
+    requestHeaders['X-Request-Content-SHA256'] = '1';
+  }
 
   const response = await fetchImpl(url, {
     method: 'GET',
-    headers: buildAuthHeaders(pin, extraHeaders),
+    headers: buildAuthHeaders(pin, requestHeaders),
     ...(signal ? { signal } : {}),
   });
 
   if (!response.ok) {
     throw await parseErrorResponse(response, 'Download failed');
   }
+
+  const getHeader = (name) =>
+    response.headers && typeof response.headers.get === 'function'
+      ? response.headers.get(name)
+      : null;
+  const serverSha256 = verify
+    ? normalizeSha256Header(getHeader('x-content-sha256'))
+    : null;
+  const hasher = verify && serverSha256 ? crypto.createHash('sha256') : null;
 
   const contentLength = parseContentLength(response.headers);
   if (progress && contentLength !== null) {
@@ -828,8 +875,20 @@ async function downloadUrlToStream(options) {
     response,
     destinationStream,
     progress ? (delta) => progress.addBytes(delta, label) : null,
-    { bandwidthLimiter: limiter, signal },
+    { bandwidthLimiter: limiter, signal, hasher },
   );
+
+  if (verify && serverSha256 && hasher) {
+    const localSha256 = hasher.digest('hex');
+    if (localSha256 !== serverSha256) {
+      throw createChecksumMismatchError({
+        isStdout: true,
+        expected: serverSha256,
+        actual: localSha256,
+      });
+    }
+  }
+
   return { bytesWritten, contentLength };
 }
 
@@ -864,6 +923,7 @@ async function downloadUrlToFile(options) {
     overwrite = false,
     rename = false,
     resume = false,
+    verify = true,
     pin = null,
     extraHeaders: callerExtraHeaders = {},
     resumeToken = null,
@@ -952,8 +1012,10 @@ async function downloadUrlToFile(options) {
       }
 
       const extraHeaders = { ...callerExtraHeaders };
-      if (resume) {
+      if (verify) {
         extraHeaders['X-Request-Content-SHA256'] = '1';
+      }
+      if (resume) {
         extraHeaders.Range = `bytes=${existingSize}-`;
         if (effectiveResumeToken) {
           extraHeaders['X-AirBridge-Resume-Token'] = effectiveResumeToken;
@@ -1014,7 +1076,7 @@ async function downloadUrlToFile(options) {
             };
           }
 
-          if (serverSha256) {
+          if (verify && serverSha256) {
             const checkpointHasher = await loadSha256Checkpoint(
               destPath,
               existingStat,
@@ -1034,11 +1096,12 @@ async function downloadUrlToFile(options) {
               }
               await removeResumeSidecar(sidecarPath);
               await removeSha256Checkpoint(destPath);
-              const checksumErr = new Error(
-                'Source file changed on host during pause (SHA-256 mismatch). Discarded stale partial file; please restart download from 0%.',
-              );
-              checksumErr.code = 'ECHECKSUM';
-              throw checksumErr;
+              throw createChecksumMismatchError({
+                isResume: true,
+                filename: path.basename(destPath),
+                expected: serverSha256,
+                actual: localSha256,
+              });
             }
           }
           await removeResumeSidecar(sidecarPath);
@@ -1149,8 +1212,8 @@ async function downloadUrlToFile(options) {
       let hasher = null;
       let bytesWrittenThisAttempt = 0;
       try {
-        if (resume) {
-          if (isPartialAppend) {
+        if (verify) {
+          if (resume && isPartialAppend) {
             hasher = await loadSha256Checkpoint(destPath, existingStat, {
               expectedSize: expectedTotalSize,
               serverSha256,
@@ -1159,8 +1222,12 @@ async function downloadUrlToFile(options) {
               hasher = await hashFilePrefix(destPath, existingSize);
             }
           } else {
-            await removeSha256Checkpoint(destPath);
-            hasher = crypto.createHash('sha256');
+            if (resume) {
+              await removeSha256Checkpoint(destPath);
+            }
+            if (serverSha256 || resume) {
+              hasher = crypto.createHash('sha256');
+            }
           }
         }
 
@@ -1218,7 +1285,7 @@ async function downloadUrlToFile(options) {
         );
         await closeOutputFileStream(fileStream);
 
-        if (resume && serverSha256) {
+        if (verify && serverSha256) {
           const localSha256 = hasher
             ? hasher.digest('hex')
             : await computeLocalFileSha256(localPath);
@@ -1228,13 +1295,16 @@ async function downloadUrlToFile(options) {
             } catch {
               // Ignore cleanup failures
             }
-            await removeResumeSidecar(sidecarPath);
-            await removeSha256Checkpoint(destPath);
-            const checksumErr = new Error(
-              'Source file changed on host during pause (SHA-256 mismatch). Discarded stale partial file; please restart download from 0%.',
-            );
-            checksumErr.code = 'ECHECKSUM';
-            throw checksumErr;
+            if (resume) {
+              await removeResumeSidecar(sidecarPath);
+              await removeSha256Checkpoint(destPath);
+            }
+            throw createChecksumMismatchError({
+              isResume: resume,
+              filename: path.basename(localPath),
+              expected: serverSha256,
+              actual: localSha256,
+            });
           }
         }
 
@@ -1261,10 +1331,14 @@ async function downloadUrlToFile(options) {
         await cleanupOutputFileStream(fileStream, localPath, {
           createdFile,
           overwrite,
-          preservePartial: resume && bytesWrittenThisAttempt > 0,
+          preservePartial:
+            resume &&
+            bytesWrittenThisAttempt > 0 &&
+            (!err || err.code !== 'ECHECKSUM'),
         });
         if (
           resume &&
+          verify &&
           bytesWrittenThisAttempt > 0 &&
           (!err || err.code !== 'ECHECKSUM')
         ) {
@@ -1658,6 +1732,7 @@ async function downloadFolderViaManifest(options) {
     overwrite = false,
     rename = false,
     resume = false,
+    verify = true,
     concurrency = DEFAULT_CONCURRENCY,
     pin = null,
     createdDirs = new Set(),
@@ -1766,6 +1841,7 @@ async function downloadFolderViaManifest(options) {
             overwrite,
             rename,
             resume,
+            verify,
             pin,
             createdDirs,
             inFlightDirs,
@@ -1795,6 +1871,7 @@ async function downloadFolderViaManifest(options) {
             destPath: tempEncPath,
             overwrite: true,
             resume: false,
+            verify,
             pin,
             createdDirs,
             inFlightDirs,
@@ -1858,6 +1935,7 @@ async function downloadFolder(options) {
     overwrite = false,
     rename = false,
     resume = false,
+    verify = true,
     concurrency = DEFAULT_CONCURRENCY,
     archiveStream = true,
     pin = null,
@@ -1911,6 +1989,7 @@ async function downloadFolder(options) {
     overwrite,
     rename,
     resume,
+    verify,
     concurrency,
     pin,
     createdDirs,
@@ -2030,6 +2109,7 @@ async function downloadAndDecryptToStdout(options) {
     url,
     pin = null,
     extraHeaders = {},
+    verify = true,
     fallbackName = 'decrypted-file',
     passphrase,
     stdout = process.stdout,
@@ -2050,6 +2130,7 @@ async function downloadAndDecryptToStdout(options) {
       destPath: tempEncPath,
       overwrite: true,
       resume: false,
+      verify,
       pin,
       extraHeaders,
       fetchImpl,
@@ -2092,6 +2173,7 @@ async function downloadAndMaybeDecryptFile(options) {
     overwrite = false,
     rename = false,
     resume = false,
+    verify = true,
     pin = null,
     extraHeaders = {},
     decrypt = false,
@@ -2122,6 +2204,7 @@ async function downloadAndMaybeDecryptFile(options) {
       overwrite,
       rename,
       resume,
+      verify,
       pin,
       extraHeaders,
       createdDirs,
@@ -2159,6 +2242,7 @@ async function downloadAndMaybeDecryptFile(options) {
       destPath: tempEncPath,
       overwrite: true,
       resume: false,
+      verify,
       pin,
       extraHeaders,
       createdDirs,
@@ -2460,6 +2544,7 @@ async function downloadShareLink(options) {
     overwrite = false,
     rename = false,
     resume = false,
+    verify = true,
     pin = null,
     sender = null,
     decrypt = false,
@@ -2573,6 +2658,7 @@ async function downloadShareLink(options) {
       const res = await downloadUrlToStream({
         url: downloadUrl,
         extraHeaders: shareHeaders,
+        verify,
         destinationStream: stdout,
         fetchImpl,
         bandwidthLimiter,
@@ -2600,6 +2686,7 @@ async function downloadShareLink(options) {
         overwrite,
         rename,
         resume: false,
+        verify,
         extraHeaders: shareHeaders,
         createdDirs,
         inFlightDirs,
@@ -2668,6 +2755,7 @@ async function downloadShareLink(options) {
       const res = await downloadAndDecryptToStdout({
         url: downloadUrl,
         extraHeaders: shareHeaders,
+        verify,
         fallbackName: safeFileName,
         passphrase,
         stdout,
@@ -2688,6 +2776,7 @@ async function downloadShareLink(options) {
     const res = await downloadUrlToStream({
       url: downloadUrl,
       extraHeaders: shareHeaders,
+      verify,
       destinationStream: stdout,
       fetchImpl,
       bandwidthLimiter,
@@ -2711,6 +2800,7 @@ async function downloadShareLink(options) {
     overwrite,
     rename,
     resume,
+    verify,
     extraHeaders: shareHeaders,
     decrypt,
     keepEncrypted,
@@ -2739,6 +2829,7 @@ async function downloadTargets(options) {
     overwrite = false,
     rename = false,
     resume = false,
+    verify = true,
     concurrency = DEFAULT_CONCURRENCY,
     archiveStream = true,
     pin = null,
@@ -2908,6 +2999,7 @@ async function downloadTargets(options) {
       overwrite,
       rename,
       resume,
+      verify,
       concurrency,
       archiveStream: useArchiveStream,
       pin,
@@ -2935,6 +3027,7 @@ async function downloadTargets(options) {
           zip,
           overwrite,
           resume,
+          verify,
           pin,
           sender,
           decrypt,
@@ -2975,6 +3068,7 @@ async function downloadTargets(options) {
           overwrite,
           rename,
           resume,
+          verify,
           pin,
           sender,
           decrypt,
@@ -3019,6 +3113,7 @@ async function downloadTargets(options) {
           const res = await downloadUrlToStream({
             url,
             pin,
+            verify,
             destinationStream: stdout,
             fetchImpl,
             bandwidthLimiter: limiter,
@@ -3046,6 +3141,7 @@ async function downloadTargets(options) {
           overwrite,
           rename,
           resume,
+          verify,
           pin,
           createdDirs,
           inFlightDirs,
@@ -3125,6 +3221,7 @@ async function downloadTargets(options) {
             overwrite,
             rename,
             resume,
+            verify,
             pin,
             decrypt,
             keepEncrypted,
@@ -3168,6 +3265,7 @@ async function downloadTargets(options) {
         const res = await downloadUrlToStream({
           url,
           pin,
+          verify,
           destinationStream: stdout,
           fetchImpl,
           bandwidthLimiter: limiter,
@@ -3189,6 +3287,7 @@ async function downloadTargets(options) {
           const res = await downloadAndDecryptToStdout({
             url: fileUrl,
             pin,
+            verify,
             fallbackName: safeTarget,
             passphrase: passphraseValue,
             stdout,
@@ -3213,6 +3312,7 @@ async function downloadTargets(options) {
         const res = await downloadUrlToStream({
           url: fileUrl,
           pin,
+          verify,
           destinationStream: stdout,
           fetchImpl,
           bandwidthLimiter: limiter,
@@ -3288,6 +3388,7 @@ async function downloadTargets(options) {
             overwrite,
             rename,
             resume,
+            verify,
             pin,
             createdDirs,
             inFlightDirs,
@@ -3335,6 +3436,7 @@ async function downloadTargets(options) {
             overwrite,
             rename,
             resume,
+            verify,
             pin,
             decrypt,
             keepEncrypted,

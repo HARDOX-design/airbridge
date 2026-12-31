@@ -8,6 +8,12 @@ const {
   runAutoUpdaterWorker,
 } = require('../server/lib/autoUpdater');
 
+const SERVER_ONLY_FLAGS = new Set(['--hidden', '--no-tray']);
+
+function isServerInvocation(args) {
+  return args.every((arg) => SERVER_ONLY_FLAGS.has(arg));
+}
+
 if (process.argv.includes(INTERNAL_WORKER_FLAG)) {
   runAutoUpdaterWorker()
     .then((exitCode) => {
@@ -20,6 +26,19 @@ if (process.argv.includes(INTERNAL_WORKER_FLAG)) {
           err && err.message ? err.message : err,
         );
       }
+      process.exitCode = 1;
+    });
+} else if (!isServerInvocation(process.argv.slice(2))) {
+  const cliArgs = process.argv.slice(2);
+  const { runCli } = require('../bin/airbridge.js');
+  Promise.resolve()
+    .then(() => runCli(cliArgs))
+    .then((exitCode) => {
+      process.exitCode = typeof exitCode === 'number' ? exitCode : 0;
+    })
+    .catch((err) => {
+      const message = err && err.message ? err.message : String(err);
+      process.stderr.write(`Error: ${message}\n`);
       process.exitCode = 1;
     });
 } else {

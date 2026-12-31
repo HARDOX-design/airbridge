@@ -796,5 +796,237 @@ describe('Streaming directory walker and small-file batch upload pipeline', () =
       'bundle/real-dir/loop-to-root',
       'bundle/safe-dir-link/loop-to-root',
     ]);
+    assert.deepEqual(
+      [...defaultResult.skippedSymlinkDetails].sort((a, b) =>
+        a.path.localeCompare(b.path),
+      ),
+      [
+        { path: 'bundle/broken-link.txt', reason: 'not_followed' },
+        { path: 'bundle/cycle-a/to-b', reason: 'not_followed' },
+        { path: 'bundle/cycle-b/to-a', reason: 'not_followed' },
+        { path: 'bundle/escape-dir', reason: 'not_followed' },
+        { path: 'bundle/escape-file.txt', reason: 'not_followed' },
+        { path: 'bundle/real-dir/loop-to-root', reason: 'not_followed' },
+        { path: 'bundle/safe-dir-link', reason: 'not_followed' },
+        { path: 'bundle/safe-file-link.txt', reason: 'not_followed' },
+      ],
+    );
+    assert.deepEqual(
+      [...followResult.skippedSymlinkDetails].sort((a, b) =>
+        a.path.localeCompare(b.path),
+      ),
+      [
+        { path: 'bundle/broken-link.txt', reason: 'broken' },
+        { path: 'bundle/cycle-a/to-b/to-a', reason: 'cycle' },
+        { path: 'bundle/cycle-b/to-a/to-b', reason: 'cycle' },
+        { path: 'bundle/escape-dir', reason: 'outside_root' },
+        { path: 'bundle/escape-file.txt', reason: 'outside_root' },
+        { path: 'bundle/real-dir/loop-to-root', reason: 'cycle' },
+        { path: 'bundle/safe-dir-link/loop-to-root', reason: 'cycle' },
+      ],
+    );
+  });
+
+  it('loads ancestor .gitignore and .git/info/exclude rules for nested folders while keeping --exclude input-root-relative', async () => {
+    const outerDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'ancestor-gitignore-'),
+    );
+    // Above-repo .gitignore must NEVER be read
+    fs.writeFileSync(path.join(outerDir, '.gitignore'), 'never-ignored.txt\n');
+
+    const repoRoot = path.join(outerDir, 'monorepo');
+    const pkgDir = path.join(repoRoot, 'packages');
+    const webDir = path.join(pkgDir, 'web');
+    fs.mkdirSync(path.join(repoRoot, '.git', 'info'), { recursive: true });
+    fs.mkdirSync(path.join(webDir, 'dist'), { recursive: true });
+    fs.mkdirSync(path.join(webDir, 'src'), { recursive: true });
+
+    fs.writeFileSync(
+      path.join(repoRoot, '.git', 'info', 'exclude'),
+      '*.secret\n!keep.secret\n',
+    );
+    fs.writeFileSync(
+      path.join(repoRoot, '.gitignore'),
+      [
+        '*.log',
+        '/packages/web/dist/',
+        '!packages/web/keep.log',
+        'keep.secret',
+      ].join('\n'),
+    );
+    fs.writeFileSync(path.join(pkgDir, '.gitignore'), '*.cache\n!ok.cache\n');
+    fs.writeFileSync(
+      path.join(webDir, '.gitignore'),
+      'local-ignored.txt\n!src/debug.log\n',
+    );
+
+    fs.writeFileSync(path.join(webDir, 'never-ignored.txt'), 'kept');
+    fs.writeFileSync(path.join(webDir, 'app.log'), 'ignored by root');
+    fs.writeFileSync(path.join(webDir, 'keep.log'), 'negated by root');
+    fs.writeFileSync(path.join(webDir, 'token.secret'), 'ignored by exclude');
+    fs.writeFileSync(
+      path.join(webDir, 'keep.secret'),
+      're-ignored by root .gitignore overriding info/exclude',
+    );
+    fs.writeFileSync(path.join(webDir, 'data.cache'), 'ignored by packages');
+    fs.writeFileSync(path.join(webDir, 'ok.cache'), 'negated by packages');
+    fs.writeFileSync(path.join(webDir, 'local-ignored.txt'), 'local ignore');
+    fs.writeFileSync(path.join(webDir, 'exclude-me.txt'), 'cli --exclude');
+    fs.writeFileSync(path.join(webDir, 'dist', 'bundle.js'), 'dist ignored');
+    fs.writeFileSync(path.join(webDir, 'src', 'index.js'), 'kept');
+    fs.writeFileSync(
+      path.join(webDir, 'src', 'debug.log'),
+      'negated by web .gitignore',
+    );
+
+    const state = {};
+    const discovered = [];
+    for await (const item of walkUploadItems([webDir], repoRoot, {
+      git: true,
+      excludePatterns: ['exclude-me.txt'],
+      state,
+    })) {
+      discovered.push(item.relativePath);
+    }
+
+    assert.deepEqual(discovered.sort(), [
+      'web/keep.log',
+      'web/never-ignored.txt',
+      'web/ok.cache',
+      'web/src/debug.log',
+      'web/src/index.js',
+    ]);
+    assert.equal(state.excludedCount, 7);
+  });
+
+  it('evaluates ancestor .gitignore rules for direct file and root directory arguments and caches reads across inputs', async () => {
+    const repoRoot = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'direct-file-git-'),
+    );
+    const webDir = path.join(repoRoot, 'packages', 'web');
+    fs.mkdirSync(path.join(repoRoot, '.git', 'info'), { recursive: true });
+    fs.mkdirSync(path.join(webDir, 'dist'), { recursive: true });
+    fs.mkdirSync(path.join(webDir, 'src'), { recursive: true });
+
+    const rootGitignore = path.join(repoRoot, '.gitignore');
+    const infoExclude = path.join(repoRoot, '.git', 'info', 'exclude');
+    fs.writeFileSync(infoExclude, '*.secret\n');
+    fs.writeFileSync(
+      rootGitignore,
+      ['dist/', '*.log', '!packages/web/keep.log'].join('\n'),
+    );
+
+    const ignoredDistFile = path.join(webDir, 'dist', 'bundle.js');
+    const ignoredLogFile = path.join(webDir, 'app.log');
+    const ignoredSecretFile = path.join(webDir, 'api.secret');
+    const negatedLogFile = path.join(webDir, 'keep.log');
+    const keptSrcFile = path.join(webDir, 'src', 'app.js');
+    fs.writeFileSync(ignoredDistFile, 'ignored dir');
+    fs.writeFileSync(ignoredLogFile, 'ignored log');
+    fs.writeFileSync(ignoredSecretFile, 'ignored secret');
+    fs.writeFileSync(negatedLogFile, 'negated');
+    fs.writeFileSync(keptSrcFile, 'kept');
+
+    const originalReadFile = fs.promises.readFile;
+    let rootGitignoreReads = 0;
+    let infoExcludeReads = 0;
+    fs.promises.readFile = async (filePath, ...rest) => {
+      if (filePath === rootGitignore) rootGitignoreReads += 1;
+      if (filePath === infoExclude) infoExcludeReads += 1;
+      return originalReadFile.call(fs.promises, filePath, ...rest);
+    };
+
+    try {
+      const state = {};
+      const discovered = [];
+      for await (const item of walkUploadItems(
+        [
+          ignoredDistFile,
+          ignoredLogFile,
+          ignoredSecretFile,
+          negatedLogFile,
+          keptSrcFile,
+          path.join(webDir, 'dist'),
+        ],
+        repoRoot,
+        { git: true, state },
+      )) {
+        discovered.push(item.relativePath);
+      }
+
+      assert.deepEqual(discovered.sort(), ['app.js', 'keep.log']);
+      assert.equal(state.excludedCount, 4);
+      assert.equal(
+        rootGitignoreReads,
+        1,
+        'Expected root .gitignore to be read once and cached across inputs',
+      );
+      assert.equal(
+        infoExcludeReads,
+        1,
+        'Expected .git/info/exclude to be read once and cached across inputs',
+      );
+    } finally {
+      fs.promises.readFile = originalReadFile;
+    }
+  });
+
+  it('supports .git worktree files with commondir and works outside any Git repository', async () => {
+    const baseDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'worktree-git-'));
+    const mainRepo = path.join(baseDir, 'main-repo');
+    const worktreeGitDir = path.join(mainRepo, '.git', 'worktrees', 'wt1');
+    fs.mkdirSync(path.join(mainRepo, '.git', 'info'), { recursive: true });
+    fs.mkdirSync(worktreeGitDir, { recursive: true });
+    fs.writeFileSync(path.join(worktreeGitDir, 'commondir'), '../..\n');
+    fs.writeFileSync(
+      path.join(mainRepo, '.git', 'info', 'exclude'),
+      '*.wt-secret\n',
+    );
+
+    const worktreeRoot = path.join(baseDir, 'wt1');
+    const nested = path.join(worktreeRoot, 'apps', 'cli');
+    fs.mkdirSync(nested, { recursive: true });
+    fs.writeFileSync(
+      path.join(worktreeRoot, '.git'),
+      `gitdir: ${worktreeGitDir}\n`,
+    );
+    fs.writeFileSync(path.join(worktreeRoot, '.gitignore'), '*.tmp\n');
+    fs.writeFileSync(path.join(nested, 'keep.js'), 'ok');
+    fs.writeFileSync(path.join(nested, 'drop.tmp'), 'ignored by .gitignore');
+    fs.writeFileSync(
+      path.join(nested, 'token.wt-secret'),
+      'ignored by common info/exclude',
+    );
+
+    const wtState = {};
+    const wtDiscovered = [];
+    for await (const item of walkUploadItems([nested], worktreeRoot, {
+      git: true,
+      state: wtState,
+    })) {
+      wtDiscovered.push(item.relativePath);
+    }
+    assert.deepEqual(wtDiscovered, ['cli/keep.js']);
+    assert.equal(wtState.excludedCount, 2);
+
+    // Outside any Git repository: parent .gitignore is ignored, local .gitignore still applies
+    const nonRepoParent = path.join(baseDir, 'plain-parent');
+    const nonRepoTarget = path.join(nonRepoParent, 'folder');
+    fs.mkdirSync(nonRepoTarget, { recursive: true });
+    fs.writeFileSync(path.join(nonRepoParent, '.gitignore'), 'keep.txt\n');
+    fs.writeFileSync(path.join(nonRepoTarget, '.gitignore'), '*.bak\n');
+    fs.writeFileSync(path.join(nonRepoTarget, 'keep.txt'), 'ok');
+    fs.writeFileSync(path.join(nonRepoTarget, 'drop.bak'), 'ignored locally');
+
+    const plainState = {};
+    const plainDiscovered = [];
+    for await (const item of walkUploadItems([nonRepoTarget], nonRepoParent, {
+      git: true,
+      state: plainState,
+    })) {
+      plainDiscovered.push(item.relativePath);
+    }
+    assert.deepEqual(plainDiscovered, ['folder/keep.txt']);
+    assert.equal(plainState.excludedCount, 1);
   });
 });

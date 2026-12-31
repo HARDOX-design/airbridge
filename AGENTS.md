@@ -139,6 +139,7 @@ node --test scripts/check-docs-parity.test.mjs
 node --test scripts/release-scripts.test.mjs
 node --test scripts/standalone-entry.test.mjs
 node --test scripts/install-scripts.test.mjs
+node --test scripts/detect-ci-changes.test.mjs
 node tools/tray-helper/build.mjs --target linux-x64 --out "$(mktemp -d)/airbridge-tray"
 ```
 

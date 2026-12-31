@@ -4,17 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"io"
-	"net/http"
-	"net/http/httptest"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/ursishant/airbridge/server-go/internal/autostart"
@@ -519,27 +513,26 @@ func TestBuildMacAppInfoPlistDocumentTypesAndServices(t *testing.T) {
 	}
 }
 
-func TestBuildMacAppLauncherSingleInstanceAndDropUpload(t *testing.T) {
-	launcher := buildMacAppLauncher("/usr/local/bin/airbridge", "/tmp/data", "/tmp/uploads", 5050)
-	if strings.Contains(launcher, "open -na") {
-		t.Fatalf("launcher must not use open -na:\n%s", launcher)
-	}
+func TestBuildMacAppLauncherDelegatesToGoHelperWithoutHardcodedPort(t *testing.T) {
+	launcher := buildMacAppLauncher("/usr/local/bin/airbridge", "/tmp/data", "/tmp/uploads")
 	for _, want := range []string{
-		"osascript",
-		"Google Chrome",
-		"Brave Browser",
-		"Microsoft Edge",
-		"Safari",
-		"open -a",
-		"--user-data-dir=",
-		"Library/Application Support/AirBridge/chrome-profile",
-		"/api/upload",
-		"/api/clipboard",
-		"--clipboard-text",
-		"-psn_*",
+		`ENGINE='/usr/local/bin/airbridge'`,
+		`DATA_DIR='/tmp/data'`,
+		`UPLOADS_DIR='/tmp/uploads'`,
+		`export AIRBRIDGE_DATA_DIR="${AIRBRIDGE_DATA_DIR:-$DATA_DIR}"`,
+		`exec "$ENGINE" mac-launch --default-uploads-dir "$UPLOADS_DIR" "$@"`,
 	} {
 		if !strings.Contains(launcher, want) {
-			t.Errorf("launcher missing %q", want)
+			t.Errorf("thin launcher missing %q:\n%s", want, launcher)
+		}
+	}
+	for _, forbidden := range []string{
+		"PORT=",
+		"curl ",
+		"osascript",
+	} {
+		if strings.Contains(launcher, forbidden) {
+			t.Errorf("thin launcher must not contain %q:\n%s", forbidden, launcher)
 		}
 	}
 
@@ -599,7 +592,7 @@ func TestCreateMacAppBundleUsesAppletExecutableWhenCompiled(t *testing.T) {
 		},
 	}
 
-	bundlePath, err := createMacAppBundle(opts, appDir, "AirBridge.app", binPath, dataDir, uploadsDir, "", 5050)
+	bundlePath, err := createMacAppBundle(opts, appDir, "AirBridge.app", binPath, dataDir, uploadsDir, "")
 	if err != nil {
 		t.Fatalf("createMacAppBundle failed: %v", err)
 	}
@@ -622,7 +615,7 @@ func TestCreateMacAppBundleUsesAppletExecutableWhenCompiled(t *testing.T) {
 	}
 }
 
-func TestMacAppLauncherExecutesUploadClipboardAndDegradesOnDeniedAutomation(t *testing.T) {
+func TestMacAppLauncherForwardsArgsAndEnvToMacLaunch(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("bash launcher execution test requires unix shell")
 	}
@@ -630,147 +623,59 @@ func TestMacAppLauncherExecutesUploadClipboardAndDegradesOnDeniedAutomation(t *t
 	if err != nil {
 		t.Skip("bash not found in PATH")
 	}
-	if _, err := exec.LookPath("curl"); err != nil {
-		t.Skip("curl not found in PATH")
-	}
-
-	var mu sync.Mutex
-	uploaded := make(map[string]string)
-	var clipboardTexts []string
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/health":
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"ok":true}`))
-		case r.Method == http.MethodPost && r.URL.Path == "/api/upload":
-			mr, err := r.MultipartReader()
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
-			var pathsList []string
-			fileIdx := 0
-			for {
-				part, err := mr.NextPart()
-				if errors.Is(err, io.EOF) {
-					break
-				}
-				if err != nil {
-					http.Error(w, err.Error(), http.StatusBadRequest)
-					return
-				}
-				data, _ := io.ReadAll(part)
-				_ = part.Close()
-				if part.FileName() == "" {
-					if part.FormName() == "paths" {
-						_ = json.Unmarshal(data, &pathsList)
-					}
-					continue
-				}
-				rel := part.FileName()
-				if fileIdx < len(pathsList) && pathsList[fileIdx] != "" {
-					rel = pathsList[fileIdx]
-				}
-				fileIdx++
-				mu.Lock()
-				uploaded[rel] = string(data)
-				mu.Unlock()
-			}
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"ok":true}`))
-		case r.Method == http.MethodPost && r.URL.Path == "/api/clipboard":
-			var body struct {
-				Text string `json:"text"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
-			mu.Lock()
-			clipboardTexts = append(clipboardTexts, body.Text)
-			mu.Unlock()
-			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte(`{"success":true}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-
-	parsedURL, err := url.Parse(srv.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	port, err := strconv.Atoi(parsedURL.Port())
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	root := t.TempDir()
-	fakeBin := filepath.Join(root, "fake-bin")
-	if err := os.MkdirAll(fakeBin, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	openLog := filepath.Join(root, "open.log")
-
-	// Stub osascript to fail (simulating denied macOS Automation permission)
-	// and stub open to record the fallback launch invocation.
-	if err := os.WriteFile(filepath.Join(fakeBin, "osascript"), []byte("#!/usr/bin/env bash\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	openStub := "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> " + shellSingleQuote(openLog) + "\n"
-	if err := os.WriteFile(filepath.Join(fakeBin, "open"), []byte(openStub), 0o755); err != nil {
+	argsLog := filepath.Join(root, "args.log")
+	envLog := filepath.Join(root, "env.log")
+	fakeEngine := filepath.Join(root, "airbridge")
+	stub := "#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > " + shellSingleQuote(argsLog) + "\nprintf 'DATA=%s\\n' \"$AIRBRIDGE_DATA_DIR\" > " + shellSingleQuote(envLog) + "\n"
+	if err := os.WriteFile(fakeEngine, []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
-	// Prepare dropped files: a standalone file and a nested folder.
-	dropFile := filepath.Join(root, "hello.txt")
-	if err := os.WriteFile(dropFile, []byte("single-file-body"), 0o644); err != nil {
+	dataDir := filepath.Join(root, "data")
+	uploadsDir := filepath.Join(root, "uploads")
+	launcherScript := buildMacAppLauncher(fakeEngine, dataDir, uploadsDir)
+	launcherDir := filepath.Join(root, "launcher")
+	if err := os.MkdirAll(launcherDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	nestedDir := filepath.Join(root, "Project", "sub")
-	if err := os.MkdirAll(nestedDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	nestedFile := filepath.Join(nestedDir, "notes.md")
-	if err := os.WriteFile(nestedFile, []byte("nested-body"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	launcherScript := buildMacAppLauncher(filepath.Join(root, "airbridge"), filepath.Join(root, "data"), filepath.Join(root, "uploads"), port)
-	launcherPath := filepath.Join(root, "AirBridge")
+	launcherPath := filepath.Join(launcherDir, "AirBridge")
 	if err := os.WriteFile(launcherPath, []byte(launcherScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
-	cmd := exec.Command(bashPath, launcherPath, "-psn_0_12345", "--clipboard-text", "Hello \"AirBridge\"\nLine 2", dropFile, filepath.Join(root, "Project"))
-	cmd.Env = append(os.Environ(),
-		"HOME="+root,
-		"PATH="+fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"),
-	)
+	cmd := exec.Command(bashPath, launcherPath, "-psn_0_12345", "--hidden", "--no-tray", "--clipboard-text", "Hello AirBridge", "/tmp/file.txt")
+	cmd.Env = append(os.Environ(), "AIRBRIDGE_DATA_DIR=")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("launcher execution failed: %v\n%s", err, string(out))
 	}
 
-	mu.Lock()
-	defer mu.Unlock()
-	if uploaded["hello.txt"] != "single-file-body" {
-		t.Errorf("expected hello.txt uploaded, got %+v", uploaded)
+	argsBytes, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatalf("read args log: %v", err)
 	}
-	if uploaded["Project/sub/notes.md"] != "nested-body" {
-		t.Errorf("expected Project/sub/notes.md uploaded, got %+v", uploaded)
+	gotArgs := strings.Split(strings.TrimSpace(string(argsBytes)), "\n")
+	wantArgs := []string{
+		"mac-launch",
+		"--default-uploads-dir",
+		uploadsDir,
+		"-psn_0_12345",
+		"--hidden",
+		"--no-tray",
+		"--clipboard-text",
+		"Hello AirBridge",
+		"/tmp/file.txt",
 	}
-	if len(clipboardTexts) != 1 || clipboardTexts[0] != "Hello \"AirBridge\"\nLine 2" {
-		t.Errorf("expected clipboard text posted, got %+v", clipboardTexts)
+	if strings.Join(gotArgs, "|") != strings.Join(wantArgs, "|") {
+		t.Fatalf("forwarded args = %v, want %v", gotArgs, wantArgs)
 	}
 
-	openLogBytes, err := os.ReadFile(openLog)
+	envBytes, err := os.ReadFile(envLog)
 	if err != nil {
-		t.Fatalf("expected fallback open command to run when Automation permission is denied: %v", err)
+		t.Fatalf("read env log: %v", err)
 	}
-	wantURL := "http://localhost:" + strconv.Itoa(port)
-	if !strings.Contains(string(openLogBytes), wantURL) {
-		t.Errorf("expected fallback open to receive %q, got %q", wantURL, string(openLogBytes))
+	if strings.TrimSpace(string(envBytes)) != "DATA="+dataDir {
+		t.Fatalf("expected AIRBRIDGE_DATA_DIR=%s, got %q", dataDir, string(envBytes))
 	}
 }
