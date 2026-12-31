@@ -1811,6 +1811,49 @@ describe('Per-host TLS fingerprint and CA cert profile persistence and precedenc
     );
     assert.equal(envAliasOverrideTarget.fingerprint, fpB);
     assert.equal(envAliasOverrideTarget.caCert, '/env/ca.pem');
+
+    // Explicit empty-string CLI TLS overrides bypass profile and env fallbacks
+    const emptyTlsAliasTarget = resolveCliConnectionTarget(
+      {
+        cliFlags: {
+          hostAlias: 'studio',
+          fingerprint: '',
+          caCert: '',
+        },
+        envConfig: {
+          fingerprint: fpB,
+          caCert: '/env/ca.pem',
+        },
+      },
+      { configPath: cfgPath, env: envTls },
+    );
+    assert.equal(emptyTlsAliasTarget.targetSource, 'host-alias');
+    assert.equal(emptyTlsAliasTarget.fingerprint, '');
+    assert.equal(emptyTlsAliasTarget.caCert, '');
+
+    // Nullish parsed input falls back to local loopback without throwing
+    const nullParsedTarget = resolveCliConnectionTarget(null, {
+      configPath: cfgPath,
+      allowDefaultHost: false,
+      env: {},
+    });
+    assert.equal(nullParsedTarget.host, '127.0.0.1');
+    assert.equal(nullParsedTarget.port, 5050);
+    assert.equal(nullParsedTarget.baseUrl, 'http://127.0.0.1:5050');
+    assert.equal(nullParsedTarget.pin, null);
+    assert.equal(nullParsedTarget.fingerprint, null);
+    assert.equal(nullParsedTarget.caCert, null);
+    assert.equal(nullParsedTarget.targetSource, 'default-local');
+
+    const undefinedParsedTarget = resolveCliConnectionTarget(undefined, {
+      configPath: cfgPath,
+      allowDefaultHost: false,
+      env: {},
+    });
+    assert.equal(undefinedParsedTarget.targetSource, 'default-local');
+    assert.equal(undefinedParsedTarget.pin, null);
+    assert.equal(undefinedParsedTarget.fingerprint, null);
+    assert.equal(undefinedParsedTarget.caCert, null);
   });
 
   it('forwards probeOptions from discoverAirBridgeHosts to probeImpl', async () => {
