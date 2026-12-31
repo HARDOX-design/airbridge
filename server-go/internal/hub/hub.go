@@ -58,55 +58,40 @@ type outboundMsg struct {
 	reason    string
 }
 
+type slidingWindowLimiter struct {
+	mu    sync.Mutex
+	times []time.Time
+}
+
+func (l *slidingWindowLimiter) allow(now time.Time, max int, window time.Duration) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	cutoff := now.Add(-window)
+	kept := l.times[:0]
+	for _, ts := range l.times {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) >= max {
+		l.times = kept
+		return false
+	}
+	l.times = append(kept, now)
+	return true
+}
+
 type client struct {
-	initMu         sync.RWMutex
-	conn           *ws.Conn
-	isHost         bool
-	info           state.DeviceInfo
-	send           chan outboundMsg
-	done           chan struct{}
-	closeOnce      sync.Once
-	unregOnce      sync.Once
-	openURLMu      sync.Mutex
-	openURLTimes   []time.Time
-	mediaCtrlMu    sync.Mutex
-	mediaCtrlTimes []time.Time
-}
-
-func (c *client) allowOpenURLRequest(now time.Time) bool {
-	c.openURLMu.Lock()
-	defer c.openURLMu.Unlock()
-	cutoff := now.Add(-openURLRateLimitWindow)
-	kept := c.openURLTimes[:0]
-	for _, ts := range c.openURLTimes {
-		if ts.After(cutoff) {
-			kept = append(kept, ts)
-		}
-	}
-	if len(kept) >= openURLRateLimitMax {
-		c.openURLTimes = kept
-		return false
-	}
-	c.openURLTimes = append(kept, now)
-	return true
-}
-
-func (c *client) allowMediaControlRequest(now time.Time) bool {
-	c.mediaCtrlMu.Lock()
-	defer c.mediaCtrlMu.Unlock()
-	cutoff := now.Add(-mediaControlRateLimitWindow)
-	kept := c.mediaCtrlTimes[:0]
-	for _, ts := range c.mediaCtrlTimes {
-		if ts.After(cutoff) {
-			kept = append(kept, ts)
-		}
-	}
-	if len(kept) >= mediaControlRateLimitMax {
-		c.mediaCtrlTimes = kept
-		return false
-	}
-	c.mediaCtrlTimes = append(kept, now)
-	return true
+	initMu           sync.RWMutex
+	conn             *ws.Conn
+	isHost           bool
+	info             state.DeviceInfo
+	send             chan outboundMsg
+	done             chan struct{}
+	closeOnce        sync.Once
+	unregOnce        sync.Once
+	openURLLimiter   slidingWindowLimiter
+	mediaCtrlLimiter slidingWindowLimiter
 }
 
 func validateHandoffURL(raw string) (cleanURL string, reason string, errMsg string) {
@@ -301,6 +286,15 @@ func (h *Hub) sendJSON(c *client, v any) bool {
 		return false
 	}
 	return h.sendText(c, raw)
+}
+
+func (h *Hub) sendMediaError(c *client, code, reason, message string) {
+	h.sendJSON(c, map[string]any{
+		"type":    "media_error",
+		"code":    code,
+		"reason":  reason,
+		"message": message,
+	})
 }
 
 func (h *Hub) sendClose(c *client, code uint16, reason string) {
@@ -1102,6 +1096,63 @@ func decodeTargetEnvelope(raw []byte, env wsEnvelope) (targetEnvelope, string) {
 	return p, targetID
 }
 
+type mediaEnvelopeRaw struct {
+	Action string          `json:"action"`
+	Volume *float64        `json:"volume"`
+	Level  *float64        `json:"level"`
+	Muted  json.RawMessage `json:"muted"`
+}
+
+type mediaEnvelope struct {
+	Action      string
+	Volume      *float64
+	Muted       *bool
+	InvalidMute bool
+}
+
+func decodeMediaEnvelope(raw []byte, env wsEnvelope) mediaEnvelope {
+	var top mediaEnvelopeRaw
+	_ = json.Unmarshal(raw, &top)
+
+	var sub mediaEnvelopeRaw
+	if len(env.Payload) > 0 {
+		_ = json.Unmarshal(env.Payload, &sub)
+	}
+
+	out := mediaEnvelope{
+		Action: top.Action,
+		Volume: top.Volume,
+	}
+	if out.Action == "" {
+		out.Action = sub.Action
+	}
+	if out.Volume == nil {
+		out.Volume = top.Level
+	}
+	if out.Volume == nil {
+		out.Volume = sub.Volume
+	}
+	if out.Volume == nil {
+		out.Volume = sub.Level
+	}
+
+	var mutedRaw json.RawMessage
+	if trimmed := strings.TrimSpace(string(top.Muted)); trimmed != "" && trimmed != "null" {
+		mutedRaw = top.Muted
+	} else if trimmed := strings.TrimSpace(string(sub.Muted)); trimmed != "" && trimmed != "null" {
+		mutedRaw = sub.Muted
+	}
+	if len(mutedRaw) > 0 {
+		var b bool
+		if err := json.Unmarshal(mutedRaw, &b); err != nil {
+			out.InvalidMute = true
+		} else {
+			out.Muted = &b
+		}
+	}
+	return out
+}
+
 func (h *Hub) handleMessage(c *client, raw []byte) {
 	var env wsEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {
@@ -1391,7 +1442,7 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 		p, targetID := decodeTargetEnvelope(raw, env)
 		targetID = trimStr(targetID, 80)
 
-		if !c.allowOpenURLRequest(time.Now()) {
+		if !c.openURLLimiter.allow(time.Now(), openURLRateLimitMax, openURLRateLimitWindow) {
 			errPayload := map[string]any{
 				"type":    "open_url_error",
 				"reason":  "rate_limited",
@@ -1491,23 +1542,13 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 		})
 
 	case "media_command", "volume_set", "volume_mute":
-		if !c.allowMediaControlRequest(time.Now()) {
-			h.sendJSON(c, map[string]any{
-				"type":    "media_error",
-				"code":    "RATE_LIMITED",
-				"reason":  "rate_limited",
-				"message": "Too many media control requests. Please wait a moment.",
-			})
+		if !c.mediaCtrlLimiter.allow(time.Now(), mediaControlRateLimitMax, mediaControlRateLimitWindow) {
+			h.sendMediaError(c, "RATE_LIMITED", "rate_limited", "Too many media control requests. Please wait a moment.")
 			return
 		}
 		rs := h.state.RoomSettings()
 		if !rs.AllowRemoteMediaControl {
-			h.sendJSON(c, map[string]any{
-				"type":    "media_error",
-				"code":    "PERMISSION_DENIED",
-				"reason":  "disabled_by_host",
-				"message": "Remote media control is disabled by the room host",
-			})
+			h.sendMediaError(c, "PERMISSION_DENIED", "disabled_by_host", "Remote media control is disabled by the room host")
 			return
 		}
 		ctrl := h.activeMediaController()
@@ -1515,96 +1556,36 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 			nextState osmedia.MediaState
 			cmdErr    *osmedia.CommandError
 		)
+		p := decodeMediaEnvelope(raw, env)
 		switch env.Type {
 		case "media_command":
-			var top struct {
-				Action string `json:"action"`
-			}
-			_ = json.Unmarshal(raw, &top)
-			action := top.Action
-			if action == "" && len(env.Payload) > 0 {
-				var sub struct {
-					Action string `json:"action"`
-				}
-				_ = json.Unmarshal(env.Payload, &sub)
-				action = sub.Action
-			}
-			nextState, cmdErr = ctrl.ExecuteMediaCommand(context.Background(), action)
+			nextState, cmdErr = ctrl.ExecuteMediaCommand(context.Background(), p.Action)
 
 		case "volume_set":
-			var top struct {
-				Volume *float64 `json:"volume"`
-				Level  *float64 `json:"level"`
-			}
-			_ = json.Unmarshal(raw, &top)
-			volPtr := top.Volume
-			if volPtr == nil {
-				volPtr = top.Level
-			}
-			if volPtr == nil && len(env.Payload) > 0 {
-				var sub struct {
-					Volume *float64 `json:"volume"`
-					Level  *float64 `json:"level"`
-				}
-				_ = json.Unmarshal(env.Payload, &sub)
-				if sub.Volume != nil {
-					volPtr = sub.Volume
-				} else if sub.Level != nil {
-					volPtr = sub.Level
-				}
-			}
-			if volPtr == nil {
+			if p.Volume == nil {
 				cmdErr = &osmedia.CommandError{
 					Code:    "INVALID_ARGUMENT",
 					Reason:  "invalid_volume",
 					Message: "Volume must be a number between 0 and 100",
 				}
 			} else {
-				nextState, cmdErr = ctrl.SetVolume(context.Background(), *volPtr)
+				nextState, cmdErr = ctrl.SetVolume(context.Background(), *p.Volume)
 			}
 
 		case "volume_mute":
-			var top map[string]json.RawMessage
-			_ = json.Unmarshal(raw, &top)
-			var mutedRaw json.RawMessage
-			hasMuted := false
-			if v, ok := top["muted"]; ok && string(v) != "null" {
-				mutedRaw = v
-				hasMuted = true
-			} else if len(env.Payload) > 0 {
-				var sub map[string]json.RawMessage
-				if err := json.Unmarshal(env.Payload, &sub); err == nil {
-					if v, ok := sub["muted"]; ok && string(v) != "null" {
-						mutedRaw = v
-						hasMuted = true
-					}
+			if p.InvalidMute {
+				cmdErr = &osmedia.CommandError{
+					Code:    "INVALID_ARGUMENT",
+					Reason:  "invalid_mute",
+					Message: "Mute value must be a boolean or omitted to toggle",
 				}
-			}
-			var mutedPtr *bool
-			if hasMuted {
-				var b bool
-				if err := json.Unmarshal(mutedRaw, &b); err != nil {
-					cmdErr = &osmedia.CommandError{
-						Code:    "INVALID_ARGUMENT",
-						Reason:  "invalid_mute",
-						Message: "Mute value must be a boolean or omitted to toggle",
-					}
-				} else {
-					mutedPtr = &b
-				}
-			}
-			if cmdErr == nil {
-				nextState, cmdErr = ctrl.SetMute(context.Background(), mutedPtr)
+			} else {
+				nextState, cmdErr = ctrl.SetMute(context.Background(), p.Muted)
 			}
 		}
 
 		if cmdErr != nil {
-			h.sendJSON(c, map[string]any{
-				"type":    "media_error",
-				"code":    cmdErr.Code,
-				"reason":  cmdErr.Reason,
-				"message": cmdErr.Message,
-			})
+			h.sendMediaError(c, cmdErr.Code, cmdErr.Reason, cmdErr.Message)
 			return
 		}
 		h.mu.RLock()
