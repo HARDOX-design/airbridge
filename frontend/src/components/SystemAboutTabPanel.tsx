@@ -116,8 +116,8 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
             <AccessibleSwitch
               checked={autostartEnabled}
               aria-label={t('networkSettings.toggleAutostart')}
-              disabled={autostartLoading || isTogglingAutostart || !autostartSupported}
-              inactiveColor="bg-black/20 dark:bg-zinc-700"
+              disabled={!autostartSupported}
+              busy={autostartLoading || isTogglingAutostart}
               expandTouchTarget
               onChange={onToggleAutostart}
             />

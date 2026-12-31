@@ -1225,7 +1225,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                     <AccessibleSwitch
                       checked={requirePin}
                       aria-label={t('shareLink.requirePin')}
-                      disabled={isBusy}
+                      busy={isBusy}
                       onChange={(nextRequirePin) =>
                         void applySettings({ expiresIn, requirePin: nextRequirePin, maxDownloads, autoAccept })
                       }
@@ -1283,7 +1283,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                         <AccessibleSwitch
                           checked={embedPinInQr}
                           aria-label={t('shareLink.embedPinInQr')}
-                          disabled={isBusy}
+                          busy={isBusy}
                           onChange={setEmbedPinInQr}
                         />
                       </div>
@@ -1299,7 +1299,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                   <AccessibleSwitch
                     checked={autoAccept}
                     aria-label={t('shareLink.autoAccept')}
-                    disabled={isBusy}
+                    busy={isBusy}
                     onChange={(nextAutoAccept) =>
                       void applySettings({ expiresIn, requirePin, maxDownloads, autoAccept: nextAutoAccept })
                     }
