@@ -27,7 +27,8 @@ HTTPS_PORT="${AIRBRIDGE_HTTPS_PORT:-5443}"
 INSTALL_DIR="${AIRBRIDGE_BIN_DIR:-$HOME/.local/bin}"
 APP_BASE_DIR="${AIRBRIDGE_APP_DIR:-/Applications}"
 APP_NAME="${AIRBRIDGE_APP_NAME:-AirBridge.app}"
-BIN_PATH="$INSTALL_DIR/airbridge"
+BIN_PATH="$INSTALL_DIR/airbridge-server"
+LEGACY_BIN_PATH="$INSTALL_DIR/airbridge"
 DATA_DIR="${AIRBRIDGE_DATA_DIR:-$HOME/.airbridge}"
 UPLOADS_DIR="${AIRBRIDGE_UPLOADS_DIR:-$HOME/Downloads/AirBridge}"
 ENGINE_MARKER_FILE="$DATA_DIR/.install-engine"
@@ -58,7 +59,7 @@ usage() {
 Usage: install.sh [options]
 
 One-step installer for AirBridge (standalone binary, zero Node.js required).
-Installs the verified binary to $INSTALL_DIR/airbridge without enabling login autostart by default.
+Installs the verified binary to $INSTALL_DIR/airbridge-server without enabling login autostart by default.
 
 Options:
   --channel <name>    Release channel: stable (default, GitHub releases/latest) or go-beta
@@ -226,28 +227,102 @@ detect_platform() {
   ASSET_SUFFIX="${OS_LABEL}-${ARCH_LABEL}.tar.xz"
 }
 
+is_node_cli_script() {
+  local candidate="$1"
+  if [[ ! -f "$candidate" ]]; then
+    return 1
+  fi
+  local first_line=""
+  IFS= read -r first_line < "$candidate" 2>/dev/null || true
+  case "$first_line" in
+    '#!'*node*)
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+is_node_sea_binary() {
+  local candidate="$1"
+  [[ -f "$candidate" && ! -L "$candidate" ]] \
+    && command -v grep >/dev/null 2>&1 \
+    && LC_ALL=C grep -aq 'NODE_SEA_BLOB' "$candidate" 2>/dev/null
+}
+
+is_legacy_go_binary() {
+  local recorded_engine="${1:-}"
+  if [[ ! -f "$LEGACY_BIN_PATH" || -L "$LEGACY_BIN_PATH" ]] || is_node_cli_script "$LEGACY_BIN_PATH"; then
+    return 1
+  fi
+  if [[ ! -e "$BIN_PATH" && "$recorded_engine" == "go" && -x "$LEGACY_BIN_PATH" ]]; then
+    return 0
+  fi
+  probe_is_go_binary "$LEGACY_BIN_PATH"
+}
+
+is_legacy_node_sea_binary() {
+  local recorded_engine="${1:-}"
+  if [[ ! -f "$LEGACY_BIN_PATH" || -L "$LEGACY_BIN_PATH" ]] || is_node_cli_script "$LEGACY_BIN_PATH"; then
+    return 1
+  fi
+  if is_node_sea_binary "$LEGACY_BIN_PATH"; then
+    return 0
+  fi
+  if [[ ! -e "$BIN_PATH" && "$recorded_engine" == "node-sea" ]]; then
+    return 0
+  fi
+  return 1
+}
+
+uninstall_go_binary() {
+  local target_bin="$1"
+  local keep_binary="${2:-0}"
+  local uninstall_args=(
+    uninstall
+    --bin-path "$target_bin"
+    --data-dir "$DATA_DIR"
+    --uploads-dir "$UPLOADS_DIR"
+  )
+  if [[ "$keep_binary" -eq 1 ]]; then
+    uninstall_args+=(--keep-binary)
+  fi
+  if [[ "$OS_LABEL" == "macos" ]]; then
+    uninstall_args+=(--app-dir "$APP_BASE_DIR" --app-name "$APP_NAME")
+  fi
+  "$target_bin" "${uninstall_args[@]}"
+}
+
 uninstall_airbridge() {
   local recorded_engine=""
   if [[ -f "$ENGINE_MARKER_FILE" ]]; then
     recorded_engine="$(cat "$ENGINE_MARKER_FILE" 2>/dev/null || true)"
   fi
 
+  local removed_any=0
+
   if [[ -x "$BIN_PATH" && ( "$recorded_engine" == "go" || ( -z "$recorded_engine" && "$CHANNEL" == "go-beta" ) ) ]]; then
-    local uninstall_args=(
-      uninstall
-      --bin-path "$BIN_PATH"
-      --data-dir "$DATA_DIR"
-      --uploads-dir "$UPLOADS_DIR"
-    )
-    if [[ "$OS_LABEL" == "macos" ]]; then
-      uninstall_args+=(--app-dir "$APP_BASE_DIR" --app-name "$APP_NAME")
-    fi
-    "$BIN_PATH" "${uninstall_args[@]}"
+    uninstall_go_binary "$BIN_PATH" 0
     rm -f "$ENGINE_MARKER_FILE"
+    removed_any=1
   elif [[ -e "$BIN_PATH" || -e "$INSTALL_DIR/airbridge-tray" ]]; then
     rm -f "$BIN_PATH" "$INSTALL_DIR/airbridge-tray" "$ENGINE_MARKER_FILE"
     echo "Removed AirBridge binary from $BIN_PATH. Saved files in $UPLOADS_DIR were kept."
-  else
+    removed_any=1
+  fi
+
+  if is_legacy_go_binary "$recorded_engine"; then
+    if [[ -x "$LEGACY_BIN_PATH" ]]; then
+      uninstall_go_binary "$LEGACY_BIN_PATH" 0
+    fi
+    rm -f "$LEGACY_BIN_PATH" "$INSTALL_DIR/airbridge-tray" "$ENGINE_MARKER_FILE"
+    removed_any=1
+  elif is_legacy_node_sea_binary "$recorded_engine"; then
+    rm -f "$LEGACY_BIN_PATH" "$INSTALL_DIR/airbridge-tray" "$ENGINE_MARKER_FILE"
+    echo "Removed legacy AirBridge server binary from $LEGACY_BIN_PATH. Saved files in $UPLOADS_DIR were kept."
+    removed_any=1
+  fi
+
+  if [[ "$removed_any" -eq 0 ]]; then
     echo "AirBridge binary not found at $BIN_PATH (already uninstalled). Saved files in $UPLOADS_DIR were kept."
   fi
 }
@@ -520,14 +595,21 @@ probe_is_go_binary() {
     return 1
   fi
 
+  local probe_tmp=""
+  local work_dir="${TMP_DIR:-}"
+  if [[ -z "$work_dir" || ! -d "$work_dir" ]]; then
+    probe_tmp="$(mktemp -d)"
+    work_dir="$probe_tmp"
+  fi
+
   local exec_path="$candidate"
   if [[ ! -x "$exec_path" ]]; then
-    exec_path="$(mktemp "$TMP_DIR/probe-bin.XXXXXX")"
+    exec_path="$(mktemp "$work_dir/probe-bin.XXXXXX")"
     cp "$candidate" "$exec_path"
     chmod 755 "$exec_path"
   fi
 
-  local probe_home="$TMP_DIR/probe-home"
+  local probe_home="$work_dir/probe-home"
   mkdir -p "$probe_home"
 
   local help_out=""
@@ -538,10 +620,32 @@ probe_is_go_binary() {
     help_out="$(HOME="$probe_home" XDG_CACHE_HOME="$probe_home" AIRBRIDGE_DATA_DIR="$probe_home" AIRBRIDGE_UPLOADS_DIR="$probe_home" AUTO_OPEN=false AIRBRIDGE_NO_TRAY=1 "$exec_path" install --help 2>&1)" || probe_status=$?
   fi
 
+  if [[ -n "$probe_tmp" && -d "$probe_tmp" ]]; then
+    rm -rf "$probe_tmp"
+  fi
+
   if [[ "$probe_status" -eq 0 && "$help_out" == *"-bin-path"* && "$help_out" == *"-no-autostart"* ]]; then
     return 0
   fi
   return 1
+}
+
+cleanup_legacy_installation() {
+  local recorded_engine=""
+  if [[ -f "$ENGINE_MARKER_FILE" ]]; then
+    recorded_engine="$(cat "$ENGINE_MARKER_FILE" 2>/dev/null || true)"
+  fi
+
+  if is_legacy_go_binary "$recorded_engine"; then
+    echo "Detected legacy Pure-Go server binary at $LEGACY_BIN_PATH; cleaning up old binary and services..."
+    if [[ -x "$LEGACY_BIN_PATH" ]]; then
+      uninstall_go_binary "$LEGACY_BIN_PATH" 0
+    fi
+    rm -f "$LEGACY_BIN_PATH"
+  elif is_legacy_node_sea_binary "$recorded_engine"; then
+    echo "Removing legacy standalone server binary at $LEGACY_BIN_PATH..."
+    rm -f "$LEGACY_BIN_PATH"
+  fi
 }
 
 cleanup_prior_go_installation() {
@@ -562,24 +666,14 @@ cleanup_prior_go_installation() {
 
   if [[ "$prior_is_go" -eq 1 ]]; then
     echo "Detected existing Pure-Go installation; removing Go login services and app bundle before switching to $CHANNEL..."
-    local uninstall_args=(
-      uninstall
-      --bin-path "$BIN_PATH"
-      --data-dir "$DATA_DIR"
-      --uploads-dir "$UPLOADS_DIR"
-      --keep-binary
-    )
-    if [[ "$OS_LABEL" == "macos" ]]; then
-      uninstall_args+=(--app-dir "$APP_BASE_DIR" --app-name "$APP_NAME")
-    fi
-    "$BIN_PATH" "${uninstall_args[@]}"
+    uninstall_go_binary "$BIN_PATH" 1
   fi
 }
 
 stage_installed_binaries() {
   # Atomically stage and replace the binary so active Linux services never hit ETXTBSY.
   mkdir -p "$INSTALL_DIR" "$DATA_DIR" "$UPLOADS_DIR"
-  STAGED_BIN="$(mktemp "$INSTALL_DIR/.airbridge.XXXXXX")"
+  STAGED_BIN="$(mktemp "$INSTALL_DIR/.airbridge-server.XXXXXX")"
   cp "$SOURCE_BIN" "$STAGED_BIN"
   chmod 755 "$STAGED_BIN"
   mv -f "$STAGED_BIN" "$BIN_PATH"
@@ -660,11 +754,11 @@ finalize_install() {
     fi
     case ":${PATH:-}:" in
       *":$INSTALL_DIR:"*)
-        echo "Start AirBridge with: airbridge"
+        echo "Start AirBridge with: airbridge-server"
         ;;
       *)
         echo "Start AirBridge with: $BIN_PATH"
-        echo "Tip: add $INSTALL_DIR to your PATH to run 'airbridge' from any terminal."
+        echo "Tip: add $INSTALL_DIR to your PATH to run 'airbridge-server' from any terminal."
         ;;
     esac
     exit 0
@@ -748,6 +842,8 @@ run_installer_main() {
       IS_GO_RELEASE=1
     fi
   fi
+
+  cleanup_legacy_installation
 
   if [[ "$IS_GO_RELEASE" -eq 0 ]]; then
     cleanup_prior_go_installation

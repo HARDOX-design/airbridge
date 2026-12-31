@@ -121,6 +121,9 @@ Module._load = function patchedLoad(request, parent, isMain) {
         AIRBRIDGE_FALLBACK_UPLOADS_DIR:
           process.env.AIRBRIDGE_FALLBACK_UPLOADS_DIR,
         AIRBRIDGE_STANDALONE: process.env.AIRBRIDGE_STANDALONE,
+        AIRBRIDGE_HIDDEN: process.env.AIRBRIDGE_HIDDEN,
+        AUTO_OPEN: process.env.AUTO_OPEN,
+        AIRBRIDGE_NO_TRAY: process.env.AIRBRIDGE_NO_TRAY,
       },
       chmodCalls,
       renameCalls,
@@ -136,13 +139,13 @@ Module._load = function patchedLoad(request, parent, isMain) {
   );
 
   let runCounter = 0;
-  function runEntry({
-    manifest,
-    assets,
+  function runEntryRaw({
+    manifest = [],
+    assets = {},
     failRename = false,
     failChmod = false,
     extraArgs = [],
-  }) {
+  } = {}) {
     runCounter += 1;
     const configPath = path.join(tmpDir, `config-${runCounter}.json`);
     const resultPath = path.join(tmpDir, `result-${runCounter}.json`);
@@ -174,6 +177,9 @@ Module._load = function patchedLoad(request, parent, isMain) {
     delete env.AIRBRIDGE_TRAY_HELPER_PATH;
     delete env.AIRBRIDGE_FALLBACK_UPLOADS_DIR;
     delete env.AIRBRIDGE_STANDALONE;
+    delete env.AIRBRIDGE_HIDDEN;
+    delete env.AUTO_OPEN;
+    delete env.AIRBRIDGE_NO_TRAY;
 
     const proc = spawnSync(
       process.execPath,
@@ -184,13 +190,24 @@ Module._load = function patchedLoad(request, parent, isMain) {
       },
     );
 
+    const serverStarted = fs.existsSync(resultPath);
+    const result = serverStarted
+      ? JSON.parse(fs.readFileSync(resultPath, 'utf8'))
+      : null;
+
+    return { proc, serverStarted, result };
+  }
+
+  function runEntry(options) {
+    const { proc, result } = runEntryRaw(options);
+
     assert.equal(
       proc.status,
       0,
       `standalone-entry exited with ${proc.status}: ${proc.stderr || proc.stdout}`,
     );
 
-    return JSON.parse(fs.readFileSync(resultPath, 'utf8'));
+    return result;
   }
 
   const cacheBase =
@@ -200,7 +217,7 @@ Module._load = function patchedLoad(request, parent, isMain) {
         ? path.join(localAppData, 'AirBridge')
         : path.join(xdgCacheHome, 'airbridge');
 
-  return { runEntry, homeDir, cacheBase };
+  return { runEntry, runEntryRaw, homeDir, cacheBase };
 }
 
 test('extracts public/ and tray/ SEA assets, computes digests, and reuses cache on hit', (t) => {
@@ -404,4 +421,77 @@ test('ignores fs.chmodSync errors on non-Windows platforms', (t) => {
     result.env.AIRBRIDGE_TRAY_HELPER_PATH,
   );
   assert.equal(result.chmodCalls[0].mode, 0o755);
+});
+
+test('accepts --hidden and --no-tray flags and starts server normally', (t) => {
+  const { runEntry } = createHarness(t);
+  const assets = { 'public/index.html': '<h1>ok</h1>' };
+  const manifest = ['public/index.html'];
+
+  const hiddenRun = runEntry({ manifest, assets, extraArgs: ['--hidden'] });
+  assert.equal(hiddenRun.env.AIRBRIDGE_HIDDEN, '1');
+  assert.equal(hiddenRun.env.AUTO_OPEN, 'false');
+  assert.equal(hiddenRun.env.AIRBRIDGE_NO_TRAY, undefined);
+
+  const noTrayRun = runEntry({ manifest, assets, extraArgs: ['--no-tray'] });
+  assert.equal(noTrayRun.env.AIRBRIDGE_NO_TRAY, '1');
+  assert.equal(noTrayRun.env.AIRBRIDGE_HIDDEN, undefined);
+
+  const bothRun = runEntry({
+    manifest,
+    assets,
+    extraArgs: ['--hidden', '--no-tray'],
+  });
+  assert.equal(bothRun.env.AIRBRIDGE_HIDDEN, '1');
+  assert.equal(bothRun.env.AUTO_OPEN, 'false');
+  assert.equal(bothRun.env.AIRBRIDGE_NO_TRAY, '1');
+});
+
+test('prints usage to stdout and exits 0 on --help and -h without starting the server', (t) => {
+  const { runEntryRaw } = createHarness(t);
+
+  for (const flag of ['--help', '-h']) {
+    const { proc, serverStarted } = runEntryRaw({ extraArgs: [flag] });
+    assert.equal(proc.status, 0, `expected exit 0 for ${flag}: ${proc.stderr}`);
+    assert.equal(serverStarted, false, `${flag} must not start server`);
+    assert.match(proc.stdout, /Usage: airbridge-server/);
+    assert.match(proc.stdout, /--hidden/);
+    assert.match(proc.stdout, /--no-tray/);
+    assert.equal(proc.stderr, '');
+  }
+});
+
+test('rejects unknown CLI subcommands and flags on stderr with empty stdout and no server boot', (t) => {
+  const { runEntryRaw } = createHarness(t);
+  const invalidInvocations = [
+    ['discover'],
+    ['completions', 'bash'],
+    ['completions', 'zsh'],
+    ['send', './report.pdf'],
+    ['--unknown-flag'],
+    ['discover', '--help'],
+    ['--hidden', 'discover'],
+  ];
+
+  for (const extraArgs of invalidInvocations) {
+    const { proc, serverStarted } = runEntryRaw({ extraArgs });
+    assert.notEqual(
+      proc.status,
+      0,
+      `expected non-zero exit for ${extraArgs.join(' ')}`,
+    );
+    assert.equal(
+      serverStarted,
+      false,
+      `${extraArgs.join(' ')} must not start server`,
+    );
+    assert.equal(
+      proc.stdout,
+      '',
+      `stdout must remain empty for ${extraArgs.join(' ')}`,
+    );
+    assert.match(proc.stderr, /unknown argument/i);
+    assert.match(proc.stderr, /airbridge-server/);
+    assert.match(proc.stderr, /npm link/);
+  }
 });

@@ -40,6 +40,26 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/vault"
 )
 
+const serverUsageText = `Usage: airbridge-server [options | command]
+
+Start the standalone AirBridge local host server.
+
+Server options:
+  --hidden     Start without automatically opening the browser
+  --no-tray    Disable the native system tray / menu bar helper
+  -h, --help   Show this help message
+  --version    Show version information
+
+Installer commands:
+  install      Configure AirBridge directories, config, and optional autostart
+  uninstall    Remove AirBridge service, shortcuts, and installed binary
+  autostart    Manage login autostart (status, enable, disable)
+
+Note: Transfer CLI subcommands (discover, send, ls, get, clipboard, peers, completions)
+are provided by the Node.js ` + "`airbridge`" + ` CLI (bin/airbridge.js).
+Install it from a repository checkout with: npm link
+`
+
 func runCLI(args []string, opts installer.Options) (bool, error) {
 	if len(args) == 0 {
 		return false, nil
@@ -51,9 +71,51 @@ func runCLI(args []string, opts installer.Options) (bool, error) {
 		return true, installer.RunUninstall(args[1:], opts)
 	case "autostart":
 		return true, installer.RunAutostart(args[1:], opts)
-	default:
-		return false, nil
 	}
+
+	stdout := opts.Stdout
+	if stdout == nil {
+		stdout = os.Stdout
+	}
+
+	var unknown []string
+	showHelp := false
+	showVersion := false
+	for _, arg := range args {
+		switch arg {
+		case "--hidden", "--no-tray":
+		case "-h", "--help":
+			showHelp = true
+		case "--version":
+			showVersion = true
+		default:
+			unknown = append(unknown, arg)
+		}
+	}
+
+	if len(unknown) > 0 {
+		return true, fmt.Errorf(
+			"unknown argument(s): %s\n"+
+				"airbridge-server starts the standalone AirBridge host server and does not implement transfer CLI subcommands.\n"+
+				"To run CLI commands (discover, send, ls, get, clipboard, peers, completions), install the Node.js `airbridge` CLI:\n"+
+				"  git clone https://github.com/ursishant/airbridge.git && cd airbridge && npm link\n"+
+				"  airbridge %s\n\n"+
+				"Run 'airbridge-server --help' for supported server options.",
+			strings.Join(unknown, " "),
+			strings.Join(args, " "),
+		)
+	}
+
+	if showHelp {
+		_, err := fmt.Fprint(stdout, serverUsageText)
+		return true, err
+	}
+	if showVersion {
+		_, err := fmt.Fprintf(stdout, "airbridge-server %s\n", config.Version)
+		return true, err
+	}
+
+	return false, nil
 }
 
 func resolveStartupConfig(cfg config.Config, snap persist.Snapshot, hasSnap bool, getenv func(string) string, st *state.Store) config.Config {

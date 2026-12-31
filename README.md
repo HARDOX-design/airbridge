@@ -138,7 +138,7 @@ Run AirBridge on your host computer without installing Node.js or cloning the re
 
 Standalone binaries are currently unsigned, so macOS Gatekeeper may block the first launch:
 
-1. **Automatic stable installer (recommended):** Verifies `SHA256SUMS.txt`, installs `v1.2.0` to `~/.local/bin/airbridge`, clears `com.apple.quarantine`, applies an ad-hoc signature, and leaves login autostart disabled:
+1. **Automatic stable installer (recommended):** Verifies `SHA256SUMS.txt`, installs `v1.2.0` to `~/.local/bin/airbridge-server`, clears `com.apple.quarantine`, applies an ad-hoc signature, and leaves login autostart disabled:
    ```bash
    curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash
    ```
@@ -164,7 +164,7 @@ Try the preview rewrite of the AirBridge backend written in pure Go (`server-go/
 | Windows (64-bit) | [AirBridge-v2.0.0-beta.2-windows-x64.zip](https://github.com/ursishant/airbridge/releases/download/go-beta-2/AirBridge-v2.0.0-beta.2-windows-x64.zip) | **4.5 MB** | -82.7% |
 | SHA-256 Checksums | [SHA256SUMS.txt](https://github.com/ursishant/airbridge/releases/download/go-beta-2/SHA256SUMS.txt) | < 1 KB | |
 
-- **Opt-in Go beta installer (macOS / Linux):** Pass `--channel go-beta --tag go-beta-2` explicitly (installs to `~/.local/bin/airbridge`; add `--autostart` only if you want a login background service):
+- **Opt-in Go beta installer (macOS / Linux):** Pass `--channel go-beta --tag go-beta-2` explicitly (installs to `~/.local/bin/airbridge-server`; add `--autostart` only if you want a login background service):
   ```bash
   curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash -s -- --channel go-beta --tag go-beta-2
   ```
@@ -322,7 +322,24 @@ environment:
 
 ### Command-Line Interface (CLI)
 
-AirBridge includes a terminal CLI (`bin/airbridge.js`) for bidirectional transfers, live clipboard sync, and peer discovery against local or remote AirBridge hosts:
+AirBridge separates the standalone host server binary from the terminal transfer CLI so both can live on your `PATH` without conflict:
+
+- **Standalone host server (`airbridge-server`):** Installed to `~/.local/bin/airbridge-server` by `install.sh` (or `server-go/install.sh`). Run `airbridge-server`, `airbridge-server --hidden`, or `airbridge-server --no-tray` to start the local server (`airbridge-server --help` lists supported server options).
+- **Terminal transfer CLI (`airbridge`):** Provided by `bin/airbridge.js` (requires Node.js >= 20 from a cloned repository) for bidirectional transfers, live clipboard sync, and peer discovery against local or remote AirBridge hosts.
+
+#### Installing the `airbridge` CLI
+
+Link `bin/airbridge.js` onto your `PATH` from a repository checkout:
+
+```bash
+git clone https://github.com/ursishant/airbridge.git
+cd airbridge
+npm link
+```
+
+You can also run the CLI without linking globally via `node bin/airbridge.js <command>` (for example, `node bin/airbridge.js discover`).
+
+#### CLI Usage
 
 ```bash
 # Discover AirBridge servers on the local network via mDNS (_airbridge._tcp.local)

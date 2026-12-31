@@ -293,7 +293,8 @@ fi
     dummyBinPath,
     archiveDigest,
     macosLogPath,
-    installedBinPath: path.join(binDir, 'airbridge'),
+    installedBinPath: path.join(binDir, 'airbridge-server'),
+    legacyBinPath: path.join(binDir, 'airbridge'),
   };
 }
 
@@ -2057,6 +2058,177 @@ test('root install.sh and server-go/install.sh fail during preflight when xz is 
     assert.match(goRes.stderr, /\bxz\b/i);
     assert.doesNotMatch(goRes.stderr, /unexpected curl invocation/i);
     assert.equal(fs.existsSync(fixture.installedBinPath), false);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('root install.sh and server-go/install.sh install airbridge-server without creating airbridge and print airbridge-server instructions', () => {
+  const stableFixture = createUnixFixture({
+    hashTool: null,
+    includeDownloadTools: false,
+    dummyBinContent: '#!/bin/sh\necho "node-sea-stub $*"\n',
+  });
+  const goFixture = createUnixFixture({
+    hashTool: null,
+    includeDownloadTools: false,
+  });
+  try {
+    const stableRes = runRootUnixInstall(stableFixture, [
+      '--from',
+      stableFixture.dummyBinPath,
+    ]);
+    assert.equal(stableRes.status, 0, stableRes.stderr || stableRes.stdout);
+    assert.equal(fs.existsSync(stableFixture.installedBinPath), true);
+    assert.equal(fs.existsSync(stableFixture.legacyBinPath), false);
+    assert.match(stableRes.stdout, /airbridge-server/);
+    assert.doesNotMatch(stableRes.stdout, /run 'airbridge' from any terminal/i);
+
+    const goRes = runUnixInstall(goFixture, ['--from', goFixture.dummyBinPath]);
+    assert.equal(goRes.status, 0, goRes.stderr || goRes.stdout);
+    assert.equal(fs.existsSync(goFixture.installedBinPath), true);
+    assert.equal(fs.existsSync(goFixture.legacyBinPath), false);
+    assert.match(goRes.stdout, /--bin-path .*airbridge-server/);
+  } finally {
+    fs.rmSync(stableFixture.root, { recursive: true, force: true });
+    fs.rmSync(goFixture.root, { recursive: true, force: true });
+  }
+});
+
+test('root install.sh and server-go/install.sh clean up legacy airbridge server binaries on upgrade and uninstall', () => {
+  const logRoot = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'airbridge-legacy-cleanup-'),
+  );
+  const goLogPath = path.join(logRoot, 'legacy-go.log');
+  const goServicePath = path.join(logRoot, 'legacy-airbridge.service');
+  const legacyGoUpgradeFixture = createUnixFixture({
+    hashTool: null,
+    includeDownloadTools: false,
+    dummyBinContent: '#!/bin/sh\necho "node-sea-stub $*"\n',
+  });
+  const legacyNodeUninstallFixture = createUnixFixture({
+    hashTool: null,
+    includeDownloadTools: false,
+    dummyBinContent: '#!/bin/sh\necho "node-sea-stub $*"\n',
+  });
+  const legacyGoUninstallFixture = createUnixFixture({
+    hashTool: null,
+    includeDownloadTools: false,
+  });
+  try {
+    // 1. Upgrade from legacy Go binary at ~/.local/bin/airbridge -> cleans up service & legacy binary, installs airbridge-server.
+    writeExecutable(
+      legacyGoUpgradeFixture.legacyBinPath,
+      createGoStubScript(goLogPath, { servicePath: goServicePath }),
+    );
+    fs.writeFileSync(goServicePath, 'legacy-service\n');
+    fs.writeFileSync(
+      path.join(legacyGoUpgradeFixture.dataDir, '.install-engine'),
+      'go\n',
+    );
+
+    const upgradeRes = runRootUnixInstall(legacyGoUpgradeFixture, [
+      '--from',
+      legacyGoUpgradeFixture.dummyBinPath,
+    ]);
+    assert.equal(upgradeRes.status, 0, upgradeRes.stderr || upgradeRes.stdout);
+    assert.equal(fs.existsSync(legacyGoUpgradeFixture.installedBinPath), true);
+    assert.equal(fs.existsSync(legacyGoUpgradeFixture.legacyBinPath), false);
+    assert.equal(fs.existsSync(goServicePath), false);
+    assert.match(fs.readFileSync(goLogPath, 'utf8'), /go-stub uninstall /);
+
+    // 2. Uninstall cleans up legacy Node SEA binary at ~/.local/bin/airbridge.
+    writeExecutable(
+      legacyNodeUninstallFixture.legacyBinPath,
+      '#!/bin/sh\necho "legacy-node-sea"\n',
+    );
+    fs.writeFileSync(
+      path.join(legacyNodeUninstallFixture.dataDir, '.install-engine'),
+      'node-sea\n',
+    );
+    const uninstallNodeRes = runRootUnixInstall(legacyNodeUninstallFixture, [
+      '--uninstall',
+    ]);
+    assert.equal(
+      uninstallNodeRes.status,
+      0,
+      uninstallNodeRes.stderr || uninstallNodeRes.stdout,
+    );
+    assert.equal(
+      fs.existsSync(legacyNodeUninstallFixture.legacyBinPath),
+      false,
+    );
+
+    // 3. Uninstall via server-go/install.sh cleans up legacy Go binary even without .install-engine marker.
+    const goUninstallLog = path.join(logRoot, 'legacy-go-uninstall.log');
+    const goUninstallService = path.join(
+      logRoot,
+      'legacy-go-uninstall.service',
+    );
+    writeExecutable(
+      legacyGoUninstallFixture.legacyBinPath,
+      createGoStubScript(goUninstallLog, { servicePath: goUninstallService }),
+    );
+    fs.writeFileSync(goUninstallService, 'legacy-service\n');
+
+    const uninstallGoRes = runUnixInstall(legacyGoUninstallFixture, [
+      '--uninstall',
+    ]);
+    assert.equal(
+      uninstallGoRes.status,
+      0,
+      uninstallGoRes.stderr || uninstallGoRes.stdout,
+    );
+    assert.equal(fs.existsSync(legacyGoUninstallFixture.legacyBinPath), false);
+    assert.equal(fs.existsSync(goUninstallService), false);
+    assert.match(fs.readFileSync(goUninstallLog, 'utf8'), /go-stub uninstall /);
+  } finally {
+    fs.rmSync(logRoot, { recursive: true, force: true });
+    fs.rmSync(legacyGoUpgradeFixture.root, { recursive: true, force: true });
+    fs.rmSync(legacyNodeUninstallFixture.root, {
+      recursive: true,
+      force: true,
+    });
+    fs.rmSync(legacyGoUninstallFixture.root, { recursive: true, force: true });
+  }
+});
+
+test('install.sh preserves a user-installed Node CLI at ~/.local/bin/airbridge during install and uninstall', () => {
+  const fixture = createUnixFixture({
+    hashTool: null,
+    includeDownloadTools: false,
+    dummyBinContent: '#!/bin/sh\necho "node-sea-stub $*"\n',
+  });
+  try {
+    writeExecutable(
+      fixture.legacyBinPath,
+      '#!/usr/bin/env node\nconsole.log("airbridge-cli");\n',
+    );
+
+    const installRes = runRootUnixInstall(fixture, [
+      '--from',
+      fixture.dummyBinPath,
+    ]);
+    assert.equal(installRes.status, 0, installRes.stderr || installRes.stdout);
+    assert.equal(fs.existsSync(fixture.installedBinPath), true);
+    assert.equal(
+      fs.existsSync(fixture.legacyBinPath),
+      true,
+      'Node CLI at ~/.local/bin/airbridge must be preserved during install',
+    );
+
+    const uninstallRes = runRootUnixInstall(fixture, ['--uninstall']);
+    assert.equal(
+      uninstallRes.status,
+      0,
+      uninstallRes.stderr || uninstallRes.stdout,
+    );
+    assert.equal(fs.existsSync(fixture.installedBinPath), false);
+    assert.equal(
+      fs.existsSync(fixture.legacyBinPath),
+      true,
+      'Node CLI at ~/.local/bin/airbridge must be preserved during uninstall',
+    );
   } finally {
     fs.rmSync(fixture.root, { recursive: true, force: true });
   }

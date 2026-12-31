@@ -833,19 +833,24 @@ func RunInstall(args []string, opts Options) error {
 		}
 	}
 
+	binDir := filepath.Dir(*binPath)
+	binBase := filepath.Base(*binPath)
+	if strings.TrimSpace(binBase) == "" || binBase == "." || binBase == string(filepath.Separator) {
+		binBase = "airbridge-server"
+	}
+	inPath := dirInPath(binDir, opts.PathEnv, opts.Platform)
+
 	uninstallHint := strings.TrimSpace(*uninstallCmd)
 	if uninstallHint == "" {
 		uninstallHint = fmt.Sprintf("%s uninstall", *binPath)
-		if dirInPath(filepath.Dir(*binPath), opts.PathEnv, opts.Platform) {
-			uninstallHint = "airbridge uninstall"
+		if inPath {
+			uninstallHint = fmt.Sprintf("%s uninstall", binBase)
 		}
 	}
 
-	binDir := filepath.Dir(*binPath)
-	inPath := dirInPath(binDir, opts.PathEnv, opts.Platform)
 	startCmdHint := *binPath
 	if inPath {
-		startCmdHint = "airbridge"
+		startCmdHint = binBase
 	}
 
 	fmt.Fprintln(opts.Stdout, "")

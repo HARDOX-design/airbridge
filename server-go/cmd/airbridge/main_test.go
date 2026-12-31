@@ -120,20 +120,79 @@ func TestResolveStartupConfigRespectsPersistedAndEnvOverrides(t *testing.T) {
 
 func TestRunCLIDispatch(t *testing.T) {
 	var stdout bytes.Buffer
+	var stderr bytes.Buffer
 	opts := installer.Options{
 		Platform: "linux",
 		HomeDir:  t.TempDir(),
-		ExecPath: "/tmp/airbridge",
+		ExecPath: "/tmp/airbridge-server",
 		Stdout:   &stdout,
-		Stderr:   &stdout,
+		Stderr:   &stderr,
 	}
 
-	// Server flags like --hidden are not intercepted by CLI dispatch.
-	if handled, err := runCLI([]string{"--hidden"}, opts); handled || err != nil {
-		t.Fatalf("expected --hidden to fall through to server startup, got handled=%v err=%v", handled, err)
+	// Zero args and valid server flags fall through to server startup.
+	for _, args := range [][]string{
+		{},
+		{"--hidden"},
+		{"--no-tray"},
+		{"--hidden", "--no-tray"},
+	} {
+		if handled, err := runCLI(args, opts); handled || err != nil {
+			t.Fatalf("expected %v to fall through to server startup, got handled=%v err=%v", args, handled, err)
+		}
+	}
+
+	// --help and -h print usage to stdout and exit cleanly.
+	for _, flag := range []string{"--help", "-h"} {
+		stdout.Reset()
+		stderr.Reset()
+		if handled, err := runCLI([]string{flag}, opts); !handled || err != nil {
+			t.Fatalf("expected %s to be handled cleanly, got handled=%v err=%v", flag, handled, err)
+		}
+		if !strings.Contains(stdout.String(), "Usage: airbridge-server") || !strings.Contains(stdout.String(), "--hidden") || !strings.Contains(stdout.String(), "--no-tray") {
+			t.Fatalf("expected usage output for %s, got %q", flag, stdout.String())
+		}
+		if stderr.Len() != 0 {
+			t.Fatalf("expected empty stderr for %s, got %q", flag, stderr.String())
+		}
+	}
+
+	// --version prints version to stdout and exits cleanly.
+	stdout.Reset()
+	stderr.Reset()
+	if handled, err := runCLI([]string{"--version"}, opts); !handled || err != nil {
+		t.Fatalf("expected --version to be handled cleanly, got handled=%v err=%v", handled, err)
+	}
+	if !strings.Contains(stdout.String(), "airbridge-server "+config.Version) {
+		t.Fatalf("expected version output, got %q", stdout.String())
+	}
+
+	// Unknown CLI subcommands and flags fail fast with an error and write nothing to stdout.
+	for _, args := range [][]string{
+		{"discover"},
+		{"completions", "bash"},
+		{"completions", "zsh"},
+		{"send", "./file.txt"},
+		{"--unknown"},
+		{"discover", "--help"},
+		{"--hidden", "discover"},
+	} {
+		stdout.Reset()
+		stderr.Reset()
+		handled, err := runCLI(args, opts)
+		if !handled || err == nil {
+			t.Fatalf("expected %v to be rejected with handled=true and error, got handled=%v err=%v", args, handled, err)
+		}
+		if stdout.Len() != 0 {
+			t.Fatalf("expected empty stdout for invalid args %v, got %q", args, stdout.String())
+		}
+		if !strings.Contains(err.Error(), "unknown argument") || !strings.Contains(err.Error(), "npm link") {
+			t.Fatalf("expected actionable CLI guidance for %v, got %q", args, err.Error())
+		}
 	}
 
 	// autostart status is handled cleanly.
+	stdout.Reset()
+	stderr.Reset()
 	if handled, err := runCLI([]string{"autostart", "status"}, opts); !handled || err != nil {
 		t.Fatalf("expected autostart status to be handled, got handled=%v err=%v", handled, err)
 	}
