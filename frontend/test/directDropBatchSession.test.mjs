@@ -135,6 +135,22 @@ async function maybeScreenshot(page, filename) {
 }
 
 async function assertZeroAxeViolations(page, label) {
+  // Wait for CSS/WAAPI and Framer Motion opacity fades on modal panels and backdrops
+  await page.evaluate(async () => {
+    await Promise.all(
+      document.getAnimations({ subtree: true }).map((anim) => anim.finished.catch(() => {}))
+    );
+  });
+  await page.waitForFunction(
+    () => {
+      const nodes = document.querySelectorAll(
+        '[role="dialog"], [role="alertdialog"], .ab-modal-backdrop'
+      );
+      return Array.from(nodes).every((el) => getComputedStyle(el).opacity === '1');
+    },
+    undefined,
+    { timeout: 5000 }
+  );
   const results = await new AxeBuilder({ page })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
     .analyze();
