@@ -22,6 +22,7 @@ const ALL_CAPABILITY_KEYS: ServerCapabilityKey[] = [
   'autostart',
   'hostDiagnostics',
   'openFirewall',
+  'applyFirewallRule',
   'openInFinder',
   'folderPicker',
   'openUrl',
@@ -39,11 +40,13 @@ describe('serverCapabilities defaults and lookup', () => {
   it('respects explicit false flags while keeping omitted flags enabled', () => {
     const partial = {
       qrJoinTickets: false,
+      applyFirewallRule: false,
       openInFinder: false,
       openUrl: false,
       hostDiagnostics: true,
     };
     assert.equal(isCapabilitySupported(partial, 'qrJoinTickets'), false);
+    assert.equal(isCapabilitySupported(partial, 'applyFirewallRule'), false);
     assert.equal(isCapabilitySupported(partial, 'openInFinder'), false);
     assert.equal(isCapabilitySupported(partial, 'openUrl'), false);
     assert.equal(isCapabilitySupported(partial, 'hostDiagnostics'), true);

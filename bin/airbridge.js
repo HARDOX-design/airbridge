@@ -5,6 +5,25 @@ const path = require('node:path');
 const pkg = require('../package.json');
 const { parseArgs, getHelpText } = require('./lib/args');
 
+const MAX_DISPLAYED_SKIPPED_SYMLINKS = 5;
+
+function formatSkippedSymlinkReason(reason) {
+  switch (reason) {
+    case 'not_followed':
+      return 'not followed';
+    case 'broken':
+      return 'broken target';
+    case 'outside_root':
+      return 'outside root';
+    case 'unsupported_target':
+      return 'unsupported target';
+    case 'cycle':
+      return 'cycle';
+    default:
+      return typeof reason === 'string' && reason ? reason : 'skipped';
+  }
+}
+
 function formatCliUpdateStatus(updateStatus) {
   if (!updateStatus || typeof updateStatus !== 'object') return null;
   const state = updateStatus.status;
@@ -252,6 +271,80 @@ async function runWithTransferAbortSignal(externalSignal, fn) {
       externalSignal.removeEventListener('abort', onExternalAbort);
     }
   }
+}
+
+function createWaitProgressHandler(stdout) {
+  return (ev) => {
+    if (ev.event === 'download_started') {
+      stdout.write(
+        `Download ${ev.downloadCount}/${ev.targetDownloads} started...\n`,
+      );
+    } else if (ev.event === 'download_completed') {
+      stdout.write(
+        `Download ${ev.completedDownloads}/${ev.targetDownloads} completed.\n`,
+      );
+    }
+  };
+}
+
+function reportWaitReceipt(receipt, { parsed, stdout, stderr }) {
+  if (receipt.status === 'completed') {
+    if (!parsed.json) {
+      const purgeNote = receipt.ephemeral
+        ? ' Vault file(s) scheduled for automatic cleanup.'
+        : '';
+      stdout.write(
+        `Transfer confirmed (${receipt.completedDownloads}/${receipt.targetDownloads} completed).${purgeNote}\n`,
+      );
+    }
+    return 0;
+  }
+
+  if (receipt.status === 'aborted') {
+    if (!parsed.json) {
+      const revokeNote = receipt.revoked
+        ? ' Share link revoked and ephemeral file(s) purged.'
+        : receipt.ephemeral
+          ? ' Warning: failed to revoke ephemeral share link; the link may still be active.'
+          : '';
+      stderr.write(`Aborted waiting for download.${revokeNote}\n`);
+    }
+    return 130;
+  }
+
+  if (receipt.status === 'timeout') {
+    if (!parsed.json) {
+      const durationLabel = parsed.waitTimeout || `${parsed.waitTimeoutMs}ms`;
+      if (receipt.ephemeral) {
+        const statusNote = receipt.revoked
+          ? ' Share link revoked and ephemeral file(s) purged.'
+          : ' Warning: failed to revoke ephemeral share link; the link may still be active.';
+        stderr.write(
+          `Timed out waiting for recipient download after ${durationLabel}.${statusNote}\n`,
+        );
+      } else {
+        stderr.write(
+          `Timed out waiting for recipient download after ${durationLabel}. Share link remains active.\n`,
+        );
+      }
+    }
+    return 124;
+  }
+
+  if (receipt.status === 'error') {
+    if (!parsed.json) {
+      const reason = receipt.error || 'unknown error';
+      stderr.write(`Failed while waiting for recipient download: ${reason}\n`);
+    }
+    return 1;
+  }
+
+  if (!parsed.json) {
+    stderr.write(
+      `Share link ended with status "${receipt.status}" (${receipt.completedDownloads}/${receipt.targetDownloads} completed).\n`,
+    );
+  }
+  return 1;
 }
 
 async function runCli(argv, io = {}) {
@@ -1487,6 +1580,7 @@ async function runCli(argv, io = {}) {
           overwrite: parsed.overwrite,
           rename: parsed.rename,
           resume: parsed.resume,
+          verify: !parsed.noVerify,
           concurrency: parsed.concurrency,
           throttleBytesPerSec: parsed.throttleBytesPerSec,
           archiveStream: parsed.archiveStream,
@@ -1665,6 +1759,7 @@ async function runCli(argv, io = {}) {
           outDir,
           overwrite: parsed.overwrite,
           rename: parsed.rename,
+          verify: !parsed.noVerify,
           concurrency: parsed.concurrency,
           pin: target.pin,
           name: parsed.sender || 'AirBridge CLI',
@@ -1806,6 +1901,106 @@ async function runCli(argv, io = {}) {
       }
 
       return 0;
+    }
+
+    if (parsed.command === 'wait') {
+      const {
+        resolveShareLinkForWait,
+        waitForShareReceipts,
+      } = require('./lib/shareWait');
+      const { target, serverState, effectiveFetchImpl } =
+        await connectCommandTarget(parsed, profileOptions, {
+          projectRoot,
+          env,
+          io,
+          stdin,
+          stderr,
+          configureTlsClient,
+        });
+
+      const identifier = parsed.paths[0];
+      const shareLink = await resolveShareLinkForWait({
+        baseUrl: target.baseUrl,
+        identifier,
+        pin: target.pin,
+        fetchImpl: effectiveFetchImpl,
+      });
+
+      const targetDownloads =
+        typeof parsed.qrMaxDownloads === 'number' && parsed.qrMaxDownloads > 0
+          ? parsed.qrMaxDownloads
+          : typeof shareLink.maxDownloads === 'number' &&
+              shareLink.maxDownloads > 0
+            ? shareLink.maxDownloads
+            : 1;
+      const ephemeral = Boolean(parsed.ephemeral || shareLink.ephemeral);
+
+      if (!parsed.json) {
+        if (serverState.started) {
+          stdout.write(`Started local AirBridge server at ${target.baseUrl}\n`);
+        }
+        const waitSuffix = parsed.waitTimeout
+          ? ` (timeout: ${parsed.waitTimeout})`
+          : '';
+        stdout.write(
+          `Waiting for ${targetDownloads === 1 ? 'recipient download' : `${targetDownloads} recipient downloads`}${waitSuffix}...\n`,
+        );
+      }
+
+      const receipt = await waitForShareReceipts({
+        baseUrl: target.baseUrl,
+        shareLink,
+        pin: target.pin,
+        targetDownloads,
+        waitTimeoutMs: parsed.waitTimeoutMs,
+        ephemeral,
+        fetchImpl: effectiveFetchImpl,
+        signalTarget: io.signalTarget || process,
+        pollIntervalMs:
+          typeof io.waitPollIntervalMs === 'number'
+            ? io.waitPollIntervalMs
+            : 500,
+        maxPollErrors:
+          typeof io.waitMaxPollErrors === 'number'
+            ? io.waitMaxPollErrors
+            : undefined,
+        maxPollBackoffMs:
+          typeof io.waitMaxPollBackoffMs === 'number'
+            ? io.waitMaxPollBackoffMs
+            : undefined,
+        revokeTimeoutMs:
+          typeof io.waitRevokeTimeoutMs === 'number'
+            ? io.waitRevokeTimeoutMs
+            : undefined,
+        onProgress: parsed.json ? null : createWaitProgressHandler(stdout),
+      });
+
+      const exitCode = reportWaitReceipt(receipt, { parsed, stdout, stderr });
+
+      if (parsed.json) {
+        stdout.write(
+          `${JSON.stringify(
+            {
+              ...receipt,
+              shareLink: {
+                id: shareLink.id || null,
+                token: shareLink.token || null,
+                maxDownloads:
+                  typeof shareLink.maxDownloads === 'number'
+                    ? shareLink.maxDownloads
+                    : null,
+                singleUse: Boolean(shareLink.singleUse),
+                ephemeral,
+              },
+              serverStarted: serverState.started,
+            },
+            null,
+            2,
+          )}\n`,
+        );
+      }
+
+      return exitCode;
     }
 
     if (parsed.command === 'peers') {
@@ -2117,6 +2312,8 @@ async function runCli(argv, io = {}) {
       let response = null;
       let skippedHidden = [];
       let skippedSymlinks = [];
+      let skippedSymlinkDetails = [];
+      let excludedCount = 0;
 
       try {
         await runWithTransferAbortSignal(io.signal, async (signal) => {
@@ -2137,6 +2334,7 @@ async function runCli(argv, io = {}) {
               throttleBytesPerSec: parsed.throttleBytesPerSec,
               encrypt: parsed.encrypt,
               passphrase: encryptPassphrase,
+              verify: !parsed.noVerify,
               ...(io.abencChunkSize !== undefined
                 ? { abencChunkSize: io.abencChunkSize }
                 : {}),
@@ -2177,6 +2375,19 @@ async function runCli(argv, io = {}) {
                 )
                   ? response.skippedSymlinks
                   : [];
+                skippedSymlinkDetails = Array.isArray(
+                  response && response.skippedSymlinkDetails,
+                )
+                  ? response.skippedSymlinkDetails
+                  : skippedSymlinks.map((symlinkPath) => ({
+                      path: symlinkPath,
+                      reason: 'not_followed',
+                    }));
+                excludedCount = Number.isFinite(
+                  response && response.excludedCount,
+                )
+                  ? response.excludedCount
+                  : 0;
               } catch (stageErr) {
                 // Fall back to CLI-filtered HTTP upload if the host token is stale,
                 // if the server does not implement /api/host/stage, or if an older
@@ -2202,6 +2413,8 @@ async function runCli(argv, io = {}) {
                 cwd,
                 excludePatterns,
                 git: parsed.git,
+                ...(io.gitBin !== undefined ? { gitBin: io.gitBin } : {}),
+                env,
                 followSymlinks: parsed.followSymlinks,
                 recipients: parsed.recipients,
                 sender: parsed.sender || undefined,
@@ -2223,6 +2436,7 @@ async function runCli(argv, io = {}) {
                   ? { abencChunkSize: io.abencChunkSize }
                   : {}),
                 resume: parsed.resume,
+                verify: !parsed.noVerify,
                 ...(io.maxChunkRetries !== undefined
                   ? { maxChunkRetries: io.maxChunkRetries }
                   : {}),
@@ -2241,6 +2455,19 @@ async function runCli(argv, io = {}) {
               )
                 ? response.skippedSymlinks
                 : [];
+              skippedSymlinkDetails = Array.isArray(
+                response && response.skippedSymlinkDetails,
+              )
+                ? response.skippedSymlinkDetails
+                : skippedSymlinks.map((symlinkPath) => ({
+                    path: symlinkPath,
+                    reason: parsed.followSymlinks ? 'broken' : 'not_followed',
+                  }));
+              excludedCount = Number.isFinite(
+                response && response.excludedCount,
+              )
+                ? response.excludedCount
+                : 0;
             }
           }
         });
@@ -2334,6 +2561,17 @@ async function runCli(argv, io = {}) {
             `Skipped ${skippedHidden.length} hidden dot-prefixed item(s).\n`,
           );
         }
+        if (excludedCount > 0) {
+          const ruleSource =
+            parsed.git && excludePatterns.length > 0
+              ? '.gitignore and --exclude'
+              : parsed.git
+                ? '.gitignore'
+                : '--exclude';
+          stdout.write(
+            `Excluded ${excludedCount} item(s) by ${ruleSource} rules.\n`,
+          );
+        }
         if (skippedSymlinks.length > 0) {
           if (parsed.followSymlinks) {
             stdout.write(
@@ -2343,6 +2581,26 @@ async function runCli(argv, io = {}) {
             stdout.write(
               `Skipped ${skippedSymlinks.length} symlink(s) (use --follow-symlinks to follow safe symlinks).\n`,
             );
+          }
+          const detailEntries =
+            skippedSymlinkDetails.length > 0
+              ? skippedSymlinkDetails
+              : skippedSymlinks.map((symlinkPath) => ({
+                  path: symlinkPath,
+                  reason: parsed.followSymlinks ? 'broken' : 'not_followed',
+                }));
+          const displayed = detailEntries.slice(
+            0,
+            MAX_DISPLAYED_SKIPPED_SYMLINKS,
+          );
+          for (const entry of displayed) {
+            stdout.write(
+              `  - ${entry.path} (${formatSkippedSymlinkReason(entry.reason)})\n`,
+            );
+          }
+          const remaining = detailEntries.length - displayed.length;
+          if (remaining > 0) {
+            stdout.write(`  ... and ${remaining} more\n`);
           }
         }
         if (shareLink) {
@@ -2402,54 +2660,22 @@ async function runCli(argv, io = {}) {
             typeof io.waitPollIntervalMs === 'number'
               ? io.waitPollIntervalMs
               : 500,
-          onProgress: parsed.json
-            ? null
-            : (ev) => {
-                if (ev.event === 'download_started') {
-                  stdout.write(
-                    `Download ${ev.downloadCount}/${ev.targetDownloads} started...\n`,
-                  );
-                } else if (ev.event === 'download_completed') {
-                  stdout.write(
-                    `Download ${ev.completedDownloads}/${ev.targetDownloads} completed.\n`,
-                  );
-                }
-              },
+          maxPollErrors:
+            typeof io.waitMaxPollErrors === 'number'
+              ? io.waitMaxPollErrors
+              : undefined,
+          maxPollBackoffMs:
+            typeof io.waitMaxPollBackoffMs === 'number'
+              ? io.waitMaxPollBackoffMs
+              : undefined,
+          revokeTimeoutMs:
+            typeof io.waitRevokeTimeoutMs === 'number'
+              ? io.waitRevokeTimeoutMs
+              : undefined,
+          onProgress: parsed.json ? null : createWaitProgressHandler(stdout),
         });
 
-        if (receipt.status === 'completed') {
-          exitCode = 0;
-          if (!parsed.json) {
-            const purgeNote = receipt.ephemeral
-              ? ' Vault file(s) scheduled for automatic cleanup.'
-              : '';
-            stdout.write(
-              `Transfer confirmed (${receipt.completedDownloads}/${receipt.targetDownloads} completed).${purgeNote}\n`,
-            );
-          }
-        } else if (receipt.status === 'aborted') {
-          exitCode = 130;
-          if (!parsed.json) {
-            const revokeNote = receipt.revoked
-              ? ' Share link revoked and ephemeral file(s) purged.'
-              : '';
-            stderr.write(`Aborted waiting for download.${revokeNote}\n`);
-          }
-        } else if (receipt.status === 'timeout') {
-          exitCode = 124;
-          if (!parsed.json) {
-            stderr.write(
-              `Timed out waiting for recipient download after ${parsed.waitTimeout || `${parsed.waitTimeoutMs}ms`}.\n`,
-            );
-          }
-        } else {
-          exitCode = 1;
-          if (!parsed.json) {
-            stderr.write(
-              `Share link ended with status "${receipt.status}" (${receipt.completedDownloads}/${receipt.targetDownloads} completed).\n`,
-            );
-          }
-        }
+        exitCode = reportWaitReceipt(receipt, { parsed, stdout, stderr });
       }
 
       if (parsed.json) {
@@ -2459,6 +2685,8 @@ async function runCli(argv, io = {}) {
               ...response,
               skippedHidden,
               skippedSymlinks,
+              skippedSymlinkDetails,
+              excludedCount,
               serverStarted: serverState.started,
               ...(rememberedHost ? { rememberedHost } : {}),
               ...buildShareLinkJson(),

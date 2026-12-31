@@ -342,6 +342,107 @@ describe('chatAttachments utilities', () => {
     assert.deepEqual(result, { status: 'cancelled' });
   });
 
+  it('appends mtimes aligned with activeItems before files parts and passes null for invalid lastModified', async () => {
+    const validMtimeA = 1652872953000;
+    const validMtimeC = 1610165106000;
+    const fileA = new File(['alpha'], 'a.png', { type: 'image/png', lastModified: validMtimeA });
+    const fileSkipped = new File(['skip'], 'skipped.png', { type: 'image/png', lastModified: 1700000000000 });
+    const fileBad = new File(['bad'], 'bad.txt', { type: 'text/plain' });
+    Object.defineProperty(fileBad, 'lastModified', { value: -100, configurable: true });
+    const fileNaN = new File(['nan'], 'nan.txt', { type: 'text/plain' });
+    Object.defineProperty(fileNaN, 'lastModified', { value: Number.NaN, configurable: true });
+    const fileC = new File(['gamma'], 'c.pdf', { type: 'application/pdf', lastModified: validMtimeC });
+
+    let capturedFormData: FormData | null = null;
+
+    const mockFetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('/status')) {
+        return new Response(
+          JSON.stringify({
+            status: 'approved',
+            conflictActions: { 'skipped.png': 'skip' },
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          status: 'pending',
+          sessionId: 'sess-mtime',
+        }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }
+      );
+    }) as typeof fetch;
+
+    const createMockXhr = (): ChatUploadXhrLike => {
+      const xhr: ChatUploadXhrLike = {
+        upload: { onprogress: null },
+        onload: null,
+        onabort: null,
+        onerror: null,
+        ontimeout: null,
+        status: 200,
+        responseText: JSON.stringify({
+          files: [
+            { name: 'a.png', relativePath: 'a.png', path: '/api/files/a.png', size: 5 },
+            { name: 'bad.txt', relativePath: 'bad.txt', path: '/api/files/bad.txt', size: 3 },
+            { name: 'nan.txt', relativePath: 'nan.txt', path: '/api/files/nan.txt', size: 3 },
+            { name: 'c.pdf', relativePath: 'c.pdf', path: '/api/files/c.pdf', size: 5 },
+          ],
+        }),
+        open() {},
+        setRequestHeader() {},
+        send(body) {
+          capturedFormData = body instanceof FormData ? body : null;
+          queueMicrotask(() => {
+            xhr.onload?.();
+          });
+        },
+        abort() {
+          xhr.onabort?.();
+        },
+      };
+      return xhr;
+    };
+
+    const result = await uploadChatAttachmentsWithPreflight({
+      items: [
+        { file: fileA, relativePath: 'a.png' },
+        { file: fileSkipped, relativePath: 'skipped.png' },
+        { file: fileBad, relativePath: 'bad.txt' },
+        { file: fileNaN, relativePath: 'nan.txt' },
+        { file: fileC, relativePath: 'c.pdf' },
+      ],
+      sender: 'MacBook Pro',
+      preflightUrl: '/api/upload-preflight',
+      preflightStatusUrl: (id) => `/api/upload-preflight/${id}/status?waitMs=5000`,
+      uploadUrl: '/api/upload',
+      getAuthHeaders: (extra) => extra ?? {},
+      fetchImpl: mockFetch,
+      createXhr: createMockXhr,
+    });
+
+    assert.equal(result.status, 'uploaded');
+    assert.ok(capturedFormData, 'FormData should be sent via XHR');
+    const keys = Array.from((capturedFormData as FormData).keys());
+    const mtimesIdx = keys.indexOf('mtimes');
+    const firstFileIdx = keys.indexOf('files');
+    assert.ok(mtimesIdx >= 0, 'mtimes field must be present');
+    assert.ok(firstFileIdx > mtimesIdx, 'mtimes must be appended before files parts');
+
+    const paths = JSON.parse(String((capturedFormData as FormData).get('paths') || '[]')) as string[];
+    const mtimes = JSON.parse(String((capturedFormData as FormData).get('mtimes') || '[]')) as Array<number | null>;
+    assert.deepEqual(paths, ['a.png', 'bad.txt', 'nan.txt', 'c.pdf']);
+    assert.deepEqual(mtimes, [validMtimeA, null, null, validMtimeC]);
+  });
+
   it('collects in-flight staged file IDs scoped to the target channel across active and queued batches', () => {
     const ids = collectInFlightStagedFileIds(
       'chan-a',
