@@ -1646,5 +1646,8 @@
   "ws.mediaErrorRateLimited": "Trop de requêtes de contrôle média. Veuillez patienter.",
   "ws.mediaErrorUnavailable": "Ce contrôle média ou volume est indisponible sur l’hôte",
   "ws.mediaErrorInvalid": "Commande média ou volume invalide",
-  "ws.mediaErrorFailed": "Impossible de mettre à jour le média ou le volume de l’hôte"
+  "ws.mediaErrorFailed": "Impossible de mettre à jour le média ou le volume de l’hôte",
+  "incomingTransfer.checkingConflicts": "Vérification des conflits...",
+  "incomingTransfer.conflictBadge": "Conflit",
+  "incomingTransfer.readyStatus": "Prêt"
 }

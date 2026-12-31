@@ -1544,9 +1544,22 @@ const RoomDashboardContent: React.FC = () => {
     }
   };
 
+  const islandToggleRef = useRef<(() => HTMLElement | null) | null>(null);
+  const setIslandToggle = useCallback((fn: (() => HTMLElement | null) | null) => {
+    islandToggleRef.current = fn;
+  }, []);
+  const getIslandToggle = () => islandToggleRef.current?.() ?? null;
+  const { scheduleFocus } = useFocusTransition();
+
+  const focusMainFallback = () => {
+    focusFallbackElement();
+    return null;
+  };
+
   const handleDismissPwaBanner = () => {
     persistPwaInstallDismissed();
     setIsPwaBannerDismissed(true);
+    scheduleFocus(null, { fallback: focusMainFallback });
   };
 
   const pwaInstallMode = resolvePwaInstallBannerMode({
@@ -1739,7 +1752,6 @@ const RoomDashboardContent: React.FC = () => {
 
   const deviceApproveButtonRef = useRef<HTMLButtonElement | null>(null);
   const shareAcceptButtonRef = useRef<HTMLButtonElement | null>(null);
-  const { scheduleFocus } = useFocusTransition();
 
   const scheduleApprovalFocus = (
     hasMoreCurrent: boolean,
@@ -1749,12 +1761,7 @@ const RoomDashboardContent: React.FC = () => {
   ) => {
     scheduleFocus(
       () => (hasMoreCurrent ? currentRef.current : hasOther ? otherRef.current : null),
-      {
-        fallback: () => {
-          focusFallbackElement();
-          return null;
-        },
-      }
+      { fallback: focusMainFallback }
     );
   };
 
@@ -1854,6 +1861,7 @@ const RoomDashboardContent: React.FC = () => {
         onReconnect={retryConnection}
         onOpenSecuritySettings={() => openOfficeSecuritySettings()}
         onOpenCommandPalette={() => setIsCommandOpen(true)}
+        onIslandToggleTarget={setIslandToggle}
         onUpdateName={updateDeviceName}
         onRingDevice={ringDevice}
         onPingMac={pingHost}
@@ -2721,6 +2729,7 @@ const RoomDashboardContent: React.FC = () => {
           <OfficeSecuritySettingsModal
             isOpen={isOfficeSecurityOpen}
             onClose={() => setIsOfficeSecurityOpen(false)}
+            fallbackReturnFocusTarget={getIslandToggle}
             initialTab={officeSecurityInitialTab}
             officeSecurityEnabled={officeSecurityEnabled}
             officePin={officePin}
@@ -2802,6 +2811,7 @@ const RoomDashboardContent: React.FC = () => {
           <NetworkTroubleshooterModal
             isOpen={isDiagnosticsOpen}
             onClose={() => setIsDiagnosticsOpen(false)}
+            fallbackReturnFocusTarget={getIslandToggle}
             isConnected={isConnected}
             connectionState={connectionState}
             lastCloseEvent={lastCloseEvent}
@@ -2841,6 +2851,7 @@ const RoomDashboardContent: React.FC = () => {
           <CommandPaletteModal
             isOpen={isCommandOpen}
             onClose={() => setIsCommandOpen(false)}
+            fallbackReturnFocusTarget={getIslandToggle}
             theme={theme}
             isHost={Boolean(serverInfo?.isHost)}
             files={vaultFilesList}

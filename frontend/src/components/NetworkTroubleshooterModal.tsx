@@ -19,6 +19,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
+import type { FocusTargetResolver } from '../utils/focusManagement';
 import { CompactButton } from './CompactButton';
 import { useDisclosure } from '../hooks/useDisclosure';
 import { useTabList } from '../hooks/useTabList';
@@ -49,6 +50,7 @@ import { getFallbackLang, translateSecurityAuditEventType, useTranslation } from
 interface NetworkTroubleshooterModalProps {
   isOpen: boolean;
   onClose: () => void;
+  fallbackReturnFocusTarget?: FocusTargetResolver;
   isConnected: boolean;
   connectionState: ConnectionState;
   lastCloseEvent: DisconnectInfo | null;
@@ -79,6 +81,7 @@ function inferDefaultOs(serverInfo: ServerInfo | null): FirewallOsKey {
 export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProps> = ({
   isOpen,
   onClose,
+  fallbackReturnFocusTarget,
   isConnected,
   connectionState,
   lastCloseEvent,
@@ -498,6 +501,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
     <AccessibleModal
       isOpen={isOpen}
       onClose={onClose}
+      fallbackReturnFocusTarget={fallbackReturnFocusTarget}
       role="dialog"
       ariaLabelledBy={titleId}
       wrapperClassName="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-x-hidden overflow-y-auto"

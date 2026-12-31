@@ -132,6 +132,7 @@ interface HeaderProps {
   onReconnect?: () => void;
   onOpenSecuritySettings?: () => void;
   onOpenCommandPalette?: () => void;
+  onIslandToggleTarget?: (resolver: (() => HTMLElement | null) | null) => void;
   onUpdateName: (name: string) => void;
   onRingDevice: (target: RingTarget, targetDeviceId?: string, targetLabel?: string) => void;
   onPingMac: () => void;
@@ -186,6 +187,7 @@ export const Header: React.FC<HeaderProps> = ({
   onReconnect,
   onOpenSecuritySettings,
   onOpenCommandPalette,
+  onIslandToggleTarget,
   onUpdateName,
   onRingDevice,
   onPingMac,
@@ -299,6 +301,15 @@ export const Header: React.FC<HeaderProps> = ({
     setTempMaxLimit(syncedMaxLimit);
   }
 
+  const getToggleTrigger = () =>
+    lastToggleTriggerRef.current ?? rightToggleRef.current ?? leftToggleRef.current;
+
+  useEffect(() => {
+    if (!onIslandToggleTarget) return;
+    onIslandToggleTarget(getToggleTrigger);
+    return () => onIslandToggleTarget(null);
+  }, [onIslandToggleTarget]);
+
   useEffect(() => {
     if (!isExpanded) return;
     const handleKey = (e: KeyboardEvent) => {
@@ -306,8 +317,7 @@ export const Header: React.FC<HeaderProps> = ({
         if (e.defaultPrevented || hasOpenModal()) return;
         setIsExpanded(false);
         setIsEditingName(false);
-        const trigger = lastToggleTriggerRef.current ?? rightToggleRef.current ?? leftToggleRef.current;
-        trigger?.focus({ preventScroll: true });
+        getToggleTrigger()?.focus({ preventScroll: true });
       }
     };
     window.addEventListener('keydown', handleKey);

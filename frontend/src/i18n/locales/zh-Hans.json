@@ -1646,5 +1646,8 @@
   "ws.mediaErrorRateLimited": "媒体控制请求过于频繁，请稍候再试。",
   "ws.mediaErrorUnavailable": "主机不支持此媒体或音量控制功能",
   "ws.mediaErrorInvalid": "无效的媒体或音量指令",
-  "ws.mediaErrorFailed": "更新主机媒体或音量失败"
+  "ws.mediaErrorFailed": "更新主机媒体或音量失败",
+  "incomingTransfer.checkingConflicts": "正在检查冲突...",
+  "incomingTransfer.conflictBadge": "冲突",
+  "incomingTransfer.readyStatus": "就绪"
 }

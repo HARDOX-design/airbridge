@@ -1646,5 +1646,8 @@
   "ws.mediaErrorRateLimited": "Demasiadas solicitudes de control multimedia. Espera un momento.",
   "ws.mediaErrorUnavailable": "Este control de multimedia o volumen no está disponible en el anfitrión",
   "ws.mediaErrorInvalid": "Comando de multimedia o volumen no válido",
-  "ws.mediaErrorFailed": "No se pudo actualizar la reproducción o el volumen del anfitrión"
+  "ws.mediaErrorFailed": "No se pudo actualizar la reproducción o el volumen del anfitrión",
+  "incomingTransfer.checkingConflicts": "Comprobando conflictos...",
+  "incomingTransfer.conflictBadge": "Conflicto",
+  "incomingTransfer.readyStatus": "Listo"
 }

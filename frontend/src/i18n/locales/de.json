@@ -1646,5 +1646,8 @@
   "ws.mediaErrorRateLimited": "Zu viele Mediensteuerungs-Anfragen. Bitte kurz warten.",
   "ws.mediaErrorUnavailable": "Diese Medien- oder Lautstärkesteuerung ist auf dem Host nicht verfügbar",
   "ws.mediaErrorInvalid": "Ungültiger Medien- oder Lautstärkebefehl",
-  "ws.mediaErrorFailed": "Host-Medien oder Lautstärke konnten nicht aktualisiert werden"
+  "ws.mediaErrorFailed": "Host-Medien oder Lautstärke konnten nicht aktualisiert werden",
+  "incomingTransfer.checkingConflicts": "Konflikte werden geprüft...",
+  "incomingTransfer.conflictBadge": "Konflikt",
+  "incomingTransfer.readyStatus": "Bereit"
 }

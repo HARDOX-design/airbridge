@@ -13,6 +13,7 @@ import {
   type HostClipboardSyncUpdateResult,
 } from '../utils/hostClipboardSync';
 import { AccessibleModal } from './AccessibleModal';
+import type { FocusTargetResolver } from '../utils/focusManagement';
 import { ConfirmModal } from './ConfirmModal';
 import { SlidingIndicator } from './SlidingIndicator';
 import { SecurityTabPanel } from './SecurityTabPanel';
@@ -75,6 +76,7 @@ type PendingDiscardAction =
 interface OfficeSecuritySettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
+  fallbackReturnFocusTarget?: FocusTargetResolver;
   initialTab?: HostSettingsTabId;
   officeSecurityEnabled: boolean;
   officePin: string;
@@ -98,6 +100,7 @@ interface OfficeSecuritySettingsModalProps {
 export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalProps> = ({
   isOpen,
   onClose,
+  fallbackReturnFocusTarget,
   initialTab,
   officeSecurityEnabled,
   officePin,
@@ -1532,6 +1535,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       <AccessibleModal
         isOpen={isOpen}
         onClose={handleRequestClose}
+        fallbackReturnFocusTarget={fallbackReturnFocusTarget}
         role="dialog"
         ariaLabelledBy={titleId}
         wrapperClassName="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-x-hidden overflow-y-auto"
