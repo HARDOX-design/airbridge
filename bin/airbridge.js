@@ -2413,6 +2413,8 @@ async function runCli(argv, io = {}) {
                 cwd,
                 excludePatterns,
                 git: parsed.git,
+                ...(io.gitBin !== undefined ? { gitBin: io.gitBin } : {}),
+                env,
                 followSymlinks: parsed.followSymlinks,
                 recipients: parsed.recipients,
                 sender: parsed.sender || undefined,
