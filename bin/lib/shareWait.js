@@ -1,6 +1,196 @@
 'use strict';
 
-const { buildAuthHeaders } = require('./httpHelpers');
+const { buildAuthHeaders, parseErrorResponse } = require('./httpHelpers');
+
+const DEFAULT_REVOKE_TIMEOUT_MS = 3000;
+const DEFAULT_MAX_POLL_ERRORS = 5;
+const DEFAULT_MAX_POLL_BACKOFF_MS = 5000;
+
+async function readErrorMessage(response, fallback) {
+  if (!response) return fallback;
+  try {
+    if (typeof response.json === 'function') {
+      const data = await response.json();
+      if (data && typeof data.error === 'string' && data.error.trim()) {
+        return data.error.trim();
+      }
+    }
+  } catch {
+    // ignore malformed error body
+  }
+  return fallback;
+}
+
+function normalizeShareLinkMeta(payload, fallback = {}) {
+  const maxDownloads =
+    typeof payload?.maxDownloads === 'number'
+      ? payload.maxDownloads
+      : payload?.maxDownloads === null
+        ? null
+        : payload?.singleUse
+          ? 1
+          : typeof fallback.maxDownloads === 'number'
+            ? fallback.maxDownloads
+            : null;
+  return {
+    id:
+      typeof payload?.id === 'string' && payload.id
+        ? payload.id
+        : fallback.id || null,
+    token:
+      typeof payload?.token === 'string' && payload.token
+        ? payload.token
+        : fallback.token || null,
+    maxDownloads,
+    singleUse:
+      typeof payload?.singleUse === 'boolean'
+        ? payload.singleUse
+        : Boolean(fallback.singleUse || maxDownloads === 1),
+    ephemeral:
+      typeof payload?.ephemeral === 'boolean'
+        ? payload.ephemeral
+        : Boolean(fallback.ephemeral),
+    downloadCount:
+      typeof payload?.downloadCount === 'number' ? payload.downloadCount : 0,
+    completedDownloads:
+      typeof payload?.completedDownloads === 'number'
+        ? payload.completedDownloads
+        : 0,
+    activeDownloads:
+      typeof payload?.activeDownloads === 'number'
+        ? Math.max(0, payload.activeDownloads)
+        : 0,
+    revoked: Boolean(payload?.revoked || payload?.status === 'revoked'),
+    status:
+      typeof payload?.status === 'string' && payload.status
+        ? payload.status
+        : fallback.status || 'active',
+    inactive: Boolean(fallback.inactive),
+  };
+}
+
+async function resolveShareLinkForWait({
+  baseUrl,
+  identifier,
+  pin = null,
+  fetchImpl = fetch,
+}) {
+  const trimmed = typeof identifier === 'string' ? identifier.trim() : '';
+  if (!trimmed) {
+    throw new Error('Share link ID or token is required.');
+  }
+
+  // 1. Try direct owner lookup by share link ID: GET /api/share-links/:id
+  const directRes = await fetchImpl(
+    `${baseUrl}/api/share-links/${encodeURIComponent(trimmed)}`,
+    {
+      method: 'GET',
+      headers: buildAuthHeaders(pin, { Accept: 'application/json' }),
+    },
+  );
+
+  if (directRes && directRes.status === 200) {
+    let payload = null;
+    try {
+      payload = await directRes.json();
+    } catch {
+      payload = null;
+    }
+    return normalizeShareLinkMeta(payload, {
+      id: trimmed,
+      status: 'active',
+      inactive: false,
+    });
+  }
+
+  if (directRes && directRes.status === 410) {
+    let payload = null;
+    try {
+      payload = await directRes.json();
+    } catch {
+      payload = null;
+    }
+    return normalizeShareLinkMeta(payload, {
+      id: trimmed,
+      status: 'exhausted',
+      inactive: true,
+    });
+  }
+
+  if (!directRes || directRes.status !== 404) {
+    throw await parseErrorResponse(directRes, 'Failed to resolve share link');
+  }
+
+  // 2. Fall back to owner list GET /api/share-links to resolve by token
+  const listRes = await fetchImpl(`${baseUrl}/api/share-links`, {
+    method: 'GET',
+    headers: buildAuthHeaders(pin, { Accept: 'application/json' }),
+  });
+
+  if (listRes && listRes.ok) {
+    let listPayload = null;
+    try {
+      listPayload = await listRes.json();
+    } catch {
+      listPayload = null;
+    }
+    const links = Array.isArray(listPayload?.links) ? listPayload.links : [];
+    const matched = links.find(
+      (link) => link && (link.token === trimmed || link.id === trimmed),
+    );
+    if (matched) {
+      return normalizeShareLinkMeta(matched, {
+        status: 'active',
+        inactive: false,
+      });
+    }
+  } else if (listRes && (listRes.status === 401 || listRes.status === 403)) {
+    throw await parseErrorResponse(listRes, 'Failed to resolve share link');
+  }
+
+  // 3. Fall back to public metadata GET /api/share/:token/meta
+  const metaRes = await fetchImpl(
+    `${baseUrl}/api/share/${encodeURIComponent(trimmed)}/meta`,
+    {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    },
+  );
+
+  if (metaRes && metaRes.ok) {
+    let payload = null;
+    try {
+      payload = await metaRes.json();
+    } catch {
+      payload = null;
+    }
+    return normalizeShareLinkMeta(payload, {
+      token: trimmed,
+      status: 'active',
+      inactive: false,
+    });
+  }
+
+  if (metaRes && metaRes.status === 410) {
+    let payload = null;
+    try {
+      payload = await metaRes.json();
+    } catch {
+      payload = null;
+    }
+    return normalizeShareLinkMeta(payload, {
+      token: trimmed,
+      status: 'exhausted',
+      inactive: true,
+    });
+  }
+
+  if (metaRes && metaRes.status === 404) {
+    throw new Error(`Share link not found: ${trimmed}`);
+  }
+
+  throw await parseErrorResponse(metaRes, 'Failed to resolve share link');
+}
 
 function sleepAbortable(ms, signal) {
   return new Promise((resolve) => {
@@ -12,7 +202,6 @@ function sleepAbortable(ms, signal) {
       if (signal) signal.removeEventListener('abort', onAbort);
       resolve();
     }, ms);
-    timer.unref?.();
     function onAbort() {
       clearTimeout(timer);
       resolve();
@@ -28,10 +217,15 @@ async function revokeShareLinkBestEffort({
   shareLinkId,
   pin = null,
   fetchImpl = fetch,
+  timeoutMs = DEFAULT_REVOKE_TIMEOUT_MS,
 }) {
   if (!baseUrl || !shareLinkId) return false;
+  const boundedTimeoutMs =
+    typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? timeoutMs
+      : DEFAULT_REVOKE_TIMEOUT_MS;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3000);
+  const timer = setTimeout(() => controller.abort(), boundedTimeoutMs);
   timer.unref?.();
   try {
     const res = await fetchImpl(
@@ -92,6 +286,9 @@ async function waitForShareReceipts(options = {}) {
     fetchImpl = fetch,
     signalTarget = process,
     pollIntervalMs = 500,
+    maxPollErrors = DEFAULT_MAX_POLL_ERRORS,
+    maxPollBackoffMs = DEFAULT_MAX_POLL_BACKOFF_MS,
+    revokeTimeoutMs = DEFAULT_REVOKE_TIMEOUT_MS,
     onProgress = null,
     onAbort = null,
   } = options;
@@ -100,27 +297,52 @@ async function waitForShareReceipts(options = {}) {
     typeof targetDownloads === 'number' && targetDownloads > 0
       ? Math.floor(targetDownloads)
       : 1;
+  const normalizedPollIntervalMs =
+    typeof pollIntervalMs === 'number' &&
+    Number.isFinite(pollIntervalMs) &&
+    pollIntervalMs > 0
+      ? pollIntervalMs
+      : 500;
+  const normalizedMaxPollErrors =
+    typeof maxPollErrors === 'number' &&
+    Number.isFinite(maxPollErrors) &&
+    maxPollErrors >= 1
+      ? Math.floor(maxPollErrors)
+      : DEFAULT_MAX_POLL_ERRORS;
+  const normalizedMaxPollBackoffMs =
+    typeof maxPollBackoffMs === 'number' &&
+    Number.isFinite(maxPollBackoffMs) &&
+    maxPollBackoffMs > 0
+      ? Math.max(normalizedPollIntervalMs, maxPollBackoffMs)
+      : Math.max(normalizedPollIntervalMs, DEFAULT_MAX_POLL_BACKOFF_MS);
   const startedAt = Date.now();
 
-  let downloadCount = 0;
-  let completedDownloads = 0;
-  let activeDownloads = 0;
-  let revoked = false;
+  let downloadCount =
+    typeof shareLink?.downloadCount === 'number'
+      ? Math.max(0, shareLink.downloadCount)
+      : 0;
+  let completedDownloads =
+    typeof shareLink?.completedDownloads === 'number'
+      ? Math.max(0, shareLink.completedDownloads)
+      : 0;
+  let activeDownloads =
+    typeof shareLink?.activeDownloads === 'number'
+      ? Math.max(0, shareLink.activeDownloads)
+      : 0;
+  let revoked = Boolean(shareLink?.revoked);
   let abortedBySignal = null;
   let timedOut = false;
 
   const controller = new AbortController();
 
-  const onSigInt = () => {
+  const createSignalAbortHandler = (signalName) => () => {
     if (abortedBySignal) return;
-    abortedBySignal = 'SIGINT';
+    abortedBySignal = signalName;
     controller.abort();
   };
-  const onSigTerm = () => {
-    if (abortedBySignal) return;
-    abortedBySignal = 'SIGTERM';
-    controller.abort();
-  };
+
+  const onSigInt = createSignalAbortHandler('SIGINT');
+  const onSigTerm = createSignalAbortHandler('SIGTERM');
 
   if (signalTarget && typeof signalTarget.on === 'function') {
     signalTarget.on('SIGINT', onSigInt);
@@ -147,9 +369,7 @@ async function waitForShareReceipts(options = {}) {
     ...extra,
   });
 
-  const handleStatusPayload = (payload) => {
-    if (!payload || typeof payload !== 'object') return null;
-
+  const applyCounters = (payload) => {
     const prevDownloadCount = downloadCount;
     const prevCompleted = completedDownloads;
 
@@ -166,50 +386,30 @@ async function waitForShareReceipts(options = {}) {
       activeDownloads = Math.max(0, payload.activeDownloads);
     }
 
+    return { prevDownloadCount, prevCompleted };
+  };
+
+  const emitProgress = (event) => {
+    if (typeof onProgress === 'function') {
+      onProgress({
+        event,
+        downloadCount,
+        completedDownloads,
+        activeDownloads,
+        targetDownloads: normalizedTarget,
+      });
+    }
+  };
+
+  const resolveTerminalReceipt = (payload, mode) => {
     const status = payload.status;
-    if (status === 'download_started') {
-      if (typeof payload.downloadCount !== 'number') {
-        downloadCount = prevDownloadCount + 1;
-      }
-      if (typeof onProgress === 'function') {
-        onProgress({
-          event: 'download_started',
-          downloadCount,
-          completedDownloads,
-          activeDownloads,
-          targetDownloads: normalizedTarget,
-        });
-      }
-      return null;
+    const isPoll = mode === 'poll';
+
+    if (isPoll && completedDownloads >= normalizedTarget) {
+      return buildReceipt('completed');
     }
 
-    if (status === 'download_completed') {
-      if (typeof payload.completedDownloads !== 'number') {
-        completedDownloads = prevCompleted + 1;
-      }
-      if (typeof onProgress === 'function') {
-        onProgress({
-          event: 'download_completed',
-          downloadCount,
-          completedDownloads,
-          activeDownloads,
-          targetDownloads: normalizedTarget,
-        });
-      }
-      if (completedDownloads >= normalizedTarget) {
-        return buildReceipt('completed');
-      }
-      return null;
-    }
-
-    if (status === 'exhausted') {
-      if (completedDownloads >= normalizedTarget) {
-        return buildReceipt('completed');
-      }
-      return buildReceipt('exhausted');
-    }
-
-    if (status === 'revoked') {
+    if (status === 'revoked' || (isPoll && payload.revoked)) {
       revoked = true;
       return buildReceipt('revoked');
     }
@@ -222,10 +422,68 @@ async function waitForShareReceipts(options = {}) {
       return buildReceipt('unavailable');
     }
 
+    if (status === 'exhausted') {
+      if (isPoll) {
+        return activeDownloads === 0 ? buildReceipt('exhausted') : null;
+      }
+      return buildReceipt(
+        completedDownloads >= normalizedTarget ? 'completed' : 'exhausted',
+      );
+    }
+
+    if (!isPoll && status === 'download_completed') {
+      return completedDownloads >= normalizedTarget
+        ? buildReceipt('completed')
+        : null;
+    }
+
     return null;
   };
 
+  const handleStatusPayload = (payload) => {
+    if (!payload || typeof payload !== 'object') return null;
+
+    const { prevDownloadCount, prevCompleted } = applyCounters(payload);
+    const status = payload.status;
+
+    if (status === 'download_started') {
+      if (typeof payload.downloadCount !== 'number') {
+        downloadCount = prevDownloadCount + 1;
+      }
+      emitProgress('download_started');
+      return null;
+    }
+
+    if (status === 'download_completed') {
+      if (typeof payload.completedDownloads !== 'number') {
+        completedDownloads = prevCompleted + 1;
+      }
+      emitProgress('download_completed');
+    }
+
+    return resolveTerminalReceipt(payload, 'sse');
+  };
+
   try {
+    if (completedDownloads >= normalizedTarget) {
+      return buildReceipt('completed');
+    }
+    if (shareLink && shareLink.inactive) {
+      if (shareLink.revoked || shareLink.status === 'revoked') {
+        revoked = true;
+        return buildReceipt('revoked');
+      }
+      if (shareLink.status === 'expired') {
+        return buildReceipt('expired');
+      }
+      if (shareLink.status === 'unavailable') {
+        return buildReceipt('unavailable');
+      }
+      if (shareLink.status === 'exhausted' && activeDownloads === 0) {
+        return buildReceipt('exhausted');
+      }
+    }
+
     // Phase 1: Subscribe to SSE stream GET /api/share/:token/events
     if (shareLink && shareLink.token && !controller.signal.aborted) {
       try {
@@ -269,6 +527,7 @@ async function waitForShareReceipts(options = {}) {
     }
 
     // Phase 2: Polling fallback GET /api/share-links/:id
+    let consecutivePollErrors = 0;
     while (!controller.signal.aborted && shareLink && shareLink.id) {
       try {
         const pollRes = await fetchImpl(
@@ -280,6 +539,7 @@ async function waitForShareReceipts(options = {}) {
           },
         );
         if (pollRes && (pollRes.status === 200 || pollRes.status === 410)) {
+          consecutivePollErrors = 0;
           let payload = null;
           try {
             payload = await pollRes.json();
@@ -287,61 +547,18 @@ async function waitForShareReceipts(options = {}) {
             payload = null;
           }
           if (payload && typeof payload === 'object') {
-            const prevStarted = downloadCount;
-            const prevCompleted = completedDownloads;
-            if (typeof payload.downloadCount === 'number') {
-              downloadCount = Math.max(downloadCount, payload.downloadCount);
+            const { prevDownloadCount, prevCompleted } = applyCounters(payload);
+
+            if (downloadCount > prevDownloadCount) {
+              emitProgress('download_started');
             }
-            if (typeof payload.completedDownloads === 'number') {
-              completedDownloads = Math.max(
-                completedDownloads,
-                payload.completedDownloads,
-              );
-            }
-            if (typeof payload.activeDownloads === 'number') {
-              activeDownloads = Math.max(0, payload.activeDownloads);
+            if (completedDownloads > prevCompleted) {
+              emitProgress('download_completed');
             }
 
-            if (
-              downloadCount > prevStarted &&
-              typeof onProgress === 'function'
-            ) {
-              onProgress({
-                event: 'download_started',
-                downloadCount,
-                completedDownloads,
-                activeDownloads,
-                targetDownloads: normalizedTarget,
-              });
-            }
-            if (
-              completedDownloads > prevCompleted &&
-              typeof onProgress === 'function'
-            ) {
-              onProgress({
-                event: 'download_completed',
-                downloadCount,
-                completedDownloads,
-                activeDownloads,
-                targetDownloads: normalizedTarget,
-              });
-            }
-
-            if (completedDownloads >= normalizedTarget) {
-              return buildReceipt('completed');
-            }
-            if (payload.revoked || payload.status === 'revoked') {
-              revoked = true;
-              return buildReceipt('revoked');
-            }
-            if (payload.status === 'expired') {
-              return buildReceipt('expired');
-            }
-            if (payload.status === 'unavailable') {
-              return buildReceipt('unavailable');
-            }
-            if (payload.status === 'exhausted' && activeDownloads === 0) {
-              return buildReceipt('exhausted');
+            const terminal = resolveTerminalReceipt(payload, 'poll');
+            if (terminal) {
+              return terminal;
             }
           }
         } else if (pollRes && pollRes.status === 404) {
@@ -350,12 +567,67 @@ async function waitForShareReceipts(options = {}) {
           }
           revoked = true;
           return buildReceipt('revoked');
+        } else if (
+          pollRes &&
+          (pollRes.status === 401 || pollRes.status === 403)
+        ) {
+          const reason = await readErrorMessage(
+            pollRes,
+            `Authorization failed while polling share link (HTTP ${pollRes.status})`,
+          );
+          return buildReceipt('error', {
+            statusCode: pollRes.status,
+            error: reason,
+          });
+        } else if (
+          pollRes &&
+          (pollRes.status >= 500 || pollRes.status === 429)
+        ) {
+          consecutivePollErrors += 1;
+          const reason = await readErrorMessage(
+            pollRes,
+            `Server error while polling share link (HTTP ${pollRes.status})`,
+          );
+          if (consecutivePollErrors >= normalizedMaxPollErrors) {
+            return buildReceipt('error', {
+              statusCode: pollRes.status,
+              error: `Polling failed after ${consecutivePollErrors} consecutive errors: ${reason}`,
+            });
+          }
+          const backoffMs = Math.min(
+            normalizedMaxPollBackoffMs,
+            normalizedPollIntervalMs * 2 ** (consecutivePollErrors - 1),
+          );
+          await sleepAbortable(backoffMs, controller.signal);
+          continue;
+        } else if (pollRes) {
+          const reason = await readErrorMessage(
+            pollRes,
+            `Unexpected response while polling share link (HTTP ${pollRes.status})`,
+          );
+          return buildReceipt('error', {
+            statusCode: pollRes.status,
+            error: reason,
+          });
         }
-      } catch {
+      } catch (err) {
         if (controller.signal.aborted) break;
+        consecutivePollErrors += 1;
+        const reason = err && err.message ? err.message : String(err);
+        if (consecutivePollErrors >= normalizedMaxPollErrors) {
+          return buildReceipt('error', {
+            error: `Polling failed after ${consecutivePollErrors} consecutive network errors: ${reason}`,
+          });
+        }
+        const backoffMs = Math.min(
+          normalizedMaxPollBackoffMs,
+          normalizedPollIntervalMs * 2 ** (consecutivePollErrors - 1),
+        );
+        await sleepAbortable(backoffMs, controller.signal);
+        continue;
       }
 
-      await sleepAbortable(pollIntervalMs, controller.signal);
+      await sleepAbortable(normalizedPollIntervalMs, controller.signal);
     }
 
     if (abortedBySignal) {
@@ -365,6 +637,7 @@ async function waitForShareReceipts(options = {}) {
           shareLinkId: shareLink.id,
           pin,
           fetchImpl,
+          timeoutMs: revokeTimeoutMs,
         });
       }
       if (typeof onAbort === 'function') {
@@ -374,6 +647,15 @@ async function waitForShareReceipts(options = {}) {
     }
 
     if (timedOut) {
+      if (ephemeral && shareLink && shareLink.id) {
+        revoked = await revokeShareLinkBestEffort({
+          baseUrl,
+          shareLinkId: shareLink.id,
+          pin,
+          fetchImpl,
+          timeoutMs: revokeTimeoutMs,
+        });
+      }
       return buildReceipt('timeout');
     }
 
@@ -400,4 +682,5 @@ async function waitForShareReceipts(options = {}) {
 module.exports = {
   waitForShareReceipts,
   revokeShareLinkBestEffort,
+  resolveShareLinkForWait,
 };

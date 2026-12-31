@@ -111,7 +111,12 @@ import {
   getGridImageKey,
 } from '../utils/thumbnailGuard';
 import { buildHttpsSwitchUrl, isEncryptedPayloadFilename } from '../utils/e2ee';
-import { getActiveTransferCount, subscribeActiveTransferCount } from '../utils/transferGuard';
+import {
+  getActiveTransferCount,
+  getWakeLockStatus,
+  subscribeActiveTransferCount,
+  subscribeWakeLockStatus,
+} from '../utils/transferGuard';
 import { useEncryptedFileDecrypt } from '../hooks/useEncryptedFileDecrypt';
 import {
   getMobileSaveHint,
@@ -640,14 +645,24 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const [encryptedMenuCloseSignal, setEncryptedMenuCloseSignal] = useState(0);
   const [showHttpsSwitchConfirm, setShowHttpsSwitchConfirm] = useState(false);
   const [isHttpsBannerDismissed, setIsHttpsBannerDismissed] = useState(false);
+  const [isIosAwakeNoticeDismissed, setIsIosAwakeNoticeDismissed] = useState(false);
   const activeTransferCount = useSyncExternalStore(
     subscribeActiveTransferCount,
     getActiveTransferCount,
     () => 0
   );
+  const wakeLockStatus = useSyncExternalStore(
+    subscribeWakeLockStatus,
+    getWakeLockStatus,
+    () => 'inactive'
+  );
   const hasActiveTransfers = activeTransferCount > 0;
   const isPlainHttpOrigin =
     typeof window !== 'undefined' && window.location.protocol === 'http:';
+  const isInsecureContext =
+    typeof window !== 'undefined' &&
+    (window.isSecureContext === false ||
+      (window.isSecureContext === undefined && isPlainHttpOrigin));
   const idleHttpsSwitchUrl =
     isPlainHttpOrigin && serverInfo?.httpsPort
       ? buildHttpsSwitchUrl(serverInfo.httpsPort)
@@ -1944,44 +1959,60 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       )}
       </AnimatePresence>
 
-      {/* Dismissible idle HTTPS upgrade banner on plain HTTP */}
-      {idleHttpsSwitchUrl && !hasActiveTransfers && !isHttpsBannerDismissed && (
-        <div
-          data-testid="http-upgrade-https-banner"
-          className="mb-3 px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-xs"
-          style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <Lock className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
-            <span style={{ color: 'var(--text-secondary)' }}>
-              {t('fileTransfer.httpUpgradeBanner')}
-            </span>
+      {/* Dismissible banner: active iOS screen-lock notice or idle plain-HTTP HTTPS upgrade prompt */}
+      {(() => {
+        const showIosNotice = isIos && hasActiveTransfers && !isIosAwakeNoticeDismissed && wakeLockStatus !== 'pending';
+        const showHttpNotice = Boolean(idleHttpsSwitchUrl) && !hasActiveTransfers && !isHttpsBannerDismissed;
+        if (!showIosNotice && !showHttpNotice) return null;
+        return (
+          <div
+            role={showIosNotice ? 'status' : undefined}
+            data-testid={showIosNotice ? 'ios-transfer-awake-banner' : 'http-upgrade-https-banner'}
+            className="mb-3 px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-xs"
+            style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Lock className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
+              <span style={{ color: 'var(--text-secondary)' }}>
+                {showIosNotice
+                  ? isInsecureContext
+                    ? t('fileTransfer.iosKeepAwakeHttp')
+                    : wakeLockStatus === 'active'
+                      ? t('fileTransfer.iosWakeLockActive')
+                      : t('fileTransfer.iosKeepAwakeFallback')
+                  : t('fileTransfer.httpUpgradeBanner')}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {showHttpNotice && (
+                <button
+                  type="button"
+                  data-testid="banner-switch-to-https-btn"
+                  onClick={() => {
+                    if (getActiveTransferCount() > 0) return;
+                    setShowHttpsSwitchConfirm(true);
+                  }}
+                  className="font-semibold text-ab-accent hover:underline px-1.5 min-h-6 inline-flex items-center rounded-md"
+                >
+                  {t('shareDownload.switchToHttps')}
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid={showIosNotice ? 'dismiss-ios-awake-banner-btn' : 'dismiss-https-banner-btn'}
+                aria-label={t('common.dismiss')}
+                onClick={() =>
+                  showIosNotice ? setIsIosAwakeNoticeDismissed(true) : setIsHttpsBannerDismissed(true)
+                }
+                className="min-h-6 min-w-6 inline-flex items-center justify-center rounded-md transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+                style={{ color: 'var(--text-tertiary)' }}
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
           </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              data-testid="banner-switch-to-https-btn"
-              onClick={() => {
-                if (getActiveTransferCount() > 0) return;
-                setShowHttpsSwitchConfirm(true);
-              }}
-              className="font-semibold text-ab-accent hover:underline px-1.5 min-h-6 inline-flex items-center rounded-md"
-            >
-              {t('shareDownload.switchToHttps')}
-            </button>
-            <button
-              type="button"
-              data-testid="dismiss-https-banner-btn"
-              aria-label={t('common.dismiss')}
-              onClick={() => setIsHttpsBannerDismissed(true)}
-              className="min-h-6 min-w-6 inline-flex items-center justify-center rounded-md transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
-              style={{ color: 'var(--text-tertiary)' }}
-            >
-              <X className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Stale-cache error banner when showing cached vault items */}
       {effectiveVaultStatus === 'stale_error' && (

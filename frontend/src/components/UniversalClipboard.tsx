@@ -849,6 +849,43 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
     );
   }, [canClearClipboard, confirmState, onClearClipboard, onDeleteClipboardItem, onDeleteClipboardItems, showToast, t]);
 
+  const renderCardList = (listItems: ClipboardItem[]) => (
+    <div className="space-y-2.5">
+      <AnimatePresence>
+        {listItems.map((item) => (
+          <ClipboardHistoryCard
+            key={item.id}
+            item={item}
+            resolvedFrom={resolveClipboardSenderName(item, {
+              peerPreferences,
+              roomDirectoryMap,
+            })}
+            isCopied={copiedId === item.id}
+            canOpenUrlOnHost={canOpenUrlOnHost}
+            canDelete={Boolean(
+              onDeleteClipboardItem && canDeleteClipboardItem(item, isHost, myDeviceId)
+            )}
+            isDeleting={deletingIds.has(item.id)}
+            isPinning={pinningIds.has(item.id)}
+            isQrActive={qrItem?.id === item.id}
+            resolvedHostLabel={resolvedHostLabel}
+            onCopyItem={handleCopyItem}
+            onOpenQr={setQrItem}
+            onEditAndResend={handleEditAndResend}
+            onTogglePin={onTogglePinClipboardItem ? handleTogglePin : undefined}
+            onDeleteItem={handleDeleteItem}
+            onPreviewImage={setPreviewItem}
+            onOpenRemoteMacUrl={handleOpenRemoteMacUrl}
+            devices={devices}
+            myDeviceId={myDeviceId}
+            isConnected={isConnected}
+            onSendUrlToDevice={onSendUrlToDevice}
+          />
+        ))}
+      </AnimatePresence>
+    </div>
+  );
+
   return (
     <div className="max-w-3xl mx-auto space-y-6">
       {/* Composer */}
@@ -886,40 +923,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
             </span>
           </div>
 
-          <div className="space-y-2.5">
-            <AnimatePresence>
-              {pinnedItems.map((item) => (
-                <ClipboardHistoryCard
-                  key={item.id}
-                  item={item}
-                  resolvedFrom={resolveClipboardSenderName(item, {
-                    peerPreferences,
-                    roomDirectoryMap,
-                  })}
-                  isCopied={copiedId === item.id}
-                  canOpenUrlOnHost={canOpenUrlOnHost}
-                  canDelete={Boolean(
-                    onDeleteClipboardItem && canDeleteClipboardItem(item, isHost, myDeviceId)
-                  )}
-                  isDeleting={deletingIds.has(item.id)}
-                  isPinning={pinningIds.has(item.id)}
-                  isQrActive={qrItem?.id === item.id}
-                  resolvedHostLabel={resolvedHostLabel}
-                  onCopyItem={handleCopyItem}
-                  onOpenQr={setQrItem}
-                  onEditAndResend={handleEditAndResend}
-                  onTogglePin={onTogglePinClipboardItem ? handleTogglePin : undefined}
-                  onDeleteItem={handleDeleteItem}
-                  onPreviewImage={setPreviewItem}
-                  onOpenRemoteMacUrl={handleOpenRemoteMacUrl}
-                  devices={devices}
-                  myDeviceId={myDeviceId}
-                  isConnected={isConnected}
-                  onSendUrlToDevice={onSendUrlToDevice}
-                />
-              ))}
-            </AnimatePresence>
-          </div>
+          {renderCardList(pinnedItems)}
         </section>
       )}
 
@@ -1030,40 +1034,7 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
             </button>
           </div>
         ) : recentItems.length > 0 ? (
-          <div className="space-y-2.5">
-            <AnimatePresence>
-              {recentItems.map((item) => (
-                <ClipboardHistoryCard
-                  key={item.id}
-                  item={item}
-                  resolvedFrom={resolveClipboardSenderName(item, {
-                    peerPreferences,
-                    roomDirectoryMap,
-                  })}
-                  isCopied={copiedId === item.id}
-                  canOpenUrlOnHost={canOpenUrlOnHost}
-                  canDelete={Boolean(
-                    onDeleteClipboardItem && canDeleteClipboardItem(item, isHost, myDeviceId)
-                  )}
-                  isDeleting={deletingIds.has(item.id)}
-                  isPinning={pinningIds.has(item.id)}
-                  isQrActive={qrItem?.id === item.id}
-                  resolvedHostLabel={resolvedHostLabel}
-                  onCopyItem={handleCopyItem}
-                  onOpenQr={setQrItem}
-                  onEditAndResend={handleEditAndResend}
-                  onTogglePin={onTogglePinClipboardItem ? handleTogglePin : undefined}
-                  onDeleteItem={handleDeleteItem}
-                  onPreviewImage={setPreviewItem}
-                  onOpenRemoteMacUrl={handleOpenRemoteMacUrl}
-                  devices={devices}
-                  myDeviceId={myDeviceId}
-                  isConnected={isConnected}
-                  onSendUrlToDevice={onSendUrlToDevice}
-                />
-              ))}
-            </AnimatePresence>
-          </div>
+          renderCardList(recentItems)
         ) : null}
       </div>
 

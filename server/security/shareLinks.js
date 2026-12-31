@@ -5,6 +5,9 @@ const { normalizeManifestRelativePath } = require('./vaultPaths');
 const {
   createRangeGrant,
   insertCommittedRange,
+  reserveInFlightRange,
+  commitInFlightRange,
+  releaseInFlightRange,
 } = require('../lib/rangeIntervals');
 
 // Dedicated per-boot secret strictly isolated from SESSION_SECRET so share
@@ -356,7 +359,42 @@ function closeAllSseSubscribers() {
   totalSseConnections = 0;
 }
 
-function deleteDownloadLease(linkId, ip, linkGrants, grant) {
+function isGrantFullFileCovered(grant) {
+  if (
+    !grant ||
+    typeof grant.fileSize !== 'number' ||
+    grant.fileSize <= 0 ||
+    !grant.inFlight ||
+    grant.inFlight.size > 0
+  ) {
+    return false;
+  }
+  return (
+    Array.isArray(grant.committedRanges) &&
+    grant.committedRanges.length === 1 &&
+    grant.committedRanges[0][0] === 0 &&
+    grant.committedRanges[0][1] === grant.fileSize - 1
+  );
+}
+
+function refundUncompletedGrant(linkId, grant) {
+  if (!grant || !grant.refundable || grant.completed) return;
+  const link = shareLinksById.get(linkId);
+  if (!link) return;
+  const completed = link.completedDownloads || 0;
+  const current = link.downloadCount || 0;
+  if (current > completed) {
+    link.downloadCount = current - 1;
+  }
+}
+
+function deleteDownloadLease(
+  linkId,
+  ip,
+  linkGrants,
+  grant,
+  { refund = false } = {},
+) {
   if (linkGrants && linkGrants.delete(ip)) {
     activeShareDownloadLeaseCount -= 1;
     if (linkGrants.size === 0) {
@@ -365,6 +403,9 @@ function deleteDownloadLease(linkId, ip, linkGrants, grant) {
   }
   if (grant) {
     leaseFifoOrder.delete(grant);
+    if (refund) {
+      refundUncompletedGrant(linkId, grant);
+    }
   }
 }
 
@@ -387,7 +428,9 @@ function evictDownloadLeasesForCapacity(now) {
       continue;
     }
     if (grant.expiresAt <= now) {
-      deleteDownloadLease(meta.linkId, meta.ip, linkGrants, grant);
+      deleteDownloadLease(meta.linkId, meta.ip, linkGrants, grant, {
+        refund: true,
+      });
       continue;
     }
     break;
@@ -448,6 +491,7 @@ function pruneExpiredDownloadLeases(now = Date.now()) {
         linkGrants.delete(ip);
         leaseFifoOrder.delete(grant);
         activeShareDownloadLeaseCount -= 1;
+        refundUncompletedGrant(linkId, grant);
       }
     }
     if (linkGrants.size === 0) {
@@ -501,7 +545,10 @@ function checkPendingEphemeralPurges(now = Date.now()) {
     if (!link.ephemeral || link.mode !== 'send' || link.purged) continue;
     const isExpired = link.expiresAt <= now;
     const isDone =
-      link.purgeRequested || link.revoked || isExpired || isLinkExhausted(link);
+      link.purgeRequested ||
+      link.revoked ||
+      isExpired ||
+      isLinkCompletedExhausted(link);
     if (!isDone) continue;
     link.purgeRequested = true;
     tryExecuteEphemeralPurge(link, now);
@@ -533,21 +580,77 @@ function beginShareDownload(link) {
   return link.activeDownloads;
 }
 
-function finishShareDownload(link, { completed = false } = {}) {
-  if (!link) return { activeDownloads: 0, completedDownloads: 0 };
+function finishShareDownload(
+  link,
+  { completed = false, leaseMeta = null } = {},
+) {
+  if (!link) {
+    return {
+      activeDownloads: 0,
+      completedDownloads: 0,
+      downloadCount: 0,
+      downloadCompleted: false,
+      hasActiveLeases: false,
+      exhausted: false,
+    };
+  }
+  const now = Date.now();
   link.activeDownloads = Math.max(0, (link.activeDownloads || 0) - 1);
-  if (completed) {
+
+  let downloadCompleted = false;
+  if (leaseMeta && leaseMeta.isRange && leaseMeta.grant) {
+    const grant = leaseMeta.grant;
+    const linkGrants = activeShareDownloadGrantsByLink.get(link.id);
+    if (completed) {
+      commitInFlightRange(grant, leaseMeta.reservationId);
+      grant.expiresAt = now + SHARE_DOWNLOAD_LEASE_TTL_MS;
+      if (linkGrants && linkGrants.get(leaseMeta.ip) === grant) {
+        leaseFifoOrder.delete(grant);
+        leaseFifoOrder.set(grant, { linkId: link.id, ip: leaseMeta.ip });
+      }
+      if (isGrantFullFileCovered(grant)) {
+        grant.completed = true;
+        deleteDownloadLease(link.id, leaseMeta.ip, linkGrants, grant, {
+          refund: false,
+        });
+        const currentCompleted = link.completedDownloads || 0;
+        const currentStarted = link.downloadCount || 0;
+        if (currentStarted > currentCompleted || currentStarted === 0) {
+          link.completedDownloads = currentCompleted + 1;
+        }
+        downloadCompleted = true;
+      }
+    } else {
+      releaseInFlightRange(grant, leaseMeta.reservationId);
+      if (grant.committedRanges.length === 0 && grant.inFlight.size === 0) {
+        deleteDownloadLease(link.id, leaseMeta.ip, linkGrants, grant, {
+          refund: true,
+        });
+      }
+    }
+  } else if (completed) {
+    const currentCompleted = link.completedDownloads || 0;
+    const currentStarted = link.downloadCount || 0;
+    if (currentStarted > currentCompleted || currentStarted === 0) {
+      link.completedDownloads = currentCompleted + 1;
+    }
+    downloadCompleted = true;
+  } else if (leaseMeta && leaseMeta.refundable) {
     const currentCompleted = link.completedDownloads || 0;
     const currentStarted = link.downloadCount || 0;
     if (currentStarted > currentCompleted) {
-      link.completedDownloads = currentCompleted + 1;
-    } else if (currentStarted === 0) {
-      link.completedDownloads = currentCompleted + 1;
+      link.downloadCount = currentStarted - 1;
     }
   }
+
+  const hasActiveLeases = hasAnyActiveDownloadLeaseForLink(link.id, now);
   return {
     activeDownloads: link.activeDownloads,
     completedDownloads: link.completedDownloads || 0,
+    downloadCount: link.downloadCount || 0,
+    downloadCompleted,
+    hasActiveLeases,
+    exhausted: isLinkCompletedExhausted(link),
   };
 }
 
@@ -573,7 +676,12 @@ function isPathReferencedByOtherActiveShareLink(
     if (other.mode === 'receive') continue;
     if (other.revoked) continue;
     if (other.expiresAt <= now) continue;
-    if (isLinkExhausted(other) && (other.activeDownloads || 0) === 0) continue;
+    if (
+      isLinkCompletedExhausted(other) &&
+      (other.activeDownloads || 0) === 0 &&
+      !hasAnyActiveDownloadLeaseForLink(other.id, now)
+    )
+      continue;
     const otherItems =
       Array.isArray(other.items) && other.items.length > 0
         ? other.items
@@ -657,18 +765,21 @@ function verifyLinkSignature(id, sig) {
 function hasAnyActiveDownloadLeaseForLink(linkId, now = Date.now()) {
   const linkGrants = activeShareDownloadGrantsByLink.get(linkId);
   if (!linkGrants) return false;
+  let hasActive = false;
   for (const [ip, grant] of linkGrants.entries()) {
     if (grant.expiresAt > now) {
-      return true;
+      hasActive = true;
+      continue;
     }
     linkGrants.delete(ip);
     leaseFifoOrder.delete(grant);
     activeShareDownloadLeaseCount -= 1;
+    refundUncompletedGrant(linkId, grant);
   }
   if (linkGrants.size === 0) {
     activeShareDownloadGrantsByLink.delete(linkId);
   }
-  return false;
+  return hasActive;
 }
 
 function normalizeMaxDownloads(maxDownloads, singleUse) {
@@ -712,6 +823,20 @@ function isLinkExhausted(rec) {
   const used =
     rec.mode === 'receive' ? rec.uploadCount || 0 : rec.downloadCount || 0;
   return used >= limit;
+}
+
+function isLinkCompletedExhausted(rec) {
+  if (!rec) return true;
+  const limit =
+    typeof rec.maxDownloads === 'number'
+      ? rec.maxDownloads
+      : rec.singleUse
+        ? 1
+        : null;
+  if (limit === null) return false;
+  const completed =
+    rec.mode === 'receive' ? rec.uploadCount || 0 : rec.completedDownloads || 0;
+  return completed >= limit;
 }
 
 function isLinkActiveForQuota(rec, now = Date.now()) {
@@ -1230,35 +1355,38 @@ function resolveShareToken(
             : 'This receive link has reached its upload limit',
       };
     }
-  } else if (isLinkExhausted(link)) {
-    if (
-      allowExhaustedWithLease &&
-      req &&
-      hasActiveShareDownloadLease(req, link.id)
-    ) {
-      return { ok: true, link };
+  } else {
+    hasAnyActiveDownloadLeaseForLink(link.id);
+    if (isLinkExhausted(link)) {
+      if (
+        allowExhaustedWithLease &&
+        req &&
+        hasActiveShareDownloadLease(req, link.id)
+      ) {
+        return { ok: true, link };
+      }
+      return {
+        ok: false,
+        status: 'exhausted',
+        mode: 'send',
+        httpStatus: 410,
+        downloadCount: link.downloadCount || 0,
+        completedDownloads: link.completedDownloads || 0,
+        activeDownloads: link.activeDownloads || 0,
+        maxDownloads:
+          typeof link.maxDownloads === 'number'
+            ? link.maxDownloads
+            : link.singleUse
+              ? 1
+              : null,
+        singleUse: Boolean(link.singleUse),
+        ephemeral: Boolean(link.ephemeral),
+        error:
+          link.maxDownloads === 1
+            ? 'This single-use share link has already been downloaded'
+            : 'This share link has reached its download limit',
+      };
     }
-    return {
-      ok: false,
-      status: 'exhausted',
-      mode: 'send',
-      httpStatus: 410,
-      downloadCount: link.downloadCount || 0,
-      completedDownloads: link.completedDownloads || 0,
-      activeDownloads: link.activeDownloads || 0,
-      maxDownloads:
-        typeof link.maxDownloads === 'number'
-          ? link.maxDownloads
-          : link.singleUse
-            ? 1
-            : null,
-      singleUse: Boolean(link.singleUse),
-      ephemeral: Boolean(link.ephemeral),
-      error:
-        link.maxDownloads === 1
-          ? 'This single-use share link has already been downloaded'
-          : 'This share link has reached its download limit',
-    };
   }
 
   return { ok: true, link };
@@ -1380,7 +1508,7 @@ function hasActiveShareDownloadLease(req, linkId, now = Date.now()) {
   const grant = linkGrants.get(ip);
   if (!grant) return false;
   if (grant.expiresAt <= now) {
-    deleteDownloadLease(linkId, ip, linkGrants, grant);
+    deleteDownloadLease(linkId, ip, linkGrants, grant, { refund: true });
     return false;
   }
   return true;
@@ -1390,41 +1518,66 @@ function hasActiveShareDownloadLease(req, linkId, now = Date.now()) {
  * Download quota consumer matching consumeTargetedDownload in server/routes/files.js.
  * Groups parallel non-overlapping HTTP Range requests from the same client into 1 logical download lease.
  */
-function consumeShareDownload(req, link, range = null) {
+function consumeShareDownload(req, link, range = null, leaseMeta = null) {
   if (!link) return false;
   if (req && req.method === 'HEAD') return true;
+  const deferCommit = Boolean(leaseMeta && leaseMeta.deferCommit);
   const limit =
     typeof link.maxDownloads === 'number'
       ? link.maxDownloads
       : link.singleUse
         ? 1
         : null;
-  if (limit === null) {
+
+  const now = Date.now();
+  hasAnyActiveDownloadLeaseForLink(link.id, now);
+
+  if (limit === null && (!range || !deferCommit)) {
     link.downloadCount = (link.downloadCount || 0) + 1;
+    if (leaseMeta && typeof leaseMeta === 'object') {
+      leaseMeta.isRange = false;
+      leaseMeta.refundable = deferCommit;
+    }
     return true;
   }
 
-  const now = Date.now();
   const ip = getShareDownloadLeaseIp(req);
   const linkGrants = activeShareDownloadGrantsByLink.get(link.id);
   const grant = linkGrants ? linkGrants.get(ip) : undefined;
 
   if (grant && grant.expiresAt <= now) {
-    deleteDownloadLease(link.id, ip, linkGrants, grant);
+    deleteDownloadLease(link.id, ip, linkGrants, grant, { refund: true });
   } else if (range && grant) {
-    const committed = insertCommittedRange(grant, range.start, range.end);
-    if (committed.ok) {
+    const result = deferCommit
+      ? reserveInFlightRange(grant, range.start, range.end)
+      : insertCommittedRange(grant, range.start, range.end);
+    if (result.ok) {
+      if (
+        (typeof grant.fileSize !== 'number' || grant.fileSize <= 0) &&
+        typeof range.fileSize === 'number' &&
+        range.fileSize > 0
+      ) {
+        grant.fileSize = range.fileSize;
+      }
       grant.expiresAt = now + SHARE_DOWNLOAD_LEASE_TTL_MS;
       leaseFifoOrder.delete(grant);
       leaseFifoOrder.set(grant, { linkId: link.id, ip });
+      if (leaseMeta && typeof leaseMeta === 'object') {
+        leaseMeta.isRange = true;
+        leaseMeta.ip = ip;
+        leaseMeta.grant = grant;
+        if (deferCommit) {
+          leaseMeta.reservationId = result.id;
+        }
+      }
       return true;
     }
-    if (committed.reason !== 'overlap') {
+    if (result.reason !== 'overlap') {
       return false;
     }
   }
 
-  if ((link.downloadCount || 0) >= limit) {
+  if (limit !== null && (link.downloadCount || 0) >= limit) {
     return false;
   }
 
@@ -1432,9 +1585,36 @@ function consumeShareDownload(req, link, range = null) {
   if (range) {
     const nextGrant = createRangeGrant({
       expiresAt: now + SHARE_DOWNLOAD_LEASE_TTL_MS,
+      fileSize:
+        typeof range.fileSize === 'number' && range.fileSize > 0
+          ? range.fileSize
+          : null,
+      refundable: deferCommit,
+      completed: false,
     });
-    insertCommittedRange(nextGrant, range.start, range.end);
+    let reservationId = null;
+    if (deferCommit) {
+      const reserved = reserveInFlightRange(nextGrant, range.start, range.end);
+      if (!reserved.ok) {
+        link.downloadCount = Math.max(0, (link.downloadCount || 0) - 1);
+        return false;
+      }
+      reservationId = reserved.id;
+    } else {
+      insertCommittedRange(nextGrant, range.start, range.end);
+    }
     setDownloadLease(link.id, ip, nextGrant, now);
+    if (leaseMeta && typeof leaseMeta === 'object') {
+      leaseMeta.isRange = true;
+      leaseMeta.ip = ip;
+      leaseMeta.grant = nextGrant;
+      if (reservationId !== null) {
+        leaseMeta.reservationId = reservationId;
+      }
+    }
+  } else if (leaseMeta && typeof leaseMeta === 'object') {
+    leaseMeta.isRange = false;
+    leaseMeta.refundable = deferCommit;
   }
   return true;
 }

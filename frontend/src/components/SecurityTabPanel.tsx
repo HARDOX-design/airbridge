@@ -18,6 +18,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import type { RoomSettings } from '../hooks/useWebSocket';
+import { getPairingApprovalCode } from '../utils/verificationCode';
 import type { HostClipboardStatus } from '../utils/networkDiagnostics';
 import type { TabPanelProps } from '../hooks/useTabList';
 import {
@@ -548,8 +549,17 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
                         <p className="text-xs font-bold text-[#0F1115] dark:text-white truncate">
                           {req.name}
                         </p>
-                        <p className="text-[10px] text-ab-textSecondary font-mono mt-0.5">
-                          {req.ip}
+                        <p className="text-[10px] text-ab-textSecondary font-mono mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span>{req.ip}</span>
+                          {getPairingApprovalCode(req.id, serverInfo?.tlsFingerprint) && (
+                            <span
+                              data-testid="pending-approval-sas"
+                              className="inline-flex items-center px-1.5 py-0.5 rounded font-bold tracking-wider text-ab-accent bg-[#0071E3]/10"
+                              title={t('pairing.verifyCodeHint')}
+                            >
+                              {t('pairing.verifyCodeLabel')}: {getPairingApprovalCode(req.id, serverInfo?.tlsFingerprint)}
+                            </span>
+                          )}
                         </p>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
@@ -696,6 +706,7 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
             label={t('officeSecurity.tlsFingerprintLabel')}
             onCopy={onCopyFingerprint}
             copied={copiedFingerprint}
+            announceCopyStatus={false}
           />
         </div>
       )}

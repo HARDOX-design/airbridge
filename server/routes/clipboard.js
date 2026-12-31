@@ -41,6 +41,7 @@ function createClipboardRouter(options) {
     clipboardImageStore,
     getHostClipboardSyncPolicy,
     updateHostClipboardSyncPolicy,
+    onHostClipboardSyncUpdated,
   } = options;
 
   const fallbackPolicy = { paused: false, excludePasswords: true };
@@ -144,6 +145,7 @@ function createClipboardRouter(options) {
       paused: Boolean(nextPolicy && nextPolicy.paused === true),
       excludePasswords: !nextPolicy || nextPolicy.excludePasswords !== false,
     };
+    onHostClipboardSyncUpdated?.(normalized);
     return res.json({
       success: true,
       ...normalized,

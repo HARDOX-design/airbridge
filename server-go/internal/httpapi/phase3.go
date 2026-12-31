@@ -560,6 +560,49 @@ func (s *Server) handleDownloadFolder(w http.ResponseWriter, r *http.Request) {
 	s.serveFolderZip(w, r, rawRel, safeName)
 }
 
+func (s *Server) servePlannedZip(w http.ResponseWriter, r *http.Request, store *vault.Store, plan vault.StoreZipPlan, zipName string) {
+	etag := plan.ETag()
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, zipName))
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Accept-Ranges", "bytes")
+	w.Header().Set("ETag", etag)
+
+	start := int64(0)
+	end := plan.TotalSize - 1
+	status := http.StatusOK
+	ifRange := strings.TrimSpace(r.Header.Get("If-Range"))
+	allowRange := ifRange == "" || ifRange == etag
+
+	if allowRange {
+		if rng := strings.TrimSpace(r.Header.Get("Range")); rng != "" {
+			var hasRange, ok bool
+			start, end, hasRange, ok = parseSingleByteRange(rng, plan.TotalSize)
+			if hasRange && !ok {
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", plan.TotalSize))
+				w.Header().Set("Content-Length", "0")
+				w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+				return
+			}
+			if hasRange {
+				status = http.StatusPartialContent
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, plan.TotalSize))
+			}
+		}
+	}
+
+	contentLen := plan.TotalSize
+	if status == http.StatusPartialContent {
+		contentLen = end - start + 1
+	}
+	w.Header().Set("Content-Length", strconv.FormatInt(contentLen, 10))
+	w.WriteHeader(status)
+	if r.Method == http.MethodHead || contentLen <= 0 {
+		return
+	}
+	_ = store.StreamPlannedZipRange(s.rateLimiter.WrapWriter(r.Context(), w), plan, start, end)
+}
+
 func (s *Server) serveFolderZip(w http.ResponseWriter, r *http.Request, relDir, zipName string) {
 	store, release := s.acquireStore()
 	defer release()
@@ -573,11 +616,7 @@ func (s *Server) serveFolderZip(w http.ResponseWriter, r *http.Request, relDir, 
 		}
 		return
 	}
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, zipName))
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Length", strconv.FormatInt(plan.TotalSize, 10))
-	_ = store.StreamPlannedZip(s.rateLimiter.WrapWriter(r.Context(), w), plan)
+	s.servePlannedZip(w, r, store, plan, zipName)
 }
 
 func (s *Server) handleDownloadBatchZip(w http.ResponseWriter, r *http.Request) {
@@ -626,11 +665,7 @@ func (s *Server) handleDownloadBatchZip(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
 		return
 	}
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", `attachment; filename="AirBridge_Batch.zip"`)
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Length", strconv.FormatInt(plan.TotalSize, 10))
-	_ = store.StreamPlannedZip(s.rateLimiter.WrapWriter(r.Context(), w), plan)
+	s.servePlannedZip(w, r, store, plan, "AirBridge_Batch.zip")
 }
 
 func (s *Server) handleFolderManifestRoot(w http.ResponseWriter, r *http.Request) {

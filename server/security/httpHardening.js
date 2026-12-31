@@ -28,6 +28,7 @@ const DEFAULT_CORS_ALLOWED_HEADERS = [
   'X-AirBridge-Resume-Token',
   'X-AirBridge-Share-Access',
   'X-AirBridge-Share-Approval',
+  'X-AirBridge-Shortcut-Token',
   'X-AirBridge-Simulated-Peer',
 ];
 
