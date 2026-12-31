@@ -40,11 +40,58 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/vault"
 )
 
+func isServerOnlyArgs(args []string) bool {
+	for _, arg := range args {
+		if arg != "--hidden" && arg != "--no-tray" {
+			return false
+		}
+	}
+	return true
+}
+
+func goCLIUsageText() string {
+	return `AirBridge (Go beta binary)
+
+Usage:
+  airbridge [--hidden] [--no-tray]
+  airbridge <command> [options]
+
+Server flags:
+  --hidden           Start server in background mode without opening a browser
+  --no-tray          Disable native system tray / menu bar helper
+
+Commands:
+  install            Install the AirBridge binary and optional autostart service
+  uninstall          Remove the installed AirBridge binary and autostart service
+  autostart          Manage login autostart (on, off, status)
+
+Options:
+  -h, --help         Show this help message
+  -v, --version      Show AirBridge version
+
+Note: Transfer, discovery, clipboard, peer, and shell completion CLI subcommands
+(discover, send, ls, get, clipboard, peers, completions, etc.) are included in
+the stable standalone binary (install.sh) and are not yet ported to the Go beta.
+`
+}
+
 func runCLI(args []string, opts installer.Options) (bool, error) {
-	if len(args) == 0 {
+	if len(args) == 0 || isServerOnlyArgs(args) {
 		return false, nil
 	}
+
+	stdout := opts.Stdout
+	if stdout == nil {
+		stdout = os.Stdout
+	}
+
 	switch args[0] {
+	case "--help", "-h":
+		_, _ = fmt.Fprint(stdout, goCLIUsageText())
+		return true, nil
+	case "--version", "-v":
+		_, _ = fmt.Fprintf(stdout, "airbridge v%s\n", strings.TrimPrefix(config.Version, "v"))
+		return true, nil
 	case "install":
 		return true, installer.RunInstall(args[1:], opts)
 	case "uninstall":
@@ -52,7 +99,17 @@ func runCLI(args []string, opts installer.Options) (bool, error) {
 	case "autostart":
 		return true, installer.RunAutostart(args[1:], opts)
 	default:
-		return false, nil
+		unexpected := args[0]
+		for _, arg := range args {
+			if arg != "--hidden" && arg != "--no-tray" {
+				unexpected = arg
+				break
+			}
+		}
+		if strings.HasPrefix(unexpected, "-") {
+			return true, fmt.Errorf("unknown flag %q (supported server flags: --hidden, --no-tray; run \"airbridge --help\" for usage)", unexpected)
+		}
+		return true, fmt.Errorf("unsupported command %q in the Go beta binary (supported commands: install, uninstall, autostart; transfer CLI subcommands are available in the stable standalone binary — run \"airbridge --help\" for usage)", unexpected)
 	}
 }
 

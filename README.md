@@ -322,7 +322,9 @@ environment:
 
 ### Command-Line Interface (CLI)
 
-AirBridge includes a terminal CLI (`bin/airbridge.js`) for bidirectional transfers, live clipboard sync, and peer discovery against local or remote AirBridge hosts:
+The stable standalone `airbridge` binary (installed via `install.sh` or downloaded from [Releases](https://github.com/ursishant/airbridge/releases/latest)) bundles the full terminal CLI (`bin/airbridge.js`) with no separate Node.js setup required. Running `airbridge` with no arguments (or with `--hidden` / `--no-tray`) starts the server, while passing any CLI subcommand or flag runs the CLI directly for bidirectional transfers, live clipboard sync, peer discovery, and shell completions against local or remote AirBridge hosts:
+
+> **Go beta binary (`server-go/`):** The experimental Go beta binary currently supports server startup (`--hidden`, `--no-tray`), `install`, `uninstall`, `autostart`, `--help`/`-h`, and `--version`/`-v`. Transfer, discovery, clipboard, peer, and shell completion subcommands are not yet ported to Go and exit non-zero with guidance on `stderr` rather than starting the server.
 
 ```bash
 # Discover AirBridge servers on the local network via mDNS (_airbridge._tcp.local)

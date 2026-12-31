@@ -878,6 +878,15 @@ async function recoverStaleHostProfile({
     },
   };
 }
+function isStandaloneSea() {
+  try {
+    const sea = require('node:sea');
+    return Boolean(sea && typeof sea.isSea === 'function' && sea.isSea());
+  } catch {
+    return false;
+  }
+}
+
 async function ensureServerRunning(options) {
   const {
     baseUrl,
@@ -900,6 +909,8 @@ async function ensureServerRunning(options) {
     discoverHostsImpl = null,
     promptLineImpl = null,
     recoveryTimeoutMs = DEFAULT_MDNS_RECOVERY_TIMEOUT_MS,
+    isStandalone = isStandaloneSea(),
+    spawnImpl = spawn,
   } = options;
 
   const probeOptions = httpsAgent ? { agent: httpsAgent } : undefined;
@@ -965,11 +976,22 @@ async function ensureServerRunning(options) {
     throw new Error(formatProbeFailureMessage(initial, errorContext));
   }
 
-  const serverEntry = path.join(projectRoot, 'server', 'index.js');
-  if (!fs.existsSync(serverEntry)) {
-    throw new Error(
-      `Unable to locate AirBridge server entrypoint at ${serverEntry}`,
-    );
+  const serverArgs = Array.isArray(options.serverArgs)
+    ? options.serverArgs
+    : [];
+  let spawnArgs;
+  if (isStandalone) {
+    spawnArgs = serverArgs.includes('--hidden')
+      ? [...serverArgs]
+      : ['--hidden', ...serverArgs];
+  } else {
+    const serverEntry = path.join(projectRoot, 'server', 'index.js');
+    if (!fs.existsSync(serverEntry)) {
+      throw new Error(
+        `Unable to locate AirBridge server entrypoint at ${serverEntry}`,
+      );
+    }
+    spawnArgs = [serverEntry, ...serverArgs];
   }
 
   let spawnError = null;
@@ -985,16 +1007,16 @@ async function ensureServerRunning(options) {
     delete childEnv.PORT;
   }
 
-  const serverArgs = Array.isArray(options.serverArgs)
-    ? options.serverArgs
-    : [];
-  const child = spawn(nodePath, [serverEntry, ...serverArgs], {
-    cwd: projectRoot,
+  const spawnOptions = {
     detached: true,
     stdio: 'ignore',
     windowsHide: true,
     env: childEnv,
-  });
+  };
+  if (!isStandalone) {
+    spawnOptions.cwd = projectRoot;
+  }
+  const child = spawnImpl(nodePath, spawnArgs, spawnOptions);
 
   child.on('error', (err) => {
     spawnError = err;
