@@ -4,10 +4,29 @@ import { isIosDevice } from './downloadCapabilities.ts';
 export const PWA_INSTALL_DISMISSED_STORAGE_KEY = 'airbridge_pwa_install_dismissed';
 
 export type PwaInstallBannerMode = 'native' | 'ios-safari' | 'hidden';
+export type PwaInstallPromptOutcome = 'accepted' | 'dismissed' | 'error' | 'unavailable';
 
 export interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void> | void;
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform?: string }>;
+}
+
+export async function triggerPwaInstallPrompt(
+  deferredPrompt: BeforeInstallPromptEvent | null,
+  onClearPrompt: () => void,
+): Promise<PwaInstallPromptOutcome> {
+  if (!deferredPrompt) {
+    return 'unavailable';
+  }
+  try {
+    await deferredPrompt.prompt();
+    const choice = await deferredPrompt.userChoice;
+    return choice?.outcome === 'accepted' ? 'accepted' : 'dismissed';
+  } catch {
+    return 'error';
+  } finally {
+    onClearPrompt();
+  }
 }
 
 interface NavigatorLike {

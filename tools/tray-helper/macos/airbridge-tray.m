@@ -119,7 +119,12 @@ static NSImage *createAirBridgeTemplateIcon(void) {
   self.menu.autoenablesItems = NO;
   self.statusItem.menu = self.menu;
 
-  emitJsonLine(@{@"type" : @"ready", @"backend" : @"nsstatusbar"});
+  emitJsonLine(@{
+    @"type" : @"ready",
+    @"backend" : @"nsstatusbar",
+    @"protocolVersion" : @2,
+    @"capabilities" : @{@"submenu" : @YES}
+  });
   [self startStdinReader];
 }
 
@@ -128,6 +133,42 @@ static NSImage *createAirBridgeTemplateIcon(void) {
   if ([actionId isKindOfClass:[NSString class]] && actionId.length > 0) {
     emitJsonLine(@{@"type" : @"action", @"id" : actionId});
   }
+}
+
+- (NSMenuItem *)buildLeafMenuItem:(NSDictionary *)item {
+  NSString *kind = item[@"type"];
+  if ([kind isKindOfClass:[NSString class]] && [kind isEqualToString:@"separator"]) {
+    return [NSMenuItem separatorItem];
+  }
+  if ([kind isKindOfClass:[NSString class]] && [kind isEqualToString:@"submenu"]) {
+    // Enforce one-level submenu depth limit.
+    return nil;
+  }
+
+  NSString *label = item[@"label"];
+  if (![label isKindOfClass:[NSString class]] || label.length == 0) {
+    return nil;
+  }
+
+  BOOL enabled = item[@"enabled"] ? [item[@"enabled"] boolValue] : YES;
+  NSString *actionId = item[@"id"];
+  SEL action = (enabled && [actionId isKindOfClass:[NSString class]] && actionId.length > 0)
+                   ? @selector(handleMenuItemClick:)
+                   : NULL;
+
+  NSMenuItem *menuItem = [[NSMenuItem alloc] initWithTitle:label
+                                                    action:action
+                                             keyEquivalent:@""];
+  menuItem.target = self;
+  menuItem.enabled = enabled;
+  if ([actionId isKindOfClass:[NSString class]]) {
+    menuItem.representedObject = actionId;
+  }
+  if ([kind isKindOfClass:[NSString class]] && [kind isEqualToString:@"checkbox"]) {
+    BOOL checked = item[@"checked"] ? [item[@"checked"] boolValue] : NO;
+    menuItem.state = checked ? NSControlStateValueOn : NSControlStateValueOff;
+  }
+  return menuItem;
 }
 
 - (void)applyUpdate:(NSDictionary *)cmd {
@@ -150,35 +191,45 @@ static NSImage *createAirBridgeTemplateIcon(void) {
     }
     NSDictionary *item = (NSDictionary *)rawItem;
     NSString *kind = item[@"type"];
-    if ([kind isKindOfClass:[NSString class]] && [kind isEqualToString:@"separator"]) {
-      [nextMenu addItem:[NSMenuItem separatorItem]];
+    if ([kind isKindOfClass:[NSString class]] && [kind isEqualToString:@"submenu"]) {
+      NSString *label = item[@"label"];
+      if (![label isKindOfClass:[NSString class]] || label.length == 0) {
+        continue;
+      }
+      BOOL enabled = item[@"enabled"] ? [item[@"enabled"] boolValue] : YES;
+      NSMenuItem *parentItem = [[NSMenuItem alloc] initWithTitle:label
+                                                          action:NULL
+                                                   keyEquivalent:@""];
+      parentItem.enabled = enabled;
+
+      NSMenu *subMenu = [[NSMenu alloc] initWithTitle:label];
+      subMenu.autoenablesItems = NO;
+      NSArray *childItems = item[@"items"];
+      if ([childItems isKindOfClass:[NSArray class]]) {
+        NSUInteger added = 0;
+        for (id rawChild in childItems) {
+          if (added >= 16) {
+            break;
+          }
+          if (![rawChild isKindOfClass:[NSDictionary class]]) {
+            continue;
+          }
+          NSMenuItem *childMenuItem = [self buildLeafMenuItem:(NSDictionary *)rawChild];
+          if (childMenuItem) {
+            [subMenu addItem:childMenuItem];
+            added++;
+          }
+        }
+      }
+      [nextMenu setSubmenu:subMenu forItem:parentItem];
+      [nextMenu addItem:parentItem];
       continue;
     }
 
-    NSString *label = item[@"label"];
-    if (![label isKindOfClass:[NSString class]] || label.length == 0) {
-      continue;
+    NSMenuItem *menuItem = [self buildLeafMenuItem:item];
+    if (menuItem) {
+      [nextMenu addItem:menuItem];
     }
-
-    BOOL enabled = item[@"enabled"] ? [item[@"enabled"] boolValue] : YES;
-    NSString *actionId = item[@"id"];
-    SEL action = (enabled && [actionId isKindOfClass:[NSString class]] && actionId.length > 0)
-                     ? @selector(handleMenuItemClick:)
-                     : NULL;
-
-    NSMenuItem *menuItem = [[NSMenuItem alloc] initWithTitle:label
-                                                      action:action
-                                               keyEquivalent:@""];
-    menuItem.target = self;
-    menuItem.enabled = enabled;
-    if ([actionId isKindOfClass:[NSString class]]) {
-      menuItem.representedObject = actionId;
-    }
-    if ([kind isKindOfClass:[NSString class]] && [kind isEqualToString:@"checkbox"]) {
-      BOOL checked = item[@"checked"] ? [item[@"checked"] boolValue] : NO;
-      menuItem.state = checked ? NSControlStateValueOn : NSControlStateValueOff;
-    }
-    [nextMenu addItem:menuItem];
   }
 
   self.menu = nextMenu;
@@ -187,8 +238,12 @@ static NSImage *createAirBridgeTemplateIcon(void) {
 
 - (void)startStdinReader {
   dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-    char buffer[16384];
-    while (fgets(buffer, sizeof(buffer), stdin) != NULL) {
+    size_t bufferSize = 65536;
+    char *buffer = (char *)malloc(bufferSize);
+    if (!buffer) {
+      return;
+    }
+    while (fgets(buffer, (int)bufferSize, stdin) != NULL) {
       size_t len = strlen(buffer);
       while (len > 0 && (buffer[len - 1] == '\n' || buffer[len - 1] == '\r')) {
         buffer[--len] = '\0';
@@ -208,6 +263,7 @@ static NSImage *createAirBridgeTemplateIcon(void) {
         continue;
       }
       if ([type isEqualToString:@"quit"]) {
+        free(buffer);
         dispatch_async(dispatch_get_main_queue(), ^{
           if (self.statusItem) {
             [[NSStatusBar systemStatusBar] removeStatusItem:self.statusItem];
@@ -224,6 +280,7 @@ static NSImage *createAirBridgeTemplateIcon(void) {
       }
     }
 
+    free(buffer);
     // Stdin closed (parent exited): clean up tray icon and exit.
     dispatch_async(dispatch_get_main_queue(), ^{
       if (self.statusItem) {

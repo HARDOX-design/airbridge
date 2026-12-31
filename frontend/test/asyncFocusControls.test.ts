@@ -71,4 +71,36 @@ describe('ARIA menu & aria-busy focus-preservation contracts', () => {
     assert.match(src, /aria-disabled=\{ringButtonState\['aria-disabled'\]\}/);
     assert.match(src, /aria-busy=\{ringButtonState\['aria-busy'\]\}/);
   });
+
+  it('RemoteMediaCard host switch adopts getAsyncActionControlState, aria-labelledby/describedby, shared track tokens, and RTL thumb translation', () => {
+    const src = readSrc('components/RemoteMediaCard.tsx');
+    assert.match(src, /getAsyncActionControlState\(false,\s*togglingSetting\)/);
+    assert.equal(
+      src.includes('disabled={togglingSetting}'),
+      false,
+      'RemoteMediaCard host switch must not bind native disabled directly to togglingSetting'
+    );
+    assert.equal(
+      src.includes("aria-label={t('tools.mediaHostToggleAria')}"),
+      false,
+      'RemoteMediaCard host switch must not override visible state text with a mismatched aria-label'
+    );
+
+    const toggleMatch = src.match(/<button[\s\S]*?data-testid="remote-media-host-toggle"[\s\S]*?<\/button>/);
+    assert.ok(toggleMatch, 'Expected remote-media-host-toggle button in RemoteMediaCard.tsx');
+    const toggleMarkup = toggleMatch[0];
+
+    assert.match(toggleMarkup, /aria-labelledby=\{`\$\{hostToggleStateId\} \$\{cardTitleId\}`\}/);
+    assert.match(toggleMarkup, /aria-describedby=\{cardDescId\}/);
+    assert.match(toggleMarkup, /disabled=\{hostToggleControlState\.disabled\}/);
+    assert.match(toggleMarkup, /aria-disabled=\{hostToggleControlState\['aria-disabled'\]\}/);
+    assert.match(toggleMarkup, /aria-busy=\{hostToggleControlState\['aria-busy'\]\}/);
+    assert.match(toggleMarkup, /if\s*\(hostToggleControlState\.isInteractive\)\s*\{\s*void handleToggleHostOptIn\(\);\s*\}/s);
+    assert.match(toggleMarkup, /<span id=\{hostToggleStateId\}>/);
+    assert.match(toggleMarkup, /bg-\[var\(--switch-track-on-success\)\]/);
+    assert.match(toggleMarkup, /bg-\[var\(--switch-track-off\)\]/);
+    assert.equal(toggleMarkup.includes('bg-emerald-500'), false, 'must not hardcode bg-emerald-500');
+    assert.equal(toggleMarkup.includes('bg-zinc-500/70'), false, 'must not hardcode bg-zinc-500/70');
+    assert.match(toggleMarkup, /translate-x-3 rtl:-translate-x-3/);
+  });
 });

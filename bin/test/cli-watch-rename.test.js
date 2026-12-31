@@ -1290,4 +1290,175 @@ describe('End-to-end CLI --rename and watch against live AirBridge server', () =
     assert.ok(storedAfter.hosts.lab);
     assert.equal(storedAfter.hosts.lab.baseUrl, watchUrl);
   });
+
+  it('verifies SHA-256 by default in watch mode, deletes corrupted pulls on mismatch, and honors --no-verify', async () => {
+    const crypto = require('node:crypto');
+    const outDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'watch-verify-'));
+    const sockets = [];
+
+    class FakeWatchSocket extends EventEmitter {
+      constructor(url) {
+        super();
+        this.url = url;
+        this.readyState = 1;
+        sockets.push(this);
+      }
+      send() {}
+      close() {
+        this.readyState = 3;
+      }
+    }
+
+    const okBody = Buffer.from('watch-verified-body');
+    const okSha = crypto.createHash('sha256').update(okBody).digest('hex');
+    const wrongSha = crypto
+      .createHash('sha256')
+      .update('tampered-watch-body')
+      .digest('hex');
+
+    // 1. Default watchFiles (verify: true): sends header, accepts valid, deletes corrupted with ECHECKSUM
+    const received = [];
+    const errors = [];
+    const seenHeaders = new Map();
+    const controller = new AbortController();
+
+    const watchPromise = watchFiles({
+      baseUrl: 'http://127.0.0.1:5050',
+      outDir,
+      WebSocketImpl: FakeWatchSocket,
+      signal: controller.signal,
+      fetchImpl: async (url, opts) => {
+        const hdrs = opts && opts.headers ? opts.headers : {};
+        if (url.endsWith('/ok.txt')) {
+          seenHeaders.set('ok.txt', hdrs);
+          return createFakeResponse(200, okBody, { 'X-Content-SHA256': okSha });
+        }
+        if (url.endsWith('/bad.txt')) {
+          seenHeaders.set('bad.txt', hdrs);
+          return createFakeResponse(200, okBody, {
+            'X-Content-SHA256': wrongSha,
+          });
+        }
+        seenHeaders.set('legacy.txt', hdrs);
+        return createFakeResponse(200, okBody);
+      },
+      onFileReceived: (evt) => received.push(evt),
+      onFileError: (evt) => errors.push(evt),
+    });
+
+    try {
+      await waitForCondition(() => sockets.length === 1);
+      sockets[0].emit(
+        'message',
+        JSON.stringify({ type: 'init', clientId: 'watch-verify', devices: [] }),
+      );
+      sockets[0].emit(
+        'message',
+        JSON.stringify({
+          type: 'files_uploaded',
+          isSelfUpload: false,
+          sender: 'Phone',
+          files: [
+            { name: 'ok.txt', relativePath: 'ok.txt' },
+            { name: 'bad.txt', relativePath: 'bad.txt' },
+            { name: 'legacy.txt', relativePath: 'legacy.txt' },
+          ],
+        }),
+      );
+      await waitForCondition(
+        () => received.length === 2 && errors.length === 1,
+      );
+    } finally {
+      controller.abort();
+      await watchPromise;
+    }
+
+    assert.equal(seenHeaders.get('ok.txt')['X-Request-Content-SHA256'], '1');
+    assert.equal(seenHeaders.get('bad.txt')['X-Request-Content-SHA256'], '1');
+    assert.equal(
+      seenHeaders.get('legacy.txt')['X-Request-Content-SHA256'],
+      '1',
+    );
+    assert.equal(errors[0].remotePath, 'bad.txt');
+    assert.equal(errors[0].error.code, 'ECHECKSUM');
+    assert.match(errors[0].error.message, /--no-verify/);
+    assert.equal(
+      fs.existsSync(path.join(outDir, 'bad.txt')),
+      false,
+      'corrupted watch file should be deleted on ECHECKSUM',
+    );
+    assert.deepEqual(fs.readFileSync(path.join(outDir, 'ok.txt')), okBody);
+    assert.deepEqual(fs.readFileSync(path.join(outDir, 'legacy.txt')), okBody);
+
+    // 2. watch --no-verify omits X-Request-Content-SHA256 and accepts mismatched header
+    const noVerifyDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'watch-noverify-'),
+    );
+    const noVerifyOut = createCaptureStream();
+    const noVerifyErr = createCaptureStream();
+    const noVerifyController = new AbortController();
+    let noVerifyHeaders = null;
+
+    const noVerifyPromise = runCli(
+      [
+        'watch',
+        '--no-autostart',
+        '--no-verify',
+        '--url',
+        'http://127.0.0.1:5050',
+        '--out',
+        noVerifyDir,
+      ],
+      {
+        stdout: noVerifyOut,
+        stderr: noVerifyErr,
+        probeImpl: async () => ({
+          status: 'ready',
+          info: { hostname: 'test-host' },
+        }),
+        WebSocketImpl: FakeWatchSocket,
+        signal: noVerifyController.signal,
+        fetchImpl: async (_url, opts) => {
+          noVerifyHeaders = opts && opts.headers ? opts.headers : {};
+          return createFakeResponse(200, okBody, {
+            'X-Content-SHA256': wrongSha,
+          });
+        },
+      },
+    );
+
+    try {
+      await waitForCondition(() => sockets.length === 2);
+      sockets[1].emit(
+        'message',
+        JSON.stringify({
+          type: 'init',
+          clientId: 'watch-noverify',
+          devices: [],
+        }),
+      );
+      sockets[1].emit(
+        'message',
+        JSON.stringify({
+          type: 'files_uploaded',
+          isSelfUpload: false,
+          sender: 'Phone',
+          files: [{ name: 'unchecked.txt', relativePath: 'unchecked.txt' }],
+        }),
+      );
+      await waitForCondition(() =>
+        fs.existsSync(path.join(noVerifyDir, 'unchecked.txt')),
+      );
+    } finally {
+      noVerifyController.abort();
+      const code = await noVerifyPromise;
+      assert.equal(code, 0, noVerifyErr.getText());
+    }
+
+    assert.equal(noVerifyHeaders['X-Request-Content-SHA256'], undefined);
+    assert.deepEqual(
+      fs.readFileSync(path.join(noVerifyDir, 'unchecked.txt')),
+      okBody,
+    );
+  });
 });

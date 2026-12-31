@@ -27,36 +27,70 @@ func TestTLSCertPersistAndServeHTTPS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadOrCreate first: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dataDir, "tls", "cert.pem")); err != nil {
-		t.Fatalf("cert.pem missing: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(dataDir, "tls", "key.pem")); err != nil {
-		t.Fatalf("key.pem missing: %v", err)
+	for _, fname := range []string{"ca-cert.pem", "ca-key.pem", "cert.pem", "key.pem"} {
+		if _, err := os.Stat(filepath.Join(dataDir, "tls", fname)); err != nil {
+			t.Fatalf("%s missing: %v", fname, err)
+		}
 	}
 	b2, err := tlscert.LoadOrCreate(dataDir, "MacBook", []string{"192.168.1.42"})
 	if err != nil {
 		t.Fatalf("LoadOrCreate second: %v", err)
 	}
 	if b1.Fingerprint != b2.Fingerprint {
-		t.Fatalf("fingerprint changed on reload: %q vs %q", b1.Fingerprint, b2.Fingerprint)
+		t.Fatalf("leaf fingerprint changed on reload: %q vs %q", b1.Fingerprint, b2.Fingerprint)
+	}
+	if b1.CAFingerprint != b2.CAFingerprint {
+		t.Fatalf("CA fingerprint changed on reload: %q vs %q", b1.CAFingerprint, b2.CAFingerprint)
 	}
 
-	leaf, err := x509.ParseCertificate(b1.Cert.Certificate[0])
+	// Verify Root CA persists unchanged when host LAN IP changes while leaf is regenerated
+	b3, err := tlscert.LoadOrCreate(dataDir, "MacBook", []string{"192.168.1.99"})
 	if err != nil {
-		t.Fatalf("parse cert: %v", err)
+		t.Fatalf("LoadOrCreate after IP change: %v", err)
 	}
+	if b3.CAFingerprint != b1.CAFingerprint {
+		t.Fatalf("expected Root CA fingerprint unchanged across IP change: %q vs %q", b1.CAFingerprint, b3.CAFingerprint)
+	}
+	if string(b3.CACertPEM) != string(b1.CACertPEM) {
+		t.Fatalf("expected Root CA PEM unchanged across IP change")
+	}
+	if b3.Fingerprint == b1.Fingerprint {
+		t.Fatalf("expected leaf fingerprint regenerated after IP change")
+	}
+	if len(b3.Cert.Certificate) != 2 {
+		t.Fatalf("expected leaf + Root CA chain of length 2, got %d", len(b3.Cert.Certificate))
+	}
+
+	leaf, err := x509.ParseCertificate(b3.Cert.Certificate[0])
+	if err != nil {
+		t.Fatalf("parse leaf cert: %v", err)
+	}
+	caCert, err := x509.ParseCertificate(b3.Cert.Certificate[1])
+	if err != nil {
+		t.Fatalf("parse CA cert: %v", err)
+	}
+	if !caCert.IsCA || caCert.MaxPathLen != 0 || !caCert.MaxPathLenZero {
+		t.Fatalf("expected Root CA with CA:TRUE, pathlen:0, got IsCA=%v MaxPathLen=%d MaxPathLenZero=%v", caCert.IsCA, caCert.MaxPathLen, caCert.MaxPathLenZero)
+	}
+	if leaf.IsCA {
+		t.Fatalf("expected leaf cert CA:FALSE, got IsCA=true")
+	}
+	if err := leaf.CheckSignatureFrom(caCert); err != nil {
+		t.Fatalf("expected leaf signed by Root CA: %v", err)
+	}
+
 	hasLoopback := false
 	hasLAN := false
 	for _, ip := range leaf.IPAddresses {
 		if ip.Equal(net.ParseIP("127.0.0.1")) {
 			hasLoopback = true
 		}
-		if ip.Equal(net.ParseIP("192.168.1.42")) {
+		if ip.Equal(net.ParseIP("192.168.1.99")) {
 			hasLAN = true
 		}
 	}
 	if !hasLoopback || !hasLAN {
-		t.Fatalf("expected 127.0.0.1 and 192.168.1.42 SANs, got %v", leaf.IPAddresses)
+		t.Fatalf("expected 127.0.0.1 and 192.168.1.99 SANs, got %v", leaf.IPAddresses)
 	}
 
 	store, err := vault.Open(t.TempDir())
@@ -66,18 +100,18 @@ func TestTLSCertPersistAndServeHTTPS(t *testing.T) {
 	defer store.Close()
 
 	api := New(config.Config{Version: "1.2.0", Port: 5050, DataDir: dataDir}, store, netinfo.Info{
-		PrimaryIP: "192.168.1.42",
-		AllIPs:    []string{"192.168.1.42"},
+		PrimaryIP: "192.168.1.99",
+		AllIPs:    []string{"192.168.1.99"},
 		Hostname:  "MacBook",
 	}, Options{
-		TLSCertPEM:     b1.CertPEM,
-		TLSFingerprint: b1.Fingerprint,
+		TLSCertPEM:     b3.CACertPEM,
+		TLSFingerprint: b3.CAFingerprint,
 		HTTPSPort:      5443,
 		Updater:        updater.New("1.2.0", false),
 	})
 
 	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
-		Certificates: []tls.Certificate{b1.Cert},
+		Certificates: []tls.Certificate{b3.Cert},
 		MinVersion:   tls.VersionTLS12,
 	})
 	if err != nil {
@@ -87,9 +121,10 @@ func TestTLSCertPersistAndServeHTTPS(t *testing.T) {
 	go func() { _ = srv.Serve(ln) }()
 	defer srv.Close()
 
+	// Trust ONLY the original Root CA from b1 — must verify the rotated leaf b3 cleanly
 	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(b1.CertPEM) {
-		t.Fatalf("failed to load cert PEM into pool")
+	if !pool.AppendCertsFromPEM(b1.CACertPEM) {
+		t.Fatalf("failed to load Root CA PEM into pool")
 	}
 	client := &http.Client{
 		Transport: &http.Transport{
@@ -105,9 +140,34 @@ func TestTLSCertPersistAndServeHTTPS(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got %d", resp.StatusCode)
 	}
+	if ct := resp.Header.Get("Content-Type"); ct != "application/x-x509-ca-cert" {
+		t.Fatalf("expected Content-Type application/x-x509-ca-cert, got %q", ct)
+	}
+	if cd := resp.Header.Get("Content-Disposition"); !strings.HasPrefix(cd, "inline") {
+		t.Fatalf("expected inline Content-Disposition, got %q", cd)
+	}
+	if fp := resp.Header.Get("X-Certificate-SHA256"); fp != b1.CAFingerprint {
+		t.Fatalf("expected X-Certificate-SHA256 %q, got %q", b1.CAFingerprint, fp)
+	}
 	body, _ := io.ReadAll(resp.Body)
-	if !strings.Contains(string(body), "BEGIN CERTIFICATE") {
-		t.Fatalf("expected PEM cert body, got %q", string(body))
+	if !strings.Contains(string(body), "BEGIN CERTIFICATE") || strings.Contains(string(body), "PRIVATE KEY") {
+		t.Fatalf("unexpected PEM cert body: %q", string(body))
+	}
+
+	mcResp, err := client.Get("https://" + ln.Addr().String() + "/api/office/tls-cert?format=mobileconfig")
+	if err != nil {
+		t.Fatalf("HTTPS GET mobileconfig: %v", err)
+	}
+	defer mcResp.Body.Close()
+	if mcResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for mobileconfig, got %d", mcResp.StatusCode)
+	}
+	if ct := mcResp.Header.Get("Content-Type"); ct != "application/x-apple-aspen-config" {
+		t.Fatalf("expected Content-Type application/x-apple-aspen-config, got %q", ct)
+	}
+	mcBody, _ := io.ReadAll(mcResp.Body)
+	if !strings.Contains(string(mcBody), `<plist version="1.0">`) || !strings.Contains(string(mcBody), "com.apple.security.root") {
+		t.Fatalf("unexpected mobileconfig plist body: %q", string(mcBody))
 	}
 
 	infoResp, err := client.Get("https://" + ln.Addr().String() + "/api/info")
@@ -119,13 +179,13 @@ func TestTLSCertPersistAndServeHTTPS(t *testing.T) {
 	if err := json.NewDecoder(infoResp.Body).Decode(&info); err != nil {
 		t.Fatalf("decode info: %v", err)
 	}
-	if info["tlsFingerprint"] != b1.Fingerprint {
-		t.Fatalf("expected tlsFingerprint %q, got %v", b1.Fingerprint, info["tlsFingerprint"])
+	if info["tlsFingerprint"] != b1.CAFingerprint {
+		t.Fatalf("expected tlsFingerprint %q, got %v", b1.CAFingerprint, info["tlsFingerprint"])
 	}
 	if info["httpsPort"] != float64(5443) {
 		t.Fatalf("expected httpsPort 5443, got %v", info["httpsPort"])
 	}
-	if info["httpsUrl"] != "https://192.168.1.42:5443" {
+	if info["httpsUrl"] != "https://192.168.1.99:5443" {
 		t.Fatalf("expected httpsUrl, got %v", info["httpsUrl"])
 	}
 }
@@ -137,23 +197,44 @@ func TestTLSCertAccessibleBeforeOfficePIN(t *testing.T) {
 	}
 	defer store.Close()
 
-	api := New(config.Config{Version: "1.2.0", Port: 5050, DataDir: t.TempDir()}, store, netinfo.Info{
+	dataDir := t.TempDir()
+	b, err := tlscert.LoadOrCreate(dataDir, "Host", []string{"192.168.1.10"})
+	if err != nil {
+		t.Fatalf("LoadOrCreate: %v", err)
+	}
+
+	api := New(config.Config{Version: "1.2.0", Port: 5050, DataDir: dataDir}, store, netinfo.Info{
 		PrimaryIP: "192.168.1.10",
 		Hostname:  "Host",
 	}, Options{
-		TLSCertPEM:     []byte("-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----\n"),
-		TLSFingerprint: "AA:BB",
+		TLSCertPEM:     b.CACertPEM,
+		TLSFingerprint: b.CAFingerprint,
 		HTTPSPort:      5443,
 	})
 	api.sec.ConfigureOffice(true, false, "123456")
 
-	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:5050/api/office/tls-cert", nil)
-	req.Header.Set("X-Airbridge-Simulated-Peer", "1")
-	req.RemoteAddr = "192.168.1.25:5555"
-	rec := httptest.NewRecorder()
-	api.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected tls-cert accessible before PIN auth, got %d", rec.Code)
+	for _, tc := range []struct {
+		url string
+		ct  string
+	}{
+		{"http://127.0.0.1:5050/api/office/tls-cert", "application/x-x509-ca-cert"},
+		{"http://127.0.0.1:5050/api/office/tls-cert?format=mobileconfig", "application/x-apple-aspen-config"},
+		{"http://127.0.0.1:5050/api/office/tls-cert.mobileconfig", "application/x-apple-aspen-config"},
+	} {
+		req := httptest.NewRequest(http.MethodGet, tc.url, nil)
+		req.Header.Set("X-Airbridge-Simulated-Peer", "1")
+		req.RemoteAddr = "192.168.1.25:5555"
+		rec := httptest.NewRecorder()
+		api.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: expected accessible before PIN auth, got %d", tc.url, rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); ct != tc.ct {
+			t.Fatalf("%s: expected Content-Type %q, got %q", tc.url, tc.ct, ct)
+		}
+		if strings.Contains(rec.Body.String(), "PRIVATE KEY") {
+			t.Fatalf("%s: response leaked private key", tc.url)
+		}
 	}
 
 	updReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5050/api/update/check", nil)

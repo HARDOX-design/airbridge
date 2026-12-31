@@ -210,13 +210,13 @@ export function sanitizeDiagnosticText(text: string, secretsToRedact: string[] =
 
   // Redact query-string or key=value secret fields (linear-time patterns)
   out = out.replace(
-    /\b(pin|hostToken|sessionToken|deviceToken|downloadToken|authToken|token|secret|password|passphrase)\s*=\s*([^&\s,;]+)/gi,
+    /\b(pin|hostToken|sessionToken|deviceToken|downloadToken|shortcutToken|authToken|token|secret|password|passphrase)\s*=\s*([^&\s,;]+)/gi,
     '$1=[REDACTED]'
   );
 
   // Redact sensitive HTTP header or labeled values
   out = out.replace(
-    /\b(x-airbridge-(?:pin|host-token|session-token|device-token|download-token)|authorization)\s*:\s*([^\r\n]+)/gi,
+    /\b(x-airbridge-(?:pin|host-token|session-token|device-token|download-token|shortcut-token)|authorization)\s*:\s*([^\r\n]+)/gi,
     '$1: [REDACTED]'
   );
 

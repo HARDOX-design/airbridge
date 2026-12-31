@@ -53,6 +53,7 @@ func (s *Server) registerDesktopSettingsRoutes() {
 
 	s.mux.HandleFunc("GET /api/diagnostics", s.handleDiagnostics)
 	s.mux.HandleFunc("POST /api/diagnostics/open-firewall", s.handleOpenFirewall)
+	s.mux.HandleFunc("POST /api/diagnostics/apply-firewall-rule", s.handleApplyFirewallRule)
 }
 
 // isVerifiedHostRequest enforces strict host-only authorization: loopback origin,
@@ -1399,6 +1400,251 @@ func defaultOpenFirewall() (supported bool, platform string, err error) {
 		return false, "linux", nil
 	default:
 		return false, runtimePlatform(), nil
+	}
+}
+
+type FirewallRuleStatus struct {
+	Key      string `json:"key"`
+	Name     string `json:"name"`
+	Protocol string `json:"protocol"`
+	Port     int    `json:"port"`
+	Verified bool   `json:"verified"`
+}
+
+type ApplyFirewallResult struct {
+	Supported bool                 `json:"supported"`
+	Platform  string               `json:"platform"`
+	Applied   bool                 `json:"applied"`
+	Verified  bool                 `json:"verified"`
+	Canceled  bool                 `json:"canceled,omitempty"`
+	Code      string               `json:"code,omitempty"`
+	Rules     []FirewallRuleStatus `json:"rules"`
+}
+
+func buildWindowsFirewallRules(httpPort, httpsPort int) []FirewallRuleStatus {
+	safeHTTP := httpPort
+	if safeHTTP <= 0 || safeHTTP > 65535 {
+		safeHTTP = netinfo.DefaultHTTPPort
+	}
+	rules := []FirewallRuleStatus{
+		{
+			Key:      "http",
+			Name:     fmt.Sprintf("AirBridge HTTP (%d)", safeHTTP),
+			Protocol: "TCP",
+			Port:     safeHTTP,
+			Verified: false,
+		},
+	}
+	if httpsPort > 0 && httpsPort <= 65535 {
+		rules = append(rules, FirewallRuleStatus{
+			Key:      "https",
+			Name:     fmt.Sprintf("AirBridge HTTPS (%d)", httpsPort),
+			Protocol: "TCP",
+			Port:     httpsPort,
+			Verified: false,
+		})
+	}
+	rules = append(rules, FirewallRuleStatus{
+		Key:      "mdns",
+		Name:     "AirBridge mDNS (5353)",
+		Protocol: "UDP",
+		Port:     5353,
+		Verified: false,
+	})
+	return rules
+}
+
+func buildWindowsElevatedNetshArgs(rules []FirewallRuleStatus) []string {
+	parts := make([]string, 0, len(rules))
+	for _, rule := range rules {
+		parts = append(parts, fmt.Sprintf(
+			`(netsh advfirewall firewall delete rule name="%s" >nul 2>&1 || ver >nul) && netsh advfirewall firewall add rule name="%s" dir=in action=allow protocol=%s localport=%d`,
+			rule.Name, rule.Name, rule.Protocol, rule.Port,
+		))
+	}
+	joined := strings.Join(parts, " && ")
+	psCmd := fmt.Sprintf("$p = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', '%s' -Verb RunAs -WindowStyle Hidden -Wait -PassThru; exit $p.ExitCode", joined)
+	return []string{"-NoProfile", "-NonInteractive", "-Command", psCmd}
+}
+
+func isWindowsUACCancelError(err error, output string) bool {
+	combined := strings.ToLower(output)
+	if err != nil {
+		combined += " " + strings.ToLower(err.Error())
+	}
+	return strings.Contains(combined, "canceled by the user") ||
+		strings.Contains(combined, "cancelled by the user") ||
+		strings.Contains(combined, "1223") ||
+		strings.Contains(combined, "error_cancelled")
+}
+
+func (s *Server) handleApplyFirewallRule(w http.ResponseWriter, r *http.Request) {
+	if !s.isVerifiedHostRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "Only the host machine can apply firewall rules",
+		})
+		return
+	}
+
+	rt := s.activeRuntimePorts()
+	httpPort := rt.HTTPPort
+	if httpPort <= 0 || httpPort > 65535 {
+		httpPort = netinfo.DefaultHTTPPort
+	}
+	httpsPort := 0
+	if rt.HTTPSPort != nil && *rt.HTTPSPort > 0 && *rt.HTTPSPort <= 65535 {
+		httpsPort = *rt.HTTPSPort
+	}
+
+	runner := s.applyFirewallRule
+	if runner == nil {
+		runner = defaultApplyFirewallRule
+	}
+
+	res, err := runner(r.Context(), httpPort, httpsPort)
+	if res.Rules == nil {
+		res.Rules = []FirewallRuleStatus{}
+	}
+
+	if res.Canceled {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"ok":        false,
+			"supported": res.Supported,
+			"platform":  res.Platform,
+			"applied":   false,
+			"verified":  false,
+			"canceled":  true,
+			"code":      "UAC_CANCELED",
+			"error":     "Administrator permission was canceled. You can retry or run the commands below manually.",
+			"rules":     res.Rules,
+		})
+		return
+	}
+
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || res.Code == "TIMEOUT" {
+			writeJSON(w, http.StatusGatewayTimeout, map[string]any{
+				"ok":        false,
+				"supported": res.Supported,
+				"platform":  res.Platform,
+				"applied":   false,
+				"verified":  false,
+				"code":      "TIMEOUT",
+				"error":     "Timed out waiting for Windows Firewall rule update. You can retry or run the commands below manually.",
+				"rules":     res.Rules,
+			})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]any{
+			"ok":        false,
+			"supported": res.Supported,
+			"platform":  res.Platform,
+			"applied":   false,
+			"verified":  false,
+			"code":      "APPLY_FAILED",
+			"error":     "Failed to apply Windows Defender Firewall rules",
+			"rules":     res.Rules,
+		})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"supported": res.Supported,
+		"platform":  res.Platform,
+		"applied":   res.Applied,
+		"verified":  res.Verified,
+		"rules":     res.Rules,
+	})
+}
+
+func defaultApplyFirewallRule(parentCtx context.Context, httpPort, httpsPort int) (ApplyFirewallResult, error) {
+	switch runtime.GOOS {
+	case "darwin":
+		return ApplyFirewallResult{
+			Supported: false,
+			Platform:  "macos",
+			Applied:   false,
+			Verified:  false,
+			Rules:     []FirewallRuleStatus{},
+		}, nil
+	case "linux":
+		return ApplyFirewallResult{
+			Supported: false,
+			Platform:  "linux",
+			Applied:   false,
+			Verified:  false,
+			Rules:     []FirewallRuleStatus{},
+		}, nil
+	case "windows":
+		rules := buildWindowsFirewallRules(httpPort, httpsPort)
+		applyCtx, cancelApply := context.WithTimeout(parentCtx, 60*time.Second)
+		defer cancelApply()
+
+		applyCmd := exec.CommandContext(applyCtx, "powershell.exe", buildWindowsElevatedNetshArgs(rules)...)
+		out, err := applyCmd.CombinedOutput()
+		if err != nil {
+			if isWindowsUACCancelError(err, string(out)) {
+				return ApplyFirewallResult{
+					Supported: true,
+					Platform:  "windows",
+					Applied:   false,
+					Verified:  false,
+					Canceled:  true,
+					Code:      "UAC_CANCELED",
+					Rules:     rules,
+				}, err
+			}
+			if errors.Is(applyCtx.Err(), context.DeadlineExceeded) {
+				return ApplyFirewallResult{
+					Supported: true,
+					Platform:  "windows",
+					Applied:   false,
+					Verified:  false,
+					Code:      "TIMEOUT",
+					Rules:     rules,
+				}, context.DeadlineExceeded
+			}
+			return ApplyFirewallResult{
+				Supported: true,
+				Platform:  "windows",
+				Applied:   false,
+				Verified:  false,
+				Code:      "APPLY_FAILED",
+				Rules:     rules,
+			}, err
+		}
+
+		allVerified := len(rules) > 0
+		for i := range rules {
+			verifyCtx, cancelVerify := context.WithTimeout(parentCtx, 10*time.Second)
+			verifyCmd := exec.CommandContext(verifyCtx, "netsh", "advfirewall", "firewall", "show", "rule", "name="+rules[i].Name)
+			vOut, vErr := verifyCmd.CombinedOutput()
+			cancelVerify()
+			vText := string(vOut)
+			if vErr == nil && strings.Contains(vText, rules[i].Name) && !strings.Contains(strings.ToLower(vText), "no rules match") {
+				rules[i].Verified = true
+			} else {
+				rules[i].Verified = false
+				allVerified = false
+			}
+		}
+
+		return ApplyFirewallResult{
+			Supported: true,
+			Platform:  "windows",
+			Applied:   true,
+			Verified:  allVerified,
+			Rules:     rules,
+		}, nil
+	default:
+		return ApplyFirewallResult{
+			Supported: false,
+			Platform:  runtimePlatform(),
+			Applied:   false,
+			Verified:  false,
+			Rules:     []FirewallRuleStatus{},
+		}, nil
 	}
 }
 

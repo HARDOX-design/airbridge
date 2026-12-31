@@ -1273,4 +1273,76 @@ describe('OPFS staging for resumable Service Worker downloads', () => {
       }
     }
   });
+
+  it('populates avgSpeedMBs on Desktop parallel Blob fallback when size is resolved via resolveRangedArchiveSize without fileSize', async () => {
+    const archiveSize = 4 * 1024 * 1024; // 4 MiB (DESKTOP_PARALLEL_MIN_SIZE)
+    const payload = makePatternBytes(archiveSize, 41);
+    setupBrowserEnv({ withServiceWorker: false });
+
+    let headProbeCount = 0;
+    let rangeFetchCount = 0;
+    globalThis.fetch = (async (input: any, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : String(input?.url || '');
+      if (url.includes('/api/office/download-token')) {
+        return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+      }
+      if ((init?.method || 'GET').toUpperCase() === 'HEAD') {
+        headProbeCount += 1;
+        return new Response(null, {
+          status: 200,
+          headers: {
+            'Content-Length': String(archiveSize),
+            'Accept-Ranges': 'bytes',
+          },
+        });
+      }
+      rangeFetchCount += 1;
+      const headers = new Headers(init?.headers);
+      const match = /^bytes=(\d+)-(\d+)$/.exec(headers.get('Range') || '')!;
+      const start = Number(match[1]);
+      const end = Number(match[2]);
+      return new Response(payload.subarray(start, end + 1), {
+        status: 206,
+        headers: {
+          'Content-Range': `bytes ${start}-${end}/${archiveSize}`,
+        },
+      });
+    }) as typeof fetch;
+
+    let completedStats: import('../src/utils/download.ts').DownloadStats | undefined;
+    const canPauseEvents: boolean[] = [];
+    const result = await downloadMod.downloadFileSafely(
+      '/api/download-folder/project-archive',
+      'project-archive.zip',
+      undefined,
+      undefined,
+      (stats) => {
+        completedStats = stats;
+      },
+      {
+        deferBlobRevocation: true,
+        onCanPauseChange: (canPause) => canPauseEvents.push(canPause),
+      }
+    );
+
+    try {
+      assert.equal(headProbeCount, 1, 'Expected resolveRangedArchiveSize HEAD probe');
+      assert.ok(rangeFetchCount >= 1, 'Expected desktop parallel Blob range fetches');
+      assert.equal(result.ok, true);
+      assert.equal(result.status, 'saved');
+      assert.equal(result.mode, 'parallel');
+      assert.equal(result.saveHint, 'Downloads folder');
+      assert.ok(
+        typeof result.avgSpeedMBs === 'number' && Number.isFinite(result.avgSpeedMBs) && result.avgSpeedMBs > 0,
+        `Expected result.avgSpeedMBs to be a positive finite number, got ${String(result.avgSpeedMBs)}`
+      );
+      assert.ok(completedStats, 'Expected onComplete callback to receive DownloadStats');
+      assert.equal(completedStats?.avgSpeedMBs, result.avgSpeedMBs);
+      assert.deepEqual(canPauseEvents, [], 'Archive parallel Blob download must not enable single-file pause');
+    } finally {
+      if (result.blobUrl) {
+        globalThis.URL.revokeObjectURL(result.blobUrl);
+      }
+    }
+  });
 });
