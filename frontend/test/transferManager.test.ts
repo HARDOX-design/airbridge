@@ -1856,6 +1856,275 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       manager.destroy();
     });
 
+    it('handles catch-path manual and offline pauses identically to try-path pauses without clearing caches', async () => {
+      const listeners = new Map<string, Set<() => void>>();
+      (globalThis as any).window.addEventListener = (evt: string, fn: () => void) => {
+        if (!listeners.has(evt)) listeners.set(evt, new Set());
+        listeners.get(evt)!.add(fn);
+      };
+      (globalThis as any).window.removeEventListener = (evt: string, fn: () => void) => {
+        listeners.get(evt)?.delete(fn);
+      };
+      const fireWindowEvent = (evt: string) => {
+        for (const fn of listeners.get(evt) || []) fn();
+      };
+
+      const toasts: Array<{ message: string; type?: string }> = [];
+      const trackerEvents: string[] = [];
+      const seenCaches: Array<Map<string, string>> = [];
+
+      const manager = managerMod.createTransferManager({
+        uploadFn: async (_items, _sender, _onProgress, options) => {
+          if (options?.digestCache) {
+            options.digestCache.set('catch-pause.bin', 'digest-1');
+            seenCaches.push(options.digestCache);
+          }
+          return await new Promise((_resolve, reject) => {
+            options?.signal?.addEventListener(
+              'abort',
+              () => reject(new Error('Upload aborted')),
+              { once: true }
+            );
+          });
+        },
+        callbacks: {
+          onToast: (message, type) => {
+            toasts.push({ message, type });
+          },
+          createProgressTracker: () => ({
+            start: () => trackerEvents.push('start'),
+            update: () => {},
+            complete: (msg) => trackerEvents.push(`complete:${msg}`),
+            fail: (msg) => trackerEvents.push(`fail:${msg}`),
+          }),
+        },
+      });
+
+      const bigFile = new File([new Uint8Array(1024)], 'catch-pause.bin');
+      Object.defineProperty(bigFile, 'size', { value: 20 * 1024 * 1024 });
+
+      // 1. Manual pause throwing into catch path
+      const manualJobId = manager.enqueueUpload({
+        items: [{ file: bigFile, relativePath: 'catch-pause.bin' }],
+        sender: 'MacBook',
+      });
+      await waitFor(() => seenCaches.length === 1);
+      manager.pauseTransfer(manualJobId);
+      await waitFor(() => toasts.some((t) => t.message === 'Paused catch-pause.bin'));
+
+      const manualJob = manager.getSnapshot().jobs.find((j) => j.id === manualJobId)!;
+      assert.equal(manualJob.status, 'paused');
+      assert.equal(manualJob.pausedReason, 'manual');
+      assert.equal(manualJob.canRetry, false);
+      assert.equal(manualJob.error, undefined);
+      assert.equal(manualJob.speedMBs, undefined);
+      assert.equal(manualJob.etaSecs, undefined);
+      assert.equal(seenCaches[0].size, 1, 'catch-path pause must preserve digestCache');
+      assert.equal(trackerEvents.some((e) => e.startsWith('fail:')), false);
+
+      // 2. Offline auto-pause throwing into catch path
+      const offlineFile = new File([new Uint8Array(1024)], 'offline-pause.bin');
+      Object.defineProperty(offlineFile, 'size', { value: 20 * 1024 * 1024 });
+      const offlineJobId = manager.enqueueUpload({
+        items: [{ file: offlineFile, relativePath: 'offline-pause.bin' }],
+        sender: 'MacBook',
+      });
+      await waitFor(() => seenCaches.length === 2);
+      fireWindowEvent('offline');
+      await waitFor(() =>
+        toasts.some((t) => t.message === 'Connection lost: paused offline-pause.bin' && t.type === 'info')
+      );
+
+      const offlineJob = manager.getSnapshot().jobs.find((j) => j.id === offlineJobId)!;
+      assert.equal(offlineJob.status, 'paused');
+      assert.equal(offlineJob.pausedReason, 'offline');
+      assert.equal(offlineJob.canRetry, false);
+      assert.equal(seenCaches[1].size, 1, 'catch-path offline pause must preserve digestCache');
+      assert.equal(trackerEvents.some((e) => e.startsWith('fail:')), false);
+
+      manager.destroy();
+    });
+
+    it('clears runtime caches on catch-path abort while retaining E2EE passphrase and retry metadata', async () => {
+      const toasts: Array<{ message: string; type?: string }> = [];
+      const trackerFails: string[] = [];
+      let attempt = 0;
+      let firstPreparedCache: Map<string, unknown> | undefined;
+      let firstAbenc2Cache: Map<string, unknown> | undefined;
+      let firstDigestCache: Map<string, string> | undefined;
+      let retryPassphrase: string | undefined;
+
+      const manager = managerMod.createTransferManager({
+        uploadFn: async (_items, _sender, _onProgress, options) => {
+          attempt++;
+          if (attempt === 1) {
+            options?.onChunkedFileId?.('chunk_catch_abort_1');
+            firstPreparedCache = options?.preparedFilesCache;
+            firstAbenc2Cache = options?.abenc2SessionCache;
+            firstDigestCache = options?.digestCache;
+            options?.preparedFilesCache?.set('secret-abort.bin', {
+              file: new File(['enc'], 'secret-abort.bin.abenc'),
+              relativePath: 'secret-abort.bin.abenc',
+            });
+            options?.abenc2SessionCache?.set('secret-abort.bin', { session: 'cached' } as any);
+            options?.digestCache?.set('secret-abort.bin', 'sha256-cached');
+            return await new Promise((_resolve, reject) => {
+              options?.signal?.addEventListener(
+                'abort',
+                () => reject(new Error('Cancelled by user')),
+                { once: true }
+              );
+            });
+          }
+
+          retryPassphrase = options?.e2ee?.passphrase;
+          return {
+            ok: true,
+            status: 'completed',
+            durationMs: 120,
+            totalBytes: 20 * 1024 * 1024,
+            avgSpeedMBs: 15,
+            uploadedCount: 1,
+            failedItems: [],
+            failures: [],
+          };
+        },
+        callbacks: {
+          onToast: (message, type) => {
+            toasts.push({ message, type });
+          },
+          createProgressTracker: () => ({
+            start: () => {},
+            update: () => {},
+            complete: () => {},
+            fail: (msg) => trackerFails.push(msg),
+          }),
+        },
+      });
+
+      const bigSecret = new File([new Uint8Array(1024)], 'secret-abort.bin');
+      Object.defineProperty(bigSecret, 'size', { value: 20 * 1024 * 1024 });
+
+      const jobId = manager.enqueueUpload({
+        items: [{ file: bigSecret, relativePath: 'secret-abort.bin' }],
+        sender: 'MacBook',
+        options: {
+          e2ee: {
+            passphrase: 'keep-me-for-retry',
+            encryptFile: async (file) => file,
+          },
+        },
+      });
+
+      await waitFor(() => Boolean(firstDigestCache && firstDigestCache.size === 1));
+      assert.equal(firstPreparedCache?.size, 1);
+      assert.equal(firstAbenc2Cache?.size, 1);
+
+      manager.cancelTransfer(jobId);
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status === 'cancelled');
+
+      const cancelledJob = manager.getSnapshot().jobs.find((j) => j.id === jobId)!;
+      assert.equal(cancelledJob.canRetry, true);
+      assert.equal(cancelledJob.pausedReason, undefined);
+      assert.equal(firstPreparedCache?.size, 0, 'catch-path abort must clear preparedFilesCache');
+      assert.equal(firstAbenc2Cache?.size, 0, 'catch-path abort must clear abenc2SessionCache');
+      assert.equal(firstDigestCache?.size, 0, 'catch-path abort must clear digestCache');
+      assert.deepEqual(trackerFails, ['Cancelled secret-abort.bin']);
+      assert.ok(toasts.some((t) => t.message === 'Upload cancelled: secret-abort.bin' && t.type === 'info'));
+
+      // Retrying after catch-path cancel must still have intact retry metadata & E2EE passphrase
+      manager.retryTransfer(jobId);
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === jobId)?.status === 'completed');
+      assert.equal(retryPassphrase, 'keep-me-for-retry');
+
+      manager.destroy();
+    });
+
+    it('keeps callback order, toast formatting, and cleanup parity across reconciled and fallback completion branches', async () => {
+      const runCompletionScenario = async (clearFilesBeforeReturn: boolean) => {
+        const events: string[] = [];
+        let capturedDigestCache: Map<string, string> | undefined;
+        let activeJobId = '';
+
+        const manager = managerMod.createTransferManager({
+          uploadFn: async (runItems, _sender, _onProgress, options) => {
+            await Promise.resolve();
+            capturedDigestCache = options?.digestCache;
+            capturedDigestCache?.set('parity.txt', 'digest-value');
+            if (clearFilesBeforeReturn) {
+              const live = manager.getSnapshot().jobs.find((j) => j.id === activeJobId);
+              assert.ok(live, 'Expected active job in snapshot before simulating missing files');
+              delete live.files;
+            }
+            return {
+              ok: true,
+              status: 'completed',
+              durationMs: 2000,
+              totalBytes: runItems[0].file.size,
+              avgSpeedMBs: 12.5,
+              uploadedCount: 1,
+              failedItems: [],
+              failures: [],
+            };
+          },
+          callbacks: {
+            onUploadComplete: ({ job, result, items, targetIds }) => {
+              events.push(
+                `onUploadComplete:${job.status}:${job.loadedBytes}/${job.totalBytes}:${result.uploadedCount}:${items.length}:${targetIds.join(',')}`
+              );
+            },
+            createProgressTracker: () => ({
+              start: () => {},
+              update: () => {},
+              complete: (msg) => events.push(`tracker.complete:${msg}`),
+              fail: (msg) => events.push(`tracker.fail:${msg}`),
+            }),
+            onToast: (msg, type) => {
+              events.push(`onToast:${type}:${msg}`);
+            },
+          },
+        });
+
+        const file = new File([new Uint8Array(2048)], 'parity.txt');
+        activeJobId = manager.enqueueUpload({
+          items: [{ file, relativePath: 'parity.txt' }],
+          sender: 'MacBook',
+          targetIds: ['peer-1', 'peer-2'],
+        });
+
+        await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === activeJobId)?.status === 'completed');
+        const completedJob = manager.getSnapshot().jobs.find((j) => j.id === activeJobId)!;
+        const cacheSizeAfter = capturedDigestCache?.size ?? -1;
+        manager.destroy();
+        return { events, completedJob, cacheSizeAfter };
+      };
+
+      const reconciled = await runCompletionScenario(false);
+      const fallback = await runCompletionScenario(true);
+
+      const expectedMessage = 'Beamed parity.txt privately to 2 peers (2 KB) in 2.00s · 12.5 MB/s';
+      const expectedEvents = [
+        'onUploadComplete:completed:2048/2048:1:1:peer-1,peer-2',
+        `tracker.complete:${expectedMessage}`,
+        `onToast:success:${expectedMessage}`,
+      ];
+
+      assert.deepEqual(reconciled.events, expectedEvents);
+      assert.deepEqual(fallback.events, expectedEvents);
+      assert.equal(reconciled.cacheSizeAfter, 0, 'Reconciled completion must clear sensitive caches');
+      assert.equal(fallback.cacheSizeAfter, 0, 'Fallback completion must clear sensitive caches');
+      assert.equal(reconciled.completedJob.percent, 100);
+      assert.equal(fallback.completedJob.percent, 100);
+      assert.equal(reconciled.completedJob.currentFileName, 'Complete');
+      assert.equal(fallback.completedJob.currentFileName, 'Complete');
+      assert.equal(reconciled.completedJob.etaSecs, 0);
+      assert.equal(fallback.completedJob.etaSecs, 0);
+      assert.equal(reconciled.completedJob.canRetry, false);
+      assert.equal(fallback.completedJob.canRetry, false);
+      assert.equal(reconciled.completedJob.files?.length, 1);
+      assert.equal(fallback.completedJob.files, undefined);
+    });
+
     it('auto-pauses active upload on screen lock network error and auto-resumes on return', async () => {
       const docListeners = new Map<string, Set<() => void>>();
       const pauseCalls: string[] = [];

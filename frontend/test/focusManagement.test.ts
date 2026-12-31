@@ -7,6 +7,7 @@ import {
   isElementVisible,
   resolveListRemovalTarget,
 } from '../src/utils/focusManagement.ts';
+import { restoreModalReturnFocus } from '../src/hooks/useModalFocusTrap.ts';
 
 interface MockElementOptions {
   id?: string;
@@ -167,5 +168,49 @@ describe('focusManagement utilities', () => {
       resolveListRemovalTarget(['a'], 'a', () => null, () => fallback),
       fallback
     );
+  });
+
+  it('restoreModalReturnFocus prefers connected previousActiveElement, then parentContainer, then fallbackReturnFocusTarget', () => {
+    const previous = createMockElement({ id: 'previous-trigger' });
+    const fallbackToggle = createMockElement({ id: 'island-toggle' });
+
+    // Connected previousActiveElement wins over fallbackReturnFocusTarget
+    restoreModalReturnFocus(previous, null, () => fallbackToggle);
+    assert.deepEqual(previous.focusCalls, [{ preventScroll: true }]);
+    assert.equal(fallbackToggle.focusCalls.length, 0);
+
+    // Disconnected previousActiveElement falls back to fallbackReturnFocusTarget
+    const disconnectedPrevious = createMockElement({ id: 'unmounted-trigger', isConnected: false });
+    restoreModalReturnFocus(disconnectedPrevious, null, () => fallbackToggle);
+    assert.equal(disconnectedPrevious.focusCalls.length, 0);
+    assert.deepEqual(fallbackToggle.focusCalls, [{ preventScroll: true }]);
+
+    // Nested parentContainer takes precedence over fallbackReturnFocusTarget when previousActiveElement disconnects
+    const parentFirstFocusable = createMockElement({ id: 'parent-first' });
+    const parentContainer = {
+      ...createMockElement({ id: 'parent-modal' }),
+      contains: () => false,
+      querySelectorAll: () => [parentFirstFocusable],
+    } as unknown as HTMLElement;
+    restoreModalReturnFocus(disconnectedPrevious, parentContainer, () => fallbackToggle);
+    assert.deepEqual(parentFirstFocusable.focusCalls, [{ preventScroll: true }]);
+    assert.equal(fallbackToggle.focusCalls.length, 1);
+
+    // Falls back to document main when both previousActiveElement and fallbackReturnFocusTarget are unavailable
+    const mainFallback = createMockElement({ id: 'main-content' });
+    const originalDocument = globalThis.document;
+    try {
+      (globalThis as { document?: unknown }).document = {
+        querySelector: (selector: string) => (selector.includes('main') ? mainFallback : null),
+        body: mainFallback,
+      };
+      const disconnectedFallback = createMockElement({ id: 'detached-toggle', isConnected: false });
+      restoreModalReturnFocus(disconnectedPrevious, null, () => disconnectedFallback);
+      assert.equal(disconnectedFallback.focusCalls.length, 0);
+      assert.equal(mainFallback.attrs.get('tabindex'), '-1');
+      assert.deepEqual(mainFallback.focusCalls, [{ preventScroll: true }]);
+    } finally {
+      (globalThis as { document?: unknown }).document = originalDocument;
+    }
   });
 });

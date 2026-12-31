@@ -1,10 +1,13 @@
 import { useEffect, useRef } from 'react';
 import type { RefObject } from 'react';
 import {
+  focusElement,
   focusFallbackElement,
   getFocusableElements,
   isElementInteractable,
   isElementVisible,
+  resolveFocusTarget,
+  type FocusTargetResolver,
 } from '../utils/focusManagement.ts';
 
 const IGNORED_BODY_TAGS = new Set(['SCRIPT', 'STYLE', 'LINK', 'NOSCRIPT', 'TEMPLATE']);
@@ -93,6 +96,45 @@ export interface UseModalFocusTrapOptions {
   dismissible?: boolean;
   onClose?: () => void;
   restoreFocus?: boolean;
+  fallbackReturnFocusTarget?: FocusTargetResolver;
+}
+
+export function restoreModalReturnFocus(
+  previousActiveElement: HTMLElement | null,
+  parentContainer: HTMLElement | null,
+  fallbackReturnFocusTarget?: FocusTargetResolver
+): void {
+  const canFocusPrevious = Boolean(
+    previousActiveElement &&
+      !isFocusLostToDocument(previousActiveElement) &&
+      isElementInteractable(previousActiveElement) &&
+      (!parentContainer || parentContainer.contains(previousActiveElement))
+  );
+
+  if (canFocusPrevious && previousActiveElement) {
+    previousActiveElement.focus({ preventScroll: true });
+    return;
+  }
+
+  if (parentContainer) {
+    const focusables = getFocusableElements(parentContainer);
+    if (focusables.length > 0) {
+      focusables[0].focus({ preventScroll: true });
+    } else {
+      if (!parentContainer.hasAttribute('tabindex')) {
+        parentContainer.setAttribute('tabindex', '-1');
+      }
+      parentContainer.focus({ preventScroll: true });
+    }
+    return;
+  }
+
+  const fallbackTarget = resolveFocusTarget(fallbackReturnFocusTarget);
+  if (focusElement(fallbackTarget, { preventScroll: true })) {
+    return;
+  }
+
+  focusFallbackElement();
 }
 
 function isClipboardHelperElement(node: EventTarget | Node | null): boolean {
@@ -102,8 +144,8 @@ function isClipboardHelperElement(node: EventTarget | Node | null): boolean {
 function isFocusLostToDocument(active: Element | null): boolean {
   return (
     active === null ||
-    active === document.body ||
-    active === document.documentElement
+    (typeof document !== 'undefined' &&
+      (active === document.body || active === document.documentElement))
   );
 }
 
@@ -143,9 +185,11 @@ export function useModalFocusTrap({
   dismissible = true,
   onClose,
   restoreFocus = true,
+  fallbackReturnFocusTarget,
 }: UseModalFocusTrapOptions): void {
   const onCloseRef = useRef(onClose);
   const dismissibleRef = useRef(dismissible);
+  const fallbackReturnFocusTargetRef = useRef(fallbackReturnFocusTarget);
   const activeModalIdRef = useRef<symbol | null>(null);
   const wasOpenRef = useRef(false);
   const prevFocusTransitionKeyRef = useRef<unknown>(focusTransitionKey);
@@ -153,7 +197,8 @@ export function useModalFocusTrap({
   useEffect(() => {
     onCloseRef.current = onClose;
     dismissibleRef.current = dismissible;
-  }, [onClose, dismissible]);
+    fallbackReturnFocusTargetRef.current = fallbackReturnFocusTarget;
+  }, [onClose, dismissible, fallbackReturnFocusTarget]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -338,27 +383,11 @@ export function useModalFocusTrap({
       syncBodyInert();
 
       if (restoreFocus && wasTopmost) {
-        const parentContainer = getTopModalContainer();
-        const canFocusPrevious = Boolean(
-          isElementInteractable(previousActiveElement) &&
-            (!parentContainer || parentContainer.contains(previousActiveElement))
+        restoreModalReturnFocus(
+          previousActiveElement,
+          getTopModalContainer(),
+          fallbackReturnFocusTargetRef.current
         );
-
-        if (canFocusPrevious && previousActiveElement) {
-          previousActiveElement.focus({ preventScroll: true });
-        } else if (parentContainer) {
-          const focusables = getFocusableElements(parentContainer);
-          if (focusables.length > 0) {
-            focusables[0].focus({ preventScroll: true });
-          } else {
-            if (!parentContainer.hasAttribute('tabindex')) {
-              parentContainer.setAttribute('tabindex', '-1');
-            }
-            parentContainer.focus({ preventScroll: true });
-          }
-        } else {
-          focusFallbackElement();
-        }
       }
     };
   }, [isOpen, containerRef, portalRef, initialFocusRef, restoreFocus]);

@@ -257,28 +257,18 @@ function extractVerifiedDeviceToken(req) {
     return cached.result;
   }
 
-  let result = null;
   const cookieToken = getCookie(cookieHeader, DEVICE_TOKEN_COOKIE);
+  const headerToken =
+    typeof deviceTokenHeader === 'string' ? deviceTokenHeader.trim() : '';
+  const bearerToken =
+    typeof authHeader === 'string'
+      ? authHeader.replace(/^Bearer\s+/i, '').trim()
+      : '';
+  // Always verify extracted candidates outside user-controlled presence checks
   const cookieIdentity = verifyDeviceToken(cookieToken);
-  if (cookieIdentity) {
-    result = cookieIdentity;
-  } else {
-    const headerToken =
-      typeof deviceTokenHeader === 'string' ? deviceTokenHeader.trim() : '';
-    if (headerToken) {
-      const headerIdentity = verifyDeviceToken(headerToken);
-      if (headerIdentity) result = headerIdentity;
-    }
-
-    if (!result) {
-      const authStr = typeof authHeader === 'string' ? authHeader : '';
-      const bearerToken = authStr.replace(/^Bearer\s+/i, '').trim();
-      if (bearerToken) {
-        const bearerIdentity = verifyDeviceToken(bearerToken);
-        if (bearerIdentity) result = bearerIdentity;
-      }
-    }
-  }
+  const headerIdentity = verifyDeviceToken(headerToken);
+  const bearerIdentity = verifyDeviceToken(bearerToken);
+  const result = cookieIdentity || headerIdentity || bearerIdentity || null;
 
   verifiedDeviceTokenCache.set(req, {
     cookieHeader,

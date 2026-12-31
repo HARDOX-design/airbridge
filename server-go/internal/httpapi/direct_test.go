@@ -1126,3 +1126,117 @@ func TestDirectPipeDownloadEncodesNonASCIIHeaders(t *testing.T) {
 		})
 	}
 }
+
+func TestDirectPipeResumableStartOffsetAndPartialContent(t *testing.T) {
+	srv, upDir, sec := newDirectTestServerWithSec(t)
+
+	bob := dialTestWS(t, srv.URL, "?name=Bob")
+	initB := bob.waitForType(t, "init")
+	bobID, _ := initB["clientId"].(string)
+
+	fullPayload := bytes.Repeat([]byte("RESUMABLE-DIRECT-PIPE-CHUNK-"), 2048)
+	totalSize := len(fullPayload)
+	resumeOffset := totalSize / 2
+	tailPayload := fullPayload[resumeOffset:]
+
+	// Invalid offsets must be rejected with 400 Bad Request
+	invalidCases := []struct {
+		name  string
+		extra string
+		size  int
+	}{
+		{"negative offset", `,"startOffset":-1`, totalSize},
+		{"offset equals size", fmt.Sprintf(`,"startOffset":%d`, totalSize), totalSize},
+		{"offset exceeds size", fmt.Sprintf(`,"startOffset":%d`, totalSize+10), totalSize},
+		{"positive offset on zero size", `,"startOffset":1`, 0},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			status, _ := postDirectOffer(t, sec, srv.URL, "alice", bobID, "bad.bin", tc.size, false, tc.extra)
+			if status != http.StatusBadRequest {
+				t.Fatalf("%s: expected 400, got %d", tc.name, status)
+			}
+		})
+	}
+
+	// Valid resumed offer streams only tail bytes with 206 Partial Content
+	extra := fmt.Sprintf(`,"startOffset":%d`, resumeOffset)
+	status, offer := postDirectOffer(t, sec, srv.URL, "alice", bobID, "video.mp4", totalSize, false, extra)
+	if status != http.StatusCreated || offer.PipeID == "" {
+		t.Fatalf("expected 201 offer, got %d", status)
+	}
+	if offer.StartOffset != int64(resumeOffset) {
+		t.Fatalf("expected offer.StartOffset=%d, got %d", resumeOffset, offer.StartOffset)
+	}
+
+	var wg sync.WaitGroup
+	var upStatus int
+	var upBody struct {
+		Success     bool  `json:"success"`
+		Bytes       int64 `json:"bytes"`
+		Transferred int64 `json:"transferred"`
+		Total       int64 `json:"total"`
+	}
+	var dlStatus int
+	var gotStartHdr, gotRangeHdr, gotLenHdr string
+	var gotTail []byte
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		uReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/direct-pipe/"+offer.PipeID+"/upload", bytes.NewReader(tailPayload))
+		uReq.AddCookie(&http.Cookie{Name: security.DeviceCookieName, Value: sec.SignDeviceToken("alice")})
+		uRes, err := http.DefaultClient.Do(uReq)
+		if err == nil {
+			upStatus = uRes.StatusCode
+			_ = json.NewDecoder(uRes.Body).Decode(&upBody)
+			uRes.Body.Close()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		time.Sleep(15 * time.Millisecond)
+		dReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/direct-pipe/"+offer.PipeID+"/download", nil)
+		dReq.AddCookie(&http.Cookie{Name: security.DeviceCookieName, Value: sec.SignDeviceToken(bobID)})
+		dRes, err := http.DefaultClient.Do(dReq)
+		if err == nil {
+			defer dRes.Body.Close()
+			dlStatus = dRes.StatusCode
+			gotStartHdr = dRes.Header.Get("X-AirBridge-Start-Offset")
+			gotRangeHdr = dRes.Header.Get("Content-Range")
+			gotLenHdr = dRes.Header.Get("Content-Length")
+			gotTail, _ = io.ReadAll(dRes.Body)
+		}
+	}()
+	wg.Wait()
+
+	if upStatus != http.StatusOK || !upBody.Success {
+		t.Fatalf("expected 200 upload success, got %d %+v", upStatus, upBody)
+	}
+	if upBody.Bytes != int64(len(tailPayload)) {
+		t.Fatalf("expected uploaded bytes=%d, got %d", len(tailPayload), upBody.Bytes)
+	}
+	if upBody.Transferred != int64(totalSize) || upBody.Total != int64(totalSize) {
+		t.Fatalf("expected total transferred=%d/%d, got %d/%d", totalSize, totalSize, upBody.Transferred, upBody.Total)
+	}
+	if dlStatus != http.StatusPartialContent {
+		t.Fatalf("expected 206 Partial Content, got %d", dlStatus)
+	}
+	if gotStartHdr != fmt.Sprintf("%d", resumeOffset) {
+		t.Fatalf("expected X-AirBridge-Start-Offset=%d, got %q", resumeOffset, gotStartHdr)
+	}
+	wantRange := fmt.Sprintf("bytes %d-%d/%d", resumeOffset, totalSize-1, totalSize)
+	if gotRangeHdr != wantRange {
+		t.Fatalf("expected Content-Range=%q, got %q", wantRange, gotRangeHdr)
+	}
+	if gotLenHdr != fmt.Sprintf("%d", len(tailPayload)) {
+		t.Fatalf("expected Content-Length=%d, got %q", len(tailPayload), gotLenHdr)
+	}
+	if !bytes.Equal(gotTail, tailPayload) {
+		t.Fatalf("downloaded tail mismatch: got %d bytes, want %d bytes", len(gotTail), len(tailPayload))
+	}
+	// Verify zero-disk invariant: uploads directory remains empty
+	entries, _ := os.ReadDir(upDir)
+	if len(entries) != 0 {
+		t.Fatalf("expected zero disk files in uploads dir, found %d", len(entries))
+	}
+}

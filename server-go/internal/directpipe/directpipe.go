@@ -39,14 +39,15 @@ func PutStreamBuf(b *[]byte) {
 }
 
 var (
-	ErrNotFound     = errors.New("direct pipe not found")
-	ErrForbidden    = errors.New("not authorized for this direct pipe")
-	ErrDeclined     = errors.New("receiver declined direct transfer")
-	ErrCanceled     = errors.New("direct transfer canceled")
-	ErrTimeout      = errors.New("receiver did not accept in time")
-	ErrBusy         = errors.New("direct pipe stream already started")
-	ErrTooManyPipes = errors.New("too many active direct pipes")
-	ErrAborted      = errors.New("direct pipe stream aborted")
+	ErrNotFound      = errors.New("direct pipe not found")
+	ErrForbidden     = errors.New("not authorized for this direct pipe")
+	ErrDeclined      = errors.New("receiver declined direct transfer")
+	ErrCanceled      = errors.New("direct transfer canceled")
+	ErrTimeout       = errors.New("receiver did not accept in time")
+	ErrBusy          = errors.New("direct pipe stream already started")
+	ErrTooManyPipes  = errors.New("too many active direct pipes")
+	ErrAborted       = errors.New("direct pipe stream aborted")
+	ErrInvalidOffset = errors.New("Invalid startOffset: must be >= 0 and < size")
 )
 
 // DownloadResult carries final receiver-measured delivery metrics or any terminal download error.
@@ -65,6 +66,7 @@ type Offer struct {
 	Filename     string `json:"filename"`
 	RelativePath string `json:"relativePath,omitempty"`
 	Size         int64  `json:"size"`
+	StartOffset  int64  `json:"startOffset,omitempty"`
 	ContentType  string `json:"contentType"`
 	ExpiresAt    int64  `json:"expiresAt"`
 	BatchID      string `json:"batchId,omitempty"`
@@ -166,6 +168,16 @@ func (m *Manager) Create(senderID, senderName, targetID, filename, contentType s
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	}
+	if size < 0 {
+		size = 0
+	}
+	var startOffset int64
+	if len(batch) > 0 {
+		startOffset = batch[0].StartOffset
+	}
+	if startOffset < 0 || (startOffset > 0 && (size <= 0 || startOffset >= size)) {
+		return Offer{}, ErrInvalidOffset
+	}
 
 	m.mu.Lock()
 	var stale []*Pipe
@@ -189,6 +201,7 @@ func (m *Manager) Create(senderID, senderName, targetID, filename, contentType s
 		TargetID:    targetID,
 		Filename:    filename,
 		Size:        size,
+		StartOffset: startOffset,
 		ContentType: contentType,
 		ExpiresAt:   now.Add(PipeTTL).UnixMilli(),
 	}
@@ -224,13 +237,15 @@ func (m *Manager) countSenderLocked(senderID string) int {
 	return count
 }
 
-// BatchMeta links multiple sequential Direct Drop live relay files into one batch.
+// BatchMeta links multiple sequential Direct Drop live relay files into one batch
+// and optionally carries a validated byte start offset for resumable transfers.
 type BatchMeta struct {
 	ID           string
 	FileID       string
 	RelativePath string
 	Index        int
 	Total        int
+	StartOffset  int64
 }
 
 func (m *Manager) Get(pipeID string) (*Pipe, bool) {

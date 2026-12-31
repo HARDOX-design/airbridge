@@ -29,7 +29,8 @@ import {
   type PeerPreference,
 } from '../utils/peerPreferences';
 import type { PeerIdentityInput } from '../hooks/usePeerPreferences';
-import { INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
+import { INTERACTIVE_FOCUS_RING_CLASS, SwitchTrack } from './InteractiveSurface';
+import { getAsyncActionControlState } from '../utils/aria';
 import { useTabList } from '../hooks/useTabList';
 import { useFocusTransition } from '../hooks/useFocusTransition';
 import { hasOpenModal } from '../hooks/useModalFocusTrap';
@@ -132,6 +133,7 @@ interface HeaderProps {
   onReconnect?: () => void;
   onOpenSecuritySettings?: () => void;
   onOpenCommandPalette?: () => void;
+  onIslandToggleTarget?: (resolver: (() => HTMLElement | null) | null) => void;
   onUpdateName: (name: string) => void;
   onRingDevice: (target: RingTarget, targetDeviceId?: string, targetLabel?: string) => void;
   onPingMac: () => void;
@@ -186,6 +188,7 @@ export const Header: React.FC<HeaderProps> = ({
   onReconnect,
   onOpenSecuritySettings,
   onOpenCommandPalette,
+  onIslandToggleTarget,
   onUpdateName,
   onRingDevice,
   onPingMac,
@@ -299,6 +302,15 @@ export const Header: React.FC<HeaderProps> = ({
     setTempMaxLimit(syncedMaxLimit);
   }
 
+  const getToggleTrigger = () =>
+    lastToggleTriggerRef.current ?? rightToggleRef.current ?? leftToggleRef.current;
+
+  useEffect(() => {
+    if (!onIslandToggleTarget) return;
+    onIslandToggleTarget(getToggleTrigger);
+    return () => onIslandToggleTarget(null);
+  }, [onIslandToggleTarget]);
+
   useEffect(() => {
     if (!isExpanded) return;
     const handleKey = (e: KeyboardEvent) => {
@@ -306,8 +318,7 @@ export const Header: React.FC<HeaderProps> = ({
         if (e.defaultPrevented || hasOpenModal()) return;
         setIsExpanded(false);
         setIsEditingName(false);
-        const trigger = lastToggleTriggerRef.current ?? rightToggleRef.current ?? leftToggleRef.current;
-        trigger?.focus({ preventScroll: true });
+        getToggleTrigger()?.focus({ preventScroll: true });
       }
     };
     window.addEventListener('keydown', handleKey);
@@ -323,29 +334,33 @@ export const Header: React.FC<HeaderProps> = ({
     }
   };
 
-  const handleApplyRoomLimit = async (nextLimit: number) => {
-    if (!canUpdateRoomSettings) return;
-    const clamped = Math.max(0, Math.min(100, Math.round(nextLimit)));
-    setTempMaxLimit(String(clamped));
+  const runRoomSettingsUpdate = async (patch: Partial<RoomSettings>) => {
     setSavingRoom(true);
     try {
-      await onUpdateRoomSettings({ maxParticipants: clamped });
+      await onUpdateRoomSettings(patch);
     } finally {
       setSavingRoom(false);
     }
   };
+
+  const handleApplyRoomLimit = async (nextLimit: number) => {
+    if (!canUpdateRoomSettings) return;
+    const clamped = Math.max(0, Math.min(100, Math.round(nextLimit)));
+    setTempMaxLimit(String(clamped));
+    await runRoomSettingsUpdate({ maxParticipants: clamped });
+  };
+
+  const roomPermissionControlState = getAsyncActionControlState(
+    !isHost || !canUpdateRoomSettings,
+    savingRoom
+  );
 
   const handleSaveRoomName = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!canUpdateRoomSettings) return;
     const clean = tempRoomName.trim();
     if (!clean) return;
-    setSavingRoom(true);
-    try {
-      await onUpdateRoomSettings({ roomName: clean });
-    } finally {
-      setSavingRoom(false);
-    }
+    await runRoomSettingsUpdate({ roomName: clean });
   };
 
   const handleCopyLatestClip = async () => {
@@ -1537,7 +1552,7 @@ export const Header: React.FC<HeaderProps> = ({
                         )}
                       </div>
 
-                      {/* Room Permissions with pure GPU translateX Spring Toggles */}
+                      {/* Room Permissions with shared semantic SwitchTrack */}
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         {(
                           [
@@ -1553,12 +1568,17 @@ export const Header: React.FC<HeaderProps> = ({
                             type="button"
                             role="switch"
                             aria-checked={perm.val}
-                            disabled={!isHost || !canUpdateRoomSettings || savingRoom}
+                            disabled={roomPermissionControlState.disabled}
+                            aria-disabled={roomPermissionControlState['aria-disabled']}
+                            aria-busy={roomPermissionControlState['aria-busy']}
                             onClick={() => {
-                              if (!canUpdateRoomSettings) return;
-                              void onUpdateRoomSettings({ [perm.key]: !perm.val });
+                              if (roomPermissionControlState.isInteractive) {
+                                void runRoomSettingsUpdate({ [perm.key]: !perm.val });
+                              }
                             }}
-                            className={`apple-press p-2.5 rounded-xl border text-start transition-colors disabled:opacity-60 flex items-center justify-between gap-2 ${
+                            className={`apple-press p-2.5 rounded-xl border text-start transition-colors flex items-center justify-between gap-2 ${
+                              roomPermissionControlState.isInteractive ? '' : 'opacity-60 cursor-not-allowed'
+                            } ${
                               perm.val
                                 ? 'bg-emerald-500/10 border-emerald-500/30'
                                 : `${islandCard} ${islandMuted}`
@@ -1570,19 +1590,7 @@ export const Header: React.FC<HeaderProps> = ({
                                 {perm.val ? t('common.enabled') : t('common.disabled')}
                               </span>
                             </div>
-                            <span
-                              aria-hidden="true"
-                              className={`w-7 h-4 rounded-full p-0.5 flex items-center transition-colors duration-150 shrink-0 ${
-                                perm.val ? 'bg-emerald-500' : isDark ? 'bg-[#71717A]' : 'bg-[#6B7280]'
-                              }`}
-                            >
-                              <m.span
-                                initial={false}
-                                animate={{ x: perm.val ? (dir === 'rtl' ? -12 : 12) : 0 }}
-                                transition={{ type: 'spring', stiffness: 550, damping: 32 }}
-                                className="w-3 h-3 rounded-full bg-white shadow-sm block"
-                              />
-                            </span>
+                            <SwitchTrack checked={perm.val} />
                           </button>
                         ))}
                       </div>

@@ -33,6 +33,8 @@ import { OfficeSecuritySettingsModal } from '/src/components/OfficeSecuritySetti
 import { StagingQueueCard } from '/src/components/StagingQueueCard.tsx';
 import { RoomDirectoryCard } from '/src/components/RoomDirectoryCard.tsx';
 import { VaultInlineRenameForm } from '/src/components/VaultInlineRenameForm.tsx';
+import { AccessibleSwitch } from '/src/components/AccessibleSwitch.tsx';
+import { RemoteMediaCard } from '/src/components/RemoteMediaCard.tsx';
 
 const MOCK_INCOMING_SESSION = {
   sessionId: 'audit-session-1',
@@ -330,6 +332,91 @@ function ContrastHarness() {
     );
   }
 
+  if (mode === 'switch-async-focus') {
+    const [successOn, setSuccessOn] = useState(true);
+    const [successOff, setSuccessOff] = useState(false);
+    const [accentOn, setAccentOn] = useState(true);
+    const [busySwitch, setBusySwitch] = useState(false);
+    const [remoteMediaAllowed, setRemoteMediaAllowed] = useState(false);
+    const [saveCount, setSaveCount] = useState(0);
+
+    const handleAsyncSwitchChange = (nextVal) => {
+      setBusySwitch(true);
+      setSaveCount((c) => c + 1);
+      window.__resolveAsyncSwitch = () => {
+        setSuccessOff(nextVal);
+        setBusySwitch(false);
+      };
+    };
+
+    const handleAsyncRemoteMedia = async (updates) => {
+      setSaveCount((c) => c + 1);
+      await new Promise((resolve) => {
+        window.__resolveRemoteMedia = resolve;
+      });
+      if (typeof updates.allowRemoteMediaControl === 'boolean') {
+        setRemoteMediaAllowed(updates.allowRemoteMediaControl);
+      }
+      return true;
+    };
+
+    return React.createElement(
+      'main',
+      { className: 'min-h-screen p-6 space-y-4', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+      React.createElement(
+        'div',
+        { className: 'ab-card max-w-xl mx-auto p-4 space-y-4', 'data-testid': 'switch-audit-panel', 'data-save-count': String(saveCount) },
+        React.createElement(
+          'div',
+          { className: 'flex items-center justify-between gap-3' },
+          React.createElement('span', { className: 'text-sm font-medium' }, 'Success On'),
+          React.createElement(AccessibleSwitch, {
+            checked: successOn,
+            tone: 'success',
+            'aria-label': 'Success On',
+            onChange: setSuccessOn,
+          })
+        ),
+        React.createElement(
+          'div',
+          { className: 'flex items-center justify-between gap-3' },
+          React.createElement('span', { className: 'text-sm font-medium' }, 'Success Off Async'),
+          React.createElement(AccessibleSwitch, {
+            checked: successOff,
+            busy: busySwitch,
+            tone: 'success',
+            'aria-label': 'Success Off Async',
+            onChange: handleAsyncSwitchChange,
+          })
+        ),
+        React.createElement(
+          'div',
+          { className: 'flex items-center justify-between gap-3' },
+          React.createElement('span', { className: 'text-sm font-medium' }, 'Accent On'),
+          React.createElement(AccessibleSwitch, {
+            checked: accentOn,
+            tone: 'accent',
+            'aria-label': 'Accent On',
+            onChange: setAccentOn,
+          })
+        )
+      ),
+      React.createElement(
+        'div',
+        { className: 'ab-card max-w-xl mx-auto' },
+        React.createElement(RemoteMediaCard, {
+          isConnected: true,
+          isHost: true,
+          hostLabel: 'MacBook Pro',
+          allowRemoteMediaControl: remoteMediaAllowed,
+          canUpdateRoomSettings: true,
+          mediaState: null,
+          onUpdateRoomSettings: handleAsyncRemoteMedia,
+        })
+      )
+    );
+  }
+
   return React.createElement(
     'main',
     { className: 'min-h-screen p-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } }
@@ -430,6 +517,179 @@ async function runLabelInNameCheck(page, label, failures) {
     );
   } else {
     console.log(`  [PASS] ${label}`);
+  }
+}
+
+async function setSurfaceStyleAndFlush(page, styleName, selector = 'button[role="switch"]') {
+  await page.evaluate(async ({ style, sel }) => {
+    if (style === 'default') {
+      delete document.documentElement.dataset.surfaceStyle;
+    } else {
+      document.documentElement.dataset.surfaceStyle = style;
+    }
+    void document.documentElement.offsetHeight;
+    for (const el of document.querySelectorAll(sel)) {
+      void getComputedStyle(el).backgroundColor;
+    }
+    await Promise.all(
+      document.getAnimations({ subtree: true }).map((anim) => anim.finished.catch(() => {}))
+    );
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  }, { style: styleName, sel: selector });
+}
+
+async function runSwitchTrackContrastCheck(
+  page,
+  label,
+  failures,
+  { selector = 'button[role="switch"]', minRatio = 3.0, minCount = 1 } = {}
+) {
+  await page.waitForTimeout(180);
+  const checks = await page.evaluate((sel) => {
+    function parseRgba(cssColor) {
+      if (!cssColor || cssColor === 'transparent') {
+        return { r: 0, g: 0, b: 0, a: 0 };
+      }
+      const match = cssColor.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+      if (!match) return null;
+      return {
+        r: Number(match[1]),
+        g: Number(match[2]),
+        b: Number(match[3]),
+        a: match[4] !== undefined ? Number(match[4]) : 1,
+      };
+    }
+
+    function compositeOver(fg, bg) {
+      const a = fg.a;
+      return {
+        r: fg.r * a + bg.r * (1 - a),
+        g: fg.g * a + bg.g * (1 - a),
+        b: fg.b * a + bg.b * (1 - a),
+        a: 1,
+      };
+    }
+
+    function resolveEffectiveBackground(element) {
+      const layers = [];
+      let current = element;
+      while (current && current.nodeType === 1) {
+        const parsed = parseRgba(getComputedStyle(current).backgroundColor);
+        if (parsed && parsed.a > 0) {
+          layers.push(parsed);
+          if (parsed.a >= 0.999) break;
+        }
+        current = current.parentElement;
+      }
+      let result = { r: 255, g: 255, b: 255, a: 1 };
+      for (let i = layers.length - 1; i >= 0; i -= 1) {
+        result = compositeOver(layers[i], result);
+      }
+      return result;
+    }
+
+    function toLinear(channel) {
+      const s = channel / 255;
+      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    }
+
+    function relativeLuminance(color) {
+      return 0.2126 * toLinear(color.r) + 0.7152 * toLinear(color.g) + 0.0722 * toLinear(color.b);
+    }
+
+    function contrastRatio(c1, c2) {
+      const l1 = relativeLuminance(c1);
+      const l2 = relativeLuminance(c2);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    }
+
+    function toHex(color) {
+      return (
+        '#' +
+        [color.r, color.g, color.b]
+          .map((v) => Math.round(v).toString(16).padStart(2, '0'))
+          .join('')
+          .toUpperCase()
+      );
+    }
+
+    const switches = Array.from(document.querySelectorAll(sel)).filter((el) => {
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    });
+
+    return switches.map((btn, index) => {
+      // Distinguish inline AccessibleSwitch (button IS the track, child span is thumb)
+      // from whole-card switch buttons (child span[aria-hidden="true"] IS the track, grandchild is thumb).
+      const directAriaHidden = btn.querySelector(':scope > span[aria-hidden="true"]');
+      const hasNestedThumb = Boolean(directAriaHidden && directAriaHidden.firstElementChild);
+      const trackEl = hasNestedThumb ? directAriaHidden : btn;
+      const thumbEl = hasNestedThumb ? directAriaHidden.firstElementChild : directAriaHidden;
+      const surfaceEl = hasNestedThumb ? btn : btn.parentElement;
+
+      const surfaceBg = surfaceEl ? resolveEffectiveBackground(surfaceEl) : { r: 255, g: 255, b: 255, a: 1 };
+      const trackBg = resolveEffectiveBackground(trackEl);
+      const thumbBg = thumbEl ? resolveEffectiveBackground(thumbEl) : { r: 255, g: 255, b: 255, a: 1 };
+
+      const trackVsSurface = contrastRatio(trackBg, surfaceBg);
+      const trackVsThumb = contrastRatio(trackBg, thumbBg);
+      const name = (btn.getAttribute('aria-label') || btn.textContent || `switch-${index}`).trim().slice(0, 60);
+
+      return {
+        index,
+        name,
+        checked: btn.getAttribute('aria-checked') === 'true',
+        surfaceHex: toHex(surfaceBg),
+        trackHex: toHex(trackBg),
+        thumbHex: toHex(thumbBg),
+        trackVsSurface: Number(trackVsSurface.toFixed(2)),
+        trackVsThumb: Number(trackVsThumb.toFixed(2)),
+        html: btn.outerHTML.slice(0, 260),
+      };
+    });
+  }, selector);
+
+  if (checks.length < minCount) {
+    failures.push({
+      label,
+      target: selector,
+      summary: `Expected at least ${minCount} switch control(s), found ${checks.length}.`,
+      html: '',
+    });
+    console.error(`  [FAIL] ${label}: expected >= ${minCount} switches, found ${checks.length}`);
+    return;
+  }
+
+  let failedCount = 0;
+  for (const check of checks) {
+    if (check.trackVsSurface < minRatio) {
+      failedCount += 1;
+      failures.push({
+        label,
+        target: `Switch[${check.index}] "${check.name}" (track vs surface)`,
+        summary: `SC 1.4.11 non-text contrast failed: track ${check.trackHex} vs surface ${check.surfaceHex} is ${check.trackVsSurface}:1 (minimum ${minRatio.toFixed(1)}:1).`,
+        html: check.html,
+      });
+    }
+    if (check.trackVsThumb < minRatio) {
+      failedCount += 1;
+      failures.push({
+        label,
+        target: `Switch[${check.index}] "${check.name}" (track vs thumb)`,
+        summary: `SC 1.4.11 non-text contrast failed: track ${check.trackHex} vs thumb ${check.thumbHex} is ${check.trackVsThumb}:1 (minimum ${minRatio.toFixed(1)}:1).`,
+        html: check.html,
+      });
+    }
+  }
+
+  if (failedCount > 0) {
+    console.error(`  [FAIL] ${label}: ${failedCount} SC 1.4.11 switch track contrast check(s) failed`);
+  } else {
+    const minSurface = Math.min(...checks.map((c) => c.trackVsSurface)).toFixed(2);
+    const minThumb = Math.min(...checks.map((c) => c.trackVsThumb)).toFixed(2);
+    console.log(
+      `  [PASS] ${label} [${checks.length} switches, min track/surface ${minSurface}:1, min track/thumb ${minThumb}:1]`
+    );
   }
 }
 
@@ -1229,6 +1489,16 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await page.getByRole('button', { name: 'Tools' }).first().click();
     await page.waitForTimeout(200);
     await runContrastCheck(page, `${theme}: Tools tab`, failures);
+    for (const surfaceStyle of ['default', 'soft', 'crisp']) {
+      await setSurfaceStyleAndFlush(page, surfaceStyle, '[data-testid="remote-media-host-toggle"]');
+      await runSwitchTrackContrastCheck(
+        page,
+        `${theme}/${surfaceStyle}: RemoteMediaCard switch track contrast`,
+        failures,
+        { selector: '[data-testid="remote-media-host-toggle"]', minCount: 1 }
+      );
+    }
+    await setSurfaceStyleAndFlush(page, 'default', '[data-testid="remote-media-host-toggle"]');
 
     // Open DevicePairingQR modal (wait for lazy modal content, not ModalLoadingShell)
     await page.locator('button[title="Pair Device via QR"]').first().click();
@@ -1273,6 +1543,22 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await runLabelInNameCheck(page, `${theme}: Dynamic Island Quick QR (label-content-name-mismatch)`, failures);
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
       await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `quickqr-${theme}.png`) });
+    }
+    await page.getByRole('tab', { name: /Room/i }).click();
+    await page.waitForSelector('[role="tabpanel"] button[role="switch"]', { timeout: 5000 });
+    await runContrastCheck(page, `${theme}: Dynamic Island Room tab`, failures);
+    for (const surfaceStyle of ['default', 'soft', 'crisp']) {
+      await setSurfaceStyleAndFlush(page, surfaceStyle, '[role="tabpanel"] button[role="switch"]');
+      await runSwitchTrackContrastCheck(
+        page,
+        `${theme}/${surfaceStyle}: Header Room permission switches contrast`,
+        failures,
+        { selector: '[role="tabpanel"] button[role="switch"]', minCount: 4 }
+      );
+    }
+    await setSurfaceStyleAndFlush(page, 'default', '[role="tabpanel"] button[role="switch"]');
+    if (process.env.CONTRAST_SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `dynamic-island-room-${theme}.png`) });
     }
   } finally {
     await quickQrContext.close();
@@ -1442,6 +1728,16 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await page.waitForSelector('text=Incoming Requests', { timeout: 5000 });
     await page.waitForSelector('button:has-text("Accept")', { timeout: 5000 });
     await runContrastCheck(page, `${theme}: ShareLinkModal (pending requests)`, failures);
+    for (const surfaceStyle of ['default', 'soft', 'crisp']) {
+      await setSurfaceStyleAndFlush(page, surfaceStyle, 'button[role="switch"]');
+      await runSwitchTrackContrastCheck(
+        page,
+        `${theme}/${surfaceStyle}: ShareLinkModal switch track contrast`,
+        failures,
+        { selector: 'button[role="switch"]', minCount: 2 }
+      );
+    }
+    await setSurfaceStyleAndFlush(page, 'default', 'button[role="switch"]');
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
       await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `share-link-pending-${theme}.png`) });
     }
@@ -1555,6 +1851,16 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await page.getByRole('tab', { name: 'Network', exact: true }).click();
     await page.waitForSelector('text=docker0 · 172.17.0.1', { timeout: 5000 });
     await runContrastCheck(page, `${theme}: OfficeSecuritySettingsModal (Network tab - ignored adapters)`, failures);
+    for (const surfaceStyle of ['default', 'soft', 'crisp']) {
+      await setSurfaceStyleAndFlush(page, surfaceStyle, 'button[role="switch"]');
+      await runSwitchTrackContrastCheck(
+        page,
+        `${theme}/${surfaceStyle}: NetworkTabPanel HTTPS switch contrast`,
+        failures,
+        { selector: 'button[role="switch"]', minCount: 1 }
+      );
+    }
+    await setSurfaceStyleAndFlush(page, 'default', 'button[role="switch"]');
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
       await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `host-settings-network-${theme}.png`) });
     }
@@ -1562,8 +1868,105 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await page.getByRole('tab', { name: 'System & About', exact: true }).click();
     await page.waitForSelector('[data-testid="about-updates-card"]', { timeout: 5000 });
     await runContrastCheck(page, `${theme}: OfficeSecuritySettingsModal (System & About tab)`, failures);
+    for (const surfaceStyle of ['default', 'soft', 'crisp']) {
+      await setSurfaceStyleAndFlush(page, surfaceStyle, 'button[role="switch"]');
+      await runSwitchTrackContrastCheck(
+        page,
+        `${theme}/${surfaceStyle}: SystemAboutTabPanel Launch at Startup switch contrast`,
+        failures,
+        { selector: 'button[role="switch"]', minCount: 1 }
+      );
+    }
+    await setSurfaceStyleAndFlush(page, 'default', 'button[role="switch"]');
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
       await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `host-settings-system-${theme}.png`) });
+    }
+
+    // AccessibleSwitch tones + RemoteMediaCard async focus preservation
+    await page.goto(`${baseUrl}/contrast-harness.html?mode=switch-async-focus`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('[data-testid="switch-audit-panel"]', { timeout: 5000 });
+    for (const surfaceStyle of ['default', 'soft', 'crisp']) {
+      await setSurfaceStyleAndFlush(page, surfaceStyle, 'button[role="switch"]');
+      await runSwitchTrackContrastCheck(
+        page,
+        `${theme}/${surfaceStyle}: AccessibleSwitch tones & RemoteMediaCard switch contrast`,
+        failures,
+        { selector: 'button[role="switch"]', minCount: 4 }
+      );
+    }
+    await setSurfaceStyleAndFlush(page, 'default', 'button[role="switch"]');
+
+    // Verify SC 2.4.3 / 4.1.2 async focus preservation on AccessibleSwitch
+    const asyncSwitch = page.locator('button[role="switch"][aria-label="Success Off Async"]');
+    await asyncSwitch.focus();
+    await page.keyboard.press('Space');
+    await page.waitForSelector('button[role="switch"][aria-label="Success Off Async"][aria-busy="true"]', { timeout: 3000 });
+    await page.keyboard.press('Space'); // Duplicate activation while busy must be ignored
+    const switchAsyncState = await page.evaluate(() => {
+      const btn = document.querySelector('button[role="switch"][aria-label="Success Off Async"]');
+      const panel = document.querySelector('[data-testid="switch-audit-panel"]');
+      return {
+        isFocused: document.activeElement === btn,
+        nativeDisabled: btn?.disabled ?? true,
+        ariaDisabled: btn?.getAttribute('aria-disabled'),
+        ariaBusy: btn?.getAttribute('aria-busy'),
+        saveCount: Number(panel?.getAttribute('data-save-count') || '0'),
+      };
+    });
+    if (
+      !switchAsyncState.isFocused ||
+      switchAsyncState.nativeDisabled ||
+      switchAsyncState.ariaDisabled !== 'true' ||
+      switchAsyncState.ariaBusy !== 'true' ||
+      switchAsyncState.saveCount !== 1
+    ) {
+      failures.push({
+        label: `${theme}: AccessibleSwitch async focus preservation`,
+        target: 'button[role="switch"][aria-label="Success Off Async"]',
+        summary: `Expected focus retained with aria-busy=true, aria-disabled=true, disabled=false, saveCount=1; got ${JSON.stringify(switchAsyncState)}`,
+        html: '',
+      });
+    } else {
+      console.log(`  [PASS] ${theme}: AccessibleSwitch async focus preservation`);
+    }
+    await page.evaluate(() => window.__resolveAsyncSwitch?.());
+
+    // Verify SC 2.4.3 / 4.1.2 async focus preservation on RemoteMediaCard switch
+    const remoteToggle = page.locator('[data-testid="remote-media-host-toggle"]');
+    await remoteToggle.focus();
+    await page.keyboard.press('Space');
+    await page.waitForSelector('[data-testid="remote-media-host-toggle"][aria-busy="true"]', { timeout: 3000 });
+    await page.keyboard.press('Space'); // Duplicate activation while busy must be ignored
+    const remoteAsyncState = await page.evaluate(() => {
+      const btn = document.querySelector('[data-testid="remote-media-host-toggle"]');
+      const panel = document.querySelector('[data-testid="switch-audit-panel"]');
+      return {
+        isFocused: document.activeElement === btn,
+        nativeDisabled: btn?.disabled ?? true,
+        ariaDisabled: btn?.getAttribute('aria-disabled'),
+        ariaBusy: btn?.getAttribute('aria-busy'),
+        saveCount: Number(panel?.getAttribute('data-save-count') || '0'),
+      };
+    });
+    if (
+      !remoteAsyncState.isFocused ||
+      remoteAsyncState.nativeDisabled ||
+      remoteAsyncState.ariaDisabled !== 'true' ||
+      remoteAsyncState.ariaBusy !== 'true' ||
+      remoteAsyncState.saveCount !== 2
+    ) {
+      failures.push({
+        label: `${theme}: RemoteMediaCard switch async focus preservation`,
+        target: '[data-testid="remote-media-host-toggle"]',
+        summary: `Expected focus retained with aria-busy=true, aria-disabled=true, disabled=false, saveCount=2; got ${JSON.stringify(remoteAsyncState)}`,
+        html: '',
+      });
+    } else {
+      console.log(`  [PASS] ${theme}: RemoteMediaCard switch async focus preservation`);
+    }
+    await page.evaluate(() => window.__resolveRemoteMedia?.());
+    if (process.env.CONTRAST_SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `switches-audit-${theme}.png`) });
     }
 
     // StagingQueueCard (near-capacity state: SC 1.4.3 axe-core + SC 1.4.11 progress bar contrast)

@@ -1849,9 +1849,15 @@ async function testShareLinkModal(browser, baseUrl) {
 
     const pinSwitch = page.getByRole('switch', { name: 'Require 4-digit PIN' });
     await pinSwitch.waitFor({ state: 'visible' });
-    await page.waitForFunction(
-      () => !document.querySelector('[role="switch"][aria-label="Require 4-digit PIN"]')?.hasAttribute('disabled')
-    );
+    await page.waitForFunction(() => {
+      const sw = document.querySelector('[role="switch"][aria-label="Require 4-digit PIN"]');
+      return Boolean(
+        sw &&
+          !sw.hasAttribute('disabled') &&
+          sw.getAttribute('aria-disabled') !== 'true' &&
+          sw.getAttribute('aria-busy') !== 'true'
+      );
+    });
 
     await pinSwitch.click();
     const enabledText = await waitForStatusText(page, pinStatusSelector, '4281');
@@ -2287,7 +2293,12 @@ async function testShareLinkModalCustomCapAndErrors(browser, baseUrl) {
     await page.getByRole('switch', { name: 'Auto-accept access' }).click();
     await page.waitForFunction(() => {
       const sw = document.querySelector('[role="switch"][aria-label="Auto-accept access"]');
-      return sw?.getAttribute('aria-checked') === 'true' && !sw?.hasAttribute('disabled');
+      return (
+        sw?.getAttribute('aria-checked') === 'true' &&
+        !sw?.hasAttribute('disabled') &&
+        sw?.getAttribute('aria-disabled') !== 'true' &&
+        sw?.getAttribute('aria-busy') !== 'true'
+      );
     });
     assert.equal(patchCount, 1);
     assert.equal(lastPatchPayload?.maxDownloads, 25);

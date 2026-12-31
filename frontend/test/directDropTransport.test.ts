@@ -3,10 +3,13 @@ import { describe, it } from 'node:test';
 import { isAbortError } from '../src/utils/abortError.ts';
 import {
   attachReceiverChannelHandlers,
+  createPauseGate,
   DirectDropTransportRegistry,
+  sendDataChannelControlFrame,
   streamFileOverDataChannel,
   waitForDataChannelDrain,
 } from '../src/utils/directDropTransport.ts';
+import { DirectDropStagingStore } from '../src/utils/directDropStaging.ts';
 import type { DataChannelLike, FileLike, PeerConnectionLike } from '../src/utils/directDropTransport.ts';
 import { getActiveTransferCount, withTransferGuard } from '../src/utils/transferGuard.ts';
 
@@ -381,5 +384,209 @@ describe('directDropTransport backpressure and teardown', () => {
     assert.equal(xhrAborted, true);
     assert.equal(chunksRef.current.length, 0);
     assert.equal(registry.get('tx_102'), undefined);
+  });
+
+  it('pauses and resumes mid-stream via PauseGate and startOffset without corrupting bytes', async () => {
+    // Build a deterministic 200 KiB payload
+    const totalSize = 200 * 1024;
+    const payload = new Uint8Array(totalSize);
+    for (let i = 0; i < totalSize; i += 1) {
+      payload[i] = (i * 31 + 7) & 0xff;
+    }
+    const file: FileLike = {
+      name: 'resumable.bin',
+      size: totalSize,
+      type: 'application/octet-stream',
+      slice(start = 0, end = totalSize) {
+        return { arrayBuffer: async () => payload.slice(start, end).buffer };
+      },
+    };
+
+    const senderDc = createMockDataChannel();
+    const pc = createMockPeerConnection();
+    const pauseGate = createPauseGate();
+    const controller = new AbortController();
+
+    // Pause after first chunk is sent, then resume
+    let pausedOnce = false;
+    const originalSend = senderDc.send.bind(senderDc);
+    senderDc.send = ((data: string | ArrayBufferView<ArrayBuffer>) => {
+      if (typeof data === 'string') {
+        originalSend(data);
+      } else {
+        originalSend(data);
+        if (!pausedOnce) {
+          pausedOnce = true;
+          pauseGate.pause();
+          setTimeout(() => pauseGate.resume(), 15);
+        }
+      }
+    }) as DataChannelLike['send'];
+
+    await streamFileOverDataChannel({
+      pc,
+      dc: senderDc,
+      file,
+      signal: controller.signal,
+      pauseGate,
+      onProgress: () => {},
+    });
+
+    assert.equal(pausedOnce, true);
+
+    // Reconstruct binary chunks sent over DataChannel
+    const received = new Uint8Array(totalSize);
+    let offset = 0;
+    for (const item of senderDc.sent) {
+      if (typeof item === 'string') continue;
+      const view =
+        item instanceof ArrayBuffer
+          ? new Uint8Array(item)
+          : new Uint8Array(item.buffer, item.byteOffset, item.byteLength);
+      received.set(view, offset);
+      offset += view.byteLength;
+    }
+    assert.equal(offset, totalSize);
+    assert.deepEqual(received, payload);
+
+    // Now test streaming tail from 50% startOffset
+    const tailDc = createMockDataChannel();
+    const half = totalSize / 2;
+    await streamFileOverDataChannel({
+      pc,
+      dc: tailDc,
+      file,
+      signal: controller.signal,
+      startOffset: half,
+      onProgress: () => {},
+    });
+    const metaFrame = JSON.parse(String(tailDc.sent[0])) as { startOffset?: number; size: number };
+    assert.equal(metaFrame.startOffset, half);
+    assert.equal(metaFrame.size, totalSize);
+
+    let tailBytes = 0;
+    const combined = new Uint8Array(totalSize);
+    combined.set(payload.subarray(0, half), 0);
+    for (const item of tailDc.sent) {
+      if (typeof item === 'string') continue;
+      const view =
+        item instanceof ArrayBuffer
+          ? new Uint8Array(item)
+          : new Uint8Array(item.buffer, item.byteOffset, item.byteLength);
+      combined.set(view, half + tailBytes);
+      tailBytes += view.byteLength;
+    }
+    assert.equal(tailBytes, half);
+    assert.deepEqual(combined, payload);
+  });
+
+  it('preserves staged receiver bytes on disconnect and resumes to byte-identical completion with integrity verification', async () => {
+    const totalSize = 128 * 1024;
+    const payload = new Uint8Array(totalSize);
+    for (let i = 0; i < totalSize; i += 1) {
+      payload[i] = (i * 17 + 3) & 0xff;
+    }
+    const half = totalSize / 2;
+
+    const stagingStore = new DirectDropStagingStore({ storage: null, indexedDBFactory: null });
+    const stagingKey = 'sess_resume_1';
+    const recvChunksRef = { current: [] as ArrayBuffer[] };
+
+    // Phase 1: Receive first half, then disconnect
+    const dc1 = createMockDataChannel();
+    const pc1 = createMockPeerConnection();
+    const ctrl1 = new AbortController();
+    let disconnectOffset = -1;
+    let peerPauseOffset = -1;
+
+    attachReceiverChannelHandlers({
+      dc: dc1,
+      pc: pc1,
+      signal: ctrl1.signal,
+      recvChunksRef,
+      stagingStore,
+      stagingKey,
+      preserveOnDisconnect: true,
+      onOpen: () => {},
+      onMeta: () => {},
+      onProgress: () => {},
+      onPeerPause: (off) => {
+        peerPauseOffset = off;
+      },
+      onDisconnectWithCheckpoint: ({ confirmedOffset }) => {
+        disconnectOffset = confirmedOffset;
+      },
+      onComplete: () => {
+        assert.fail('should not complete before disconnect');
+      },
+      onTransportError: () => {
+        assert.fail('should preserve checkpoint instead of fatal error');
+      },
+    });
+
+    dc1.onmessage?.({
+      data: JSON.stringify({
+        kind: 'meta',
+        name: 'movie.bin',
+        size: totalSize,
+        mime: 'application/octet-stream',
+        startOffset: 0,
+      }),
+    } as MessageEvent);
+    dc1.onmessage?.({ data: payload.slice(0, half).buffer } as MessageEvent);
+    // Allow async staging write to flush
+    await new Promise((r) => setTimeout(r, 20));
+    sendDataChannelControlFrame(dc1, { kind: 'pause', offset: half });
+    dc1.onmessage?.({ data: JSON.stringify({ kind: 'pause', offset: half }) } as MessageEvent);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(peerPauseOffset, half);
+
+    dc1.close();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(disconnectOffset, half);
+    assert.equal(stagingStore.getCheckpoint(stagingKey)?.receivedBytes, half);
+
+    // Phase 2: Reconnect with second half + EOF -> byte-identical stagedBlob
+    const dc2 = createMockDataChannel();
+    const pc2 = createMockPeerConnection();
+    const ctrl2 = new AbortController();
+    let completedBlob: Blob | undefined;
+
+    attachReceiverChannelHandlers({
+      dc: dc2,
+      pc: pc2,
+      signal: ctrl2.signal,
+      recvChunksRef,
+      stagingStore,
+      stagingKey,
+      preserveOnDisconnect: true,
+      onOpen: () => {},
+      onMeta: () => {},
+      onProgress: () => {},
+      onComplete: ({ stagedBlob }) => {
+        completedBlob = stagedBlob;
+      },
+      onTransportError: (err) => {
+        assert.fail(`unexpected error: ${err}`);
+      },
+    });
+
+    dc2.onmessage?.({
+      data: JSON.stringify({
+        kind: 'meta',
+        name: 'movie.bin',
+        size: totalSize,
+        mime: 'application/octet-stream',
+        startOffset: half,
+      }),
+    } as MessageEvent);
+    dc2.onmessage?.({ data: payload.slice(half).buffer } as MessageEvent);
+    dc2.onmessage?.({ data: JSON.stringify({ kind: 'eof', size: totalSize }) } as MessageEvent);
+    await new Promise((r) => setTimeout(r, 30));
+
+    assert.ok(completedBlob, 'expected stagedBlob on completion');
+    assert.equal(completedBlob.size, totalSize);
+    const completedBytes = new Uint8Array(await completedBlob.arrayBuffer());
+    assert.deepEqual(completedBytes, payload);
   });
 });

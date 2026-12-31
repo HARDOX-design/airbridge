@@ -15,8 +15,8 @@ const INDEX_HTML_PATH = path.join(PUBLIC_DIR, 'index.html');
 const ENTRY_BUDGET_BYTES = 350_000;
 // Initial dashboard static JS gzipped budget (adjusted for PRs #360, #413-#416, #420,
 // #425-#500, #477/#485/#495/#508/#510/#516/#522, lazy /join, iOS Wake Lock notice,
-// standalone sha256Sync, Wave 2B PRs #1097/#1104/#1114/#1127/#1129/#1130, and lazy remote input banner)
-const INITIAL_DASHBOARD_GZIP_BUDGET_BYTES = 265_000;
+// standalone sha256Sync, Wave 2B PRs #1097/#1104/#1114/#1127/#1129/#1130, shared focus handoff, and lazy remote input banner)
+const INITIAL_DASHBOARD_GZIP_BUDGET_BYTES = 266_000;
 
 function listSourceFiles(dir: string): string[] {
   const results: string[] = [];
@@ -220,7 +220,7 @@ describe('frontend production bundle budget', () => {
 
     // DirectDropManager, hostClipboardSync controller, and RemoteInputHostBanner are lazy-split
     // into their own chunks; allow modest headroom for useHostClipboardPolicy, host privacy
-    // indicator, iOS Wake Lock notice, and lazy RemoteInputHostBanner wiring.
+    // indicator, iOS Wake Lock notice, shared focus handoff plumbing, and lazy RemoteInputHostBanner wiring.
     const dashboardBuf = fs.readFileSync(path.join(ASSETS_DIR, dashboardChunk));
     const dashboardRawBytes = dashboardBuf.length;
     const dashboardGzipBytes = zlib.gzipSync(dashboardBuf, { level: 9 }).length;

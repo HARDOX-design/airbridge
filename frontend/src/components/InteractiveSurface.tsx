@@ -75,3 +75,38 @@ export const InteractiveSurface: React.FC<InteractiveSurfaceProps> = ({
     </div>
   );
 };
+
+export type SwitchTone = 'success' | 'accent';
+
+export interface SwitchTrackProps {
+  checked: boolean;
+  tone?: SwitchTone;
+}
+
+/**
+ * Shared decorative switch track (`aria-hidden="true"`) backed by semantic
+ * `--switch-track-*` tokens and RTL-aware thumb translation. Use inside
+ * whole-card `<button type="button" role="switch">` controls to avoid nesting
+ * interactive buttons.
+ */
+export const SwitchTrack: React.FC<SwitchTrackProps> = ({
+  checked,
+  tone,
+}) => (
+  <span
+    aria-hidden="true"
+    className={`inline-flex shrink-0 items-center w-7 h-4 p-0.5 rounded-full transition-colors ${
+      checked
+        ? tone === 'accent'
+          ? 'bg-[var(--switch-track-on-accent)]'
+          : 'bg-[var(--switch-track-on-success)]'
+        : 'bg-[var(--switch-track-off)]'
+    }`}
+  >
+    <span
+      className={`block w-3 h-3 rounded-full bg-white shadow-sm transition-transform ${
+        checked ? 'translate-x-3 rtl:-translate-x-3' : ''
+      }`}
+    />
+  </span>
+);

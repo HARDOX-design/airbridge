@@ -335,4 +335,76 @@ describe('DirectDropBatchSaver', () => {
     assert.equal(abortingStream.locked, false);
     assert.equal(abortSaver.savedFileCount, 0);
   });
+
+  it('appends partial chunks and streams across resume and commits verified bytes in directory and zip modes', async () => {
+    // Directory mode with keepExistingData support
+    const writtenBuffers = new Map<string, Uint8Array>();
+    const dirRoot: DirectoryHandleLike = {
+      name: 'Downloads',
+      getDirectoryHandle: async () => dirRoot,
+      getFileHandle: async (name, options) => {
+        if (!options?.create && !writtenBuffers.has(name)) {
+          const err = new Error('Not found');
+          err.name = 'NotFoundError';
+          throw err;
+        }
+        return {
+          name,
+          createWritable: async (opts) => {
+            let buf = opts?.keepExistingData
+              ? (writtenBuffers.get(name) ?? new Uint8Array(0))
+              : new Uint8Array(0);
+            return {
+              write: async (data) => {
+                const incoming =
+                  data instanceof Uint8Array
+                    ? data
+                    : data instanceof ArrayBuffer
+                      ? new Uint8Array(data)
+                      : new Uint8Array(await (data as Blob).arrayBuffer());
+                const next = new Uint8Array(buf.byteLength + incoming.byteLength);
+                next.set(buf, 0);
+                next.set(incoming, buf.byteLength);
+                buf = next;
+                writtenBuffers.set(name, buf);
+              },
+              close: async () => {},
+              abort: async () => {},
+            };
+          },
+        };
+      },
+    };
+
+    const saver = new DirectDropBatchSaver({
+      mode: 'directory',
+      rootDir: dirRoot,
+      triggerDownload: () => {},
+    });
+
+    // Write first part
+    const off1 = await saver.appendPartialChunk('video.mp4', new TextEncoder().encode('hello-'), 'video/mp4');
+    assert.equal(off1, 6);
+    assert.equal(saver.getPartialOffset('video.mp4'), 6);
+
+    // Resume second part via saveStream with startOffset=6
+    const progress: number[] = [];
+    const res = await saver.saveStream('video.mp4', makeStream(['world!']), {
+      mime: 'video/mp4',
+      startOffset: 6,
+      expectedSize: 12,
+      onProgress: (n) => progress.push(n),
+    });
+    assert.equal(res.bytes, 12);
+    assert.deepEqual(progress, [12]);
+    assert.equal(saver.savedFileCount, 1);
+    assert.equal(new TextDecoder().decode(writtenBuffers.get('video.mp4')), 'hello-world!');
+    assert.equal(saver.getPartialOffset('video.mp4'), 0);
+
+    // Abort partial file cleans up offset
+    await saver.appendPartialChunk('temp.bin', new Uint8Array([1, 2, 3]));
+    assert.equal(saver.getPartialOffset('temp.bin'), 3);
+    await saver.abortPartialFile('temp.bin');
+    assert.equal(saver.getPartialOffset('temp.bin'), 0);
+  });
 });

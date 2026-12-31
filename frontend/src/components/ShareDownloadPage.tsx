@@ -31,6 +31,7 @@ import {
   Check,
 } from 'lucide-react';
 import { useTheme } from '../hooks/useTheme';
+import { useFocusTransition } from '../hooks/useFocusTransition';
 import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
 import { useVisibilityAwarePoll } from '../hooks/useVisibilityAwarePoll';
 import {
@@ -1561,6 +1562,23 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
 
   useStatusAnnouncement(pendingApprovalAnnouncement, 'polite');
   useStatusAnnouncement(skippedHiddenAnnouncement, 'polite');
+
+  const terminalErrorHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const terminalErrorDescription = errorState
+    ? errorState.status === 'error'
+      ? t('shareDownload.errorNetwork', { message: errorState.message.trim().replace(/\.+$/, '') })
+      : t('shareDownload.errorExpired', { message: errorState.message.trim().replace(/\.+$/, '') })
+    : '';
+  const terminalErrorTransitionKey =
+    !loading && errorState
+      ? `${errorState.status}:${errorState.mode ?? ''}:${errorState.message}`
+      : null;
+  useFocusTransition({
+    transitionKey: terminalErrorTransitionKey,
+    enabled: Boolean(terminalErrorTransitionKey),
+    allowProgrammaticTabIndex: true,
+    resolveTarget: () => terminalErrorHeadingRef.current,
+  });
   const isBundle = Boolean(meta?.isBundle && meta.items && meta.items.length > 1);
   const effectiveMaxDownloads = meta
     ? typeof meta.maxDownloads === 'number'
@@ -1703,6 +1721,15 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           border: '1px solid var(--border)',
         }}
       >
+        <LiveStatusRegion
+          politeness="assertive"
+          visuallyHidden
+          active={!loading && Boolean(errorState)}
+          lang={getFallbackLang(locale, Boolean(errorState?.isFallback))}
+          data-testid="share-terminal-error-status"
+        >
+          {terminalErrorDescription}
+        </LiveStatusRegion>
         {loading ? (
           <div
             role="status"
@@ -1722,13 +1749,15 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
             >
               <ShieldAlert className="w-6 h-6" />
             </div>
-            <h1 className="font-display text-lg font-semibold tracking-tight">
+            <h1
+              ref={terminalErrorHeadingRef}
+              tabIndex={-1}
+              className="font-display text-lg font-semibold tracking-tight focus:outline-none"
+            >
               {getErrorHeading(errorState.status, errorState.mode)}
             </h1>
             <p className="text-xs leading-relaxed max-w-xs" style={{ color: 'var(--text-secondary)' }}>
-              {errorState.status === 'error'
-                ? t('shareDownload.errorNetwork', { message: errorState.message.trim().replace(/\.+$/, '') })
-                : t('shareDownload.errorExpired', { message: errorState.message.trim().replace(/\.+$/, '') })}
+              {terminalErrorDescription}
             </p>
             {errorState.status === 'error' && (
               <button
