@@ -21,6 +21,7 @@ import { AccessibleModal } from './AccessibleModal';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { ProgressBar } from './ProgressBar';
 import { ScrollableRegion } from './ScrollableRegion';
+import { ShortcutKeyBadge } from './ShortcutKeyBadge';
 import { useAnnouncer, type ProgressAnnouncer } from '../hooks/useAnnouncer';
 import { useFocusTransition } from '../hooks/useFocusTransition';
 import { getDeferredEnglishLang, useTranslation } from '../i18n';
@@ -49,6 +50,10 @@ import {
 } from '../utils/directPrefs';
 import { isMobileDevice } from '../utils/downloadCapabilities';
 import { formatByteCount } from '../utils/formatDuration';
+import {
+  shouldIgnoreModalEnterTarget,
+  shouldIgnoreModalShortcutEvent,
+} from '../utils/modalShortcutGuards';
 import { serverUrl } from '../utils/serverUrl';
 import { withTransferGuard } from '../utils/transferGuard';
 import {
@@ -2696,25 +2701,12 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Enter') return;
-      if (e.defaultPrevented || e.isComposing || e.repeat) return;
-      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      if (shouldIgnoreModalShortcutEvent(e)) return;
 
-      const target = e.target instanceof HTMLElement ? e.target : null;
-      if (target) {
-        if (
-          target.isContentEditable ||
-          target.closest(
-            'input, textarea, select, [contenteditable=""], [contenteditable="true"], a[href], [role="link"]'
-          )
-        ) {
-          return;
-        }
-        const activeAcceptBtn = isIncomingBatchOffer
-          ? batchAcceptButtonRef.current
-          : singleAcceptButtonRef.current;
-        const button = target.closest('button, [role="button"]');
-        if (button && button !== activeAcceptBtn) return;
-      }
+      const activeAcceptBtn = isIncomingBatchOffer
+        ? batchAcceptButtonRef.current
+        : singleAcceptButtonRef.current;
+      if (shouldIgnoreModalEnterTarget(e.target, activeAcceptBtn)) return;
 
       if (isIncomingBatchOffer) {
         if (incomingBatchSelectedCount === 0) return;
@@ -3441,14 +3433,11 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                 }}
               >
                 <span>{t('incomingTransfer.decline')}</span>
-                <kbd
-                  aria-hidden="true"
-                  lang="en"
-                  className="hidden sm:inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none"
+                <ShortcutKeyBadge
                   style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
                 >
                   Esc
-                </kbd>
+                </ShortcutKeyBadge>
               </button>
               <div className="flex items-center gap-2 min-w-0">
                 {showZipChoice && (
@@ -3485,13 +3474,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                       size: formatByteCount(sel.selectedBytes),
                     })}
                   </span>
-                  <kbd
-                    aria-hidden="true"
-                    lang="en"
-                    className="hidden sm:inline-flex items-center rounded border border-current/25 px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none shrink-0"
-                  >
-                    Enter
-                  </kbd>
+                  <ShortcutKeyBadge className="border-current/25 shrink-0">Enter</ShortcutKeyBadge>
                 </button>
               </div>
             </>
@@ -3741,14 +3724,11 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
             }}
           >
             <span>{t('incomingTransfer.decline')}</span>
-            <kbd
-              aria-hidden="true"
-              lang="en"
-              className="hidden sm:inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none"
+            <ShortcutKeyBadge
               style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
             >
               Esc
-            </kbd>
+            </ShortcutKeyBadge>
           </button>
           <button
             ref={singleAcceptButtonRef}
@@ -3760,13 +3740,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
           >
             <Check className="w-3.5 h-3.5" aria-hidden="true" />
             <span>{t('common.accept')}</span>
-            <kbd
-              aria-hidden="true"
-              lang="en"
-              className="hidden sm:inline-flex items-center rounded border border-current/25 px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none shrink-0"
-            >
-              Enter
-            </kbd>
+            <ShortcutKeyBadge className="border-current/25 shrink-0">Enter</ShortcutKeyBadge>
           </button>
         </div>
       ) : (
