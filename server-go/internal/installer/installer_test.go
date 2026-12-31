@@ -636,7 +636,11 @@ func TestMacAppLauncherForwardsArgsAndEnvToMacLaunch(t *testing.T) {
 	dataDir := filepath.Join(root, "data")
 	uploadsDir := filepath.Join(root, "uploads")
 	launcherScript := buildMacAppLauncher(fakeEngine, dataDir, uploadsDir)
-	launcherPath := filepath.Join(root, "AirBridge")
+	launcherDir := filepath.Join(root, "launcher")
+	if err := os.MkdirAll(launcherDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	launcherPath := filepath.Join(launcherDir, "AirBridge")
 	if err := os.WriteFile(launcherPath, []byte(launcherScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
