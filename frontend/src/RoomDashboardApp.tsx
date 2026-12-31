@@ -1001,7 +1001,7 @@ const RoomDashboardContent: React.FC = () => {
     activeTabRef.current = activeTab;
   }, [activeTab]);
 
-  const dispatchUpload = useCallback((files: TraversedFile[], targetIds: string[], encrypted = false) => {
+  const dispatchUpload = useCallback((files: TraversedFile[], targetIds: string[] = [], encrypted = false) => {
     const hasFolder = files.some((item) => item.relativePath.includes('/'));
     const label = hasFolder
       ? `${files[0].relativePath.split('/')[0] || 'folder'} (${files.length.toLocaleString()} files)`
@@ -2783,9 +2783,7 @@ const RoomDashboardContent: React.FC = () => {
           <CameraRapidSnap
             isOpen={isCameraSnapOpen}
             onClose={() => setIsCameraSnapOpen(false)}
-            deviceName={deviceName}
-            showToast={showToast}
-            confettiEnabled={uiPrefs.confettiEnabled}
+            onSendSnap={dispatchUpload}
           />
         </Suspense>
       )}

@@ -104,6 +104,13 @@ function getStatusBadge(
         bg: 'var(--surface-alt)',
       };
     case 'active':
+      if (job.waitingApproval) {
+        return {
+          label: t('transferTray.pendingApproval'),
+          color: 'var(--status-warning-text)',
+          bg: 'rgba(245, 158, 11, 0.14)',
+        };
+      }
       return {
         label: `${Math.round(job.percent)}%`,
         color: 'var(--accent)',
@@ -412,7 +419,9 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                               color:
                                 job.status === 'failed'
                                   ? 'var(--status-danger-text)'
-                                  : job.status === 'partial' || job.status === 'paused'
+                                  : job.status === 'partial' ||
+                                      job.status === 'paused' ||
+                                      (job.status === 'active' && job.waitingApproval)
                                     ? 'var(--status-warning-text)'
                                     : job.status === 'completed'
                                       ? 'var(--status-success-text)'
@@ -422,6 +431,8 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                           >
                             {job.status === 'failed' ? (
                               <AlertCircle className="w-3.5 h-3.5" />
+                            ) : job.status === 'active' && job.waitingApproval ? (
+                              <Clock className="w-3.5 h-3.5" />
                             ) : job.status === 'partial' ? (
                               hasPerFileDrawer ? (
                                 <FolderUp className="w-3.5 h-3.5" />
@@ -490,7 +501,15 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                             </div>
 
                             {/* Secondary metadata line */}
-                            {job.status === 'active' && (
+                            {job.status === 'active' && job.waitingApproval && (
+                              <p
+                                className="text-[11px] mt-0.5 font-medium truncate"
+                                style={{ color: 'var(--status-warning-text)' }}
+                              >
+                                {t('app.waitingApproval')}
+                              </p>
+                            )}
+                            {job.status === 'active' && !job.waitingApproval && (
                               <div
                                 className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5 text-[11px] font-mono tabular-nums"
                                 style={{ color: 'var(--text-tertiary)' }}
@@ -743,27 +762,46 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                           role="progressbar"
                           aria-valuemin={0}
                           aria-valuemax={100}
-                          aria-valuenow={Math.round(Math.min(100, Math.max(0, job.percent)))}
+                          aria-valuenow={
+                            job.status === 'active' && job.waitingApproval
+                              ? undefined
+                              : Math.round(Math.min(100, Math.max(0, job.percent)))
+                          }
                           aria-label={
-                            job.status === 'paused'
-                              ? t('transferTray.progressPaused', { label: job.label })
-                              : job.kind === 'upload'
-                                ? t('liveAnnouncer.uploading', { target: job.label })
-                                : t('liveAnnouncer.downloading', { target: job.label })
+                            job.status === 'active' && job.waitingApproval
+                              ? t('app.waitingApproval')
+                              : job.status === 'paused'
+                                ? t('transferTray.progressPaused', { label: job.label })
+                                : job.kind === 'upload'
+                                  ? t('liveAnnouncer.uploading', { target: job.label })
+                                  : t('liveAnnouncer.downloading', { target: job.label })
                           }
                           className="w-full h-1.5 rounded-full overflow-hidden"
-                          style={{ background: 'var(--surface-alt)' }}
+                          style={{
+                            background:
+                              job.status === 'active' && job.waitingApproval
+                                ? 'rgba(245, 158, 11, 0.18)'
+                                : 'var(--surface-alt)',
+                          }}
                         >
                           <div
                             className={
-                              job.status === 'active'
-                                ? 'h-full rounded-full transition-[width] duration-150'
-                                : 'h-full rounded-full'
+                              job.status === 'active' && job.waitingApproval
+                                ? 'h-full rounded-full motion-safe:animate-pulse'
+                                : job.status === 'active'
+                                  ? 'h-full rounded-full transition-[width] duration-150'
+                                  : 'h-full rounded-full'
                             }
                             style={{
-                              width: `${Math.min(100, Math.max(2, job.percent))}%`,
+                              width:
+                                job.status === 'active' && job.waitingApproval
+                                  ? '40%'
+                                  : `${Math.min(100, Math.max(2, job.percent))}%`,
                               background:
-                                job.status === 'paused' ? 'var(--status-warning-text)' : 'var(--accent)',
+                                job.status === 'paused' ||
+                                (job.status === 'active' && job.waitingApproval)
+                                  ? 'var(--status-warning-text)'
+                                  : 'var(--accent)',
                               opacity: job.status === 'paused' ? 0.8 : 1,
                             }}
                           />
