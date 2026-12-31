@@ -161,8 +161,12 @@ describe('Node WebSocket remote input gating, rate limiting, and dispatch', () =
     try {
       await peer.waitForMessage((m) => m.type === 'init');
 
-      const errPromise = peer.waitForNextMessage((m) => m.type === 'input_error');
-      peer.ws.send(JSON.stringify({ type: 'input_pointer_delta', dx: 10, dy: 5 }));
+      const errPromise = peer.waitForNextMessage(
+        (m) => m.type === 'input_error',
+      );
+      peer.ws.send(
+        JSON.stringify({ type: 'input_pointer_delta', dx: 10, dy: 5 }),
+      );
       const err = await errPromise;
       assert.equal(err.code, 'PERMISSION_DENIED');
       assert.equal(err.reason, 'disabled_by_host');
@@ -182,10 +186,18 @@ describe('Node WebSocket remote input gating, rate limiting, and dispatch', () =
         (m) => m.type === 'remote_input_activity' && m.active === true,
       );
 
-      host.ws.send(JSON.stringify({ type: 'input_pointer_delta', dx: 999, dy: -999 }));
-      host.ws.send(JSON.stringify({ type: 'input_mouse_action', action: 'right_click' }));
-      host.ws.send(JSON.stringify({ type: 'input_keyboard', text: 'Hello 🚀' }));
-      host.ws.send(JSON.stringify({ type: 'presenter_command', action: 'next' }));
+      host.ws.send(
+        JSON.stringify({ type: 'input_pointer_delta', dx: 999, dy: -999 }),
+      );
+      host.ws.send(
+        JSON.stringify({ type: 'input_mouse_action', action: 'right_click' }),
+      );
+      host.ws.send(
+        JSON.stringify({ type: 'input_keyboard', text: 'Hello 🚀' }),
+      );
+      host.ws.send(
+        JSON.stringify({ type: 'presenter_command', action: 'next' }),
+      );
 
       const activity = await activityPromise;
       assert.equal(activity.active, true);
@@ -232,14 +244,18 @@ describe('Node WebSocket remote input gating, rate limiting, and dispatch', () =
         (m) => m.type === 'input_error' && m.code === 'RATE_LIMITED',
       );
       for (let i = 0; i < 80; i += 1) {
-        client.ws.send(JSON.stringify({ type: 'input_pointer_delta', dx: 1, dy: 0 }));
+        client.ws.send(
+          JSON.stringify({ type: 'input_pointer_delta', dx: 1, dy: 0 }),
+        );
       }
       const err = await rateLimitPromise;
       assert.equal(err.code, 'RATE_LIMITED');
       assert.equal(dispatched.length, 75);
 
       // Discrete event still works on its own separate bucket!
-      client.ws.send(JSON.stringify({ type: 'presenter_command', action: 'blank' }));
+      client.ws.send(
+        JSON.stringify({ type: 'presenter_command', action: 'blank' }),
+      );
       await new Promise((r) => setTimeout(r, 50));
       assert.equal(dispatched.length, 76);
       assert.deepEqual(dispatched[75], { op: 'key', key: 'b', modifiers: [] });
@@ -266,8 +282,12 @@ describe('Node WebSocket remote input gating, rate limiting, and dispatch', () =
     const client = await connectSocket(wsUrl);
     try {
       await client.waitForMessage((m) => m.type === 'init');
-      const errPromise = client.waitForNextMessage((m) => m.type === 'input_error');
-      client.ws.send(JSON.stringify({ type: 'input_pointer_delta', dx: 5, dy: 5 }));
+      const errPromise = client.waitForNextMessage(
+        (m) => m.type === 'input_error',
+      );
+      client.ws.send(
+        JSON.stringify({ type: 'input_pointer_delta', dx: 5, dy: 5 }),
+      );
       const err = await errPromise;
       assert.equal(err.code, 'PERMISSION_REQUIRED');
     } finally {
