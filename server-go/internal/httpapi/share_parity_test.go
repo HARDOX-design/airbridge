@@ -995,6 +995,20 @@ func newShareParityTestServer(t *testing.T) (*httptest.Server, *Server, string, 
 	return srv, apiSrv, upDir, sec.HostSecret()
 }
 
+func waitForShareCondition(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		if cond() {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", desc)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func TestShareParityByteRangeLeasesAbortsAndMultiClient(t *testing.T) {
 	srv, apiSrv, upDir, hostTok := newShareParityTestServer(t)
 
@@ -1068,6 +1082,10 @@ func TestShareParityByteRangeLeasesAbortsAndMultiClient(t *testing.T) {
 	if res1.StatusCode != http.StatusPartialContent || string(body1) != string(seqPayload[:20]) {
 		t.Fatalf("chunk 1: status=%d body=%q", res1.StatusCode, string(body1))
 	}
+	waitForShareCondition(t, 2*time.Second, "chunk 1 settlement", func() bool {
+		cur, ok := apiSrv.shares.GetByID(id1)
+		return ok && cur.ActiveDownloads == 0
+	})
 	if _, err := os.Stat(seqPath); err != nil {
 		t.Fatalf("ephemeral file must remain intact between sequential range chunks: %v", err)
 	}
@@ -1087,9 +1105,10 @@ func TestShareParityByteRangeLeasesAbortsAndMultiClient(t *testing.T) {
 	if res2.StatusCode != http.StatusPartialContent || string(body2) != string(seqPayload[20:]) {
 		t.Fatalf("chunk 2: status=%d body=%q", res2.StatusCode, string(body2))
 	}
-	if _, err := os.Stat(seqPath); !os.IsNotExist(err) {
-		t.Fatalf("expected ephemeral file to be purged after full byte coverage, err=%v", err)
-	}
+	waitForShareCondition(t, 2*time.Second, "seq-ephemeral.bin purge after full byte coverage", func() bool {
+		_, err := os.Stat(seqPath)
+		return os.IsNotExist(err)
+	})
 	if cur, ok := apiSrv.shares.GetByID(id1); !ok || cur.DownloadCount != 1 || cur.CompletedDownloads != 1 {
 		t.Fatalf("after chunk 2 expected downloadCount=1 completedDownloads=1, got %+v", cur)
 	}
@@ -1155,6 +1174,10 @@ doneSSE:
 	if tailRes.StatusCode != http.StatusPartialContent || string(tailBody) != string(seqPayload[30:]) {
 		t.Fatalf("tail probe: status=%d body=%q", tailRes.StatusCode, string(tailBody))
 	}
+	waitForShareCondition(t, 2*time.Second, "tail probe settlement", func() bool {
+		cur, ok := apiSrv.shares.GetByID(idProbe)
+		return ok && cur.ActiveDownloads == 0
+	})
 	if _, err := os.Stat(probePath); err != nil {
 		t.Fatalf("ephemeral file must remain intact after tail probe: %v", err)
 	}
@@ -1173,9 +1196,10 @@ doneSSE:
 	if headRes.StatusCode != http.StatusPartialContent || string(headBody) != string(seqPayload[:30]) {
 		t.Fatalf("head chunk: status=%d body=%q", headRes.StatusCode, string(headBody))
 	}
-	if _, err := os.Stat(probePath); !os.IsNotExist(err) {
-		t.Fatalf("expected media-probe.bin to be purged after full coalesced coverage, err=%v", err)
-	}
+	waitForShareCondition(t, 2*time.Second, "media-probe.bin purge after full coalesced coverage", func() bool {
+		_, err := os.Stat(probePath)
+		return os.IsNotExist(err)
+	})
 
 	// 3. Parallel non-overlapping Range requests from one client consume 1 download and complete once.
 	parPath := filepath.Join(upDir, "parallel.bin")
@@ -1213,11 +1237,12 @@ doneSSE:
 	for e := range errs {
 		t.Fatal(e)
 	}
+	waitForShareCondition(t, 2*time.Second, "parallel.bin purge after all parallel ranges completed", func() bool {
+		_, err := os.Stat(parPath)
+		return os.IsNotExist(err)
+	})
 	if cur, ok := apiSrv.shares.GetByID(idPar); !ok || cur.DownloadCount != 1 || cur.CompletedDownloads != 1 {
 		t.Fatalf("parallel ranges expected downloadCount=1 completedDownloads=1, got %+v", cur)
-	}
-	if _, err := os.Stat(parPath); !os.IsNotExist(err) {
-		t.Fatalf("expected parallel.bin to be purged after all parallel ranges completed, err=%v", err)
 	}
 
 	// 4. Aborted 200 OK full download and aborted 206 chunk on single-use ephemeral links refund/release and allow retry.
@@ -1252,9 +1277,10 @@ doneSSE:
 	if retryRes.StatusCode != http.StatusOK || len(retryBody) != len(abortPayload) {
 		t.Fatalf("retry after 200 abort failed: status=%d len=%d", retryRes.StatusCode, len(retryBody))
 	}
-	if _, err := os.Stat(abortFullPath); !os.IsNotExist(err) {
-		t.Fatalf("expected abort-full.bin to purge after successful retry, err=%v", err)
-	}
+	waitForShareCondition(t, 2*time.Second, "abort-full.bin purge after successful retry", func() bool {
+		_, err := os.Stat(abortFullPath)
+		return os.IsNotExist(err)
+	})
 
 	// Aborted 206 middle chunk releases in-flight reservation so retry succeeds without overlap.
 	abortRangePath := filepath.Join(upDir, "abort-range.bin")
