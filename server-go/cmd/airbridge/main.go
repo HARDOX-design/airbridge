@@ -448,7 +448,7 @@ func main() {
 						LANURL:              lanURL,
 						HTTPSURL:            httpsURL,
 						ConnectedPeers:      len(devs),
-						Peers:               buildTrayPeers(devs),
+						Peers:               buildTrayPeersWithLimit(devs, tray.MaxVisibleSubmenuPeers),
 						OfficePINEnabled:    off.Enabled,
 						OfficePIN:           off.PIN,
 						HostClipboardPaused: hc.Paused,
@@ -721,10 +721,14 @@ func toggleHostClipboardExcludePasswords(
 }
 
 func buildTrayPeers(devs []state.DeviceInfo) []tray.Peer {
-	if len(devs) == 0 {
+	return buildTrayPeersWithLimit(devs, tray.MaxVisiblePeers)
+}
+
+func buildTrayPeersWithLimit(devs []state.DeviceInfo, maxPeers int) []tray.Peer {
+	if len(devs) == 0 || maxPeers <= 0 {
 		return nil
 	}
-	limit := min(len(devs), tray.MaxVisiblePeers)
+	limit := min(len(devs), maxPeers)
 	peers := make([]tray.Peer, 0, limit)
 	for _, d := range devs[:limit] {
 		peers = append(peers, tray.Peer{

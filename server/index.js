@@ -71,6 +71,7 @@ const { createHostBatteryProvider } = require('./lib/hostBattery');
 const {
   createTrayController,
   parseServerCliFlags,
+  peerRingActionId,
 } = require('./lib/trayController');
 const { openBrowserUrl } = require('./lib/openBrowserUrl');
 const autostart = require('../bin/lib/autostart');
@@ -2963,6 +2964,7 @@ async function updateHostClipboardSyncPolicy(patch = {}) {
   if (osClipboardPoller) {
     await osClipboardPoller.refresh({ reseed: resumed });
   }
+  trayController?.scheduleRefresh();
   return next;
 }
 
@@ -3173,16 +3175,128 @@ function getTrayStateSnapshot() {
   const httpPort = activeHttpPort;
   const httpsPort = activeHttpsPort;
   const isSecEnabled = Boolean(state.officeSecurity?.enabled);
+  const devices = getUniqueDevices();
+  const hostClipboardSync = getHostClipboardSyncPolicy();
+  const allowClipboard = state.roomSettings?.allowClipboard !== false;
   return {
     port: httpPort,
     url: `http://${net.primaryIp}:${httpPort}`,
     httpsUrl: httpsPort ? `https://${net.primaryIp}:${httpsPort}` : undefined,
-    connectedCount: getUniqueDevices().length,
+    connectedCount: devices.length,
+    peers: devices.map((dev) => ({
+      id: dev.id || '',
+      name: dev.roomAlias || dev.name || '',
+      os: dev.os || '',
+      deviceType: dev.deviceType || '',
+    })),
     officeSecurity: {
       enabled: isSecEnabled,
       pin: isSecEnabled ? state.officeSecurity?.pin : undefined,
     },
+    hostClipboardSync: {
+      paused: Boolean(hostClipboardSync?.paused === true),
+      excludePasswords: hostClipboardSync?.excludePasswords !== false,
+    },
+    roomSettings: {
+      allowClipboard,
+    },
   };
+}
+
+function handleTrayRingPeer(actionId) {
+  const devices = getUniqueDevices();
+  const target = devices.find(
+    (dev) => dev && dev.id && peerRingActionId(dev.id) === actionId,
+  );
+  if (!target) {
+    return { ok: false, feedback: 'Peer is offline' };
+  }
+  const displayName =
+    (typeof target.roomAlias === 'string' && target.roomAlias.trim()) ||
+    (typeof target.name === 'string' && target.name.trim()) ||
+    target.id;
+  const osLower =
+    typeof target.os === 'string' ? target.os.trim().toLowerCase() : '';
+  const ringTarget =
+    osLower === 'ios' ? 'ios' : osLower === 'android' ? 'android' : 'mobile';
+  const hostName = getSanitizedHostname() || 'Host';
+  const delivered = sendToDevice(target.id, {
+    type: 'ring_device',
+    target: ringTarget,
+    targetDeviceId: target.id,
+    deviceId: target.id,
+    from: hostName,
+    fromId: 'host',
+    fromName: hostName,
+    timestamp: Date.now(),
+  });
+  if (!delivered) {
+    return { ok: false, feedback: `${displayName} is offline` };
+  }
+  return { ok: true, feedback: `Ringing ${displayName}...` };
+}
+
+async function handleTraySendClipboardToPeers() {
+  const state = stateStore.getState();
+  if (state.roomSettings && state.roomSettings.allowClipboard === false) {
+    return { ok: false, feedback: 'Room clipboard sync is disabled' };
+  }
+  if (getUniqueDevices().length <= 0) {
+    return { ok: false, feedback: 'No connected peers' };
+  }
+  const policy = getHostClipboardSyncPolicy();
+  const text = await readOsClipboard({
+    excludePasswords: policy?.excludePasswords !== false,
+  });
+  if (typeof text !== 'string' || !text.trim()) {
+    return { ok: false, feedback: 'Host clipboard is empty' };
+  }
+  if (Buffer.byteLength(text, 'utf8') > 256 * 1024) {
+    return { ok: false, feedback: 'Host clipboard text is too large' };
+  }
+  const clipItem = {
+    id: generateClipboardItemId(),
+    kind: 'text',
+    text,
+    from: getSanitizedHostname() || 'Host',
+    fromId: 'host',
+    timestamp: Date.now(),
+    isUrl: /^https?:\/\//i.test(text.trim()),
+    isPhone: /^\+?[0-9\s-]{7,15}$/.test(text.trim()),
+  };
+  lastSyncedOsClip = text;
+  await stateStore.recordClipboardItem(clipItem);
+  broadcast({
+    type: 'clipboard_sync',
+    payload: clipItem,
+  });
+  return { ok: true, feedback: 'Sent clipboard to peers' };
+}
+
+async function handleTrayUpdateRoomClipboard(allowClipboard) {
+  const state = stateStore.getState();
+  if (!state.roomSettings || typeof state.roomSettings !== 'object') {
+    state.roomSettings = {
+      roomName: 'AirBridge Room',
+      maxParticipants: 0,
+      allowUploads: true,
+      allowChat: true,
+      allowClipboard: Boolean(allowClipboard),
+      collisionPolicy: 'auto_suffix',
+      requireReceiveReview: false,
+      allowRemoteMediaControl: false,
+    };
+  } else {
+    state.roomSettings.allowClipboard = Boolean(allowClipboard);
+  }
+  await stateStore.save();
+  osClipboardPoller?.refresh();
+  broadcast({
+    type: 'room_settings_updated',
+    roomSettings: state.roomSettings,
+  });
+  trayController?.scheduleRefresh();
+  return state.roomSettings;
 }
 
 const trayController = createTrayController({
@@ -3193,6 +3307,10 @@ const trayController = createTrayController({
   getStateSnapshot: getTrayStateSnapshot,
   getAutostartStatus: () => autostart.getAutostartStatus(),
   getHostToken: () => BOOT_HOST_SECRET,
+  ringPeer: handleTrayRingPeer,
+  sendClipboardToPeers: handleTraySendClipboardToPeers,
+  updateHostClipboardSync: updateHostClipboardSyncPolicy,
+  updateRoomClipboard: handleTrayUpdateRoomClipboard,
 });
 
 const serverLifecycle = createServerLifecycleManager({
@@ -3312,6 +3430,7 @@ app.use(
     onRoomSettingsUpdated: () => {
       osClipboardPoller?.refresh();
       osMediaPoller?.refresh({ forceBroadcast: true });
+      trayController?.scheduleRefresh();
     },
     onOfficeSecurityUpdated: () => {
       trayController.scheduleRefresh();
