@@ -15,8 +15,13 @@ import {
   type MediaAction,
   type RemoteMediaState,
 } from '../utils/remoteMedia';
-import { useTranslation } from '../i18n';
+import {
+  getRemoteMediaStatusAnnouncement,
+  type RemoteMediaAnnouncementSnapshot,
+} from '../utils/remoteMediaAnnouncements';
 import { getAsyncActionControlState } from '../utils/aria';
+import { LiveStatusRegion } from './LiveStatusRegion';
+import { useTranslation } from '../i18n';
 import { SwitchTrack } from './AccessibleSwitch';
 
 interface RemoteMediaCardProps {
@@ -49,9 +54,22 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
   onUpdateRoomSettings,
 }) => {
   const { t } = useTranslation();
-  const volumeSliderId = useId();
+  const baseId = useId();
+  const cardTitleId = `${baseId}-title`;
+  const cardDescId = `${baseId}-desc`;
+  const hostToggleStateId = `${baseId}-state`;
+  const volumeSliderId = `${baseId}-vol`;
   const [draftVolume, setDraftVolume] = useState<number | null>(null);
   const [togglingSetting, setTogglingSetting] = useState(false);
+  const currentSnapshot: RemoteMediaAnnouncementSnapshot = {
+    allowRemoteMediaControl,
+    status: mediaState?.status ?? null,
+    title: mediaState?.title ?? '',
+    muted: mediaState ? Boolean(mediaState.muted) : null,
+  };
+  const [prevSnapshot, setPrevSnapshot] =
+    useState<RemoteMediaAnnouncementSnapshot>(currentSnapshot);
+  const [statusAnnouncement, setStatusAnnouncement] = useState('');
   const debounceTimerRef = useRef<number | null>(null);
   const pendingVolumeRef = useRef<number | null>(null);
 
@@ -142,12 +160,37 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
     ? t('tools.mediaStatusPaused')
     : t('tools.mediaStatusStopped');
 
+  if (
+    prevSnapshot.allowRemoteMediaControl !== currentSnapshot.allowRemoteMediaControl ||
+    prevSnapshot.status !== currentSnapshot.status ||
+    prevSnapshot.title !== currentSnapshot.title ||
+    prevSnapshot.muted !== currentSnapshot.muted
+  ) {
+    const nextAnnouncement = getRemoteMediaStatusAnnouncement(
+      prevSnapshot,
+      currentSnapshot,
+      t,
+      displayedVolume
+    );
+    setPrevSnapshot(currentSnapshot);
+    if (nextAnnouncement) {
+      setStatusAnnouncement(nextAnnouncement);
+    }
+  }
+
   return (
     <div
       className="p-4 space-y-3"
       style={{ borderColor: 'var(--border)' }}
       data-testid="remote-media-card"
     >
+      <LiveStatusRegion
+        politeness="polite"
+        visuallyHidden
+        data-testid="remote-media-status-live"
+      >
+        {statusAnnouncement}
+      </LiveStatusRegion>
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
           <Music
@@ -162,12 +205,17 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
           />
           <div className="min-w-0">
             <p
+              id={cardTitleId}
               className="font-display text-sm font-semibold"
               style={{ color: 'var(--text-primary)' }}
             >
               {t('tools.mediaTitle')}
             </p>
-            <p className="text-xs truncate" style={{ color: 'var(--text-tertiary)' }}>
+            <p
+              id={cardDescId}
+              className="text-xs truncate"
+              style={{ color: 'var(--text-tertiary)' }}
+            >
               {t('tools.mediaDesc', { host: hostLabel })}
             </p>
           </div>
@@ -178,19 +226,24 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
             type="button"
             role="switch"
             aria-checked={allowRemoteMediaControl}
-            aria-label={t('tools.mediaHostToggleAria')}
+            aria-labelledby={`${hostToggleStateId} ${cardTitleId}`}
+            aria-describedby={cardDescId}
             data-testid="remote-media-host-toggle"
             disabled={hostToggleControlState.disabled}
             aria-disabled={hostToggleControlState['aria-disabled']}
             aria-busy={hostToggleControlState['aria-busy']}
-            onClick={() => void handleToggleHostOptIn()}
+            onClick={() => {
+              if (hostToggleControlState.isInteractive) {
+                void handleToggleHostOptIn();
+              }
+            }}
             className={`ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0 gap-2 ${
               hostToggleControlState.isInteractive
                 ? 'cursor-pointer'
                 : 'opacity-50 cursor-not-allowed'
             }`}
           >
-            <span>
+            <span id={hostToggleStateId}>
               {allowRemoteMediaControl
                 ? t('common.enabled')
                 : t('common.disabled')}
@@ -252,11 +305,13 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
                   <span
                     className="text-[10px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded-md shrink-0"
                     style={{
-                      background: isPlaying
-                        ? 'color-mix(in srgb, var(--success) 16%, transparent)'
-                        : 'var(--surface)',
-                      color: isPlaying ? 'var(--success)' : 'var(--text-secondary)',
-                      border: '1px solid var(--border)',
+                      background: 'var(--surface)',
+                      color: isPlaying
+                        ? 'var(--status-success-text)'
+                        : 'var(--text-secondary)',
+                      border: isPlaying
+                        ? '1px solid color-mix(in srgb, var(--success) 40%, var(--border))'
+                        : '1px solid var(--border)',
                     }}
                     data-testid="remote-media-status-badge"
                   >
@@ -335,11 +390,9 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
                 type="button"
                 onClick={() => onSetHostMute?.(!isMuted)}
                 disabled={!isConnected || !onSetHostMute}
-                aria-label={
-                  isMuted ? t('tools.mediaUnmute') : t('tools.mediaMute')
-                }
+                aria-label={t('tools.mediaMute')}
                 aria-pressed={isMuted}
-                title={isMuted ? t('tools.mediaUnmute') : t('tools.mediaMute')}
+                title={t('tools.mediaMute')}
                 data-testid="remote-media-mute-toggle"
                 className="ab-btn ab-btn-ghost h-9 w-9 p-0 justify-center shrink-0"
               >
@@ -366,7 +419,11 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
                   onPointerUp={flushPendingVolume}
                   onKeyUp={flushPendingVolume}
                   onBlur={flushPendingVolume}
-                  aria-valuetext={`${displayedVolume}%`}
+                  aria-valuetext={
+                    isMuted
+                      ? `${t('tools.mediaMutedShort')}, ${displayedVolume}%`
+                      : `${displayedVolume}%`
+                  }
                   data-testid="remote-media-volume-slider"
                   className="w-full h-2 rounded-lg cursor-pointer accent-[var(--accent)] disabled:opacity-50"
                 />

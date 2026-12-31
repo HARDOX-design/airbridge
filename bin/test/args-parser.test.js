@@ -654,6 +654,18 @@ describe('bin/lib/args.js consolidated option parsing and action validation', ()
         args: ['watch', '--out=-'],
         pattern: /Cannot use -o - \/ --out - \(stdout\) with "watch"/,
       },
+      {
+        args: ['send', '--qr', '--wait', '--json', 'file.txt'],
+        pattern: /Cannot combine --wait with --json.*airbridge wait/i,
+      },
+      {
+        args: ['wait'],
+        pattern: /Missing share link ID or token for "wait"/i,
+      },
+      {
+        args: ['wait', 'id-1', 'extra-arg'],
+        pattern: /Unexpected positional argument.*wait.*extra-arg/i,
+      },
     ];
 
     for (const { args, pattern } of cases) {
@@ -679,5 +691,101 @@ describe('bin/lib/args.js consolidated option parsing and action validation', ()
       assert.match(err, pattern);
       assert.equal(networkTouched, false);
     }
+  });
+
+  it('parses wait subcommand flags and rejects send --qr --wait --json', () => {
+    assert.throws(
+      () => parseArgs(['send', '--qr', '--wait', '--json', 'report.pdf'], {}),
+      /Cannot combine --wait with --json.*airbridge send --qr --json.*airbridge wait/i,
+    );
+    assert.throws(
+      () => parseArgs(['--qr', '--wait', '--json', 'report.pdf'], {}),
+      /Cannot combine --wait with --json.*airbridge wait/i,
+    );
+
+    const parsedWait = parseArgs(
+      [
+        'wait',
+        'link-123',
+        '--wait-timeout',
+        '5m',
+        '--ephemeral',
+        '--qr-max-downloads',
+        '2',
+        '--json',
+        '--url',
+        'http://127.0.0.1:5050',
+        '--pin',
+        '1234',
+        '--no-autostart',
+      ],
+      {},
+    );
+    assert.equal(parsedWait.command, 'wait');
+    assert.deepEqual(parsedWait.paths, ['link-123']);
+    assert.equal(parsedWait.waitTimeout, '5m');
+    assert.equal(parsedWait.waitTimeoutMs, 5 * 60 * 1000);
+    assert.equal(parsedWait.ephemeral, true);
+    assert.equal(parsedWait.qrMaxDownloads, 2);
+    assert.equal(parsedWait.json, true);
+    assert.equal(parsedWait.baseUrl, 'http://127.0.0.1:5050');
+    assert.equal(parsedWait.pin, '1234');
+    assert.equal(parsedWait.autoStart, false);
+
+    assert.throws(
+      () => parseArgs(['wait'], {}),
+      /Missing share link ID or token for "wait"/i,
+    );
+    assert.throws(
+      () => parseArgs(['wait', 'id-1', 'id-2'], {}),
+      /Unexpected positional argument.*wait/i,
+    );
+    assert.throws(
+      () => parseArgs(['wait', '--qr', 'id-1'], {}),
+      /Cannot use --qr with "wait"/i,
+    );
+    assert.throws(
+      () => parseArgs(['wait', '--zip', 'id-1'], {}),
+      /Cannot use --zip with "wait"/i,
+    );
+  });
+
+  it('parses --no-verify for send, get, and watch, documents it in help, and rejects it on unsupported commands', () => {
+    const verifySpec = CLI_SPEC.options.find(
+      (opt) => Array.isArray(opt.flags) && opt.flags.includes('--no-verify'),
+    );
+    assert.ok(verifySpec, '--no-verify should exist in CLI_SPEC.options');
+    assert.deepEqual([...verifySpec.commands].sort(), ['get', 'send', 'watch']);
+
+    assert.equal(parseArgs(['send', 'file.txt'], {}).noVerify, false);
+    assert.equal(
+      parseArgs(['send', '--no-verify', 'file.txt'], {}).noVerify,
+      true,
+    );
+    assert.equal(parseArgs(['get', 'file.txt'], {}).noVerify, false);
+    assert.equal(
+      parseArgs(['get', '--no-verify', 'file.txt'], {}).noVerify,
+      true,
+    );
+    assert.equal(parseArgs(['watch'], {}).noVerify, false);
+    assert.equal(parseArgs(['watch', '--no-verify'], {}).noVerify, true);
+
+    assert.match(argsModule.getHelpText(), /--no-verify/);
+    assert.match(argsModule.getHelpText('send'), /--no-verify/);
+    assert.match(argsModule.getHelpText('get'), /--no-verify/);
+    assert.match(argsModule.getHelpText('watch'), /--no-verify/);
+
+    assert.throws(
+      () => parseArgs(['ls', '--no-verify'], {}),
+      /Cannot use --no-verify with "ls"/,
+    );
+    assert.throws(
+      () => parseArgs(['status', '--no-verify'], {}),
+      /Cannot use --no-verify with "status"/,
+    );
+    assert.throws(
+      () => parseArgs(['clipboard', '--no-verify', 'hello'], {}),
+      /Cannot use --no-verify with "clipboard"/,
+    );
   });
 });

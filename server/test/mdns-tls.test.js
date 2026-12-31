@@ -26,6 +26,7 @@ const {
 } = require('../lib/mdnsResponder');
 const {
   buildCertSanList,
+  buildMobileConfigProfile,
   ensureSelfSignedCert,
   ensureSelfSignedCertAsync,
   generateSelfSignedCertInProcessAsync,
@@ -33,6 +34,7 @@ const {
   getTlsStatus,
 } = require('../security/tlsCert');
 const { createInfoRouter } = require('../routes/info');
+const { createOfficeRouter } = require('../routes/office');
 const { server, stateStore } = require('../index');
 
 function createMockMdnsFactory() {
@@ -505,10 +507,14 @@ describe('TLS certificate .local SANs', () => {
     assert.equal(status.errorMessage, null);
 
     const x509 = new crypto.X509Certificate(creds.cert);
+    const caX509 = new crypto.X509Certificate(creds.ca);
+    assert.equal(caX509.subject, 'CN=AirBridge Local Root CA');
+    assert.equal(caX509.ca, true);
+    assert.equal(caX509.verify(caX509.publicKey), true);
     assert.equal(x509.subject, 'CN=AirBridge Local');
-    assert.equal(x509.issuer, 'CN=AirBridge Local');
+    assert.equal(x509.issuer, 'CN=AirBridge Local Root CA');
     assert.equal(x509.ca, false);
-    assert.equal(x509.verify(x509.publicKey), true);
+    assert.equal(x509.verify(caX509.publicKey), true);
     assert.ok(
       Array.isArray(x509.keyUsage) &&
         x509.keyUsage.includes('1.3.6.1.5.5.7.3.1'),
@@ -519,8 +525,15 @@ describe('TLS certificate .local SANs', () => {
       (Date.parse(x509.validTo) - Date.parse(x509.validFrom)) /
       (24 * 60 * 60 * 1000);
     assert.ok(
-      Math.abs(validityDays - 825) < 1,
-      `Expected ~825 day validity, got ${validityDays}`,
+      Math.abs(validityDays - 398) < 1,
+      `Expected ~398 day leaf validity, got ${validityDays}`,
+    );
+    const caValidityDays =
+      (Date.parse(caX509.validTo) - Date.parse(caX509.validFrom)) /
+      (24 * 60 * 60 * 1000);
+    assert.ok(
+      Math.abs(caValidityDays - 3650) < 1,
+      `Expected ~3650 day CA validity, got ${caValidityDays}`,
     );
 
     const san = x509.subjectAltName || '';
@@ -537,10 +550,13 @@ describe('TLS certificate .local SANs', () => {
     if (process.platform !== 'win32') {
       const keyMode =
         fs.lstatSync(path.join(tempSslDir, 'key.pem')).mode & 0o777;
+      const caKeyMode =
+        fs.lstatSync(path.join(tempSslDir, 'ca-key.pem')).mode & 0o777;
       assert.equal(keyMode, 0o600);
+      assert.equal(caKeyMode, 0o600);
     }
 
-    // Verify certificate is accepted by https.createServer() for a real TLS handshake
+    // Verify certificate chain is accepted by https.createServer() when client trusts only Root CA
     const httpsSrv = https.createServer(
       { key: creds.key, cert: creds.cert },
       (_req, res) => {
@@ -556,7 +572,7 @@ describe('TLS certificate .local SANs', () => {
           {
             hostname: '127.0.0.1',
             port: httpsPort,
-            ca: creds.cert,
+            ca: creds.ca,
             rejectUnauthorized: true,
           },
           (res) => {
@@ -767,14 +783,18 @@ describe('TLS certificate .local SANs', () => {
         creds && creds.cert && creds.key && creds.fingerprint256,
         'Expected certificate generation in AIRBRIDGE_SSL_DIR',
       );
+      assert.equal(fs.existsSync(path.join(envSslDir, 'ca-key.pem')), true);
+      assert.equal(fs.existsSync(path.join(envSslDir, 'ca-cert.pem')), true);
       assert.equal(fs.existsSync(path.join(envSslDir, 'key.pem')), true);
       assert.equal(fs.existsSync(path.join(envSslDir, 'cert.pem')), true);
       assert.equal(fs.existsSync(path.join(envSslDir, 'ips.txt')), true);
 
       const info = getLocalCertInfo();
       assert.ok(info, 'Expected getLocalCertInfo to return cert metadata');
-      assert.equal(info.fingerprint256, creds.fingerprint256);
-      assert.equal(info.certPem, creds.cert.toString('utf8'));
+      assert.equal(info.fingerprint256, creds.caFingerprint256);
+      assert.equal(info.caFingerprint256, creds.caFingerprint256);
+      assert.equal(info.leafFingerprint256, creds.fingerprint256);
+      assert.equal(info.certPem, creds.ca.toString('utf8'));
 
       // Switching AIRBRIDGE_SSL_DIR to an empty directory must not return stale cached metadata
       fs.mkdirSync(otherEnvSslDir, { recursive: true });
@@ -790,14 +810,14 @@ describe('TLS certificate .local SANs', () => {
       assert.equal(fs.existsSync(path.join(explicitSslDir, 'cert.pem')), true);
       assert.equal(fs.existsSync(path.join(otherEnvSslDir, 'cert.pem')), false);
 
-      // Switching AIRBRIDGE_SSL_DIR back to envSslDir reads the persisted certificate from disk
+      // Switching AIRBRIDGE_SSL_DIR back to envSslDir reads the persisted Root CA from disk
       process.env.AIRBRIDGE_SSL_DIR = envSslDir;
       const reloadedInfo = getLocalCertInfo();
       assert.ok(
         reloadedInfo,
         'Expected uncached lookup from AIRBRIDGE_SSL_DIR',
       );
-      assert.equal(reloadedInfo.fingerprint256, creds.fingerprint256);
+      assert.equal(reloadedInfo.fingerprint256, creds.caFingerprint256);
     } finally {
       if (prevSslDir === undefined) {
         delete process.env.AIRBRIDGE_SSL_DIR;
@@ -893,12 +913,15 @@ describe('Async TLS certificate pipeline (ensureSelfSignedCertAsync)', () => {
     );
 
     const x509 = new crypto.X509Certificate(creds.cert);
+    const caX509 = new crypto.X509Certificate(creds.ca);
+    assert.equal(caX509.ca, true);
     assert.equal(x509.subject, 'CN=AirBridge Local');
+    assert.equal(x509.issuer, 'CN=AirBridge Local Root CA');
     assert.equal(x509.ca, false);
-    assert.equal(x509.verify(x509.publicKey), true);
+    assert.equal(x509.verify(caX509.publicKey), true);
     assert.ok((x509.subjectAltName || '').includes('IP Address:192.168.1.77'));
 
-    // Verify certificate works for a real HTTPS handshake
+    // Verify certificate chain works for a real HTTPS handshake trusting only Root CA
     const httpsSrv = https.createServer(
       { key: creds.key, cert: creds.cert },
       (_req, res) => {
@@ -914,7 +937,7 @@ describe('Async TLS certificate pipeline (ensureSelfSignedCertAsync)', () => {
           {
             hostname: '127.0.0.1',
             port: httpsPort,
-            ca: creds.cert,
+            ca: creds.ca,
             rejectUnauthorized: true,
           },
           (res) => {
@@ -1062,6 +1085,210 @@ describe('Async TLS certificate pipeline (ensureSelfSignedCertAsync)', () => {
     assert.ok(direct && direct.keyPem && direct.certPem);
     const directX509 = new crypto.X509Certificate(direct.certPem);
     assert.equal(directX509.verify(directX509.publicKey), true);
+  });
+});
+
+describe('Persistent local Root CA, IP rotation, and iOS .mobileconfig endpoint', () => {
+  it('persists Root CA across LAN IP changes while re-signing leaf cert (OpenSSL & in-process)', async () => {
+    for (const mode of ['openssl', 'in_process_fallback']) {
+      const sslDir = fs.mkdtempSync(
+        path.join(TEST_ROOT_DIR, `ssl-ca-persist-${mode}-`),
+      );
+      const extraOpts =
+        mode === 'in_process_fallback'
+          ? {
+              execFileSync: () => {
+                const err = new Error('spawnSync openssl ENOENT');
+                err.code = 'ENOENT';
+                throw err;
+              },
+            }
+          : {};
+
+      const first = ensureSelfSignedCert(['192.168.1.10'], {
+        sslDir,
+        hostname: 'Studio-Mac.local',
+        ...extraOpts,
+      });
+      assert.ok(first && first.cert && first.key && first.ca);
+      assert.equal(getTlsStatus().generator, mode);
+
+      const second = ensureSelfSignedCert(['192.168.1.99'], {
+        sslDir,
+        hostname: 'Studio-Mac.local',
+        ...extraOpts,
+      });
+      assert.ok(second && second.cert && second.key && second.ca);
+
+      // Root CA must remain identical across IP changes
+      assert.equal(second.caFingerprint256, first.caFingerprint256);
+      assert.equal(second.ca.toString('utf8'), first.ca.toString('utf8'));
+
+      // Leaf server cert must be regenerated with the new IP SAN
+      assert.notEqual(second.fingerprint256, first.fingerprint256);
+      const caX509 = new crypto.X509Certificate(second.ca);
+      const leafX509 = new crypto.X509Certificate(second.cert);
+      assert.equal(caX509.ca, true);
+      assert.equal(leafX509.ca, false);
+      assert.equal(leafX509.verify(caX509.publicKey), true);
+      assert.ok(
+        (leafX509.subjectAltName || '').includes('IP Address:192.168.1.99'),
+      );
+      assert.ok(
+        !(leafX509.subjectAltName || '').includes('IP Address:192.168.1.10'),
+      );
+
+      // Full chain in cert.pem includes both leaf and Root CA
+      const certBlocks =
+        second.cert.toString('utf8').match(/-----BEGIN CERTIFICATE-----/g) ||
+        [];
+      assert.equal(certBlocks.length, 2);
+
+      // Verify TLS handshake succeeds when client only trusts the original Root CA
+      const httpsSrv = https.createServer(
+        { key: second.key, cert: second.cert },
+        (_req, res) => {
+          res.writeHead(200, { 'Content-Type': 'text/plain' });
+          res.end('ok-rotated');
+        },
+      );
+      await new Promise((resolve) => httpsSrv.listen(0, '127.0.0.1', resolve));
+      const port = httpsSrv.address().port;
+      try {
+        const body = await new Promise((resolve, reject) => {
+          const req = https.get(
+            {
+              hostname: '127.0.0.1',
+              port,
+              ca: first.ca,
+              rejectUnauthorized: true,
+            },
+            (res) => {
+              let data = '';
+              res.on('data', (chunk) => {
+                data += chunk;
+              });
+              res.on('end', () => resolve(data));
+            },
+          );
+          req.on('error', reject);
+        });
+        assert.equal(body, 'ok-rotated');
+      } finally {
+        await new Promise((resolve) => httpsSrv.close(resolve));
+      }
+    }
+  });
+
+  it('serves inline Root CA and .mobileconfig profile before Room PIN auth without leaking private keys', async () => {
+    const sslDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'ssl-office-route-'),
+    );
+    const creds = ensureSelfSignedCert(['192.168.1.42'], {
+      sslDir,
+      hostname: 'MacBook-Pro.local',
+    });
+    assert.ok(creds && creds.ca && creds.caFingerprint256);
+
+    const app = express();
+    app.use(express.json());
+    const officeState = {
+      officeSecurity: { enabled: true, pin: '4821', requireApproval: true },
+      approvedDevices: [],
+      pendingApprovalRequests: [],
+    };
+    app.use(
+      '/api/office',
+      createOfficeRouter({
+        stateStore: { getState: () => officeState, save: async () => {} },
+        broadcastAll: () => {},
+        broadcastDeviceList: () => {},
+        getActiveDeviceIds: () => new Set(),
+        getActiveDeviceCount: () => 0,
+        getUniqueDevices: () => [],
+        getCertInfo: () => getLocalCertInfo({ sslDir }),
+      }),
+    );
+
+    const testSrv = http.createServer(app);
+    await new Promise((resolve) => testSrv.listen(0, '127.0.0.1', resolve));
+    const port = testSrv.address().port;
+
+    try {
+      // Simulate unauthenticated peer before PIN authorization
+      const peerHeaders = { 'x-airbridge-simulated-peer': '1' };
+
+      const caRes = await fetch(
+        `http://127.0.0.1:${port}/api/office/tls-cert`,
+        { headers: peerHeaders },
+      );
+      assert.equal(caRes.status, 200);
+      assert.equal(
+        caRes.headers.get('content-type'),
+        'application/x-x509-ca-cert',
+      );
+      assert.ok(
+        (caRes.headers.get('content-disposition') || '').startsWith('inline'),
+      );
+      assert.equal(
+        caRes.headers.get('x-certificate-sha256'),
+        creds.caFingerprint256,
+      );
+      const caBody = await caRes.text();
+      assert.ok(caBody.includes('BEGIN CERTIFICATE'));
+      assert.equal(caBody.includes('PRIVATE KEY'), false);
+      const servedCa = new crypto.X509Certificate(caBody);
+      assert.equal(servedCa.ca, true);
+      assert.equal(servedCa.fingerprint256, creds.caFingerprint256);
+
+      // Query param ?format=mobileconfig and .mobileconfig path alias both return valid XML plist
+      for (const routePath of [
+        '/api/office/tls-cert?format=mobileconfig',
+        '/api/office/tls-cert.mobileconfig',
+      ]) {
+        const mcRes = await fetch(`http://127.0.0.1:${port}${routePath}`, {
+          headers: peerHeaders,
+        });
+        assert.equal(mcRes.status, 200);
+        assert.ok(
+          (mcRes.headers.get('content-type') || '').includes(
+            'application/x-apple-aspen-config',
+          ),
+        );
+        assert.ok(
+          (mcRes.headers.get('content-disposition') || '').startsWith('inline'),
+        );
+        assert.equal(
+          mcRes.headers.get('x-certificate-sha256'),
+          creds.caFingerprint256,
+        );
+        const mcBody = await mcRes.text();
+        assert.ok(mcBody.includes('<plist version="1.0">'));
+        assert.ok(mcBody.includes('<string>com.apple.security.root</string>'));
+        assert.ok(mcBody.includes('AirBridge Local CA'));
+        assert.equal(mcBody.includes('PRIVATE KEY'), false);
+
+        // Extract base64 DER payload and confirm it decodes to the exact Root CA
+        const dataMatch = mcBody.match(/<data>([\s\S]*?)<\/data>/);
+        assert.ok(dataMatch, 'Expected <data> payload in .mobileconfig');
+        const derBuf = Buffer.from(dataMatch[1].replace(/\s+/g, ''), 'base64');
+        const embeddedCa = new crypto.X509Certificate(derBuf);
+        assert.equal(embeddedCa.fingerprint256, creds.caFingerprint256);
+      }
+
+      // Deterministic host-scoped UUIDs across repeated profile generations
+      const profileA = buildMobileConfigProfile(creds.ca, {
+        fingerprint256: creds.caFingerprint256,
+        hostname: 'MacBook-Pro.local',
+      });
+      const profileB = buildMobileConfigProfile(creds.ca, {
+        fingerprint256: creds.caFingerprint256,
+        hostname: 'MacBook-Pro.local',
+      });
+      assert.equal(profileA, profileB);
+    } finally {
+      await new Promise((resolve) => testSrv.close(resolve));
+    }
   });
 });
 

@@ -77,6 +77,7 @@ describe('ARIA menu & aria-busy focus-preservation contracts', () => {
     const trackSrc = readSrc('components/InteractiveSurface.tsx');
     assert.match(trackSrc, /export type SwitchTone = 'success' \| 'accent'/);
     assert.match(trackSrc, /export const SwitchTrack:/);
+    assert.match(trackSrc, /translate-x-3 rtl:-translate-x-3/);
     assert.match(src, /export\s*\{\s*SwitchTrack,\s*type SwitchTone,\s*type SwitchTrackProps\s*\}/);
     assert.match(src, /bg-\[var\(--switch-track-on-success\)\]/);
     assert.match(src, /bg-\[var\(--switch-track-on-accent\)\]/);
@@ -154,14 +155,33 @@ describe('ARIA menu & aria-busy focus-preservation contracts', () => {
     );
   });
 
-  it('RemoteMediaCard switch uses SwitchTrack and getAsyncActionControlState without hardcoded track colors', () => {
+  it('RemoteMediaCard host switch adopts SwitchTrack, getAsyncActionControlState, and aria-labelledby/describedby without hardcoded track colors', () => {
     const src = readSrc('components/RemoteMediaCard.tsx');
     assert.match(src, /import\s*\{\s*SwitchTrack\s*\}\s*from\s*'\.\/AccessibleSwitch'/);
     assert.match(src, /getAsyncActionControlState\(\s*!isHost \|\| !canUpdateRoomSettings \|\| !onUpdateRoomSettings,\s*togglingSetting\s*\)/s);
-    assert.match(src, /disabled=\{hostToggleControlState\.disabled\}/);
-    assert.match(src, /aria-disabled=\{hostToggleControlState\['aria-disabled'\]\}/);
-    assert.match(src, /aria-busy=\{hostToggleControlState\['aria-busy'\]\}/);
-    assert.match(src, /<SwitchTrack checked=\{allowRemoteMediaControl\} \/>/);
+    assert.equal(
+      src.includes('disabled={togglingSetting}'),
+      false,
+      'RemoteMediaCard host switch must not bind native disabled directly to togglingSetting'
+    );
+    assert.equal(
+      src.includes("aria-label={t('tools.mediaHostToggleAria')}"),
+      false,
+      'RemoteMediaCard host switch must not override visible state text with a mismatched aria-label'
+    );
+
+    const toggleMatch = src.match(/<button[\s\S]*?data-testid="remote-media-host-toggle"[\s\S]*?<\/button>/);
+    assert.ok(toggleMatch, 'Expected remote-media-host-toggle button in RemoteMediaCard.tsx');
+    const toggleMarkup = toggleMatch[0];
+
+    assert.match(toggleMarkup, /aria-labelledby=\{`\$\{hostToggleStateId\} \$\{cardTitleId\}`\}/);
+    assert.match(toggleMarkup, /aria-describedby=\{cardDescId\}/);
+    assert.match(toggleMarkup, /disabled=\{hostToggleControlState\.disabled\}/);
+    assert.match(toggleMarkup, /aria-disabled=\{hostToggleControlState\['aria-disabled'\]\}/);
+    assert.match(toggleMarkup, /aria-busy=\{hostToggleControlState\['aria-busy'\]\}/);
+    assert.match(toggleMarkup, /if\s*\(hostToggleControlState\.isInteractive\)\s*\{\s*void handleToggleHostOptIn\(\);\s*\}/s);
+    assert.match(toggleMarkup, /<span id=\{hostToggleStateId\}>/);
+    assert.match(toggleMarkup, /<SwitchTrack checked=\{allowRemoteMediaControl\} \/>/);
     assert.equal(src.includes('bg-emerald-500'), false, 'RemoteMediaCard must not hardcode bg-emerald-500');
     assert.equal(src.includes('bg-zinc-500/70'), false, 'RemoteMediaCard must not hardcode bg-zinc-500/70');
   });

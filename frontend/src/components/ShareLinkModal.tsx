@@ -17,7 +17,7 @@ import { ShareRequestCard } from './ShareRequestCard';
 import { isAbortError } from '../utils/abortError';
 import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
-import { serverOrigin, serverUrl } from '../utils/serverUrl';
+import { serverUrl } from '../utils/serverUrl';
 import { formatByteCount } from '../utils/formatDuration';
 import {
   getFallbackLang,
@@ -37,6 +37,7 @@ import {
   mergeShareLinkRecord,
   parseCustomDownloadLimit,
   resolveShareLinkMaxDownloads,
+  resolveShareOrigin,
   shouldWarnEncryptedBundleDownloadLimit,
 } from '../utils/shareLinkSync';
 
@@ -227,13 +228,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
 
   const useHttps = hasHttps && protocol === 'https';
 
-  const baseOrigin = serverInfo
-    ? useHttps
-      ? `https://${serverInfo.primaryIp}:${serverInfo.httpsPort}`
-      : `http://${serverInfo.primaryIp}:${serverInfo.port}`
-    : typeof window !== 'undefined'
-      ? serverOrigin()
-      : '';
+  const baseOrigin = resolveShareOrigin(serverInfo, useHttps);
 
   const shareUrl = link ? `${baseOrigin}${link.sharePath}` : '';
   const qrUrl = buildShareQrUrl(shareUrl, {

@@ -54,10 +54,14 @@ function BatchHarness() {
       }));
       setComposerRequest({ peerId, peerName, items, nonce: Date.now() + Math.random() });
     };
+    window.__openComposerWithFiles = (peerId, peerName, items) => {
+      setComposerRequest({ peerId, peerName, items, nonce: Date.now() + Math.random() });
+    };
     return () => {
       delete window.__dispatchDirectEvent;
       delete window.__startPendingSend;
       delete window.__openComposer;
+      delete window.__openComposerWithFiles;
     };
   }, []);
 
@@ -1255,6 +1259,254 @@ async function testResetAllClearsAcceptedBatchIdRef(browser, baseUrl) {
   }
 }
 
+async function testIncomingOfferThumbnailsAndFallback(browser, baseUrl, theme) {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    serviceWorkers: 'block',
+    reducedMotion: 'reduce',
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(`${baseUrl}/direct-drop-batch.html`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => typeof window.__dispatchDirectEvent === 'function');
+
+    // Generate two distinct valid raster thumbnails inside the browser canvas
+    const { thumbSunset, thumbOcean, brokenPng } = await page.evaluate((isDark) => {
+      document.documentElement.classList.toggle('dark', isDark);
+      localStorage.clear();
+      window.__sentSignals = [];
+
+      const makeThumb = (c1, c2) => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 96;
+        canvas.height = 96;
+        const ctx = canvas.getContext('2d');
+        const grad = ctx.createLinearGradient(0, 0, 96, 96);
+        grad.addColorStop(0, c1);
+        grad.addColorStop(1, c2);
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, 96, 96);
+        ctx.fillStyle = 'rgba(255,255,255,0.85)';
+        ctx.beginPath();
+        ctx.arc(48, 42, 18, 0, Math.PI * 2);
+        ctx.fill();
+        return canvas.toDataURL('image/webp', 0.8);
+      };
+
+      return {
+        thumbSunset: makeThumb('#f97316', '#db2777'),
+        thumbOcean: makeThumb('#0284c7', '#10b981'),
+        // Valid base64 PNG prefix but invalid image bytes so <img> triggers onError
+        brokenPng: 'data:image/png;base64,AAAA',
+      };
+    }, theme === 'dark');
+
+    // 1. Incoming batch offer with valid thumbnails, a broken thumbnail, an SVG injection attempt, and a non-image file
+    await page.evaluate(
+      ({ thumbSunset, thumbOcean, brokenPng }) => {
+        window.__dispatchDirectEvent({
+          type: 'direct_signal',
+          fromId: 'peer-iphone',
+          fromName: 'iPhone 16 Pro',
+          signal: {
+            kind: 'batch_offer',
+            batchId: 'batch_thumbs_1',
+            sessionId: 'sess_thumbs_1',
+            folderName: 'DCIM',
+            totalSize: 12_450_000,
+            files: [
+              {
+                fileId: 'p1',
+                name: 'IMG_4821.JPG',
+                relativePath: 'DCIM/IMG_4821.JPG',
+                size: 4_200_000,
+                mime: 'image/jpeg',
+                thumbnailDataUrl: thumbSunset,
+              },
+              {
+                fileId: 'p2',
+                name: 'IMG_4822.JPG',
+                relativePath: 'DCIM/IMG_4822.JPG',
+                size: 3_850_000,
+                mime: 'image/jpeg',
+                thumbnailDataUrl: thumbOcean,
+              },
+              {
+                fileId: 'p3',
+                name: 'IMG_4823.JPG',
+                relativePath: 'DCIM/IMG_4823.JPG',
+                size: 2_900_000,
+                mime: 'image/jpeg',
+                thumbnailDataUrl: brokenPng,
+              },
+              {
+                fileId: 'p4',
+                name: 'IMG_4824.JPG',
+                relativePath: 'DCIM/IMG_4824.JPG',
+                size: 1_500_000,
+                mime: 'image/jpeg',
+                thumbnailDataUrl: 'data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+PC9zdmc+',
+              },
+            ],
+          },
+        });
+      },
+      { thumbSunset, thumbOcean, brokenPng }
+    );
+
+    const dialog = page.locator('[role="dialog"]');
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+
+    // Valid rows render thumbnail <img> previews
+    const p1Thumb = dialog.locator('[data-testid="batch-row-thumb-p1"]');
+    const p2Thumb = dialog.locator('[data-testid="batch-row-thumb-p2"]');
+    await p1Thumb.waitFor({ state: 'visible', timeout: 5000 });
+    await p2Thumb.waitFor({ state: 'visible', timeout: 5000 });
+
+    // Broken image bytes (p3) fall back to icon after onError; SVG (p4) is stripped immediately
+    await page.waitForFunction(
+      () => !document.querySelector('[data-testid="batch-row-thumb-p3"]'),
+      undefined,
+      { timeout: 5000 }
+    );
+    assert.equal(await dialog.locator('[data-testid="batch-row-thumb-p4"]').count(), 0);
+    assert.ok(
+      (await dialog.locator('[data-testid="batch-row-p3"] svg').count()) >= 1,
+      'Expected fallback file icon on broken thumbnail row p3'
+    );
+    assert.ok(
+      (await dialog.locator('[data-testid="batch-row-p4"] svg').count()) >= 1,
+      'Expected fallback file icon on stripped SVG thumbnail row p4'
+    );
+
+    await assertZeroAxeViolations(page, `batch-incoming-thumbs-${theme}`);
+    await maybeScreenshot(page, `direct-drop-batch-thumbs-${theme}.png`);
+
+    // Close batch modal
+    await dialog.getByRole('button', { name: 'Decline' }).click();
+    await dialog.waitFor({ state: 'hidden', timeout: 5000 });
+
+    // 2. Legacy single-file incoming invite with thumbnail preview above filename
+    await page.evaluate((thumb) => {
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-iphone',
+        fromName: 'iPhone 16 Pro',
+        signal: {
+          kind: 'invite',
+          sessionId: 'sess_single_thumb_1',
+          name: 'IMG_5001.JPG',
+          size: 3_145_728,
+          mime: 'image/jpeg',
+          thumbnailDataUrl: thumb,
+        },
+      });
+    }, thumbSunset);
+
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    const singleThumb = dialog.locator('[data-testid="direct-drop-incoming-thumb"]');
+    await singleThumb.waitFor({ state: 'visible', timeout: 5000 });
+    await assertZeroAxeViolations(page, `single-incoming-thumb-${theme}`);
+    await maybeScreenshot(page, `direct-drop-single-thumb-${theme}.png`);
+
+    // Decline single invite
+    await dialog.getByRole('button', { name: 'Decline' }).click();
+    await dialog.waitFor({ state: 'hidden', timeout: 5000 });
+  } finally {
+    await context.close();
+  }
+}
+
+async function testSenderGeneratesAndReusesOfferThumbnails(browser, baseUrl) {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    serviceWorkers: 'block',
+    reducedMotion: 'reduce',
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(`${baseUrl}/direct-drop-batch.html`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => typeof window.__openComposerWithFiles === 'function');
+
+    await page.evaluate(async () => {
+      window.__sentSignals = [];
+      const canvas = document.createElement('canvas');
+      canvas.width = 320;
+      canvas.height = 240;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#0ea5e9';
+      ctx.fillRect(0, 0, 320, 240);
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(80, 60, 160, 120);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+      const photo = new File([blob], 'IMG_7777.png', { type: 'image/png' });
+      const svg = new File(['<svg xmlns="http://www.w3.org/2000/svg"></svg>'], 'icon.svg', {
+        type: 'image/svg+xml',
+      });
+      window.__openComposerWithFiles('peer-pixel', 'Pixel 9 Pro', [
+        { file: photo, relativePath: 'Camera/IMG_7777.png' },
+        { file: svg, relativePath: 'Camera/icon.svg' },
+      ]);
+    });
+
+    const dialog = page.locator('[role="dialog"]');
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    await dialog.locator('[data-testid="direct-composer-submit"]').click();
+
+    await page.waitForFunction(
+      () => window.__sentSignals.some((s) => s.signal.kind === 'batch_offer'),
+      undefined,
+      { timeout: 5000 }
+    );
+
+    const firstOffer = await page.evaluate(() =>
+      window.__sentSignals.find((s) => s.signal.kind === 'batch_offer')
+    );
+    assert.ok(firstOffer, 'Expected batch_offer with generated thumbnail');
+    const photoItem = firstOffer.signal.files.find((f) => f.name === 'IMG_7777.png');
+    const svgItem = firstOffer.signal.files.find((f) => f.name === 'icon.svg');
+    assert.ok(
+      typeof photoItem?.thumbnailDataUrl === 'string' &&
+        /^data:image\/(webp|jpeg);base64,/.test(photoItem.thumbnailDataUrl) &&
+        photoItem.thumbnailDataUrl.length <= 12 * 1024,
+      `Expected bounded webp/jpeg thumbnailDataUrl for IMG_7777.png, got: ${photoItem?.thumbnailDataUrl?.slice(0, 40)}`
+    );
+    assert.equal(svgItem?.thumbnailDataUrl, undefined, 'Expected SVG file to have no thumbnailDataUrl');
+
+    // Decline and resend -> stored thumbnail should be reused on the new batch_offer
+    await page.evaluate((batchId) => {
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-pixel',
+        fromName: 'Pixel 9 Pro',
+        signal: { kind: 'batch_ack', batchId },
+      });
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-pixel',
+        fromName: 'Pixel 9 Pro',
+        signal: { kind: 'batch_decline', batchId },
+      });
+    }, firstOffer.signal.batchId);
+
+    const resendBtn = dialog.locator('[data-testid="batch-resend-btn"]');
+    await resendBtn.waitFor({ state: 'visible', timeout: 5000 });
+    await resendBtn.click();
+
+    const offers = await page.evaluate(() =>
+      window.__sentSignals.filter((s) => s.signal.kind === 'batch_offer')
+    );
+    assert.equal(offers.length, 2, 'Expected second batch_offer on resend');
+    assert.equal(
+      offers[1].signal.files[0].thumbnailDataUrl,
+      photoItem.thumbnailDataUrl,
+      'Expected resend batch_offer to reuse stored thumbnailDataUrl'
+    );
+  } finally {
+    await context.close();
+  }
+}
+
 async function run() {
   const { server, baseUrl } = await startServer();
   const browser = await chromium.launch({
@@ -1273,6 +1525,9 @@ async function run() {
     await testDeclineHidesPerRowRetryAndReoffers(browser, baseUrl, 'dark');
     await testCancelEmitsBatchCancelAndClosesReceiver(browser, baseUrl);
     await testResetAllClearsAcceptedBatchIdRef(browser, baseUrl);
+    await testIncomingOfferThumbnailsAndFallback(browser, baseUrl, 'light');
+    await testIncomingOfferThumbnailsAndFallback(browser, baseUrl, 'dark');
+    await testSenderGeneratesAndReusesOfferThumbnails(browser, baseUrl);
     console.log('directDropBatchSession.test.mjs: all assertions passed!');
   } finally {
     await browser.close();
