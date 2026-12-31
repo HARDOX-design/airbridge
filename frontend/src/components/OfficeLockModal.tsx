@@ -13,6 +13,7 @@ import { AccessibleModal } from './AccessibleModal';
 import { useAnnouncer } from '../hooks/useAnnouncer';
 import { useVisibilityAwarePoll } from '../hooks/useVisibilityAwarePoll';
 import { useTranslation } from '../i18n';
+import { getPairingApprovalCode } from '../utils/verificationCode';
 
 interface ApprovalStatusResponse {
   status?: 'approved' | 'pending' | 'denied' | 'expired';
@@ -204,6 +205,17 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
                     <span>{t('officeLock.deviceId')}</span>
                     <span className="font-mono">{getDeviceId()}</span>
                   </div>
+                  {getPairingApprovalCode(getDeviceId(), serverInfo?.tlsFingerprint) && (
+                    <div
+                      data-testid="office-lock-approval-sas"
+                      className="mt-2.5 pt-2.5 border-t border-[#E2E8F0] dark:border-white/[0.08] text-center"
+                    >
+                      <p className="text-[10px] text-ab-textSecondary">{t('pairing.verifyCodeHint')}</p>
+                      <p className="mt-0.5 font-mono text-base font-bold tracking-[0.18em] tabular-nums text-[#2563EB] dark:text-[#60A5FA]">
+                        {getPairingApprovalCode(getDeviceId(), serverInfo?.tlsFingerprint)}
+                      </p>
+                    </div>
+                  )}
                 </div>
 
                 <button

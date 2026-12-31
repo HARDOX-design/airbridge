@@ -5,6 +5,25 @@ const path = require('node:path');
 const pkg = require('../package.json');
 const { parseArgs, getHelpText } = require('./lib/args');
 
+const MAX_DISPLAYED_SKIPPED_SYMLINKS = 5;
+
+function formatSkippedSymlinkReason(reason) {
+  switch (reason) {
+    case 'not_followed':
+      return 'not followed';
+    case 'broken':
+      return 'broken target';
+    case 'outside_root':
+      return 'outside root';
+    case 'unsupported_target':
+      return 'unsupported target';
+    case 'cycle':
+      return 'cycle';
+    default:
+      return typeof reason === 'string' && reason ? reason : 'skipped';
+  }
+}
+
 function formatCliUpdateStatus(updateStatus) {
   if (!updateStatus || typeof updateStatus !== 'object') return null;
   const state = updateStatus.status;
@@ -1487,6 +1506,7 @@ async function runCli(argv, io = {}) {
           overwrite: parsed.overwrite,
           rename: parsed.rename,
           resume: parsed.resume,
+          verify: !parsed.noVerify,
           concurrency: parsed.concurrency,
           throttleBytesPerSec: parsed.throttleBytesPerSec,
           archiveStream: parsed.archiveStream,
@@ -1665,6 +1685,7 @@ async function runCli(argv, io = {}) {
           outDir,
           overwrite: parsed.overwrite,
           rename: parsed.rename,
+          verify: !parsed.noVerify,
           concurrency: parsed.concurrency,
           pin: target.pin,
           name: parsed.sender || 'AirBridge CLI',
@@ -2139,6 +2160,7 @@ async function runCli(argv, io = {}) {
               throttleBytesPerSec: parsed.throttleBytesPerSec,
               encrypt: parsed.encrypt,
               passphrase: encryptPassphrase,
+              verify: !parsed.noVerify,
               ...(io.abencChunkSize !== undefined
                 ? { abencChunkSize: io.abencChunkSize }
                 : {}),
@@ -2183,8 +2205,15 @@ async function runCli(argv, io = {}) {
                   response && response.skippedSymlinkDetails,
                 )
                   ? response.skippedSymlinkDetails
-                  : [];
-                excludedCount = Number(response && response.excludedCount) || 0;
+                  : skippedSymlinks.map((symlinkPath) => ({
+                      path: symlinkPath,
+                      reason: 'not_followed',
+                    }));
+                excludedCount = Number.isFinite(
+                  response && response.excludedCount,
+                )
+                  ? response.excludedCount
+                  : 0;
               } catch (stageErr) {
                 // Fall back to CLI-filtered HTTP upload if the host token is stale,
                 // if the server does not implement /api/host/stage, or if an older
@@ -2233,6 +2262,7 @@ async function runCli(argv, io = {}) {
                   ? { abencChunkSize: io.abencChunkSize }
                   : {}),
                 resume: parsed.resume,
+                verify: !parsed.noVerify,
                 ...(io.maxChunkRetries !== undefined
                   ? { maxChunkRetries: io.maxChunkRetries }
                   : {}),
@@ -2255,8 +2285,15 @@ async function runCli(argv, io = {}) {
                 response && response.skippedSymlinkDetails,
               )
                 ? response.skippedSymlinkDetails
-                : [];
-              excludedCount = Number(response && response.excludedCount) || 0;
+                : skippedSymlinks.map((symlinkPath) => ({
+                    path: symlinkPath,
+                    reason: parsed.followSymlinks ? 'broken' : 'not_followed',
+                  }));
+              excludedCount = Number.isFinite(
+                response && response.excludedCount,
+              )
+                ? response.excludedCount
+                : 0;
             }
           }
         });
@@ -2345,14 +2382,20 @@ async function runCli(argv, io = {}) {
             `  - ${file.relativePath || file.name} (${formatBytes(file.size)}${suffix})\n`,
           );
         }
-        if (excludedCount > 0) {
-          stdout.write(
-            `Excluded ${excludedCount} item(s) matching ignore/exclude rules.\n`,
-          );
-        }
         if (skippedHidden.length > 0) {
           stdout.write(
             `Skipped ${skippedHidden.length} hidden dot-prefixed item(s).\n`,
+          );
+        }
+        if (excludedCount > 0) {
+          const ruleSource =
+            parsed.git && excludePatterns.length > 0
+              ? '.gitignore and --exclude'
+              : parsed.git
+                ? '.gitignore'
+                : '--exclude';
+          stdout.write(
+            `Excluded ${excludedCount} item(s) by ${ruleSource} rules.\n`,
           );
         }
         if (skippedSymlinks.length > 0) {
@@ -2365,32 +2408,25 @@ async function runCli(argv, io = {}) {
               `Skipped ${skippedSymlinks.length} symlink(s) (use --follow-symlinks to follow safe symlinks).\n`,
             );
           }
-          const maxDisplayedSymlinks = 5;
-          const symlinkReasonLabels = {
-            not_followed: 'symlink following disabled',
-            broken: 'broken symlink target',
-            outside_root: 'target points outside shared root',
-            unsupported_target: 'unsupported symlink target type',
-            cycle: 'symlink cycle detected',
-          };
-          const detailsToDisplay =
+          const detailEntries =
             skippedSymlinkDetails.length > 0
               ? skippedSymlinkDetails
               : skippedSymlinks.map((symlinkPath) => ({
                   path: symlinkPath,
                   reason: parsed.followSymlinks ? 'broken' : 'not_followed',
                 }));
-          const shownDetails = detailsToDisplay.slice(0, maxDisplayedSymlinks);
-          for (const detail of shownDetails) {
-            const reasonText =
-              symlinkReasonLabels[detail.reason] ||
-              String(detail.reason || 'skipped');
-            stdout.write(`  - ${detail.path} (${reasonText})\n`);
-          }
-          if (detailsToDisplay.length > maxDisplayedSymlinks) {
+          const displayed = detailEntries.slice(
+            0,
+            MAX_DISPLAYED_SKIPPED_SYMLINKS,
+          );
+          for (const entry of displayed) {
             stdout.write(
-              `  ... and ${detailsToDisplay.length - maxDisplayedSymlinks} more skipped symlink(s).\n`,
+              `  - ${entry.path} (${formatSkippedSymlinkReason(entry.reason)})\n`,
             );
+          }
+          const remaining = detailEntries.length - displayed.length;
+          if (remaining > 0) {
+            stdout.write(`  ... and ${remaining} more\n`);
           }
         }
         if (shareLink) {

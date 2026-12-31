@@ -144,13 +144,17 @@
       if (active) slide(entry.box, entry.pill, active);
     });
   }
+  function restartAnimationClass(el, className) {
+    if (!el) return;
+    el.classList.remove(className);
+    void el.offsetWidth;
+    el.classList.add(className);
+  }
   function animateRows(selector) {
     if (reduced) return;
     document.querySelectorAll(selector).forEach((row) => {
       if (row.hidden) return;
-      row.classList.remove('is-entering');
-      void row.offsetWidth;
-      row.classList.add('is-entering');
+      restartAnimationClass(row, 'is-entering');
     });
   }
 
@@ -242,6 +246,41 @@
       btn.setAttribute('aria-pressed', String(active));
     });
   }
+  function syncTabList(tabs, isActiveFn) {
+    let active = null;
+    tabs.forEach((tab) => {
+      const isActive = Boolean(isActiveFn(tab));
+      tab.classList.toggle('is-active', isActive);
+      tab.setAttribute('aria-selected', String(isActive));
+      tab.setAttribute('tabindex', isActive ? '0' : '-1');
+      if (isActive) active = tab;
+    });
+    return active;
+  }
+  function bindRovingTablist(tabs, onSelect) {
+    tabs.forEach((tab, idx) => {
+      tab.addEventListener('click', () => onSelect(tab));
+      tab.addEventListener('keydown', (e) => {
+        if (e.altKey || e.ctrlKey || e.metaKey) return;
+        let nextIdx = -1;
+        if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+        else if (e.key === 'ArrowLeft')
+          nextIdx = (idx - 1 + tabs.length) % tabs.length;
+        else if (e.key === 'Home') nextIdx = 0;
+        else if (e.key === 'End') nextIdx = tabs.length - 1;
+        if (nextIdx === -1) return;
+        e.preventDefault();
+        const nextTab = tabs[nextIdx];
+        onSelect(nextTab);
+        nextTab.focus();
+      });
+    });
+  }
+  function formatItemBadgeLabel(item) {
+    if (item.locked) return 'LOCK';
+    if (item.kind === 'folder') return 'DIR';
+    return item.ext.slice(0, 4);
+  }
   function savePrefs() {
     writeJson(PREFS_KEY, prefs);
   }
@@ -300,22 +339,14 @@
   });
   document.getElementById('theme-toggle')?.addEventListener('click', (e) => {
     const btn = e.currentTarget;
-    if (!reduced) {
-      btn.classList.remove('is-spinning');
-      void btn.offsetWidth;
-      btn.classList.add('is-spinning');
-    }
+    if (!reduced) restartAnimationClass(btn, 'is-spinning');
     const next = html.classList.contains('dark') ? 'light' : 'dark';
     applyTheme(next);
     toast(next === 'light' ? 'Light mode' : 'Dark mode');
   });
   document.querySelectorAll('.swatch').forEach((b) =>
     b.addEventListener('click', () => {
-      if (!reduced) {
-        b.classList.remove('is-bounce');
-        void b.offsetWidth;
-        b.classList.add('is-bounce');
-      }
+      if (!reduced) restartAnimationClass(b, 'is-bounce');
       applyAccent(b.dataset.accent);
       toast(`${ACCENTS[curAccent]} accent`);
     }),
@@ -369,6 +400,19 @@
     let box = host.querySelector(':scope > [data-copy-fallback]');
     const multiline = text.includes('\n');
     const desiredTag = multiline ? 'TEXTAREA' : 'INPUT';
+    const createFallbackField = (inputId) => {
+      const field = document.createElement(multiline ? 'textarea' : 'input');
+      field.id = inputId;
+      field.className = 'copy-fallback-input';
+      field.readOnly = true;
+      if (multiline) {
+        field.rows = Math.min(6, Math.max(2, text.split('\n').length));
+      } else {
+        field.type = 'text';
+      }
+      field.addEventListener('click', () => selectFieldContents(field));
+      return field;
+    };
     if (!box) {
       copyFallbackSeq += 1;
       const inputId = `copy-fallback-input-${copyFallbackSeq}`;
@@ -402,17 +446,7 @@
       head.append(lbl, closeBtn);
       box.appendChild(head);
 
-      const field = document.createElement(multiline ? 'textarea' : 'input');
-      field.id = inputId;
-      field.className = 'copy-fallback-input';
-      field.readOnly = true;
-      if (multiline) {
-        field.rows = Math.min(6, Math.max(2, text.split('\n').length));
-      } else {
-        field.type = 'text';
-      }
-      field.addEventListener('click', () => selectFieldContents(field));
-      box.appendChild(field);
+      box.appendChild(createFallbackField(inputId));
 
       if (insertBefore && insertBefore.parentNode === host) {
         host.insertBefore(box, insertBefore);
@@ -422,18 +456,7 @@
     } else {
       const existingField = box.querySelector('.copy-fallback-input');
       if (existingField && existingField.tagName !== desiredTag) {
-        const inputId = existingField.id;
-        const field = document.createElement(multiline ? 'textarea' : 'input');
-        field.id = inputId;
-        field.className = 'copy-fallback-input';
-        field.readOnly = true;
-        if (multiline) {
-          field.rows = Math.min(6, Math.max(2, text.split('\n').length));
-        } else {
-          field.type = 'text';
-        }
-        field.addEventListener('click', () => selectFieldContents(field));
-        existingField.replaceWith(field);
+        existingField.replaceWith(createFallbackField(existingField.id));
       }
     }
     const field = box.querySelector('.copy-fallback-input');
@@ -447,6 +470,21 @@
     box.hidden = false;
     selectFieldContents(field);
     return box;
+  }
+
+  async function writeClipboardText(text) {
+    try {
+      if (
+        !navigator.clipboard ||
+        typeof navigator.clipboard.writeText !== 'function'
+      ) {
+        return false;
+      }
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async function copyWithFeedback({
@@ -470,19 +508,7 @@
     const prevTimer = trigger ? copyButtonTimers.get(trigger) : null;
     if (prevTimer) window.clearTimeout(prevTimer);
 
-    let copied = false;
-    try {
-      if (
-        !navigator.clipboard ||
-        typeof navigator.clipboard.writeText !== 'function'
-      ) {
-        throw new Error('Clipboard API unavailable');
-      }
-      await navigator.clipboard.writeText(text);
-      copied = true;
-    } catch {
-      copied = false;
-    }
+    const copied = await writeClipboardText(text);
 
     if (copied) {
       trigger?.classList.remove('is-copy-error');
@@ -1207,11 +1233,7 @@
       row.className = 'demo-vrow';
       const badge = document.createElement('span');
       badge.className = `demo-ext${item.locked ? ' is-locked' : item.kind === 'folder' ? ' is-folder' : ''}`;
-      badge.textContent = item.locked
-        ? 'LOCK'
-        : item.kind === 'folder'
-          ? 'DIR'
-          : item.ext.slice(0, 4);
+      badge.textContent = formatItemBadgeLabel(item);
       const meta = document.createElement('div');
       meta.className = 'demo-vmeta';
       const nm = document.createElement('strong');
@@ -1343,11 +1365,7 @@
     }
     xferSlot.hidden = false;
     if (xferExtEl) {
-      xferExtEl.textContent = active.locked
-        ? 'LOCK'
-        : active.kind === 'folder'
-          ? 'DIR'
-          : active.ext.slice(0, 4);
+      xferExtEl.textContent = formatItemBadgeLabel(active);
     }
     if (xferNameEl) xferNameEl.textContent = active.name;
     const queuedCount = s.transferQueue.length;
@@ -1798,11 +1816,7 @@
       box.value = box.value.replace(/\D/g, '').slice(0, 1);
       const nextPin = pinBoxes.map((b) => b.value || '0').join('');
       store.dispatch({ type: 'SET_PIN', pin: nextPin });
-      if (!reduced) {
-        box.classList.remove('is-typed');
-        void box.offsetWidth;
-        box.classList.add('is-typed');
-      }
+      if (!reduced) restartAnimationClass(box, 'is-typed');
       if (box.value && pinBoxes[idx + 1]) pinBoxes[idx + 1].focus();
     });
     box.addEventListener('keydown', (e) => {
@@ -1830,17 +1844,6 @@
     demoBox.classList.toggle('fade-left', demoBox.scrollLeft > 2);
     demoBox.classList.toggle('fade-right', demoBox.scrollLeft < maxScroll - 2);
   }
-  function syncDemoSlider(target) {
-    if (!demoBox || !demoSlider || !target) return;
-    if (!target.offsetWidth || !target.offsetHeight) return;
-    const left = target.offsetLeft;
-    const top = target.offsetTop;
-    demoSlider.style.width = `${target.offsetWidth}px`;
-    demoSlider.style.height = `${target.offsetHeight}px`;
-    demoSlider.style.transform = `translate3d(${left}px, ${top}px, 0)`;
-    demoSlider.style.opacity = '1';
-    demoBox.classList.add('has-slider');
-  }
   demoBox?.addEventListener('scroll', updateDemoTabFades, { passive: true });
   function renderDemoTab(
     s = store.getState(),
@@ -1849,14 +1852,7 @@
     const next = DEMO_TABS.includes(s.activeDemoTab)
       ? s.activeDemoTab
       : 'transfer';
-    let active = null;
-    demoTabs.forEach((t) => {
-      const m = t.dataset.demo === next;
-      t.classList.toggle('is-active', m);
-      t.setAttribute('aria-selected', String(m));
-      t.setAttribute('tabindex', m ? '0' : '-1');
-      if (m) active = t;
-    });
+    const active = syncTabList(demoTabs, (t) => t.dataset.demo === next);
     demoPanels.forEach((p) => {
       p.hidden = p.dataset.demoPanel !== next;
     });
@@ -1865,38 +1861,18 @@
         active.scrollIntoView({ inline: 'nearest', block: 'nearest' });
       }
       window.requestAnimationFrame(() => {
-        syncDemoSlider(active);
+        slide(demoBox, demoSlider, active);
         updateDemoTabFades();
       });
     }
   }
-  demoTabs.forEach((t, idx) => {
-    t.addEventListener('click', () =>
-      store.dispatch({
-        type: 'SET_DEMO_TAB',
-        tab: t.dataset.demo,
-        scrollIntoView: true,
-      }),
-    );
-    t.addEventListener('keydown', (e) => {
-      if (e.altKey || e.ctrlKey || e.metaKey) return;
-      let nextIdx = -1;
-      if (e.key === 'ArrowRight') nextIdx = (idx + 1) % demoTabs.length;
-      else if (e.key === 'ArrowLeft')
-        nextIdx = (idx - 1 + demoTabs.length) % demoTabs.length;
-      else if (e.key === 'Home') nextIdx = 0;
-      else if (e.key === 'End') nextIdx = demoTabs.length - 1;
-      if (nextIdx === -1) return;
-      e.preventDefault();
-      const nextTab = demoTabs[nextIdx];
-      store.dispatch({
-        type: 'SET_DEMO_TAB',
-        tab: nextTab.dataset.demo,
-        scrollIntoView: true,
-      });
-      nextTab.focus();
-    });
-  });
+  bindRovingTablist(demoTabs, (tab) =>
+    store.dispatch({
+      type: 'SET_DEMO_TAB',
+      tab: tab.dataset.demo,
+      scrollIntoView: true,
+    }),
+  );
 
   // Pair Modal & Live Join URL Renderer (single source of truth via store.getJoinUrl())
   const pairModal = document.getElementById('pair-modal');
@@ -2153,11 +2129,10 @@
     });
     const vt = document.getElementById('vault-view-toggle');
     if (vt) vt.textContent = s.vaultGrid ? 'List' : 'Grid';
-    document.querySelectorAll('[data-vfilter]').forEach((x) => {
-      const active = x.dataset.vfilter === s.vaultFilter;
-      x.classList.toggle('is-active', active);
-      x.setAttribute('aria-pressed', String(active));
-    });
+    syncPressedGroup(
+      '[data-vfilter]',
+      (x) => x.dataset.vfilter === s.vaultFilter,
+    );
     const ipInp = document.getElementById('qs-ip');
     const portInp = document.getElementById('qs-port');
     if (ipInp && document.activeElement !== ipInp) ipInp.value = s.qsIp;
@@ -2177,15 +2152,18 @@
   const bentoPctEl = document.getElementById('live-xfer-pct');
   const bentoMeta = document.getElementById('live-xfer-meta');
   const bentoPauseBtn = document.getElementById('bento-pause-btn');
+  function renderBentoProgress(pct, metaText) {
+    if (bentoBar) {
+      bentoBar.style.width = `${pct}%`;
+      bentoBar.setAttribute('aria-valuenow', String(pct));
+    }
+    if (bentoPctEl) bentoPctEl.textContent = pct >= 100 ? 'Saved' : `${pct}%`;
+    if (bentoMeta) bentoMeta.textContent = metaText;
+  }
   function resetBentoTransfer() {
     bentoPct = 48;
     bentoPaused = false;
-    if (bentoBar) {
-      bentoBar.style.width = '48%';
-      bentoBar.setAttribute('aria-valuenow', '48');
-    }
-    if (bentoPctEl) bentoPctEl.textContent = '48%';
-    if (bentoMeta) bentoMeta.textContent = '128 MB · 118 MB/s · Local LAN';
+    renderBentoProgress(48, '128 MB · 118 MB/s · Local LAN');
     if (bentoPauseBtn) {
       bentoPauseBtn.textContent = 'Pause';
       bentoPauseBtn.disabled = Boolean(reduced);
@@ -2201,13 +2179,12 @@
     window.setInterval(() => {
       if (document.hidden || bentoPaused) return;
       bentoPct = bentoPct >= 100 ? 10 : bentoPct + 4;
-      bentoBar.style.width = `${bentoPct}%`;
-      bentoBar.setAttribute('aria-valuenow', String(bentoPct));
-      bentoPctEl.textContent = bentoPct >= 100 ? 'Saved' : `${bentoPct}%`;
-      bentoMeta.textContent =
+      renderBentoProgress(
+        bentoPct,
         bentoPct >= 100
           ? '128 MB · Delivered locally'
-          : `128 MB · ${112 + (bentoPct % 14)} MB/s · Local LAN`;
+          : `128 MB · ${112 + (bentoPct % 14)} MB/s · Local LAN`,
+      );
     }, 180);
   }
   bentoPauseBtn?.addEventListener('click', (e) => {
@@ -2219,22 +2196,12 @@
     if (reduced) {
       bentoPct = 100;
       bentoPaused = false;
-      if (bentoBar) {
-        bentoBar.style.width = '100%';
-        bentoBar.setAttribute('aria-valuenow', '100');
-      }
-      if (bentoPctEl) bentoPctEl.textContent = 'Saved';
-      if (bentoMeta) bentoMeta.textContent = '128 MB · Delivered locally';
+      renderBentoProgress(100, '128 MB · Delivered locally');
       return;
     }
     bentoPct = 0;
     bentoPaused = false;
-    if (bentoBar) {
-      bentoBar.style.width = '0%';
-      bentoBar.setAttribute('aria-valuenow', '0');
-    }
-    if (bentoPctEl) bentoPctEl.textContent = '0%';
-    if (bentoMeta) bentoMeta.textContent = '128 MB · 112 MB/s · Local LAN';
+    renderBentoProgress(0, '128 MB · 112 MB/s · Local LAN');
     if (bentoPauseBtn) bentoPauseBtn.textContent = 'Pause';
   });
 
@@ -2290,9 +2257,7 @@
     if (pinState.status === 'unlocked') {
       toast('Room PIN verified');
     } else {
-      bentoPinInput?.classList.remove('pin-shake');
-      void bentoPinInput?.offsetWidth;
-      bentoPinInput?.classList.add('pin-shake');
+      restartAnimationClass(bentoPinInput, 'pin-shake');
       toast('PIN mismatch');
     }
   });
@@ -2307,11 +2272,7 @@
   // Download OS filter
   function renderDlFilter(s = store.getState()) {
     const next = DL_FILTERS.includes(s.dlFilter) ? s.dlFilter : 'all';
-    document.querySelectorAll('[data-dlfilter]').forEach((x) => {
-      const active = x.dataset.dlfilter === next;
-      x.classList.toggle('is-active', active);
-      x.setAttribute('aria-pressed', String(active));
-    });
+    syncPressedGroup('[data-dlfilter]', (x) => x.dataset.dlfilter === next);
     syncPillGroup(document.getElementById('dl-filters'));
     document.querySelectorAll('.dl-card .vault-row').forEach((r) => {
       r.hidden = next !== 'all' && r.dataset.osCat !== next;
@@ -2370,14 +2331,7 @@
     const e = getCmds(s)[curTerm];
     if (termCode) termCode.textContent = e.code;
     if (termNote) termNote.textContent = e.note;
-    let active = null;
-    termTabs.forEach((t) => {
-      const m = t.dataset.term === curTerm;
-      t.classList.toggle('is-active', m);
-      t.setAttribute('aria-selected', String(m));
-      t.setAttribute('tabindex', m ? '0' : '-1');
-      if (m) active = t;
-    });
+    const active = syncTabList(termTabs, (t) => t.dataset.term === curTerm);
     if (active) {
       if (termPanel && active.id) {
         termPanel.setAttribute('aria-labelledby', active.id);
@@ -2385,25 +2339,9 @@
       slide(termBox, termSlider, active);
     }
   }
-  termTabs.forEach((t, idx) => {
-    t.addEventListener('click', () =>
-      store.dispatch({ type: 'SET_TERM_TAB', tab: t.dataset.term }),
-    );
-    t.addEventListener('keydown', (e) => {
-      if (e.altKey || e.ctrlKey || e.metaKey) return;
-      let nextIdx = -1;
-      if (e.key === 'ArrowRight') nextIdx = (idx + 1) % termTabs.length;
-      else if (e.key === 'ArrowLeft')
-        nextIdx = (idx - 1 + termTabs.length) % termTabs.length;
-      else if (e.key === 'Home') nextIdx = 0;
-      else if (e.key === 'End') nextIdx = termTabs.length - 1;
-      if (nextIdx === -1) return;
-      e.preventDefault();
-      const nextTab = termTabs[nextIdx];
-      store.dispatch({ type: 'SET_TERM_TAB', tab: nextTab.dataset.term });
-      nextTab.focus();
-    });
-  });
+  bindRovingTablist(termTabs, (tab) =>
+    store.dispatch({ type: 'SET_TERM_TAB', tab: tab.dataset.term }),
+  );
   document.getElementById('qs-ip')?.addEventListener('input', (e) => {
     store.dispatch({ type: 'SET_QS_IP', ip: e.target.value });
   });
@@ -2531,20 +2469,18 @@
   });
 
   // Inline SHA-256 checksums drawer
-  const csToggle = document.getElementById('toggle-checksums');
-  const csDrawer = document.getElementById('checksum-drawer');
-  csToggle?.addEventListener('click', () => {
-    const open = csDrawer.hidden;
-    csDrawer.hidden = !open;
-    csToggle.setAttribute('aria-expanded', String(open));
-  });
-  const betaCsToggle = document.getElementById('toggle-beta-checksums');
-  const betaCsDrawer = document.getElementById('beta-checksum-drawer');
-  betaCsToggle?.addEventListener('click', () => {
-    const open = betaCsDrawer.hidden;
-    betaCsDrawer.hidden = !open;
-    betaCsToggle.setAttribute('aria-expanded', String(open));
-  });
+  function bindDisclosureToggle(toggleId, drawerId) {
+    const toggle = document.getElementById(toggleId);
+    const drawerEl = document.getElementById(drawerId);
+    if (!toggle || !drawerEl) return;
+    toggle.addEventListener('click', () => {
+      const open = drawerEl.hidden;
+      drawerEl.hidden = !open;
+      toggle.setAttribute('aria-expanded', String(open));
+    });
+  }
+  bindDisclosureToggle('toggle-checksums', 'checksum-drawer');
+  bindDisclosureToggle('toggle-beta-checksums', 'beta-checksum-drawer');
   document.querySelectorAll('[data-copy-hash]').forEach((b) =>
     b.addEventListener('click', () => {
       copyWithFeedback({
@@ -3021,34 +2957,23 @@
   const mobileFallbackWrap = document.getElementById('mobile-handoff-fallback');
   const mobileFallbackInput = document.getElementById('mobile-handoff-url');
   const defaultMobileCopyLabel = mobileCopyLabel?.textContent || 'Copy Link';
-  let mobileCopyTimer = null;
 
   function revealMobileFallbackUrl(url) {
     if (!mobileFallbackWrap || !mobileFallbackInput) return;
     mobileFallbackInput.value = url;
     mobileFallbackWrap.hidden = false;
-    mobileFallbackInput.focus();
-    mobileFallbackInput.select();
-    try {
-      mobileFallbackInput.setSelectionRange(0, url.length);
-    } catch {
-      /* ignore */
-    }
+    selectFieldContents(mobileFallbackInput);
   }
 
   async function copyMobileShareUrl() {
     const url = getCanonicalShareUrl();
-    try {
-      if (!navigator.clipboard?.writeText)
-        throw new Error('Clipboard unavailable');
-      await navigator.clipboard.writeText(url);
+    if (await writeClipboardText(url)) {
       toast('Link copied — open it on your desktop');
       return true;
-    } catch {
-      revealMobileFallbackUrl(url);
-      toast('Select and copy the link below for desktop');
-      return false;
     }
+    revealMobileFallbackUrl(url);
+    toast('Select and copy the link below for desktop');
+    return false;
   }
 
   mobileShareBtn?.addEventListener('click', async () => {
@@ -3074,25 +2999,19 @@
     const ok = await copyMobileShareUrl();
     if (ok && mobileCopyLabel) {
       mobileCopyLabel.textContent = 'Copied';
-      if (mobileCopyTimer) window.clearTimeout(mobileCopyTimer);
-      mobileCopyTimer = window.setTimeout(() => {
+      const prevTimer = copyButtonTimers.get(mobileCopyBtn);
+      if (prevTimer) window.clearTimeout(prevTimer);
+      const timer = window.setTimeout(() => {
         mobileCopyLabel.textContent = defaultMobileCopyLabel;
-        mobileCopyTimer = null;
+        copyButtonTimers.delete(mobileCopyBtn);
       }, 1400);
+      copyButtonTimers.set(mobileCopyBtn, timer);
     }
   });
 
-  mobileFallbackInput?.addEventListener('click', () => {
-    mobileFallbackInput.select();
-    try {
-      mobileFallbackInput.setSelectionRange(
-        0,
-        mobileFallbackInput.value.length,
-      );
-    } catch {
-      /* ignore */
-    }
-  });
+  mobileFallbackInput?.addEventListener('click', () =>
+    selectFieldContents(mobileFallbackInput),
+  );
 
   async function detectVisitorOs() {
     const ua = navigator.userAgent || '';
@@ -3247,7 +3166,7 @@
   function syncSliders() {
     const aD = demoTabs.find((t) => t.classList.contains('is-active'));
     const aT = termTabs.find((t) => t.classList.contains('is-active'));
-    if (aD) syncDemoSlider(aD);
+    if (aD) slide(demoBox, demoSlider, aD);
     if (aT) slide(termBox, termSlider, aT);
     if (curNav) slide(navBox, navPill, curNav);
     updateDemoTabFades();

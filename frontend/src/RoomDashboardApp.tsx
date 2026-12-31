@@ -119,6 +119,7 @@ import {
   persistPwaInstallDismissed,
   readPwaInstallDismissed,
   resolvePwaInstallBannerMode,
+  triggerPwaInstallPrompt,
   type BeforeInstallPromptEvent,
 } from './utils/pwaInstall';
 
@@ -139,11 +140,16 @@ import { TransferManagerProvider } from './contexts/TransferManagerContext';
 import { useTransferManager } from './hooks/useTransferManager';
 import type { TransferEncryptedSource } from './utils/transferManager';
 import { isWebCryptoAvailable } from './utils/e2ee';
-import {
-  consumeStagedShares,
-  formatSharedText,
-  readAndClearShareQueryParams,
+import type {
+  LaunchQueueLike,
+  ShareQueryState,
 } from './utils/shareTarget';
+
+let shareTargetModulePromise: Promise<typeof import('./utils/shareTarget')> | null = null;
+const loadShareTarget = () => {
+  shareTargetModulePromise ??= import('./utils/shareTarget');
+  return shareTargetModulePromise;
+};
 
 type ConnectionStatusBannerIconTone = 'danger' | 'warning';
 
@@ -835,8 +841,12 @@ const RoomDashboardContent: React.FC = () => {
     });
   }, []);
   const [encryptPassphrase, setEncryptPassphrase] = useState('');
-  const [initialShareState] = useState(() => readAndClearShareQueryParams());
+  const [initialShareTarget, setInitialShareTarget] = useState<'files' | 'text' | null>(null);
   const isConsumingShareRef = useRef(false);
+  const pendingShareRecheckRef = useRef(false);
+  const lastShareNoticeRef = useRef<{ key: string; at: number } | null>(null);
+  const consumePendingSharesRef = useRef<() => void>(() => {});
+  const handleRuntimeShareLaunchRef = useRef<(shareState: ShareQueryState) => void>(() => {});
   const stageIncomingFilesRef = useRef<((items: TraversedFile[] | FileList | File[], isFromInput?: boolean, explicitTargetIds?: string[]) => void) | null>(null);
   const [copiedLatestClip, setCopiedLatestClip] = useState(false);
   const lastSyncedClipRef = useRef<string>(clipboardItems[0]?.text || '');
@@ -1531,16 +1541,17 @@ const RoomDashboardContent: React.FC = () => {
   }, []);
 
   const handleInstallPwa = async () => {
-    if (!deferredPrompt) {
-      const hintKey = getPwaInstallHintKey({ isAndroid, isIos: isIosDevice() });
-      showToast(t(hintKey), 'info');
-      return;
-    }
-    await deferredPrompt.prompt();
-    const { outcome } = await deferredPrompt.userChoice;
+    const promptEvent = deferredPrompt;
+    const outcome = await triggerPwaInstallPrompt(promptEvent, () => {
+      setDeferredPrompt((current) => (current === promptEvent ? null : current));
+    });
     if (outcome === 'accepted') {
       showToast(t('app.airbridgeInstalled'), 'success');
-      setDeferredPrompt(null);
+      return;
+    }
+    if (outcome === 'unavailable' || outcome === 'error') {
+      const hintKey = getPwaInstallHintKey({ isAndroid, isIos: isIosDevice() });
+      showToast(t(hintKey), 'info');
     }
   };
 
@@ -1658,28 +1669,31 @@ const RoomDashboardContent: React.FC = () => {
     } catch { }
   }, [activeTab]);
 
-  // Handle share_error query parameter on initial load
-  useEffect(() => {
-    if (initialShareState.shareError === 'storage_failed') {
-      showToast(t('app.shareStorageFailed'), 'error');
-    }
-  }, [initialShareState.shareError, showToast, t]);
+  const showDeduplicatedShareNotice = useCallback(
+    (key: 'app.shareStorageFailed' | 'app.enterPinToCompleteShare', tone: 'error' | 'info') => {
+      const now = Date.now();
+      const last = lastShareNoticeRef.current;
+      if (last && last.key === key && now - last.at < 1500) {
+        return;
+      }
+      lastShareNoticeRef.current = { key, at: now };
+      showToast(t(key), tone);
+    },
+    [showToast, t],
+  );
 
-  // Notify user if they shared content while Office PIN lock is active
-  useEffect(() => {
-    if (initialShareState.shareTarget && isOfficeLocked) {
-      showToast(t('app.enterPinToCompleteShare'), 'info');
+  const consumePendingShares = useCallback(() => {
+    if (!isAuthenticated || isOfficeLocked) return;
+    if (isConsumingShareRef.current) {
+      pendingShareRecheckRef.current = true;
+      return;
     }
-  }, [initialShareState.shareTarget, isOfficeLocked, showToast, t]);
-
-  // Consume staged IndexedDB share target payloads once the session is authenticated
-  useEffect(() => {
-    if (!isAuthenticated || isOfficeLocked || isConsumingShareRef.current) return;
 
     isConsumingShareRef.current = true;
 
-    consumeStagedShares()
-      .then(async (records) => {
+    loadShareTarget()
+      .then(async ({ consumeStagedShares, formatSharedText }) => {
+        const records = await consumeStagedShares();
         if (records.length === 0) return;
 
         const stagedFiles: TraversedFile[] = [];
@@ -1734,8 +1748,120 @@ const RoomDashboardContent: React.FC = () => {
       })
       .finally(() => {
         isConsumingShareRef.current = false;
+        if (pendingShareRecheckRef.current) {
+          pendingShareRecheckRef.current = false;
+          consumePendingSharesRef.current();
+        }
       });
   }, [isAuthenticated, isOfficeLocked, serverInfo?.isHost, roomSettings.allowClipboard, handleTabChange, showToast, t]);
+
+  useEffect(() => {
+    consumePendingSharesRef.current = consumePendingShares;
+  }, [consumePendingShares]);
+
+  const handleRuntimeShareLaunch = useCallback(
+    (shareState: ShareQueryState) => {
+      if (shareState.shareError === 'storage_failed') {
+        showDeduplicatedShareNotice('app.shareStorageFailed', 'error');
+        return;
+      }
+      if (!shareState.shareTarget) return;
+      if (isOfficeLocked) {
+        showDeduplicatedShareNotice('app.enterPinToCompleteShare', 'info');
+        return;
+      }
+      if (isAuthenticated) {
+        consumePendingShares();
+      }
+    },
+    [isAuthenticated, isOfficeLocked, consumePendingShares, showDeduplicatedShareNotice],
+  );
+
+  useEffect(() => {
+    handleRuntimeShareLaunchRef.current = handleRuntimeShareLaunch;
+  }, [handleRuntimeShareLaunch]);
+
+  // Notify user if they shared content on initial load while Office PIN lock is active
+  useEffect(() => {
+    if (initialShareTarget && isOfficeLocked) {
+      showDeduplicatedShareNotice('app.enterPinToCompleteShare', 'info');
+    }
+  }, [initialShareTarget, isOfficeLocked, showDeduplicatedShareNotice]);
+
+  // Consume staged IndexedDB share target payloads once the session is authenticated
+  useEffect(() => {
+    consumePendingShares();
+  }, [consumePendingShares]);
+
+  // Handle initial share params and listen for runtime share launches via Launch Handler API, Service Worker messages, and window focus fallback
+  useEffect(() => {
+    let active = true;
+
+    void loadShareTarget().then(({ readAndClearShareQueryParams }) => {
+      if (!active) return;
+      const initial = readAndClearShareQueryParams();
+      if (initial.shareTarget) {
+        setInitialShareTarget(initial.shareTarget);
+      }
+      if (initial.shareError || initial.shareTarget) {
+        handleRuntimeShareLaunchRef.current(initial);
+      }
+    });
+
+    const launchQueue = (window as Window & { launchQueue?: LaunchQueueLike }).launchQueue;
+    if (launchQueue && typeof launchQueue.setConsumer === 'function') {
+      launchQueue.setConsumer((launchParams) => {
+        if (!active) return;
+        const targetUrl = launchParams?.targetURL;
+        if (!targetUrl) return;
+        void loadShareTarget().then(({ parseShareQueryParams }) => {
+          if (!active) return;
+          const parsed = parseShareQueryParams(targetUrl);
+          if (parsed.shareTarget || parsed.shareError) {
+            handleRuntimeShareLaunchRef.current(parsed);
+          }
+        });
+      });
+    }
+
+    const handleServiceWorkerMessage = (event: MessageEvent) => {
+      if (!active) return;
+      void loadShareTarget().then(({ parseServiceWorkerShareMessage }) => {
+        if (!active) return;
+        const parsed = parseServiceWorkerShareMessage(event);
+        if (parsed) {
+          handleRuntimeShareLaunchRef.current(parsed);
+        }
+      });
+    };
+
+    const swContainer = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
+    if (swContainer && typeof swContainer.addEventListener === 'function') {
+      swContainer.addEventListener('message', handleServiceWorkerMessage);
+    }
+
+    const handleWindowFocusCheck = () => {
+      if (!active) return;
+      consumePendingSharesRef.current();
+    };
+
+    const handleVisibilityChange = () => {
+      if (!active || document.visibilityState !== 'visible') return;
+      consumePendingSharesRef.current();
+    };
+
+    window.addEventListener('focus', handleWindowFocusCheck);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      active = false;
+      if (swContainer && typeof swContainer.removeEventListener === 'function') {
+        swContainer.removeEventListener('message', handleServiceWorkerMessage);
+      }
+      window.removeEventListener('focus', handleWindowFocusCheck);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, []);
 
   const deviceApproveButtonRef = useRef<HTMLButtonElement | null>(null);
   const shareAcceptButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -2759,6 +2885,7 @@ const RoomDashboardContent: React.FC = () => {
         <Suspense fallback={<div aria-hidden="true" className="hidden" />}>
           <DirectDropManager
             myDeviceName={deviceName}
+            myDeviceId={myDeviceId}
             sendDirectSignal={sendDirectSignal}
             pendingSend={pendingDirectSend}
             onClearPendingSend={handleClearPendingDirectSend}

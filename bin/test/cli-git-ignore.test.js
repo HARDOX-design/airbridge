@@ -468,20 +468,11 @@ describe('git check-ignore delegation and native fallback', () => {
       );
       assert.equal(followCode, 0, followTextErr.getText());
       const followText = followTextOut.getText();
-      assert.match(followText, /Excluded 2 item\(s\)/);
+      assert.match(followText, /Excluded 2 item\(s\) by \.gitignore rules\./);
       assert.match(followText, /Skipped 4 unsafe or broken symlink\(s\)\./);
-      assert.match(
-        followText,
-        /bundle\/a-broken\.txt \(broken symlink target\)/,
-      );
-      assert.match(
-        followText,
-        /bundle\/b-outside\.txt \(target points outside shared root\)/,
-      );
-      assert.match(
-        followText,
-        /bundle\/real-dir\/c-cycle-root \(symlink cycle detected\)/,
-      );
+      assert.match(followText, /bundle\/a-broken\.txt \(broken target\)/);
+      assert.match(followText, /bundle\/b-outside\.txt \(outside root\)/);
+      assert.match(followText, /bundle\/real-dir\/c-cycle-root \(cycle\)/);
 
       // 3. Default (no --follow-symlinks) with 6 symlinks caps printed list at 5 + overflow count
       const defaultTextOut = createCaptureStream();
@@ -505,10 +496,10 @@ describe('git check-ignore delegation and native fallback', () => {
       );
       assert.equal(defaultCode, 0, defaultTextErr.getText());
       const defaultText = defaultTextOut.getText();
-      assert.match(defaultText, /Excluded 2 item\(s\)/);
+      assert.match(defaultText, /Excluded 2 item\(s\) by \.gitignore rules\./);
       assert.match(defaultText, /Skipped 6 symlink\(s\)/);
-      assert.match(defaultText, /\(symlink following disabled\)/);
-      assert.match(defaultText, /\.\.\. and 1 more skipped symlink\(s\)\./);
+      assert.match(defaultText, /\(not followed\)/);
+      assert.match(defaultText, /\.\.\. and 1 more/);
     } finally {
       if (typeof httpServer.closeAllConnections === 'function') {
         httpServer.closeAllConnections();

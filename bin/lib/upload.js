@@ -40,7 +40,6 @@ const {
   DEFAULT_GIT_CHECK_IGNORE_BATCH_SIZE,
   toPosixPath,
   createGitIgnoreEvaluator,
-  loadNativeAncestorGitignore,
 } = require('./gitIgnore');
 
 const DEFAULT_PARALLEL_THRESHOLD_BYTES = 8 * 1024 * 1024; // 8 MiB
@@ -165,6 +164,41 @@ function isPathWithinRoot(targetPath, rootPath) {
   );
 }
 
+function toPosixRelPath(fromDir, toPath) {
+  const rel = path.relative(fromDir, toPath);
+  if (!rel || rel === '.') return '';
+  return rel.split(path.sep).join('/');
+}
+
+function isIgnorableFsError(err) {
+  return Boolean(
+    err &&
+    (err.code === 'ENOENT' ||
+      err.code === 'EISDIR' ||
+      err.code === 'ENOTDIR' ||
+      err.code === 'EACCES' ||
+      err.code === 'EPERM'),
+  );
+}
+
+function isPathOrAncestorGitignored(layers, repoRelPosix, targetIsDir) {
+  if (!Array.isArray(layers) || layers.length === 0) return false;
+  const cleanRel = String(repoRelPosix || '')
+    .replace(/\\/g, '/')
+    .replace(/^\/+/, '')
+    .replace(/\/+$/, '');
+  if (!cleanRel) return false;
+
+  const segments = cleanRel.split('/');
+  for (let i = 1; i < segments.length; i += 1) {
+    const ancestorRel = segments.slice(0, i).join('/');
+    if (isGitignored(layers, ancestorRel, true)) {
+      return true;
+    }
+  }
+  return isGitignored(layers, cleanRel, targetIsDir);
+}
+
 /**
  * Bounded-concurrency async generator that yields discovered file records while
  * tracking `skippedHidden`, `skippedSymlinks`, and `excludedCount`.
@@ -240,6 +274,8 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
     walkState.skippedSymlinkDetails.push({ path: relPosix, reason });
   }
 
+  const repoRootCache = new Map();
+  const gitignoreLayerCache = new Map();
   const buffer = [];
   let bufferHead = 0;
   const pullWaiters = [];
@@ -422,38 +458,208 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
     track(p);
   }
 
-  async function loadDirGitignoreLayer(dirPath, withinRootPrefix, entries) {
-    const gitignoreEntry = entries.find((e) => e.name === '.gitignore');
-    if (!gitignoreEntry || !gitignoreEntry.isFile()) {
-      return null;
-    }
-    const gitignorePath = path.join(dirPath, '.gitignore');
-    let gitignoreContent = null;
-    try {
-      gitignoreContent = await runLimited(() => {
-        if (stopped) return null;
-        return fs.promises.readFile(gitignorePath, 'utf8');
-      });
-    } catch (err) {
-      if (
-        !err ||
-        (err.code !== 'ENOENT' &&
-          err.code !== 'EISDIR' &&
-          err.code !== 'ENOTDIR')
-      ) {
-        throw err;
-      }
-    }
+  async function readOptionalUtf8File(filePath) {
     if (stopped) return null;
-    if (typeof gitignoreContent === 'string' && gitignoreContent.length > 0) {
-      const layer = compileGitignoreLayer(gitignoreContent, withinRootPrefix);
-      if (layer.rules.length > 0) {
-        return layer;
+    try {
+      const content = await runLimited(() => {
+        if (stopped) return null;
+        return fs.promises.readFile(filePath, 'utf8');
+      });
+      if (stopped) return null;
+      return typeof content === 'string' ? content : null;
+    } catch (err) {
+      if (isIgnorableFsError(err)) {
+        return null;
       }
+      throw err;
     }
+  }
+
+  async function resolveGitInfoExcludePaths(repoRoot, dotGitPath, dotGitStat) {
+    if (dotGitStat.isDirectory()) {
+      return [path.join(dotGitPath, 'info', 'exclude')];
+    }
+    if (!dotGitStat.isFile()) {
+      return [];
+    }
+
+    const dotGitContent = await readOptionalUtf8File(dotGitPath);
+    if (stopped || !dotGitContent) {
+      return [];
+    }
+
+    const match = dotGitContent.match(/^\s*gitdir:\s*(.+?)\s*$/m);
+    if (!match || !match[1]) {
+      return [];
+    }
+
+    const resolvedGitDir = path.resolve(repoRoot, match[1].trim());
+    const excludePaths = [];
+
+    const commondirContent = await readOptionalUtf8File(
+      path.join(resolvedGitDir, 'commondir'),
+    );
+    if (stopped) return [];
+    if (commondirContent && commondirContent.trim()) {
+      const commonGitDir = path.resolve(
+        resolvedGitDir,
+        commondirContent.trim(),
+      );
+      excludePaths.push(path.join(commonGitDir, 'info', 'exclude'));
+    }
+
+    const gitDirExclude = path.join(resolvedGitDir, 'info', 'exclude');
+    if (!excludePaths.includes(gitDirExclude)) {
+      excludePaths.push(gitDirExclude);
+    }
+    return excludePaths;
+  }
+
+  async function findGitRepoContext(startDir) {
+    const visited = [];
+    let current = startDir;
+
+    while (!stopped) {
+      if (repoRootCache.has(current)) {
+        const cached = repoRootCache.get(current);
+        for (const dir of visited) {
+          repoRootCache.set(dir, cached);
+        }
+        return cached;
+      }
+
+      visited.push(current);
+      const dotGitPath = path.join(current, '.git');
+      let dotGitStat = null;
+      try {
+        dotGitStat = await runLimited(() => {
+          if (stopped) return null;
+          return fs.promises.stat(dotGitPath);
+        });
+      } catch (err) {
+        if (!isIgnorableFsError(err)) {
+          throw err;
+        }
+      }
+      if (stopped) return null;
+
+      if (dotGitStat && (dotGitStat.isDirectory() || dotGitStat.isFile())) {
+        const infoExcludePaths = await resolveGitInfoExcludePaths(
+          current,
+          dotGitPath,
+          dotGitStat,
+        );
+        if (stopped) return null;
+        const context = {
+          repoRoot: current,
+          infoExcludePaths,
+        };
+        for (const dir of visited) {
+          repoRootCache.set(dir, context);
+        }
+        return context;
+      }
+
+      const parent = path.dirname(current);
+      if (parent === current) {
+        for (const dir of visited) {
+          repoRootCache.set(dir, null);
+        }
+        return null;
+      }
+      current = parent;
+    }
+
     return null;
   }
 
+  async function loadCompiledGitignoreLayer(filePath, baseRelPosix) {
+    const cacheKey = `${filePath}\0${baseRelPosix}`;
+    if (gitignoreLayerCache.has(cacheKey)) {
+      return gitignoreLayerCache.get(cacheKey);
+    }
+
+    const content = await readOptionalUtf8File(filePath);
+    if (stopped) return null;
+
+    let layer = null;
+    if (typeof content === 'string' && content.length > 0) {
+      const compiled = compileGitignoreLayer(content, baseRelPosix);
+      if (compiled.rules.length > 0) {
+        layer = compiled;
+      }
+    }
+    gitignoreLayerCache.set(cacheKey, layer);
+    return layer;
+  }
+
+  async function loadAncestorGitignoreLayers(
+    repoContext,
+    upToDir,
+    includeUpToDirGitignore,
+  ) {
+    if (!repoContext || stopped) return [];
+    const layers = [];
+
+    for (const infoExcludePath of repoContext.infoExcludePaths) {
+      if (stopped) return [];
+      const layer = await loadCompiledGitignoreLayer(infoExcludePath, '');
+      if (stopped) return [];
+      if (layer) {
+        layers.push(layer);
+      }
+    }
+
+    const relToUpTo = toPosixRelPath(repoContext.repoRoot, upToDir);
+    const segments = relToUpTo ? relToUpTo.split('/') : [];
+    const maxDepth = includeUpToDirGitignore
+      ? segments.length
+      : segments.length - 1;
+
+    let currentDir = repoContext.repoRoot;
+    for (let depth = 0; depth <= maxDepth; depth += 1) {
+      if (stopped) return [];
+      if (depth > 0) {
+        currentDir = path.join(currentDir, segments[depth - 1]);
+      }
+      const baseRelPosix =
+        depth === 0 ? '' : segments.slice(0, depth).join('/');
+      const layer = await loadCompiledGitignoreLayer(
+        path.join(currentDir, '.gitignore'),
+        baseRelPosix,
+      );
+      if (stopped) return [];
+      if (layer) {
+        layers.push(layer);
+      }
+    }
+
+    return layers;
+  }
+
+  async function loadNativeFallbackForDir(dirPath, defaultRelPrefix) {
+    const repoContext = await findGitRepoContext(dirPath);
+    if (stopped) {
+      return { gitRelPrefix: defaultRelPrefix, layers: [] };
+    }
+    if (repoContext) {
+      const gitRelPrefix = toPosixRelPath(repoContext.repoRoot, dirPath);
+      const layers = await loadAncestorGitignoreLayers(
+        repoContext,
+        dirPath,
+        true,
+      );
+      return { gitRelPrefix, layers };
+    }
+    const localLayer = await loadCompiledGitignoreLayer(
+      path.join(dirPath, '.gitignore'),
+      defaultRelPrefix,
+    );
+    return {
+      gitRelPrefix: defaultRelPrefix,
+      layers: localLayer ? [localLayer] : [],
+    };
+  }
   async function processDirectory(task) {
     if (stopped) return;
     await waitForCapacity();
@@ -475,30 +681,33 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
       gitEvaluator &&
       gitEvaluator.isAvailable(),
     );
+
+    let activeGitRelPrefix =
+      typeof task.gitRelPrefix === 'string'
+        ? task.gitRelPrefix
+        : task.withinRootPrefix;
     let activeGitignoreLayers = task.gitignoreLayers || [];
-    let activeWithinRootPrefix = task.withinRootPrefix || '';
 
     if (git && !useGitCli) {
       if (task.useGitCli && !task.nativeFallbackInitialized) {
-        const nativeInfo = await loadNativeAncestorGitignore(
+        const nativeInfo = await loadNativeFallbackForDir(
           task.dirPath,
-          true,
-          cwd,
-          runLimited,
-          { includeTargetDir: true },
+          task.withinRootPrefix,
         );
         if (stopped) return;
         activeGitignoreLayers = nativeInfo.layers;
-        activeWithinRootPrefix = nativeInfo.targetRelPosix;
+        activeGitRelPrefix = nativeInfo.gitRelPrefix;
       } else {
-        const localLayer = await loadDirGitignoreLayer(
-          task.dirPath,
-          activeWithinRootPrefix,
-          entries,
-        );
-        if (stopped) return;
-        if (localLayer) {
-          activeGitignoreLayers = [...activeGitignoreLayers, localLayer];
+        const gitignoreEntry = entries.find((e) => e.name === '.gitignore');
+        if (gitignoreEntry && gitignoreEntry.isFile()) {
+          const localLayer = await loadCompiledGitignoreLayer(
+            path.join(task.dirPath, '.gitignore'),
+            activeGitRelPrefix,
+          );
+          if (stopped) return;
+          if (localLayer) {
+            activeGitignoreLayers = [...activeGitignoreLayers, localLayer];
+          }
         }
       }
     }
@@ -514,8 +723,11 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
 
       const fullPath = path.join(task.dirPath, entry.name);
       const relPosix = `${task.prefixPosix}/${entry.name}`;
-      const relWithinRoot = activeWithinRootPrefix
-        ? `${activeWithinRootPrefix}/${entry.name}`
+      const relWithinRoot = task.withinRootPrefix
+        ? `${task.withinRootPrefix}/${entry.name}`
+        : entry.name;
+      const gitRelPath = activeGitRelPrefix
+        ? `${activeGitRelPrefix}/${entry.name}`
         : entry.name;
 
       if (entry.isSymbolicLink()) {
@@ -525,21 +737,24 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
         }
 
         let realTarget = null;
-        let realpathErr = null;
+        let realpathError = null;
         try {
           realTarget = await runLimited(() => {
             if (stopped) return null;
             return fs.promises.realpath(fullPath);
           });
         } catch (err) {
-          realpathErr = err;
+          realpathError = err;
           realTarget = null;
         }
         if (stopped) return;
         if (!realTarget) {
-          const reason =
-            realpathErr && realpathErr.code === 'ELOOP' ? 'cycle' : 'broken';
-          recordSkippedSymlink(relPosix, reason);
+          recordSkippedSymlink(
+            relPosix,
+            realpathError && realpathError.code === 'ELOOP'
+              ? 'cycle'
+              : 'broken',
+          );
           continue;
         }
         if (
@@ -597,6 +812,7 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
           isDir,
           relPosix,
           relWithinRoot,
+          gitRelPath,
         });
         continue;
       }
@@ -625,12 +841,13 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
         isDir,
         relPosix,
         relWithinRoot,
+        gitRelPath,
       });
     }
 
     const subdirs = [];
 
-    async function emitCandidate(cand, candUseGitCli) {
+    async function emitCandidate(cand, candUseGitCli, candGitRelPath) {
       if (cand.isSymlink) {
         if (cand.isDir) {
           const nextVisited = new Set(task.visitedRealDirs);
@@ -640,6 +857,7 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
             currentRealDir: cand.realTarget,
             prefixPosix: cand.relPosix,
             withinRootPrefix: cand.relWithinRoot,
+            gitRelPrefix: candGitRelPath,
             rootRealPath: task.rootRealPath,
             visitedRealDirs: nextVisited,
             gitignoreLayers: candUseGitCli ? [] : activeGitignoreLayers,
@@ -677,6 +895,7 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
           currentRealDir: childRealDir,
           prefixPosix: cand.relPosix,
           withinRootPrefix: cand.relWithinRoot,
+          gitRelPrefix: candGitRelPath,
           rootRealPath: task.rootRealPath,
           visitedRealDirs: nextVisited,
           gitignoreLayers: candUseGitCli ? [] : activeGitignoreLayers,
@@ -740,7 +959,7 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
                 walkState.excludedCount += 1;
                 continue;
               }
-              await emitCandidate(cand, true);
+              await emitCandidate(cand, true, repoRel || cand.gitRelPath);
             }
             continue;
           }
@@ -750,25 +969,21 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
         }
 
         if (!fallbackLoaded) {
-          const nativeInfo = await loadNativeAncestorGitignore(
+          const nativeInfo = await loadNativeFallbackForDir(
             task.dirPath,
-            true,
-            cwd,
-            runLimited,
-            { includeTargetDir: true },
+            task.withinRootPrefix,
           );
           if (stopped) return;
           activeGitignoreLayers = nativeInfo.layers;
-          activeWithinRootPrefix = nativeInfo.targetRelPosix;
+          activeGitRelPrefix = nativeInfo.gitRelPrefix;
           fallbackLoaded = true;
         }
 
         for (const cand of chunk) {
           if (stopped) return;
-          const relForFallback = activeWithinRootPrefix
-            ? `${activeWithinRootPrefix}/${cand.entry.name}`
+          const relForFallback = activeGitRelPrefix
+            ? `${activeGitRelPrefix}/${cand.entry.name}`
             : cand.entry.name;
-          cand.relWithinRoot = relForFallback;
           if (
             activeGitignoreLayers.length > 0 &&
             isGitignored(activeGitignoreLayers, relForFallback, cand.isDir)
@@ -776,7 +991,7 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
             walkState.excludedCount += 1;
             continue;
           }
-          await emitCandidate(cand, false);
+          await emitCandidate(cand, false, relForFallback);
         }
       }
     } else {
@@ -785,12 +1000,12 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
         if (
           git &&
           activeGitignoreLayers.length > 0 &&
-          isGitignored(activeGitignoreLayers, cand.relWithinRoot, cand.isDir)
+          isGitignored(activeGitignoreLayers, cand.gitRelPath, cand.isDir)
         ) {
           walkState.excludedCount += 1;
           continue;
         }
-        await emitCandidate(cand, false);
+        await emitCandidate(cand, false, cand.gitRelPath);
       }
     }
 
@@ -978,7 +1193,8 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
                 dirPath: target.resolved,
                 currentRealDir: targetRealPath,
                 prefixPosix: target.baseName,
-                withinRootPrefix: repoRel,
+                withinRootPrefix: '',
+                gitRelPrefix: repoRel,
                 rootRealPath,
                 visitedRealDirs: rootRealPath ? new Set([rootRealPath]) : null,
                 gitignoreLayers: [],
@@ -1004,35 +1220,45 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
 
         for (const { target, targetRealPath } of fallbackEntries) {
           if (stopped) return;
-          const isDir = target.type === 'dir';
-          const nativeInfo = await loadNativeAncestorGitignore(
-            target.resolved,
-            isDir,
-            cwd,
-            runLimited,
-            { includeTargetDir: !isDir },
-          );
-          if (stopped) return;
+          if (target.type === 'dir') {
+            let gitRelPrefix = '';
+            let ancestorGitignoreLayers = [];
+            const repoContext = await findGitRepoContext(target.resolved);
+            if (stopped) return;
+            if (repoContext) {
+              gitRelPrefix = toPosixRelPath(
+                repoContext.repoRoot,
+                target.resolved,
+              );
+              ancestorGitignoreLayers = await loadAncestorGitignoreLayers(
+                repoContext,
+                target.resolved,
+                false,
+              );
+              if (stopped) return;
+              if (
+                gitRelPrefix &&
+                isPathOrAncestorGitignored(
+                  ancestorGitignoreLayers,
+                  gitRelPrefix,
+                  true,
+                )
+              ) {
+                walkState.excludedCount += 1;
+                continue;
+              }
+            }
 
-          if (
-            nativeInfo.targetRelPosix &&
-            nativeInfo.layers.length > 0 &&
-            isGitignored(nativeInfo.layers, nativeInfo.targetRelPosix, isDir)
-          ) {
-            walkState.excludedCount += 1;
-            continue;
-          }
-
-          if (isDir) {
             const rootRealPath = followSymlinks ? targetRealPath : null;
             dirQueue.push({
               dirPath: target.resolved,
               currentRealDir: targetRealPath,
               prefixPosix: target.baseName,
-              withinRootPrefix: nativeInfo.targetRelPosix,
+              withinRootPrefix: '',
+              gitRelPrefix,
               rootRealPath,
               visitedRealDirs: rootRealPath ? new Set([rootRealPath]) : null,
-              gitignoreLayers: nativeInfo.layers,
+              gitignoreLayers: ancestorGitignoreLayers,
               useGitCli: false,
               repoRoot: null,
               repoRootReal: null,
@@ -1040,6 +1266,32 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
             });
             wakeDirWaiters();
           } else if (target.type === 'file') {
+            const parentDir = path.dirname(target.resolved);
+            const repoContext = await findGitRepoContext(parentDir);
+            if (stopped) return;
+            if (repoContext) {
+              const repoRelPosix = toPosixRelPath(
+                repoContext.repoRoot,
+                target.resolved,
+              );
+              const ancestorGitignoreLayers = await loadAncestorGitignoreLayers(
+                repoContext,
+                parentDir,
+                true,
+              );
+              if (stopped) return;
+              if (
+                isPathOrAncestorGitignored(
+                  ancestorGitignoreLayers,
+                  repoRelPosix,
+                  false,
+                )
+              ) {
+                walkState.excludedCount += 1;
+                continue;
+              }
+            }
+
             await waitForCapacity();
             if (stopped) return;
             pushItem({
@@ -1231,12 +1483,106 @@ async function abortParallelUpload({
   }
 }
 
+async function computeFileSha256(filePath, signal = null) {
+  if (signal && signal.aborted) {
+    throw createAbortError('Upload cancelled.');
+  }
+  const hash = crypto.createHash('sha256');
+  const stream = fs.createReadStream(filePath);
+  try {
+    for await (const chunk of stream) {
+      if (signal && signal.aborted) {
+        stream.destroy();
+        throw createAbortError('Upload cancelled.');
+      }
+      hash.update(chunk);
+    }
+  } catch (err) {
+    if (isAbortError(err, signal)) {
+      throw createAbortError('Upload cancelled.');
+    }
+    throw err;
+  }
+  return hash.digest('hex');
+}
+
+async function computeBlobSha256(blob, signal = null) {
+  if (signal && signal.aborted) {
+    throw createAbortError('Upload cancelled.');
+  }
+  const hash = crypto.createHash('sha256');
+  if (blob && typeof blob.stream === 'function') {
+    const readable = Readable.fromWeb(blob.stream());
+    try {
+      for await (const chunk of readable) {
+        if (signal && signal.aborted) {
+          readable.destroy();
+          throw createAbortError('Upload cancelled.');
+        }
+        hash.update(chunk);
+      }
+    } catch (err) {
+      if (isAbortError(err, signal)) {
+        throw createAbortError('Upload cancelled.');
+      }
+      throw err;
+    }
+    return hash.digest('hex');
+  }
+  const buf = Buffer.from(await blob.arrayBuffer());
+  if (signal && signal.aborted) {
+    throw createAbortError('Upload cancelled.');
+  }
+  hash.update(buf);
+  return hash.digest('hex');
+}
+
+async function computeAbenc2SessionSha256(fh, session, signal = null) {
+  const hash = crypto.createHash('sha256');
+  hash.update(session.prefixBytes);
+  const prefixLen = session.prefixBytes.length;
+  for (let frameIdx = 0; frameIdx < session.numDataChunks; frameIdx += 1) {
+    if (signal && signal.aborted) {
+      throw createAbortError('Upload cancelled.');
+    }
+    const rangeStart = prefixLen + frameIdx * session.encryptedFrameSize;
+    const rangeEnd = Math.min(
+      session.totalEncryptedSize,
+      rangeStart + session.encryptedFrameSize,
+    );
+    const frameBuf = await encryptAbenc2FileRange(
+      fh,
+      session,
+      rangeStart,
+      rangeEnd,
+    );
+    hash.update(frameBuf);
+  }
+  return hash.digest('hex');
+}
+
+function augmentUploadChecksumError(err) {
+  if (
+    err &&
+    err.statusCode === 400 &&
+    typeof err.message === 'string' &&
+    /checksum mismatch/i.test(err.message)
+  ) {
+    err.code = 'ECHECKSUM';
+    if (!/--no-verify/i.test(err.message)) {
+      err.message = `${err.message}. Retry the upload or pass --no-verify to skip SHA-256 verification.`;
+    }
+  }
+  return err;
+}
+
 async function encryptFileToBlob(fullPath, options) {
   const {
     name,
     plainFileSize,
     passphrase,
     abencChunkSize = ABENC2_DEFAULT_CHUNK_SIZE,
+    computeSha256 = false,
     signal = null,
   } = options;
 
@@ -1251,6 +1597,10 @@ async function encryptFileToBlob(fullPath, options) {
   try {
     fh = await fs.promises.open(fullPath, 'r');
     const parts = [session.prefixBytes];
+    const hash = computeSha256 ? crypto.createHash('sha256') : null;
+    if (hash) {
+      hash.update(session.prefixBytes);
+    }
     const prefixLen = session.prefixBytes.length;
     for (let frameIdx = 0; frameIdx < session.numDataChunks; frameIdx += 1) {
       if (signal && signal.aborted) {
@@ -1267,12 +1617,16 @@ async function encryptFileToBlob(fullPath, options) {
         rangeStart,
         rangeEnd,
       );
+      if (hash) {
+        hash.update(frameBuf);
+      }
       parts.push(frameBuf);
     }
     return {
       blob: new Blob(parts, { type: 'application/octet-stream' }),
       size: session.totalEncryptedSize,
       filename: session.encryptedName,
+      ...(hash ? { sha256: hash.digest('hex') } : {}),
     };
   } finally {
     if (fh) {
@@ -1300,6 +1654,7 @@ async function uploadFileParallel(options) {
     passphrase = null,
     abencChunkSize = ABENC2_DEFAULT_CHUNK_SIZE,
     resume = false,
+    verify = true,
     maxChunkRetries = DEFAULT_CHUNK_MAX_RETRIES,
     retryBaseDelayMs = DEFAULT_CHUNK_RETRY_BASE_MS,
     retryMaxDelayMs = DEFAULT_CHUNK_RETRY_MAX_MS,
@@ -1483,6 +1838,17 @@ async function uploadFileParallel(options) {
       }
     }
 
+    let expectedSha256 = null;
+    if (verify) {
+      expectedSha256 = encryptionSession
+        ? await computeAbenc2SessionSha256(
+            fh,
+            encryptionSession,
+            workerAbortController.signal,
+          )
+        : await computeFileSha256(item.fullPath, workerAbortController.signal);
+    }
+
     const remainingIndices = [];
     for (let i = 0; i < totalChunks; i += 1) {
       if (!receivedSet.has(i)) {
@@ -1583,6 +1949,9 @@ async function uploadFileParallel(options) {
           if (recipientsJson) {
             form.append('recipients', recipientsJson);
           }
+          if (expectedSha256) {
+            form.append('expectedSha256', expectedSha256);
+          }
           form.append('chunk', new Blob([chunkBuf]), uploadFilename);
 
           anyChunkSent = true;
@@ -1608,7 +1977,7 @@ async function uploadFileParallel(options) {
               ) {
                 err.parallelUnsupported = true;
               }
-              throw err;
+              throw augmentUploadChecksumError(err);
             }
 
             if (typeof onChunkBytes === 'function') {
@@ -1750,6 +2119,7 @@ async function uploadSmallBatch(options) {
     encrypt = false,
     passphrase = null,
     abencChunkSize = ABENC2_DEFAULT_CHUNK_SIZE,
+    verify = true,
     maxRetries = DEFAULT_TRANSFER_MAX_RETRIES,
     retryBaseMs = DEFAULT_TRANSFER_RETRY_BASE_MS,
     retryMaxMs = DEFAULT_TRANSFER_RETRY_MAX_MS,
@@ -1790,12 +2160,16 @@ async function uploadSmallBatch(options) {
             name: item.filename,
             plaintextChunkSize: abencChunkSize,
           });
+          const sha256 = verify
+            ? crypto.createHash('sha256').update(enc.bytes).digest('hex')
+            : null;
           return {
             blob: new Blob([enc.bytes], { type: 'application/octet-stream' }),
             filename: enc.encryptedName,
             relativePath: appendEncryptedExtension(item.relativePath),
             size: enc.bytes.length,
             mtimeMs: resolvedMtimeMs,
+            sha256,
           };
         }
         const encFile = await encryptFileToBlob(item.fullPath, {
@@ -1803,6 +2177,7 @@ async function uploadSmallBatch(options) {
           plainFileSize: item.size,
           passphrase,
           abencChunkSize,
+          computeSha256: verify,
           signal,
         });
         return {
@@ -1811,8 +2186,14 @@ async function uploadSmallBatch(options) {
           relativePath: appendEncryptedExtension(item.relativePath),
           size: encFile.size,
           mtimeMs: resolvedMtimeMs,
+          sha256: encFile.sha256 || null,
         };
       }
+      const sha256 = verify
+        ? item.blob !== undefined
+          ? await computeBlobSha256(item.blob, signal)
+          : await computeFileSha256(item.fullPath, signal)
+        : null;
       return {
         blob:
           item.blob !== undefined
@@ -1822,6 +2203,7 @@ async function uploadSmallBatch(options) {
         relativePath: item.relativePath,
         size: Number(item.size) || 0,
         mtimeMs: resolvedMtimeMs,
+        sha256,
       };
     },
     { abortOnError: true },
@@ -1850,6 +2232,9 @@ async function uploadSmallBatch(options) {
   const mtimesJson = mtimes.some((value) => value !== null)
     ? JSON.stringify(mtimes)
     : null;
+  const expectedSha256sJson = verify
+    ? JSON.stringify(preparedItems.map((item) => item.sha256))
+    : null;
   const senderName = sender || os.hostname();
   const hasRecipients = Array.isArray(recipients) && recipients.length > 0;
   const recipientsJson = hasRecipients ? JSON.stringify(recipients) : null;
@@ -1865,6 +2250,9 @@ async function uploadSmallBatch(options) {
     form.append('paths', pathsJson);
     if (mtimesJson !== null) {
       form.append('mtimes', mtimesJson);
+    }
+    if (expectedSha256sJson !== null) {
+      form.append('expectedSha256s', expectedSha256sJson);
     }
     form.append('sender', senderName);
     if (recipientsJson !== null) {
@@ -1971,6 +2359,7 @@ async function uploadSmallBatch(options) {
       payload = await parseJsonResponse(response, 'Upload failed');
       break;
     } catch (err) {
+      augmentUploadChecksumError(err);
       if (isAbortError(err, signal)) {
         throw createAbortError('Upload cancelled.');
       }
@@ -2014,6 +2403,7 @@ async function dispatchParallelUploadItem({
   passphrase,
   abencChunkSize,
   resume,
+  verify = true,
   maxChunkRetries,
   retryBaseDelayMs,
   retryMaxDelayMs,
@@ -2040,6 +2430,7 @@ async function dispatchParallelUploadItem({
       passphrase,
       abencChunkSize,
       resume,
+      verify,
       ...(maxChunkRetries !== undefined ? { maxChunkRetries } : {}),
       ...(retryBaseDelayMs !== undefined ? { retryBaseDelayMs } : {}),
       ...(retryMaxDelayMs !== undefined ? { retryMaxDelayMs } : {}),
@@ -2082,6 +2473,7 @@ async function uploadItems(options) {
     passphrase = null,
     abencChunkSize = ABENC2_DEFAULT_CHUNK_SIZE,
     resume = false,
+    verify = true,
     maxChunkRetries,
     retryBaseDelayMs,
     retryMaxDelayMs,
@@ -2144,6 +2536,7 @@ async function uploadItems(options) {
         passphrase,
         abencChunkSize,
         resume,
+        verify,
         maxChunkRetries,
         retryBaseDelayMs,
         retryMaxDelayMs,
@@ -2209,6 +2602,7 @@ async function uploadItems(options) {
           encrypt,
           passphrase,
           abencChunkSize,
+          verify,
           ...(maxChunkRetries !== undefined
             ? { maxRetries: maxChunkRetries }
             : {}),
@@ -2258,6 +2652,7 @@ async function uploadStdin(options) {
     passphrase = null,
     abencChunkSize = ABENC2_DEFAULT_CHUNK_SIZE,
     resume = false,
+    verify = true,
   } = options;
 
   if (resume) {
@@ -2386,6 +2781,7 @@ async function uploadStdin(options) {
         ...(options.chunkSizeBytes !== undefined ? { chunkSizeBytes } : {}),
         concurrency,
         bandwidthLimiter: limiter,
+        verify,
       });
     }
 
@@ -2419,6 +2815,7 @@ async function uploadStdin(options) {
       signal,
       progress,
       bandwidthLimiter: limiter,
+      verify,
     });
     return res;
   } finally {
@@ -2483,6 +2880,7 @@ async function uploadPathsStreaming(options) {
     passphrase = null,
     abencChunkSize = ABENC2_DEFAULT_CHUNK_SIZE,
     resume = false,
+    verify = true,
     maxChunkRetries,
     retryBaseDelayMs,
     retryMaxDelayMs,
@@ -2591,6 +2989,7 @@ async function uploadPathsStreaming(options) {
           encrypt,
           passphrase,
           abencChunkSize,
+          verify,
           ...(maxChunkRetries !== undefined
             ? { maxRetries: maxChunkRetries }
             : {}),
@@ -2713,6 +3112,7 @@ async function uploadPathsStreaming(options) {
           passphrase,
           abencChunkSize,
           resume,
+          verify,
           maxChunkRetries,
           retryBaseDelayMs,
           retryMaxDelayMs,
