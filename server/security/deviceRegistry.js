@@ -13,6 +13,8 @@ const {
   isCurrentSession,
   verifyDownloadToken,
   isDownloadTokenAllowedRoute,
+  verifyShortcutToken,
+  isShortcutTokenAllowedRoute,
 } = require('./session');
 
 const shouldPersistLockouts =
@@ -550,6 +552,13 @@ function getClientDeviceId(req, options = {}) {
       : allowDlTokenOption === false
         ? false
         : isDownloadTokenAllowedRoute(req);
+  const allowShortcutTokenOption = options && options.allowShortcutToken;
+  const allowShortcutToken =
+    allowShortcutTokenOption === true
+      ? true
+      : allowShortcutTokenOption === false
+        ? false
+        : isShortcutTokenAllowedRoute(req);
 
   const stateVersion = getSessionStateVersion();
   const cookieHeader = req.headers ? req.headers.cookie : undefined;
@@ -557,10 +566,20 @@ function getClientDeviceId(req, options = {}) {
   const deviceTokenHeader = req.headers
     ? req.headers['x-airbridge-device-token']
     : undefined;
+  const shortcutTokenHeader = req.headers
+    ? req.headers['x-airbridge-shortcut-token']
+    : undefined;
   const dlToken =
     allowDlToken && req.query && typeof req.query.dlToken === 'string'
       ? req.query.dlToken
       : '';
+  const rawShortcutToken = allowShortcutToken
+    ? typeof shortcutTokenHeader === 'string' && shortcutTokenHeader.trim()
+      ? shortcutTokenHeader.trim()
+      : typeof authHeader === 'string'
+        ? authHeader.replace(/^Bearer\s+/i, '').trim()
+        : ''
+    : '';
   const remoteIp = getNormalizedRemoteAddress(req);
 
   let result = null;
@@ -573,6 +592,8 @@ function getClientDeviceId(req, options = {}) {
     cached.deviceTokenHeader === deviceTokenHeader &&
     cached.allowDlToken === allowDlToken &&
     cached.dlToken === dlToken &&
+    cached.allowShortcutToken === allowShortcutToken &&
+    cached.rawShortcutToken === rawShortcutToken &&
     cached.remoteIp === remoteIp
   ) {
     result = cached.result;
@@ -589,6 +610,11 @@ function getClientDeviceId(req, options = {}) {
         if (dlPayload && dlPayload.deviceId) {
           result = String(dlPayload.deviceId).trim();
         }
+      } else if (rawShortcutToken) {
+        const shortcutPayload = verifyShortcutToken(rawShortcutToken, remoteIp);
+        if (shortcutPayload && shortcutPayload.deviceId) {
+          result = String(shortcutPayload.deviceId).trim();
+        }
       }
     }
 
@@ -599,6 +625,8 @@ function getClientDeviceId(req, options = {}) {
       deviceTokenHeader,
       allowDlToken,
       dlToken,
+      allowShortcutToken,
+      rawShortcutToken,
       remoteIp,
       result,
     });

@@ -1646,5 +1646,17 @@
   "ws.mediaErrorRateLimited": "Too many media control requests. Please wait a moment.",
   "ws.mediaErrorUnavailable": "This media or volume control is unavailable on the host",
   "ws.mediaErrorInvalid": "Invalid media or volume command",
-  "ws.mediaErrorFailed": "Failed to update host media or volume"
+  "ws.mediaErrorFailed": "Failed to update host media or volume",
+  "app.iosShortcutSetupAction": "Share Sheet",
+  "app.iosShortcutGuideTitle": "iOS Share Sheet Shortcut",
+  "app.iosShortcutGuideSubtitle": "Send photos, files, URLs, and text from Share Sheet without exposing your Room PIN.",
+  "app.iosShortcutUrlLabel": "Upload URL",
+  "app.iosShortcutTokenLabel": "Shortcut Token",
+  "app.iosShortcutTokenLoading": "Minting scoped token...",
+  "app.iosShortcutTokenError": "Could not mint shortcut token. Tap Retry.",
+  "app.iosShortcutStep1": "In Apple Shortcuts, create a Shortcut with Show in Share Sheet enabled.",
+  "app.iosShortcutStep2": "Add Get Contents of URL (POST) with header X-AirBridge-Shortcut-Token and Form (files) or JSON (text/url).",
+  "app.iosShortcutStep3": "Optional: read deepLink from the JSON response and run Open URLs on server URL + deepLink.",
+  "app.shortcutUploadedOne": "Received {count} file from iOS Shortcut",
+  "app.shortcutUploadedMany": "Received {count} files from iOS Shortcut"
 }

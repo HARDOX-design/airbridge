@@ -523,6 +523,25 @@ Yes. Enable **Office Room Protection** from the Dynamic Island header to require
 
 ---
 
+## iOS Share Sheet Shortcut
+
+Because iOS Safari does not implement the Web Share Target API (`share_target`), iPhone and iPad users can send photos, files, URLs, and text directly to AirBridge from the native iOS Share Sheet using an Apple Shortcut backed by a scoped upload token (so your Room PIN is never stored in Shortcuts):
+
+1. Open AirBridge in **iOS Safari** and tap **Share Sheet** on the install banner to mint a scoped **Shortcut Token** and copy your **Upload URL** (`http://<LAN-IP>:5050/api/shortcut-share` or your HTTPS URL).
+2. Open **Apple Shortcuts**, tap **+**, and enable **Show in Share Sheet** for **Images**, **Files**, **URLs**, and **Text**.
+3. Add **Get Contents of URL**:
+   - **URL**: your copied Upload URL (`/api/shortcut-share`)
+   - **Method**: `POST`
+   - **Headers**: `X-AirBridge-Shortcut-Token` set to your minted Shortcut Token
+   - **Request Body**:
+     - For photos/files: **Form** with key `files` (type **File**) set to **Shortcut Input**
+     - For links/text: **JSON** with keys `text` and/or `url` set to **Shortcut Input**
+4. *(Optional deep-link handoff)* Add **Get Dictionary Value** for key `deepLink` from **Contents of URL**, then add **Open URLs** pointing to `http://<LAN-IP>:5050` + `deepLink` so AirBridge opens directly to the **Files**, **Clipboard**, or **Chat** tab.
+
+> **Security:** Shortcut tokens are scoped exclusively to `POST /api/shortcut-share`, respect Office Room PIN / Host Approval and peer upload permissions, and are immediately invalidated whenever the host rotates Office sessions or revokes the device.
+
+---
+
 ## Keyboard Shortcuts
 
 | Key | Function |

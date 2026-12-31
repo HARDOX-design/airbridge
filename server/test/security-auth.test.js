@@ -1633,4 +1633,339 @@ describe('Security & Auth Unit Tests', () => {
       }
     });
   });
+
+  describe('iOS Shortcut tokens & POST /api/shortcut-share', () => {
+    it('issues and verifies scoped shortcut tokens and invalidates them on authVersion rotation or device revocation', () => {
+      const {
+        issueShortcutToken,
+        verifyShortcutToken,
+        revokeDeviceSessions,
+        issueDownloadToken,
+      } = require('../security');
+
+      const token = issueShortcutToken('192.168.1.55', 'ios-device-1', true);
+      const verified = verifyShortcutToken(token, '192.168.1.55');
+      assert.ok(verified);
+      assert.equal(verified.sub, 'shortcut_share');
+      assert.equal(verified.deviceId, 'ios-device-1');
+      assert.equal(verified.approved, true);
+
+      // Rejects IP mismatch
+      assert.equal(verifyShortcutToken(token, '192.168.1.99'), null);
+
+      // Rejects download tokens used as shortcut tokens
+      const dlToken = issueDownloadToken('192.168.1.55', 'ios-device-1', true);
+      assert.equal(verifyShortcutToken(dlToken, '192.168.1.55'), null);
+
+      // Rejects expired tokens
+      const expiredToken = issueShortcutToken(
+        '192.168.1.55',
+        'ios-device-1',
+        true,
+        -1000,
+      );
+      assert.equal(verifyShortcutToken(expiredToken, '192.168.1.55'), null);
+
+      // Revoking the specific device immediately invalidates its shortcut token
+      revokeDeviceSessions('ios-device-1');
+      assert.equal(verifyShortcutToken(token, '192.168.1.55'), null);
+
+      // Issuing a new token after device revocation succeeds, then authVersion rotation revokes it
+      const freshToken = issueShortcutToken(
+        '192.168.1.55',
+        'ios-device-1',
+        true,
+      );
+      assert.ok(verifyShortcutToken(freshToken, '192.168.1.55'));
+      rotateSessions();
+      assert.equal(verifyShortcutToken(freshToken, '192.168.1.55'), null);
+    });
+
+    it('restricts isShortcutTokenAllowedRoute strictly to POST /api/shortcut-share', () => {
+      const { isShortcutTokenAllowedRoute } = require('../security');
+      assert.equal(
+        isShortcutTokenAllowedRoute({
+          method: 'POST',
+          baseUrl: '/api',
+          path: '/shortcut-share',
+        }),
+        true,
+      );
+
+      const disallowed = [
+        { method: 'GET', baseUrl: '/api', path: '/shortcut-share' },
+        { method: 'DELETE', baseUrl: '/api', path: '/shortcut-share' },
+        { method: 'POST', baseUrl: '/api', path: '/upload' },
+        { method: 'POST', baseUrl: '/api', path: '/shortcut-share/extra' },
+        { method: 'POST', baseUrl: '/api', path: '/shortcut-share/../upload' },
+        { method: 'POST', baseUrl: '/api/office', path: '/shortcut-token' },
+        { method: 'POST', baseUrl: '', path: '' },
+      ];
+      for (const reqCase of disallowed) {
+        assert.equal(
+          isShortcutTokenAllowedRoute(reqCase),
+          false,
+          `Expected rejected: ${reqCase.method} ${reqCase.baseUrl}${reqCase.path}`,
+        );
+      }
+    });
+
+    it('accepts shortcut tokens in isAuthorizedRequest only on POST /api/shortcut-share and enforces approval', () => {
+      const {
+        issueShortcutToken,
+        isShortcutTokenAllowedRoute,
+      } = require('../security');
+
+      const state = {
+        officeSecurity: { enabled: true, pin: '4321', requireApproval: true },
+        approvedDevices: ['iphone-approved'],
+        pendingApprovalRequests: [],
+      };
+      const approvedToken = issueShortcutToken(
+        '192.168.1.80',
+        'iphone-approved',
+        true,
+      );
+      const unapprovedToken = issueShortcutToken(
+        '192.168.1.80',
+        'iphone-pending',
+        false,
+      );
+
+      const makeReq = (method, reqPath, token) => ({
+        method,
+        baseUrl: '/api',
+        path: reqPath,
+        socket: { remoteAddress: '192.168.1.80' },
+        headers: { 'x-airbridge-shortcut-token': token },
+        query: {},
+        body: {},
+      });
+
+      assert.equal(
+        isAuthorizedRequest(
+          makeReq('POST', '/shortcut-share', approvedToken),
+          state,
+          { allowShortcutToken: isShortcutTokenAllowedRoute },
+        ),
+        true,
+      );
+
+      // Rejected on other routes even with valid shortcut token
+      assert.equal(
+        isAuthorizedRequest(makeReq('POST', '/upload', approvedToken), state, {
+          allowShortcutToken: isShortcutTokenAllowedRoute,
+        }),
+        false,
+      );
+
+      // Rejected when device is not approved
+      assert.equal(
+        isAuthorizedRequest(
+          makeReq('POST', '/shortcut-share', unapprovedToken),
+          state,
+          { allowShortcutToken: isShortcutTokenAllowedRoute },
+        ),
+        false,
+      );
+
+      // Rejected if host removes device from approvedDevices
+      state.approvedDevices = [];
+      assert.equal(
+        isAuthorizedRequest(
+          makeReq('POST', '/shortcut-share', approvedToken),
+          state,
+          { allowShortcutToken: isShortcutTokenAllowedRoute },
+        ),
+        false,
+      );
+    });
+
+    it('protects POST /api/office/shortcut-token and POST /api/shortcut-token with Office PIN and handles POST /api/shortcut-share payloads', async () => {
+      const multer = require('multer');
+      const { createFilesRouter } = require('../routes/files');
+      const { createShortcutTokenHandler } = require('../routes/office');
+      const {
+        createRequireOfficeAuth,
+        isShortcutTokenAllowedRoute,
+      } = require('../security');
+
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ab-shortcut-'));
+      const uploadsDir = path.join(tmpDir, 'uploads');
+      const chunksDir = path.join(tmpDir, 'chunks');
+      fs.mkdirSync(uploadsDir, { recursive: true });
+      fs.mkdirSync(chunksDir, { recursive: true });
+
+      const state = {
+        officeSecurity: { enabled: true, pin: '2468', requireApproval: false },
+        roomSettings: { allowUploads: true, allowClipboard: true },
+        approvedDevices: [],
+        pendingApprovalRequests: [],
+        targetedFiles: {},
+      };
+      const mockStateStore = {
+        getState: () => state,
+        save: async () => {},
+        caseInsensitive: false,
+      };
+      const broadcasted = [];
+      const upload = multer({
+        storage: multer.diskStorage({
+          destination: (_req, _file, cb) => cb(null, uploadsDir),
+          filename: (_req, file, cb) => cb(null, file.originalname),
+        }),
+      });
+
+      const app = express();
+      app.use(express.json());
+      app.use(
+        '/api/office',
+        createOfficeRouter({ stateStore: mockStateStore, broadcast: () => {} }),
+      );
+      app.post(
+        '/api/shortcut-token',
+        createShortcutTokenHandler(mockStateStore),
+      );
+      app.use(
+        '/api',
+        createRequireOfficeAuth(() => state, {
+          allowShortcutToken: isShortcutTokenAllowedRoute,
+        }),
+        createFilesRouter({
+          getUploadsDir: () => uploadsDir,
+          storageManager: { getUploadsDir: () => uploadsDir },
+          CHUNKS_TEMP_DIR: chunksDir,
+          upload,
+          stateStore: mockStateStore,
+          invalidateCache: () => {},
+          broadcastFilesUploaded: (files, sender) => {
+            broadcasted.push({ files, sender });
+          },
+          broadcast: () => {},
+        }),
+      );
+
+      const server = http.createServer(app);
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      try {
+        const base = `http://127.0.0.1:${server.address().port}`;
+
+        // 1. Unauthenticated minting fails with 401
+        const unauthMint = await fetch(`${base}/api/shortcut-token`, {
+          method: 'POST',
+          headers: { 'x-airbridge-simulated-peer': '1' },
+        });
+        assert.equal(unauthMint.status, 401);
+
+        // 2. Authenticated minting succeeds and does not expose Room PIN
+        const authedMint = await fetch(`${base}/api/office/shortcut-token`, {
+          method: 'POST',
+          headers: {
+            'x-airbridge-simulated-peer': '1',
+            'x-airbridge-pin': '2468',
+          },
+        });
+        assert.equal(authedMint.status, 200);
+        const mintBody = await authedMint.json();
+        assert.equal(mintBody.success, true);
+        assert.ok(mintBody.token);
+        assert.equal(String(mintBody.token).includes('2468'), false);
+
+        // 3. Shortcut share rejects unauthenticated peer
+        const unauthShare = await fetch(`${base}/api/shortcut-share`, {
+          method: 'POST',
+          headers: {
+            'x-airbridge-simulated-peer': '1',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ text: 'hello' }),
+        });
+        assert.equal(unauthShare.status, 401);
+
+        // 4. Shortcut share accepts text + URL payload and returns deepLink
+        const textShare = await fetch(`${base}/api/shortcut-share`, {
+          method: 'POST',
+          headers: {
+            'x-airbridge-simulated-peer': '1',
+            'x-airbridge-shortcut-token': mintBody.token,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            title: 'Docs',
+            text: 'Check this out',
+            url: 'https://example.com/guide',
+          }),
+        });
+        assert.equal(textShare.status, 200);
+        const textBody = await textShare.json();
+        assert.equal(textBody.success, true);
+        assert.equal(textBody.kind, 'text');
+        assert.ok(textBody.deepLink.startsWith('/?'));
+        const textParams = new URLSearchParams(textBody.deepLink.slice(2));
+        assert.equal(textParams.get('share_target'), 'text');
+        assert.equal(textParams.get('share_title'), 'Docs');
+        assert.equal(textParams.get('share_text'), 'Check this out');
+        assert.equal(textParams.get('share_url'), 'https://example.com/guide');
+
+        // 5. Shortcut share accepts multipart file upload and returns deepLink
+        const form = new FormData();
+        form.append(
+          'files',
+          new Blob(['hello from ios shortcut'], { type: 'text/plain' }),
+          'ios-note.txt',
+        );
+        const fileShare = await fetch(`${base}/api/shortcut-share`, {
+          method: 'POST',
+          headers: {
+            'x-airbridge-simulated-peer': '1',
+            'x-airbridge-shortcut-token': mintBody.token,
+          },
+          body: form,
+        });
+        assert.equal(fileShare.status, 200);
+        const fileBody = await fileShare.json();
+        assert.equal(fileBody.success, true);
+        assert.equal(fileBody.kind, 'files');
+        assert.equal(fileBody.uploadedCount, 1);
+        assert.equal(fileBody.files[0].originalName, 'ios-note.txt');
+        assert.equal(
+          fileBody.deepLink,
+          '/?share_target=files&shortcut_uploaded=1',
+        );
+        assert.equal(broadcasted.length, 1);
+        assert.equal(
+          fs.readFileSync(path.join(uploadsDir, 'ios-note.txt'), 'utf8'),
+          'hello from ios shortcut',
+        );
+
+        // 6. Empty payload returns 400
+        const emptyShare = await fetch(`${base}/api/shortcut-share`, {
+          method: 'POST',
+          headers: {
+            'x-airbridge-simulated-peer': '1',
+            'x-airbridge-shortcut-token': mintBody.token,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({}),
+        });
+        assert.equal(emptyShare.status, 400);
+
+        // 7. Disabling peer uploads enforces 403 via checkUploadAllowedMiddleware
+        state.roomSettings.allowUploads = false;
+        const blockedShare = await fetch(`${base}/api/shortcut-share`, {
+          method: 'POST',
+          headers: {
+            'x-airbridge-simulated-peer': '1',
+            'x-airbridge-shortcut-token': mintBody.token,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ text: 'blocked' }),
+        });
+        assert.equal(blockedShare.status, 403);
+      } finally {
+        await new Promise((resolve) => server.close(resolve));
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+  });
 });

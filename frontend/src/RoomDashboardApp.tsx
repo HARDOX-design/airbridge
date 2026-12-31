@@ -140,7 +140,6 @@ import { useTransferManager } from './hooks/useTransferManager';
 import type { TransferEncryptedSource } from './utils/transferManager';
 import { isWebCryptoAvailable } from './utils/e2ee';
 import {
-  consumeStagedShares,
   formatSharedText,
   readAndClearShareQueryParams,
 } from './utils/shareTarget';
@@ -836,6 +835,7 @@ const RoomDashboardContent: React.FC = () => {
   }, []);
   const [encryptPassphrase, setEncryptPassphrase] = useState('');
   const [initialShareState] = useState(() => readAndClearShareQueryParams());
+  const hasConsumedDeepLinkShareRef = useRef(false);
   const isConsumingShareRef = useRef(false);
   const stageIncomingFilesRef = useRef<((items: TraversedFile[] | FileList | File[], isFromInput?: boolean, explicitTargetIds?: string[]) => void) | null>(null);
   const [copiedLatestClip, setCopiedLatestClip] = useState(false);
@@ -1672,35 +1672,40 @@ const RoomDashboardContent: React.FC = () => {
     }
   }, [initialShareState.shareTarget, isOfficeLocked, showToast, t]);
 
-  // Consume staged IndexedDB share target payloads once the session is authenticated
+  // Consume staged IndexedDB share target payloads and deep-linked iOS Shortcut params once authenticated
   useEffect(() => {
     if (!isAuthenticated || isOfficeLocked || isConsumingShareRef.current) return;
 
     isConsumingShareRef.current = true;
 
-    consumeStagedShares()
-      .then(async (records) => {
-        if (records.length === 0) return;
-
+    import('./utils/shareTargetDb')
+      .then(({ consumeStagedShares }) => consumeStagedShares())
+      .then((records) => {
         const stagedFiles: TraversedFile[] = [];
         const textSnippets: string[] = [];
+        let shortcutUploadedCount = 0;
+
+        if (!hasConsumedDeepLinkShareRef.current) {
+          hasConsumedDeepLinkShareRef.current = true;
+          const deepLinkText = formatSharedText({
+            title: initialShareState.shareTitle || undefined,
+            text: initialShareState.shareText || undefined,
+            url: initialShareState.shareUrl || undefined,
+          });
+          if (deepLinkText) textSnippets.push(deepLinkText);
+          if (initialShareState.shareTarget === 'files' && initialShareState.shortcutUploadedCount) {
+            shortcutUploadedCount = initialShareState.shortcutUploadedCount;
+          }
+        }
 
         for (const rec of records) {
-          if (Array.isArray(rec.files) && rec.files.length > 0) {
+          if (Array.isArray(rec.files)) {
             for (const f of rec.files) {
-              if (f instanceof File) {
-                stagedFiles.push({ file: f, relativePath: f.name || 'shared-file' });
-              }
+              if (f instanceof File) stagedFiles.push({ file: f, relativePath: f.name || 'shared-file' });
             }
           }
-          const formatted = formatSharedText({
-            title: rec.title,
-            text: rec.text,
-            url: rec.url,
-          });
-          if (formatted) {
-            textSnippets.push(formatted);
-          }
+          const formatted = formatSharedText(rec);
+          if (formatted) textSnippets.push(formatted);
         }
 
         if (textSnippets.length > 0) {
@@ -1708,13 +1713,13 @@ const RoomDashboardContent: React.FC = () => {
           const canUseClipboard = Boolean(serverInfo?.isHost || roomSettings.allowClipboard !== false);
           if (canUseClipboard) {
             setSharedClipboardDraft(combinedText);
-            if (stagedFiles.length === 0) {
+            if (stagedFiles.length === 0 && shortcutUploadedCount === 0) {
               handleTabChange('clipboard');
               showToast(t('app.sharedContentReadySync'), 'info');
             }
           } else {
             setSharedChatDraft(combinedText);
-            if (stagedFiles.length === 0) {
+            if (stagedFiles.length === 0 && shortcutUploadedCount === 0) {
               handleTabChange('chat');
               showToast(t('app.sharedContentReadySend'), 'info');
             }
@@ -1730,12 +1735,20 @@ const RoomDashboardContent: React.FC = () => {
             }),
             'info',
           );
+        } else if (shortcutUploadedCount > 0) {
+          handleTabChange('files');
+          showToast(
+            t(shortcutUploadedCount === 1 ? 'app.shortcutUploadedOne' : 'app.shortcutUploadedMany', {
+              count: shortcutUploadedCount.toLocaleString(),
+            }),
+            'success',
+          );
         }
       })
       .finally(() => {
         isConsumingShareRef.current = false;
       });
-  }, [isAuthenticated, isOfficeLocked, serverInfo?.isHost, roomSettings.allowClipboard, handleTabChange, showToast, t]);
+  }, [isAuthenticated, isOfficeLocked, initialShareState, serverInfo?.isHost, roomSettings.allowClipboard, handleTabChange, showToast, t]);
 
   const deviceApproveButtonRef = useRef<HTMLButtonElement | null>(null);
   const shareAcceptButtonRef = useRef<HTMLButtonElement | null>(null);

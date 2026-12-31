@@ -1646,5 +1646,17 @@
   "ws.mediaErrorRateLimited": "メディア操作リクエストが多すぎます。しばらくお待ちください。",
   "ws.mediaErrorUnavailable": "このメディアまたは音量操作はホストで利用できません",
   "ws.mediaErrorInvalid": "無効なメディアまたは音量コマンドです",
-  "ws.mediaErrorFailed": "ホストのメディアまたは音量の更新に失敗しました"
+  "ws.mediaErrorFailed": "ホストのメディアまたは音量の更新に失敗しました",
+  "app.iosShortcutSetupAction": "iOSショートカット",
+  "app.iosShortcutGuideTitle": "iOS共有シートショートカット",
+  "app.iosShortcutGuideSubtitle": "ルームPINなしで共有シートから写真・ファイル・URL・テキストを送信できます。",
+  "app.iosShortcutUrlLabel": "アップロードURL",
+  "app.iosShortcutTokenLabel": "ショートカットトークン",
+  "app.iosShortcutTokenLoading": "トークンを発行中...",
+  "app.iosShortcutTokenError": "トークンを発行できませんでした。再試行してください。",
+  "app.iosShortcutStep1": "Appleショートカットで新規作成し「共有シートに表示」を有効にします。",
+  "app.iosShortcutStep2": "「URLの内容を取得」(POST)にヘッダー X-AirBridge-Shortcut-Token を付け、フォーム (files) または JSON (text/url) を送信します。",
+  "app.iosShortcutStep3": "任意：応答の deepLink を取得し、サーバーURL + deepLink を開きます。",
+  "app.shortcutUploadedOne": "iOSショートカットから {count} 件のファイルを受信しました",
+  "app.shortcutUploadedMany": "iOSショートカットから {count} 件のファイルを受信しました"
 }

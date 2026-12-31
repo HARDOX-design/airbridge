@@ -13,6 +13,7 @@ const {
   verifyPinTimingSafe,
   issueSession,
   issueDownloadToken,
+  issueShortcutToken,
   issueJoinTicket,
   consumeJoinTicket,
   issuePairingCode,
@@ -49,6 +50,40 @@ const APPROVAL_BROADCAST_COOLDOWN_MS = 10 * 1000;
 const MAX_SSE_CLIENTS_TOTAL = 64;
 const MAX_SSE_CLIENTS_PER_IP = 6;
 const SSE_HEARTBEAT_INTERVAL_MS = 25 * 1000;
+const SHORTCUT_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+function createShortcutTokenHandler(stateStore) {
+  return function handleShortcutToken(req, res) {
+    const state = stateStore.getState();
+    if (!isAuthorizedRequest(req, state)) {
+      return res
+        .status(401)
+        .json({ error: 'Office Space authorization required' });
+    }
+    const isSimulatedPeer = Boolean(
+      req.headers['x-airbridge-simulated-peer'] ||
+      (req.query && req.query.simulatePeer === '1'),
+    );
+    const isHost = isHostRequest(req) && !isSimulatedPeer;
+    const ip = getNormalizedRemoteAddress(req);
+    const devId = getClientDeviceId(req);
+    const approved =
+      !state.officeSecurity?.requireApproval ||
+      isHost ||
+      Boolean(devId && (state.approvedDevices || []).includes(devId));
+    const token = issueShortcutToken(
+      ip,
+      devId,
+      approved,
+      SHORTCUT_TOKEN_TTL_MS,
+    );
+    return res.json({
+      success: true,
+      token,
+      expiresInMs: SHORTCUT_TOKEN_TTL_MS,
+    });
+  };
+}
 
 function createOfficeRouter(options) {
   const router = express.Router();
@@ -994,6 +1029,9 @@ function createOfficeRouter(options) {
     return res.json({ success: true, token, expiresInMs: ttlMs });
   });
 
+  // Mint a scoped iOS Shortcut upload token so Room PINs never need to be stored in Apple Shortcuts
+  router.post('/shortcut-token', createShortcutTokenHandler(stateStore));
+
   // Host Endpoint: Approve or Deny a connecting colleague device
   router.post('/approve-device', async (req, res) => {
     if (!isHostRequest(req, true)) {
@@ -1382,6 +1420,7 @@ function createOfficeRouter(options) {
 
 module.exports = {
   createOfficeRouter,
+  createShortcutTokenHandler,
   MAX_DEVICE_ID_LENGTH,
   MAX_DEVICE_NAME_LENGTH,
   MAX_PENDING_APPROVAL_REQUESTS,
