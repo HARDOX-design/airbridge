@@ -286,3 +286,41 @@ func TestWaitDownloadTimesOutWhenReceiverStalls(t *testing.T) {
 		t.Fatalf("expected ErrTimeout, got %v", waitErr)
 	}
 }
+
+func TestCreateValidatesStartOffset(t *testing.T) {
+	m := New()
+
+	invalid := []struct {
+		name   string
+		size   int64
+		offset int64
+	}{
+		{"negative", 100, -1},
+		{"equal to size", 100, 100},
+		{"greater than size", 100, 150},
+		{"positive on zero size", 0, 1},
+	}
+	for _, tc := range invalid {
+		if _, err := m.Create("alice", "Alice", "bob", "a.bin", "", tc.size, BatchMeta{StartOffset: tc.offset}); !errors.Is(err, ErrInvalidOffset) {
+			t.Fatalf("%s: expected ErrInvalidOffset, got %v", tc.name, err)
+		}
+	}
+
+	// Valid zero-size with zero offset
+	zeroOffer, err := m.Create("alice", "Alice", "bob", "empty.bin", "", 0, BatchMeta{StartOffset: 0})
+	if err != nil {
+		t.Fatalf("zero-size offset 0 should succeed, got %v", err)
+	}
+	if zeroOffer.StartOffset != 0 {
+		t.Fatalf("expected StartOffset 0, got %d", zeroOffer.StartOffset)
+	}
+
+	// Valid resumed offset
+	resumed, err := m.Create("alice", "Alice", "bob", "clip.mp4", "video/mp4", 1000, BatchMeta{StartOffset: 500})
+	if err != nil {
+		t.Fatalf("valid resumed offer failed: %v", err)
+	}
+	if resumed.StartOffset != 500 {
+		t.Fatalf("expected StartOffset 500, got %d", resumed.StartOffset)
+	}
+}

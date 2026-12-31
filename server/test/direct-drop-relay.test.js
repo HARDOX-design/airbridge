@@ -968,4 +968,188 @@ describe('Direct Drop signaling and Live Relay HTTP/WS integration', () => {
       await new Promise((resolve) => server.close(resolve));
     }
   });
+
+  it('validates startOffset and streams resumed Direct Pipe tails with 206 Partial Content', async () => {
+    const mgr = createDirectPipeManager();
+    // Unit validation parity checks
+    assert.throws(
+      () =>
+        mgr.create({
+          senderId: 'alice',
+          targetId: 'bob',
+          filename: 'a.bin',
+          size: 100,
+          startOffset: -1,
+        }),
+      (err) => err && err.code === DIRECT_PIPE_ERROR_CODES.INVALID_OFFSET,
+    );
+    assert.throws(
+      () =>
+        mgr.create({
+          senderId: 'alice',
+          targetId: 'bob',
+          filename: 'a.bin',
+          size: 100,
+          startOffset: 100,
+        }),
+      (err) => err && err.code === DIRECT_PIPE_ERROR_CODES.INVALID_OFFSET,
+    );
+    assert.throws(
+      () =>
+        mgr.create({
+          senderId: 'alice',
+          targetId: 'bob',
+          filename: 'a.bin',
+          size: 100,
+          startOffset: 10.5,
+        }),
+      (err) => err && err.code === DIRECT_PIPE_ERROR_CODES.INVALID_OFFSET,
+    );
+    assert.throws(
+      () =>
+        mgr.create({
+          senderId: 'alice',
+          targetId: 'bob',
+          filename: 'empty.bin',
+          size: 0,
+          startOffset: 1,
+        }),
+      (err) => err && err.code === DIRECT_PIPE_ERROR_CODES.INVALID_OFFSET,
+    );
+    const zeroOffer = mgr.create({
+      senderId: 'alice',
+      targetId: 'bob',
+      filename: 'empty.bin',
+      size: 0,
+      startOffset: 0,
+    });
+    assert.equal(zeroOffer.startOffset, undefined);
+
+    const state = stateStore.getState();
+    const prevSec = { ...state.officeSecurity };
+    state.officeSecurity.enabled = false;
+    state.officeSecurity.requireApproval = false;
+
+    const sockets = [];
+    try {
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const { port } = server.address();
+
+      const aliceConn = await connectSocket(
+        `ws://127.0.0.1:${port}/ws?name=Alice`,
+        { headers: { 'x-airbridge-simulated-peer': '1' } },
+      );
+      sockets.push(aliceConn.ws);
+      const bobConn = await connectSocket(
+        `ws://127.0.0.1:${port}/ws?name=Bob`,
+        { headers: { 'x-airbridge-simulated-peer': '1' } },
+      );
+      sockets.push(bobConn.ws);
+
+      const aliceInit = await aliceConn.waitForMessage(
+        (m) => m.type === 'init',
+      );
+      const bobInit = await bobConn.waitForMessage((m) => m.type === 'init');
+      const aliceDeviceToken = aliceInit.deviceToken;
+      const bobId = bobInit.clientId;
+
+      const fullPayload = Buffer.from(
+        'RESUMABLE-NODE-PIPE-'.repeat(2048),
+        'utf8',
+      );
+      const resumeOffset = Math.floor(fullPayload.length / 2);
+      const tailPayload = fullPayload.subarray(resumeOffset);
+
+      // Invalid startOffset returns 400
+      const badOffer = await httpRequest({
+        port,
+        method: 'POST',
+        reqPath: '/api/direct-pipe/offer',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-token': aliceDeviceToken,
+        },
+        body: JSON.stringify({
+          targetId: bobId,
+          filename: 'video.mp4',
+          size: fullPayload.length,
+          startOffset: fullPayload.length,
+        }),
+      });
+      assert.equal(badOffer.statusCode, 400);
+
+      // Valid resumed offer
+      const offerRes = await httpRequest({
+        port,
+        method: 'POST',
+        reqPath: '/api/direct-pipe/offer',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-token': aliceDeviceToken,
+        },
+        body: JSON.stringify({
+          targetId: bobId,
+          filename: 'video.mp4',
+          size: fullPayload.length,
+          startOffset: resumeOffset,
+          contentType: 'video/mp4',
+        }),
+      });
+      assert.equal(offerRes.statusCode, 201);
+      assert.equal(offerRes.json.offer.startOffset, resumeOffset);
+      const { pipeId } = offerRes.json.offer;
+      const { downloadToken } = offerRes.json;
+
+      const [uploadRes, downloadRes] = await Promise.all([
+        httpRequest({
+          port,
+          method: 'POST',
+          reqPath: `/api/direct-pipe/${pipeId}/upload`,
+          headers: {
+            'Content-Type': 'video/mp4',
+            'x-airbridge-simulated-peer': '1',
+            'x-airbridge-device-token': aliceDeviceToken,
+          },
+          body: tailPayload,
+        }),
+        httpRequest({
+          port,
+          method: 'GET',
+          reqPath: `/api/direct-pipe/${pipeId}/download?tok=${encodeURIComponent(downloadToken)}`,
+          headers: { 'x-airbridge-simulated-peer': '1' },
+        }),
+      ]);
+
+      assert.equal(uploadRes.statusCode, 200);
+      assert.equal(uploadRes.json.bytes, tailPayload.length);
+      assert.equal(uploadRes.json.transferred, fullPayload.length);
+      assert.equal(uploadRes.json.total, fullPayload.length);
+
+      assert.equal(downloadRes.statusCode, 206);
+      assert.equal(
+        downloadRes.headers['x-airbridge-start-offset'],
+        String(resumeOffset),
+      );
+      assert.equal(
+        downloadRes.headers['content-range'],
+        `bytes ${resumeOffset}-${fullPayload.length - 1}/${fullPayload.length}`,
+      );
+      assert.equal(
+        downloadRes.headers['content-length'],
+        String(tailPayload.length),
+      );
+      assert.deepEqual(downloadRes.buffer, tailPayload);
+    } finally {
+      for (const s of sockets) {
+        await closeSocket(s);
+      }
+      state.officeSecurity.enabled = prevSec.enabled;
+      state.officeSecurity.pin = prevSec.pin;
+      state.officeSecurity.requireApproval = prevSec.requireApproval;
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
 });

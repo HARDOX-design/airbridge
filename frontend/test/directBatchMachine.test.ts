@@ -344,4 +344,60 @@ describe('directBatchReducer', () => {
     });
     assert.equal(canceledRecv.phase, 'canceled');
   });
+
+  it('supports PAUSE_BATCH / RESUME_BATCH and preserves resumeOffset on FAIL_ROW + RETRY_FAILED_ROWS', () => {
+    let state = makeSenderOffer('batch_res', 'sess_res');
+    state = directBatchReducer(state, {
+      type: 'RECEIVE_ACCEPT',
+      batchId: 'batch_res',
+      acceptedFileIds: ['f_1', 'f_2'],
+      receiverIsMobile: false,
+    });
+    state = directBatchReducer(state, { type: 'START_ROW_TRANSFER', fileId: 'f_1' });
+    state = directBatchReducer(state, { type: 'ROW_PROGRESS', fileId: 'f_1', transferred: 512 });
+
+    // Pause batch while f_1 is halfway through
+    const paused = directBatchReducer(state, {
+      type: 'PAUSE_BATCH',
+      reason: 'offline',
+      fileId: 'f_1',
+      resumeOffset: 512,
+    });
+    assert.equal(paused.phase, 'paused');
+    assert.equal(paused.pausedReason, 'offline');
+    assert.equal(isBatchCancellablePhase(paused.phase), true);
+    assert.equal(paused.rows[0].status, 'paused');
+    assert.equal(paused.rows[0].resumeOffset, 512);
+
+    // Resume batch
+    const resumed = directBatchReducer(paused, { type: 'RESUME_BATCH', fileId: 'f_1' });
+    assert.equal(resumed.phase, 'transferring');
+    assert.equal(resumed.rows[0].status, 'sending');
+    assert.equal(resumed.rows[0].transferred, 512);
+
+    // Fail f_1 with checkpoint -> retry preserves resumeOffset instead of resetting to 0
+    let failed = directBatchReducer(resumed, {
+      type: 'FAIL_ROW',
+      fileId: 'f_1',
+      error: 'Network dropped',
+      resumeOffset: 512,
+    });
+    assert.equal(failed.phase, 'transferring');
+    assert.equal(failed.rows[0].status, 'failed');
+    assert.equal(failed.rows[0].resumeOffset, 512);
+
+    // Complete f_2 so batch enters partial_failure
+    failed = directBatchReducer(failed, { type: 'START_ROW_TRANSFER', fileId: 'f_2' });
+    failed = directBatchReducer(failed, { type: 'COMPLETE_ROW', fileId: 'f_2' });
+    assert.equal(failed.phase, 'partial_failure');
+
+    const retried = directBatchReducer(failed, {
+      type: 'RETRY_FAILED_ROWS',
+      targetFileId: 'f_1',
+    });
+    assert.equal(retried.phase, 'transferring');
+    assert.equal(retried.rows[0].status, 'queued');
+    assert.equal(retried.rows[0].resumeOffset, 512);
+    assert.equal(retried.rows[0].transferred, 512);
+  });
 });

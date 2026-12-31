@@ -1646,5 +1646,10 @@
   "ws.mediaErrorRateLimited": "Demasiadas solicitudes de control multimedia. Espera un momento.",
   "ws.mediaErrorUnavailable": "Este control de multimedia o volumen no está disponible en el anfitrión",
   "ws.mediaErrorInvalid": "Comando de multimedia o volumen no válido",
-  "ws.mediaErrorFailed": "No se pudo actualizar la reproducción o el volumen del anfitrión"
+  "ws.mediaErrorFailed": "No se pudo actualizar la reproducción o el volumen del anfitrión",
+  "directDrop.statusPaused": "En pausa",
+  "directDrop.batchSubtitlePaused": "En pausa · {done}/{total} · {percent}%",
+  "directDrop.batchSubtitlePausedOffline": "En pausa (sin conexión) · {done}/{total} · {percent}%",
+  "directDrop.resumeUnavailableToast": "El almacenamiento del navegador no está disponible; la transferencia se transmitirá sin puntos de pausa/reanudación",
+  "directDrop.integrityCheckFailed": "Error al verificar la integridad de la transferencia; se descartó el archivo parcial"
 }

@@ -10,14 +10,20 @@ export const ZIP_MEMORY_LIMIT_MOBILE_BYTES = 128 * 1024 * 1024; // 128 MiB
 export type BatchSaveMode = 'directory' | 'zip' | 'direct';
 
 export interface WritableFileStreamLike {
-  write: (data: BufferSource | Blob | string) => Promise<void>;
+  write: (
+    data:
+      | BufferSource
+      | Blob
+      | string
+      | { type: 'write'; position: number; data: BufferSource | Blob | string }
+  ) => Promise<void>;
   close: () => Promise<void>;
   abort?: () => Promise<void>;
 }
 
 export interface FileHandleLike {
   name?: string;
-  createWritable: () => Promise<WritableFileStreamLike>;
+  createWritable: (options?: { keepExistingData?: boolean }) => Promise<WritableFileStreamLike>;
 }
 
 export interface DirectoryHandleLike {
@@ -124,7 +130,23 @@ export interface DirectDropBatchSaverOptions {
 export interface SaveStreamOptions {
   mime?: string;
   signal?: AbortSignal;
+  startOffset?: number;
+  expectedSize?: number;
   onProgress?: (transferred: number) => void;
+}
+
+interface PartialDirectoryFile {
+  savedPath: string;
+  writable: WritableFileStreamLike;
+  writtenBytes: number;
+  mime: string;
+}
+
+interface PartialMemoryFile {
+  savedPath: string;
+  chunks: Uint8Array<ArrayBuffer>[];
+  writtenBytes: number;
+  mime: string;
 }
 
 function toArrayBufferBytes(chunk: ArrayBuffer | Uint8Array): Uint8Array<ArrayBuffer> {
@@ -150,6 +172,8 @@ export class DirectDropBatchSaver {
   private readonly dirCache = new Map<string, Promise<DirectoryHandleLike>>();
   private readonly claimedLowerPaths = new Set<string>();
   private readonly zipBuilder = new StoreZipBuilder();
+  private readonly partialDirFiles = new Map<string, PartialDirectoryFile>();
+  private readonly partialMemFiles = new Map<string, PartialMemoryFile>();
   private memoryFallbackNotified = false;
   private savedCount = 0;
   private finalized = false;
@@ -283,11 +307,163 @@ export class DirectDropBatchSaver {
     return { savedPath: baseName, bytes: totalBytes };
   }
 
+  getPartialOffset(relativePath: string): number {
+    const cleanPath = sanitizeRelativeDisplayPath(relativePath, 'download.bin');
+    const dirPartial = this.partialDirFiles.get(cleanPath);
+    if (dirPartial) return dirPartial.writtenBytes;
+    const memPartial = this.partialMemFiles.get(cleanPath);
+    if (memPartial) return memPartial.writtenBytes;
+    return 0;
+  }
+
+  private async getOrCreatePartialDirectoryFile(
+    cleanPath: string,
+    mime: string
+  ): Promise<PartialDirectoryFile> {
+    const existing = this.partialDirFiles.get(cleanPath);
+    if (existing) return existing;
+    const rootDir = this.rootDir;
+    if (!rootDir) {
+      throw new Error('Directory root handle is not configured');
+    }
+    const segments = cleanPath.split('/').filter(Boolean);
+    const fileName = segments.pop() || 'download.bin';
+    const parentDir =
+      segments.length > 0
+        ? ((await getOrCreateSubdir(rootDir, segments, this.dirCache)) as DirectoryHandleLike)
+        : rootDir;
+    const dirKey = segments.join('/');
+    const { handle, finalName } = await resolveUniqueFileHandle(
+      parentDir,
+      dirKey,
+      fileName,
+      this.claimedLowerPaths
+    );
+    const writable = await handle.createWritable({ keepExistingData: true });
+    const entry: PartialDirectoryFile = {
+      savedPath: dirKey ? `${dirKey}/${finalName}` : finalName,
+      writable,
+      writtenBytes: 0,
+      mime,
+    };
+    this.partialDirFiles.set(cleanPath, entry);
+    return entry;
+  }
+
+  async appendPartialChunk(
+    relativePath: string,
+    chunk: ArrayBuffer | Uint8Array,
+    mime = 'application/octet-stream'
+  ): Promise<number> {
+    const cleanPath = sanitizeRelativeDisplayPath(relativePath, 'download.bin');
+    const bytes = toArrayBufferBytes(chunk);
+    if (this.mode === 'directory' && this.rootDir) {
+      const entry = await this.getOrCreatePartialDirectoryFile(cleanPath, mime);
+      if (bytes.byteLength > 0) {
+        await entry.writable.write(bytes);
+        entry.writtenBytes += bytes.byteLength;
+      }
+      return entry.writtenBytes;
+    }
+    let mem = this.partialMemFiles.get(cleanPath);
+    if (!mem) {
+      mem = { savedPath: cleanPath, chunks: [], writtenBytes: 0, mime };
+      this.partialMemFiles.set(cleanPath, mem);
+    }
+    if (bytes.byteLength > 0) {
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      mem.chunks.push(copy);
+      mem.writtenBytes += bytes.byteLength;
+    }
+    return mem.writtenBytes;
+  }
+
+  async appendPartialStream(
+    relativePath: string,
+    stream: ReadableStream<Uint8Array>,
+    options: SaveStreamOptions = {}
+  ): Promise<{ savedPath: string; bytes: number }> {
+    const cleanPath = sanitizeRelativeDisplayPath(relativePath, 'download.bin');
+    const { mime = 'application/octet-stream', signal, onProgress } = options;
+    const reader = stream.getReader();
+    try {
+      while (true) {
+        if (signal?.aborted) {
+          throw createAbortError('Direct transfer aborted');
+        }
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength > 0) {
+          const total = await this.appendPartialChunk(cleanPath, value, mime);
+          onProgress?.(total);
+        }
+      }
+    } catch (err) {
+      try {
+        await reader.cancel();
+      } catch {
+        // ignore reader cancel error
+      }
+      throw err;
+    } finally {
+      reader.releaseLock();
+    }
+    return this.commitPartialFile(cleanPath, options.expectedSize);
+  }
+
+  async commitPartialFile(
+    relativePath: string,
+    expectedSize?: number
+  ): Promise<{ savedPath: string; bytes: number }> {
+    const cleanPath = sanitizeRelativeDisplayPath(relativePath, 'download.bin');
+    const dirPartial = this.partialDirFiles.get(cleanPath);
+    if (dirPartial) {
+      if (expectedSize && expectedSize > 0 && dirPartial.writtenBytes !== expectedSize) {
+        throw new Error(
+          `Integrity check failed: expected ${expectedSize} bytes, got ${dirPartial.writtenBytes} bytes`
+        );
+      }
+      this.partialDirFiles.delete(cleanPath);
+      await dirPartial.writable.close();
+      this.savedCount += 1;
+      return { savedPath: dirPartial.savedPath, bytes: dirPartial.writtenBytes };
+    }
+    const memPartial = this.partialMemFiles.get(cleanPath);
+    if (memPartial) {
+      if (expectedSize && expectedSize > 0 && memPartial.writtenBytes !== expectedSize) {
+        throw new Error(
+          `Integrity check failed: expected ${expectedSize} bytes, got ${memPartial.writtenBytes} bytes`
+        );
+      }
+      this.partialMemFiles.delete(cleanPath);
+      return this.saveChunks(cleanPath, memPartial.chunks, memPartial.mime);
+    }
+    throw new Error(`No staged partial file for ${cleanPath}`);
+  }
+
+  async abortPartialFile(relativePath: string): Promise<void> {
+    const cleanPath = sanitizeRelativeDisplayPath(relativePath, 'download.bin');
+    const dirPartial = this.partialDirFiles.get(cleanPath);
+    if (dirPartial) {
+      this.partialDirFiles.delete(cleanPath);
+      try {
+        await dirPartial.writable.abort?.();
+      } catch {
+        // ignore abort error
+      }
+    }
+    this.partialMemFiles.delete(cleanPath);
+  }
+
   async saveStream(
     relativePath: string,
     stream: ReadableStream<Uint8Array>,
     options: SaveStreamOptions = {}
   ): Promise<{ savedPath: string; bytes: number }> {
+    if ((options.startOffset ?? 0) > 0 || this.getPartialOffset(relativePath) > 0) {
+      return this.appendPartialStream(relativePath, stream, options);
+    }
     const cleanPath = sanitizeRelativeDisplayPath(relativePath, 'download.bin');
     const { mime = 'application/octet-stream', signal, onProgress } = options;
 
@@ -375,6 +551,11 @@ export class DirectDropBatchSaver {
 
   clear(): void {
     this.finalized = true;
+    for (const partial of this.partialDirFiles.values()) {
+      void partial.writable.abort?.().catch(() => {});
+    }
+    this.partialDirFiles.clear();
+    this.partialMemFiles.clear();
     this.zipBuilder.clear();
     this.dirCache.clear();
     this.claimedLowerPaths.clear();

@@ -1646,5 +1646,10 @@
   "ws.mediaErrorRateLimited": "बहुत अधिक मीडिया नियंत्रण अनुरोध। कृपया थोड़ी देर प्रतीक्षा करें।",
   "ws.mediaErrorUnavailable": "यह मीडिया या वॉल्यूम नियंत्रण होस्ट पर उपलब्ध नहीं है",
   "ws.mediaErrorInvalid": "अमान्य मीडिया या वॉल्यूम कमांड",
-  "ws.mediaErrorFailed": "होस्ट मीडिया या वॉल्यूम अपडेट करने में विफल"
+  "ws.mediaErrorFailed": "होस्ट मीडिया या वॉल्यूम अपडेट करने में विफल",
+  "directDrop.statusPaused": "रोका गया",
+  "directDrop.batchSubtitlePaused": "रोका गया · {done}/{total} · {percent}%",
+  "directDrop.batchSubtitlePausedOffline": "रोका गया (ऑफ़लाइन) · {done}/{total} · {percent}%",
+  "directDrop.resumeUnavailableToast": "ब्राउज़र स्टोरेज उपलब्ध नहीं है; ट्रांसफ़र बिना पॉज़/रिज़्यूम चेकपॉइंट के स्ट्रीम होगा",
+  "directDrop.integrityCheckFailed": "ट्रांसफ़र अखंडता जांच विफल रही; आंशिक फ़ाइल हटा दी गई"
 }

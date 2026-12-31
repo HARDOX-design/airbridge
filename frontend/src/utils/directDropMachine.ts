@@ -6,6 +6,7 @@ export interface DirectPipeOffer {
   filename: string;
   relativePath?: string;
   size: number;
+  startOffset?: number;
   contentType: string;
   expiresAt: number;
   batchId?: string;
@@ -16,12 +17,15 @@ export interface DirectPipeOffer {
 
 export type DirectDropRole = 'sending' | 'receiving';
 
+export type DirectDropPauseReason = 'user' | 'peer' | 'offline' | 'disconnect';
+
 export type DirectDropPhase =
   | 'idle'
   | 'incoming'
   | 'negotiating'
   | 'transferring_p2p'
   | 'transferring_pipe'
+  | 'paused'
   | 'advancing'
   | 'completed'
   | 'failed'
@@ -36,6 +40,7 @@ export interface DirectDropTransferMeta {
   peerName: string;
   filename: string;
   size: number;
+  startOffset?: number;
   mime: string;
   transferred: number;
   speedBps: number;
@@ -56,6 +61,12 @@ export type DirectDropState =
   | ({ phase: 'negotiating' } & DirectDropTransferMeta)
   | ({ phase: 'transferring_p2p' } & DirectDropTransferMeta)
   | ({ phase: 'transferring_pipe' } & DirectDropTransferMeta)
+  | ({
+      phase: 'paused';
+      pausedFrom: 'p2p' | 'pipe';
+      pausedReason: DirectDropPauseReason;
+      resumeOffset: number;
+    } & DirectDropTransferMeta)
   | ({ phase: 'advancing'; transport: 'p2p' | 'pipe' } & DirectDropTransferMeta)
   | ({ phase: 'completed'; transport: 'p2p' | 'pipe' } & DirectDropTransferMeta)
   | ({ phase: 'failed'; error: string } & DirectDropTransferMeta)
@@ -72,6 +83,7 @@ export type DirectDropAction =
       peerName: string;
       filename: string;
       size: number;
+      startOffset?: number;
       mime: string;
       batchId: string;
       batchIndex: number;
@@ -85,6 +97,7 @@ export type DirectDropAction =
       peerName: string;
       filename: string;
       size: number;
+      startOffset?: number;
       mime: string;
       batchId: string;
       batchIndex: number;
@@ -108,10 +121,24 @@ export type DirectDropAction =
   | {
       type: 'P2P_OPEN';
       transferId: string;
+      startOffset?: number;
     }
   | {
       type: 'FALLBACK_TO_PIPE';
       transferId: string;
+      startOffset?: number;
+    }
+  | {
+      type: 'PAUSE';
+      transferId: string;
+      reason: DirectDropPauseReason;
+      resumeOffset?: number;
+    }
+  | {
+      type: 'RESUME';
+      transferId: string;
+      resumeOffset?: number;
+      transport?: 'p2p' | 'pipe';
     }
   | {
       type: 'SET_PIPE_ID';
@@ -174,7 +201,20 @@ export type DirectDropAction =
     };
 
 export function isActiveTransferPhase(phase: DirectDropPhase): boolean {
-  return phase === 'negotiating' || phase === 'transferring_p2p' || phase === 'transferring_pipe';
+  return (
+    phase === 'negotiating' ||
+    phase === 'transferring_p2p' ||
+    phase === 'transferring_pipe' ||
+    phase === 'paused'
+  );
+}
+
+export function isPausablePhase(phase: DirectDropPhase): boolean {
+  return phase === 'transferring_p2p' || phase === 'transferring_pipe';
+}
+
+export function isPausedPhase(phase: DirectDropPhase): boolean {
+  return phase === 'paused';
 }
 
 export function isTerminalPhase(phase: DirectDropPhase): boolean {
@@ -269,6 +309,7 @@ function extractMeta(state: Exclude<DirectDropState, { phase: 'idle' }>): Direct
     peerName: state.peerName,
     filename: state.filename,
     size: state.size,
+    startOffset: state.startOffset,
     mime: state.mime,
     transferred: state.transferred,
     speedBps: state.speedBps,
@@ -286,6 +327,8 @@ function extractMeta(state: Exclude<DirectDropState, { phase: 'idle' }>): Direct
 export function directDropReducer(state: DirectDropState, action: DirectDropAction): DirectDropState {
   switch (action.type) {
     case 'START_SEND': {
+      const startOffset =
+        action.startOffset && action.startOffset > 0 ? Math.floor(action.startOffset) : 0;
       return {
         phase: 'negotiating',
         transferId: action.transferId,
@@ -296,8 +339,9 @@ export function directDropReducer(state: DirectDropState, action: DirectDropActi
         peerName: action.peerName,
         filename: action.filename,
         size: action.size,
+        startOffset,
         mime: action.mime,
-        transferred: 0,
+        transferred: startOffset,
         speedBps: 0,
         etaSecs: 0,
         batchId: action.batchId,
@@ -309,6 +353,8 @@ export function directDropReducer(state: DirectDropState, action: DirectDropActi
     }
 
     case 'RECEIVE_INVITE': {
+      const startOffset =
+        action.startOffset && action.startOffset > 0 ? Math.floor(action.startOffset) : 0;
       const baseMeta: DirectDropTransferMeta = {
         transferId: action.transferId,
         role: 'receiving',
@@ -318,8 +364,9 @@ export function directDropReducer(state: DirectDropState, action: DirectDropActi
         peerName: action.peerName,
         filename: action.filename,
         size: action.size,
+        startOffset,
         mime: action.mime,
-        transferred: 0,
+        transferred: startOffset,
         speedBps: 0,
         etaSecs: 0,
         batchId: action.batchId,
@@ -337,9 +384,13 @@ export function directDropReducer(state: DirectDropState, action: DirectDropActi
     case 'RECEIVE_PIPE_OFFER': {
       const { offer, downloadToken } = action;
       const alreadyReceivingFromPeer =
-        (state.phase === 'negotiating' || state.phase === 'transferring_p2p') &&
+        (state.phase === 'negotiating' ||
+          state.phase === 'transferring_p2p' ||
+          state.phase === 'paused') &&
         state.role === 'receiving' &&
         state.peerId === offer.senderId;
+      const startOffset =
+        offer.startOffset && offer.startOffset > 0 ? Math.floor(offer.startOffset) : 0;
 
       const baseMeta: DirectDropTransferMeta = {
         transferId: alreadyReceivingFromPeer ? state.transferId : action.transferId,
@@ -350,8 +401,9 @@ export function directDropReducer(state: DirectDropState, action: DirectDropActi
         peerName: offer.senderName || 'LAN Device',
         filename: offer.filename,
         size: offer.size,
+        startOffset,
         mime: offer.contentType || 'application/octet-stream',
-        transferred: 0,
+        transferred: startOffset,
         speedBps: 0,
         etaSecs: 0,
         batchId: offer.batchId || '',
@@ -374,12 +426,13 @@ export function directDropReducer(state: DirectDropState, action: DirectDropActi
         return state;
       }
       const meta = extractMeta(state);
+      const startOffset = meta.startOffset && meta.startOffset > 0 ? meta.startOffset : 0;
       if (state.pipeOffer) {
         return {
           phase: 'transferring_pipe',
           ...meta,
           pipeId: state.pipeOffer.pipeId,
-          transferred: 0,
+          transferred: startOffset,
           speedBps: 0,
           etaSecs: 0,
           autoAccepted: action.autoAccepted,
@@ -396,10 +449,15 @@ export function directDropReducer(state: DirectDropState, action: DirectDropActi
       if (state.phase !== 'negotiating' || state.transferId !== action.transferId) {
         return state;
       }
+      const startOffset =
+        action.startOffset !== undefined
+          ? Math.max(0, Math.floor(action.startOffset))
+          : (state.startOffset ?? 0);
       return {
         phase: 'transferring_p2p',
         ...extractMeta(state),
-        transferred: 0,
+        startOffset,
+        transferred: startOffset,
         speedBps: 0,
         etaSecs: 0,
       };
@@ -407,15 +465,72 @@ export function directDropReducer(state: DirectDropState, action: DirectDropActi
 
     case 'FALLBACK_TO_PIPE': {
       if (
-        (state.phase !== 'negotiating' && state.phase !== 'transferring_p2p') ||
+        (state.phase !== 'negotiating' &&
+          state.phase !== 'transferring_p2p' &&
+          state.phase !== 'paused') ||
         state.transferId !== action.transferId
       ) {
         return state;
       }
+      const nextOffset =
+        action.startOffset !== undefined
+          ? Math.max(0, Math.floor(action.startOffset))
+          : state.phase === 'paused'
+            ? state.resumeOffset
+            : 0;
       return {
         phase: 'transferring_pipe',
         ...extractMeta(state),
-        transferred: 0,
+        startOffset: nextOffset,
+        transferred: nextOffset,
+        speedBps: 0,
+        etaSecs: 0,
+        serverProgressSeen: false,
+      };
+    }
+
+    case 'PAUSE': {
+      if (
+        (state.phase !== 'transferring_p2p' &&
+          state.phase !== 'transferring_pipe' &&
+          state.phase !== 'negotiating') ||
+        state.transferId !== action.transferId
+      ) {
+        return state;
+      }
+      const pausedFrom: 'p2p' | 'pipe' =
+        state.phase === 'transferring_pipe' ? 'pipe' : 'p2p';
+      const resumeOffset = Math.max(
+        0,
+        Math.floor(action.resumeOffset ?? state.transferred)
+      );
+      return {
+        phase: 'paused',
+        pausedFrom,
+        pausedReason: action.reason,
+        resumeOffset,
+        ...extractMeta(state),
+        startOffset: resumeOffset,
+        transferred: resumeOffset,
+        speedBps: 0,
+        etaSecs: 0,
+      };
+    }
+
+    case 'RESUME': {
+      if (state.phase !== 'paused' || state.transferId !== action.transferId) {
+        return state;
+      }
+      const nextTransport = action.transport ?? state.pausedFrom;
+      const resumeOffset = Math.max(
+        0,
+        Math.floor(action.resumeOffset ?? state.resumeOffset)
+      );
+      return {
+        phase: nextTransport === 'pipe' ? 'transferring_pipe' : 'transferring_p2p',
+        ...extractMeta(state),
+        startOffset: resumeOffset,
+        transferred: resumeOffset,
         speedBps: 0,
         etaSecs: 0,
         serverProgressSeen: false,

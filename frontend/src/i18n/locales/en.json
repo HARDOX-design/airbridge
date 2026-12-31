@@ -1646,5 +1646,10 @@
   "ws.mediaErrorRateLimited": "Too many media control requests. Please wait a moment.",
   "ws.mediaErrorUnavailable": "This media or volume control is unavailable on the host",
   "ws.mediaErrorInvalid": "Invalid media or volume command",
-  "ws.mediaErrorFailed": "Failed to update host media or volume"
+  "ws.mediaErrorFailed": "Failed to update host media or volume",
+  "directDrop.statusPaused": "Paused",
+  "directDrop.batchSubtitlePaused": "Paused · {done}/{total} · {percent}%",
+  "directDrop.batchSubtitlePausedOffline": "Paused (offline) · {done}/{total} · {percent}%",
+  "directDrop.resumeUnavailableToast": "Browser storage is unavailable; transfer will stream without pause/resume checkpoints",
+  "directDrop.integrityCheckFailed": "Transfer integrity check failed; partial file discarded"
 }

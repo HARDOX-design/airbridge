@@ -3,6 +3,7 @@ export type DirectBatchFileStatus =
   | 'queued'
   | 'sending'
   | 'receiving'
+  | 'paused'
   | 'done'
   | 'failed'
   | 'skipped';
@@ -22,6 +23,7 @@ export interface DirectBatchRow extends DirectBatchManifestItem {
   selected: boolean;
   status: DirectBatchFileStatus;
   transferred: number;
+  resumeOffset?: number;
   error?: string;
   errorLang?: string;
 }
@@ -245,7 +247,7 @@ export function summarizeBatchProgress(rows: DirectBatchRow[]): DirectBatchProgr
       transferredBytes += row.size;
     } else if (row.status === 'failed') {
       failedCount += 1;
-    } else if (row.status === 'sending' || row.status === 'receiving') {
+    } else if (row.status === 'sending' || row.status === 'receiving' || row.status === 'paused') {
       activeCount += 1;
       transferredBytes += Math.min(row.size, Math.max(0, row.transferred));
     } else {
@@ -305,10 +307,15 @@ export function markRowsForRetry(rows: DirectBatchRow[], targetFileId?: string):
   return rows.map((row) => {
     if (row.status !== 'failed') return row;
     if (targetFileId && row.fileId !== targetFileId) return row;
+    const checkpoint =
+      typeof row.resumeOffset === 'number' && row.resumeOffset > 0 && row.resumeOffset < row.size
+        ? Math.floor(row.resumeOffset)
+        : 0;
     return {
       ...row,
       status: 'queued',
-      transferred: 0,
+      transferred: checkpoint,
+      resumeOffset: checkpoint > 0 ? checkpoint : undefined,
       error: undefined,
       errorLang: undefined,
     };
