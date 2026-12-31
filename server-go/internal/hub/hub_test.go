@@ -1428,3 +1428,70 @@ func TestOnClientsChangedFiresOnJoinIdentifyAndLeave(t *testing.T) {
 	waitChanged("leave")
 	<-done
 }
+
+func TestRemoteDevicesAndRemoteConnectedCountExcludeHostClients(t *testing.T) {
+	h := New(state.New(), nil)
+
+	hostTab := &client{
+		isHost: true,
+		info: state.DeviceInfo{
+			ID:       "dev_host",
+			Name:     "Host Dashboard",
+			OS:       "macOS",
+			LastSeen: 3000,
+		},
+	}
+	h.clients[hostTab] = struct{}{}
+
+	// Host-only: Devices/ConnectedCount still include host, Remote* return empty/0.
+	if got := h.ConnectedCount(); got != 1 {
+		t.Fatalf("expected ConnectedCount() == 1 with host tab, got %d", got)
+	}
+	if got := len(h.Devices()); got != 1 {
+		t.Fatalf("expected len(Devices()) == 1 with host tab, got %d", got)
+	}
+	if got := h.RemoteConnectedCount(); got != 0 {
+		t.Fatalf("expected RemoteConnectedCount() == 0 with only host tab, got %d", got)
+	}
+	if got := h.RemoteDevices(); len(got) != 0 {
+		t.Fatalf("expected RemoteDevices() empty with only host tab, got %+v", got)
+	}
+
+	// Add 3 remote peers (including a duplicate connection for dev_p2) alongside the host tab.
+	h.clients[&client{
+		isHost: false,
+		info:   state.DeviceInfo{ID: "dev_p1", Name: "Pixel 9", OS: "Android", LastSeen: 1000},
+	}] = struct{}{}
+	h.clients[&client{
+		isHost: false,
+		info:   state.DeviceInfo{ID: "dev_p2", Name: "iPhone Old", OS: "iOS", LastSeen: 1100},
+	}] = struct{}{}
+	h.clients[&client{
+		isHost: false,
+		info:   state.DeviceInfo{ID: "dev_p2", Name: "iPhone New", OS: "iOS", LastSeen: 2200},
+	}] = struct{}{}
+	h.clients[&client{
+		isHost: false,
+		info:   state.DeviceInfo{ID: "dev_p3", Name: "Studio Laptop", OS: "Linux", LastSeen: 1500},
+	}] = struct{}{}
+
+	if got := h.ConnectedCount(); got != 4 {
+		t.Fatalf("expected ConnectedCount() == 4 (1 host + 3 remote), got %d", got)
+	}
+	if got := h.RemoteConnectedCount(); got != 3 {
+		t.Fatalf("expected RemoteConnectedCount() == 3, got %d", got)
+	}
+	remoteDevs := h.RemoteDevices()
+	if len(remoteDevs) != 3 {
+		t.Fatalf("expected 3 remote devices, got %d: %+v", len(remoteDevs), remoteDevs)
+	}
+	wantIDs := []string{"dev_p1", "dev_p2", "dev_p3"}
+	for i, wantID := range wantIDs {
+		if remoteDevs[i].ID != wantID {
+			t.Fatalf("remoteDevs[%d].ID = %q, want %q", i, remoteDevs[i].ID, wantID)
+		}
+	}
+	if remoteDevs[1].Name != "iPhone New" {
+		t.Fatalf("expected deduplicated newest Name for dev_p2, got %q", remoteDevs[1].Name)
+	}
+}

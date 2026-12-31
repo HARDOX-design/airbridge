@@ -137,10 +137,10 @@ func isAllASCIIDigits(s string) bool {
 	return true
 }
 
-// parseSingleByteRange validates an HTTP Range header against fileSize before quota consumption.
+// parseShareByteRange validates an HTTP Range header against fileSize before quota consumption.
 // Returns (nil, true) when no Range header is present, (range, true) for a valid single byte range,
 // or (nil, false) when the header is malformed, multi-range, or unsatisfiable (416).
-func parseSingleByteRange(rangeHeader string, fileSize int64) (*share.ByteRange, bool) {
+func parseShareByteRange(rangeHeader string, fileSize int64) (*share.ByteRange, bool) {
 	raw := strings.TrimSpace(rangeHeader)
 	if raw == "" {
 		return nil, true
@@ -205,6 +205,42 @@ func shareMaxDownloadsAny(l share.Link) any {
 	return nil
 }
 
+func shareDownloadBroadcastPayload(action string, link share.Link) map[string]any {
+	return map[string]any{
+		"type":               "share_links_updated",
+		"action":             action,
+		"id":                 link.ID,
+		"path":               link.Path,
+		"downloadCount":      link.DownloadCount,
+		"completedDownloads": link.CompletedDownloads,
+		"activeDownloads":    link.ActiveDownloads,
+		"maxDownloads":       shareMaxDownloadsAny(link),
+		"singleUse":          link.SingleUse,
+		"ephemeral":          link.Ephemeral,
+	}
+}
+
+func shareReceiptSSEPayload(status, mode string, link share.Link) map[string]any {
+	return map[string]any{
+		"status":             status,
+		"mode":               mode,
+		"downloadCount":      link.DownloadCount,
+		"completedDownloads": link.CompletedDownloads,
+		"activeDownloads":    link.ActiveDownloads,
+		"maxDownloads":       shareMaxDownloadsAny(link),
+		"singleUse":          link.SingleUse,
+		"ephemeral":          link.Ephemeral,
+	}
+}
+
+func writeSSEHeaders(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+}
+
 func (s *Server) consumeShareDownloadWithRange(w http.ResponseWriter, tok, ip string, br *share.ByteRange) (share.Link, share.DownloadLeaseHandle, bool) {
 	consumed, handle, err := s.shares.ConsumeDownloadWithRange(tok, ip, br)
 	if err != nil {
@@ -212,41 +248,9 @@ func (s *Server) consumeShareDownloadWithRange(w http.ResponseWriter, tok, ip st
 		return share.Link{}, share.DownloadLeaseHandle{}, false
 	}
 	s.saveConfigState()
-	maxDL := shareMaxDownloadsAny(consumed)
-	s.hub.Broadcast(map[string]any{
-		"type":               "share_links_updated",
-		"action":             "consumed",
-		"id":                 consumed.ID,
-		"path":               consumed.Path,
-		"downloadCount":      consumed.DownloadCount,
-		"completedDownloads": consumed.CompletedDownloads,
-		"activeDownloads":    consumed.ActiveDownloads,
-		"maxDownloads":       maxDL,
-		"singleUse":          consumed.SingleUse,
-		"ephemeral":          consumed.Ephemeral,
-	})
-	s.hub.Broadcast(map[string]any{
-		"type":               "share_links_updated",
-		"action":             "download_started",
-		"id":                 consumed.ID,
-		"path":               consumed.Path,
-		"downloadCount":      consumed.DownloadCount,
-		"completedDownloads": consumed.CompletedDownloads,
-		"activeDownloads":    consumed.ActiveDownloads,
-		"maxDownloads":       maxDL,
-		"singleUse":          consumed.SingleUse,
-		"ephemeral":          consumed.Ephemeral,
-	})
-	s.shares.NotifySSE(consumed.ID, map[string]any{
-		"status":             "download_started",
-		"mode":               "send",
-		"downloadCount":      consumed.DownloadCount,
-		"completedDownloads": consumed.CompletedDownloads,
-		"activeDownloads":    consumed.ActiveDownloads,
-		"maxDownloads":       maxDL,
-		"singleUse":          consumed.SingleUse,
-		"ephemeral":          consumed.Ephemeral,
-	}, false)
+	s.hub.Broadcast(shareDownloadBroadcastPayload("consumed", consumed))
+	s.hub.Broadcast(shareDownloadBroadcastPayload("download_started", consumed))
+	s.shares.NotifySSE(consumed.ID, shareReceiptSSEPayload("download_started", "send", consumed), false)
 	return consumed, handle, true
 }
 
@@ -257,42 +261,12 @@ func (s *Server) finishShareDownloadWithLease(handle share.DownloadLeaseHandle, 
 	}
 	updated := res.Link
 	s.saveConfigState()
-	maxDL := shareMaxDownloadsAny(updated)
 	if res.DownloadCompleted {
-		s.hub.Broadcast(map[string]any{
-			"type":               "share_links_updated",
-			"action":             "download_completed",
-			"id":                 updated.ID,
-			"path":               updated.Path,
-			"downloadCount":      updated.DownloadCount,
-			"completedDownloads": updated.CompletedDownloads,
-			"activeDownloads":    updated.ActiveDownloads,
-			"maxDownloads":       maxDL,
-			"singleUse":          updated.SingleUse,
-			"ephemeral":          updated.Ephemeral,
-		})
-		s.shares.NotifySSE(updated.ID, map[string]any{
-			"status":             "download_completed",
-			"mode":               "send",
-			"downloadCount":      updated.DownloadCount,
-			"completedDownloads": updated.CompletedDownloads,
-			"activeDownloads":    updated.ActiveDownloads,
-			"maxDownloads":       maxDL,
-			"singleUse":          updated.SingleUse,
-			"ephemeral":          updated.Ephemeral,
-		}, false)
+		s.hub.Broadcast(shareDownloadBroadcastPayload("download_completed", updated))
+		s.shares.NotifySSE(updated.ID, shareReceiptSSEPayload("download_completed", "send", updated), false)
 	}
 	if res.CompletedExhausted && updated.ActiveDownloads == 0 && !res.HasActiveLeases {
-		s.shares.NotifySSE(updated.ID, map[string]any{
-			"status":             "exhausted",
-			"mode":               "send",
-			"downloadCount":      updated.DownloadCount,
-			"completedDownloads": updated.CompletedDownloads,
-			"activeDownloads":    0,
-			"maxDownloads":       maxDL,
-			"singleUse":          updated.SingleUse,
-			"ephemeral":          updated.Ephemeral,
-		}, true)
+		s.shares.NotifySSE(updated.ID, shareReceiptSSEPayload("exhausted", "send", updated), true)
 		if updated.Ephemeral {
 			s.tryPurgeEphemeralLinkByID(updated.ID)
 		}
@@ -950,10 +924,7 @@ func parseRequestedItemIndex(r *http.Request, itemCount int) (*int, bool) {
 }
 
 func (s *Server) notifyTransferConsumed(consumed share.Link) {
-	var maxDL any
-	if consumed.MaxDownloads > 0 {
-		maxDL = consumed.MaxDownloads
-	}
+	maxDL := shareMaxDownloadsAny(consumed)
 	if consumed.IsExhausted() {
 		payload := map[string]any{
 			"status":       "exhausted",
@@ -1116,19 +1087,9 @@ func (s *Server) handleShareEvents(w http.ResponseWriter, r *http.Request) {
 			}
 			payload := map[string]any{"status": statusName}
 			if inactiveLink, ok := s.shares.GetLinkByToken(tok); ok {
-				payload["mode"] = inactiveLink.Mode
-				payload["downloadCount"] = inactiveLink.DownloadCount
-				payload["completedDownloads"] = inactiveLink.CompletedDownloads
-				payload["activeDownloads"] = inactiveLink.ActiveDownloads
-				payload["maxDownloads"] = shareMaxDownloadsAny(inactiveLink)
-				payload["singleUse"] = inactiveLink.SingleUse
-				payload["ephemeral"] = inactiveLink.Ephemeral
+				payload = shareReceiptSSEPayload(statusName, inactiveLink.Mode, inactiveLink)
 			}
-			w.Header().Set("Content-Type", "text/event-stream")
-			w.Header().Set("Cache-Control", "no-store")
-			w.Header().Set("Connection", "keep-alive")
-			w.Header().Set("X-Accel-Buffering", "no")
-			w.WriteHeader(http.StatusOK)
+			writeSSEHeaders(w)
 			writeSSEFrame(w, payload)
 			return
 		}
@@ -1144,11 +1105,7 @@ func (s *Server) handleShareEvents(w http.ResponseWriter, r *http.Request) {
 	defer unsubscribe()
 
 	flusher, canFlush := w.(http.Flusher)
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
+	writeSSEHeaders(w)
 	_, _ = io.WriteString(w, ": connected\n\n")
 	if canFlush {
 		flusher.Flush()
@@ -1439,7 +1396,7 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fileSize := info.Size()
-	parsedRange, rangeValid := parseSingleByteRange(r.Header.Get("Range"), fileSize)
+	parsedRange, rangeValid := parseShareByteRange(r.Header.Get("Range"), fileSize)
 	if !rangeValid {
 		w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", fileSize))
 		writeJSON(w, http.StatusRequestedRangeNotSatisfiable, map[string]string{"error": "Range Not Satisfiable"})
