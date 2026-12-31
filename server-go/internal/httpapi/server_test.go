@@ -306,9 +306,22 @@ func TestInfoCapabilitiesAndUnmatchedAPI(t *testing.T) {
 		if !ok {
 			t.Fatalf("missing capability flag %q in /api/info: %#v", flag, info.Capabilities)
 		}
-		val, ok := rawVal.(bool)
-		if !ok || val != want {
+		val, isBool := rawVal.(bool)
+		if !isBool || val != want {
 			t.Fatalf("expected capability flag %q to be %v on Go server, got %#v", flag, want, rawVal)
+		}
+	}
+	rawInputCap, ok := info.Capabilities["remoteInputControl"]
+	if !ok {
+		t.Fatalf("missing remoteInputControl capability object in /api/info: %#v", info.Capabilities)
+	}
+	inputCap, isMap := rawInputCap.(map[string]any)
+	if !isMap {
+		t.Fatalf("expected remoteInputControl to be an object, got %#v", rawInputCap)
+	}
+	for _, field := range []string{"pointer", "keyboard", "presenter", "permissionRequired"} {
+		if _, exists := inputCap[field]; !exists {
+			t.Fatalf("missing remoteInputControl.%s field: %#v", field, inputCap)
 		}
 	}
 	if _, ok := info.Capabilities["remoteHostCommandPresets"].([]any); !ok {

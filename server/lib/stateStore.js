@@ -395,6 +395,7 @@ class StateStore {
         allowRemoteMediaControl: false,
         allowRemoteHostCommands: false,
         remoteHostCommandPresets: { ...DEFAULT_REMOTE_HOST_COMMAND_PRESETS },
+        allowRemoteInput: false,
       },
       networkSettings: {
         ...DEFAULT_NETWORK_SETTINGS,
@@ -1094,6 +1095,10 @@ class StateStore {
               parsed.roomSettings.remoteHostCommandPresets,
             );
         }
+        if (typeof parsed.roomSettings.allowRemoteInput === 'boolean') {
+          this.state.roomSettings.allowRemoteInput =
+            parsed.roomSettings.allowRemoteInput;
+        }
       }
       if (
         parsed.networkSettings &&
@@ -1515,6 +1520,7 @@ class StateStore {
         remoteHostCommandPresets: normalizeRemoteHostCommandPresets(
           this.state.roomSettings?.remoteHostCommandPresets,
         ),
+        allowRemoteInput: Boolean(this.state.roomSettings?.allowRemoteInput),
       },
       networkSettings: normalizeNetworkSettings(this.state.networkSettings),
       hostClipboardSync: normalizeHostClipboardSync(

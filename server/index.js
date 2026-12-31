@@ -50,6 +50,7 @@ const {
   isValidArtworkHash,
   MAX_ARTWORK_BYTES,
 } = require('./lib/osMedia');
+const { getOsInputController } = require('./lib/osInput');
 const {
   probeOsClipboardCapabilities,
   formatHostClipboardStatus,
@@ -1009,6 +1010,64 @@ const allowMediaControlRequest = createSocketRateLimiter({
   maxMessages: 20,
   windowMs: 10000,
 });
+const allowInputPointerFrame = createSocketRateLimiter({
+  maxMessages: 75,
+  windowMs: 1000,
+});
+const allowInputDiscreteEvent = createSocketRateLimiter({
+  maxMessages: 40,
+  windowMs: 1000,
+});
+const REMOTE_INPUT_WS_TYPES = new Set([
+  'input_pointer_delta',
+  'input_mouse_action',
+  'input_keyboard',
+  'presenter_command',
+  'input_session_end',
+]);
+let lastRemoteInputActivityBroadcastAt = 0;
+let lastRemoteInputActivityDeviceId = '';
+function notifyHostRemoteInputActivity({
+  active,
+  deviceId = '',
+  deviceName = '',
+  kind = '',
+  force = false,
+} = {}) {
+  const now = Date.now();
+  if (
+    active &&
+    !force &&
+    deviceId === lastRemoteInputActivityDeviceId &&
+    now - lastRemoteInputActivityBroadcastAt < 1000
+  ) {
+    return;
+  }
+  if (active) {
+    lastRemoteInputActivityBroadcastAt = now;
+    lastRemoteInputActivityDeviceId = deviceId;
+  } else {
+    lastRemoteInputActivityBroadcastAt = 0;
+    lastRemoteInputActivityDeviceId = '';
+  }
+  const payload = JSON.stringify({
+    type: 'remote_input_activity',
+    active: Boolean(active),
+    deviceId: deviceId || undefined,
+    deviceName: deviceName || undefined,
+    kind: kind || undefined,
+    timestamp: now,
+  });
+  for (const client of wss.clients) {
+    if (client.isHost && client.readyState === WebSocket.OPEN) {
+      try {
+        client.send(payload);
+      } catch {
+        // ignore closed host socket
+      }
+    }
+  }
+}
 const MAX_OPEN_URL_LENGTH = 2048;
 
 function validateOpenUrlPayload(rawUrl) {
@@ -2168,8 +2227,11 @@ wss.on('connection', (ws, req, wsAuthContext) => {
   ws.on('message', async (raw, isBinary) => {
     try {
       if (isBinary) return;
-      if (!allowSocketMessage(ws)) return;
       const msg = JSON.parse(raw.toString());
+      if (!msg || typeof msg !== 'object') return;
+      if (!REMOTE_INPUT_WS_TYPES.has(msg.type) && !allowSocketMessage(ws)) {
+        return;
+      }
       const s = stateStore.getState();
 
       if (msg.type === 'authenticate') {
@@ -2690,6 +2752,128 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           break;
         }
 
+        case 'input_session_end': {
+          notifyHostRemoteInputActivity({
+            active: false,
+            deviceId: clientId,
+            deviceName: getCurrentDeviceName(),
+            kind: 'session_end',
+            force: true,
+          });
+          break;
+        }
+
+        case 'input_pointer_delta':
+        case 'input_mouse_action':
+        case 'input_keyboard':
+        case 'presenter_command': {
+          const isPointerFrame = msg.type === 'input_pointer_delta';
+          const allowed = isPointerFrame
+            ? allowInputPointerFrame(ws)
+            : allowInputDiscreteEvent(ws);
+          if (!allowed) {
+            const now = Date.now();
+            if (
+              !isPointerFrame ||
+              !ws._lastInputRateLimitAt ||
+              now - ws._lastInputRateLimitAt >= 500
+            ) {
+              ws._lastInputRateLimitAt = now;
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(
+                  JSON.stringify({
+                    type: 'input_error',
+                    code: 'RATE_LIMITED',
+                    reason: 'rate_limited',
+                    message:
+                      'Too many remote input events. Please slow down slightly.',
+                  }),
+                );
+              }
+            }
+            break;
+          }
+          const inputEnabled = Boolean(
+            s.roomSettings && s.roomSettings.allowRemoteInput === true,
+          );
+          if (!inputEnabled) {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(
+                JSON.stringify({
+                  type: 'input_error',
+                  code: 'PERMISSION_DENIED',
+                  reason: 'disabled_by_host',
+                  message: 'Remote input is disabled by the room host',
+                }),
+              );
+            }
+            break;
+          }
+          const inputCtrl = getOsInputController();
+          const payloadSource =
+            msg.payload &&
+            typeof msg.payload === 'object' &&
+            !Array.isArray(msg.payload)
+              ? msg.payload
+              : msg;
+          let result;
+          if (msg.type === 'input_pointer_delta') {
+            result = inputCtrl.movePointerDelta({
+              dx: msg.dx !== undefined ? msg.dx : payloadSource.dx,
+              dy: msg.dy !== undefined ? msg.dy : payloadSource.dy,
+              scrollX:
+                msg.scrollX !== undefined ? msg.scrollX : payloadSource.scrollX,
+              scrollY:
+                msg.scrollY !== undefined ? msg.scrollY : payloadSource.scrollY,
+            });
+          } else if (msg.type === 'input_mouse_action') {
+            result = inputCtrl.mouseAction({
+              action:
+                msg.action !== undefined ? msg.action : payloadSource.action,
+              button:
+                msg.button !== undefined ? msg.button : payloadSource.button,
+              scrollX:
+                msg.scrollX !== undefined ? msg.scrollX : payloadSource.scrollX,
+              scrollY:
+                msg.scrollY !== undefined ? msg.scrollY : payloadSource.scrollY,
+            });
+          } else if (msg.type === 'input_keyboard') {
+            result = inputCtrl.keyboardInput({
+              text: msg.text !== undefined ? msg.text : payloadSource.text,
+              key: msg.key !== undefined ? msg.key : payloadSource.key,
+              modifiers:
+                msg.modifiers !== undefined
+                  ? msg.modifiers
+                  : payloadSource.modifiers,
+            });
+          } else {
+            result = inputCtrl.presenterCommand({
+              action:
+                msg.action !== undefined ? msg.action : payloadSource.action,
+            });
+          }
+          if (!result.ok) {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(
+                JSON.stringify({
+                  type: 'input_error',
+                  code: result.code,
+                  reason: result.reason,
+                  message: result.message,
+                }),
+              );
+            }
+            break;
+          }
+          notifyHostRemoteInputActivity({
+            active: true,
+            deviceId: clientId,
+            deviceName: getCurrentDeviceName(),
+            kind: msg.type,
+          });
+          break;
+        }
+
         case 'send_message': {
           if (
             !ws.isHost &&
@@ -3184,6 +3368,7 @@ const sharedInfoOptions = {
   getHostClipboardStatus: () =>
     formatHostClipboardStatus(probeOsClipboardCapabilities()),
   getHostClipboardSyncPolicy,
+  getRemoteInputCapabilities: () => getOsInputController().getCapabilities(),
 };
 
 const buildServerInfo = createServerInfoBuilder(sharedInfoOptions);
@@ -3403,9 +3588,17 @@ app.use(
     getLiveDeviceById,
     getRoomDirectoryWithStatus,
     broadcastDevicesList,
-    onRoomSettingsUpdated: () => {
+    onRoomSettingsUpdated: (updatedSettings) => {
       osClipboardPoller?.refresh();
       osMediaPoller?.refresh({ forceBroadcast: true });
+      if (updatedSettings && updatedSettings.allowRemoteInput === false) {
+        getOsInputController().shutdown();
+        notifyHostRemoteInputActivity({
+          active: false,
+          kind: 'disabled_by_host',
+          force: true,
+        });
+      }
       trayController.scheduleRefresh();
     },
     onOfficeSecurityUpdated: () => {
@@ -4637,6 +4830,9 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
     if (osMediaPoller) {
       osMediaPoller.stop();
     }
+    try {
+      getOsInputController().shutdown();
+    } catch {}
     const forceExit = setTimeout(() => process.exit(0), 1500);
     forceExit.unref?.();
     Promise.resolve(mdnsResponder.stop())

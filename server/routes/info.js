@@ -29,6 +29,7 @@ const {
   DEFAULT_REMOTE_HOST_COMMAND_PRESETS,
   probeRemoteHostCommandCapabilities,
 } = require('../lib/osHostCommands');
+const { probeOsInputCapabilities } = require('../lib/osInput');
 
 function normalizeTlsStatus(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
@@ -213,6 +214,7 @@ const DEFAULT_ROOM_SETTINGS = {
   allowRemoteMediaControl: false,
   allowRemoteHostCommands: false,
   remoteHostCommandPresets: { ...DEFAULT_REMOTE_HOST_COMMAND_PRESETS },
+  allowRemoteInput: false,
 };
 
 function getOsDisplayForPlatform({ isWindows, isLinux }) {
@@ -244,6 +246,7 @@ function createServerInfoBuilder(options) {
     getHostClipboardStatus: getHostClipboardStatusOpt,
     getHostClipboardSyncPolicy,
     getRemoteHostCommandCapabilities: getRemoteHostCommandCapabilitiesOpt,
+    getRemoteInputCapabilities: getRemoteInputCapabilitiesOpt,
   } = options;
 
   const resolveHostClipboardStatus = () =>
@@ -260,6 +263,10 @@ function createServerInfoBuilder(options) {
       ? [...caps.supportedPresets]
       : [];
   };
+  const resolveRemoteInputCapabilities = () =>
+    typeof getRemoteInputCapabilitiesOpt === 'function'
+      ? getRemoteInputCapabilitiesOpt()
+      : probeOsInputCapabilities();
 
   return function buildServerInfo({
     req,
@@ -409,6 +416,7 @@ function createServerInfoBuilder(options) {
         remoteMediaControl: true,
         remoteHostCommands: true,
         remoteHostCommandPresets: resolveRemoteHostCommandPresets(),
+        remoteInputControl: resolveRemoteInputCapabilities(),
       },
       hostClipboard: resolveHostClipboardStatus(),
       roomSettings: safeState.roomSettings || {

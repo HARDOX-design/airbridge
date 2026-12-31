@@ -53,6 +53,10 @@ export const LazyDeviceRemoteTools = createLazyComponent(() =>
   import('../components/DeviceRemoteTools.tsx').then((m) => ({ default: m.DeviceRemoteTools }))
 );
 
+export const LazyRemoteInputHostBanner = createLazyComponent(() =>
+  import('../components/RemoteInputHostBanner.tsx')
+);
+
 // ── Dashboard modal chunks ──
 export const LazyDevicePairingQR = createLazyComponent(() =>
   import('../components/DevicePairingQR.tsx').then((m) => ({ default: m.DevicePairingQR }))

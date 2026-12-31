@@ -13,9 +13,11 @@ import {
 } from '../utils/targetedRing';
 import { requestHostAction } from '../utils/hostActions';
 import { isCapabilitySupported } from '../utils/serverCapabilities';
+import { getRemoteInputCapabilities } from '../utils/remoteInput';
 import { normalizeHandoffUrl } from '../utils/urlLinks';
 import { M3VolumeIcon, M3VibrateIcon } from './M3Icons';
 import { RemoteHostCommandsCard } from './RemoteHostCommandsCard';
+import { RemoteInputCard } from './RemoteInputCard';
 import { RemoteMediaCard } from './RemoteMediaCard';
 import { RoomDirectoryCard } from './RoomDirectoryCard';
 import { getHostLabel } from '../utils/deviceOs';
@@ -45,6 +47,7 @@ interface DeviceRemoteToolsProps {
   onSelectMediaPlayer?: (player: string) => boolean;
   onSetHostVolume?: (volume: number) => boolean;
   onSetHostMute?: (muted?: boolean) => boolean;
+  onSendRemoteInput?: (payload: Record<string, unknown>) => boolean;
   onUpdateRoomSettings?: (updates: Partial<RoomSettings>) => Promise<boolean>;
   onRingDevice: (target: RingTarget, targetDeviceId?: string, targetLabel?: string) => void;
   onPingMac: () => void;
@@ -83,6 +86,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   onSelectMediaPlayer,
   onSetHostVolume,
   onSetHostMute,
+  onSendRemoteInput,
   onUpdateRoomSettings,
   onRingDevice,
   onPingMac,
@@ -125,6 +129,13 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
     serverInfo?.capabilities,
     'remoteMediaControl'
   );
+  const supportsRemoteInput = isCapabilitySupported(
+    serverInfo?.capabilities,
+    'remoteInputControl'
+  );
+  const remoteInputCapabilities = getRemoteInputCapabilities(
+    serverInfo?.capabilities
+  );
   const canUpdateRoomSettings = isCapabilitySupported(
     serverInfo?.capabilities,
     'roomSettings'
@@ -145,6 +156,10 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
     serverInfo?.roomSettings?.remoteHostCommandPresets;
   const supportedHostCommandPresets =
     serverInfo?.capabilities?.remoteHostCommandPresets;
+  const allowRemoteInput = Boolean(
+    roomSettings?.allowRemoteInput ??
+      serverInfo?.roomSettings?.allowRemoteInput
+  );
 
   const cleanDevices = deduplicateDevices(devices);
   const otherDevices = myDeviceId
@@ -378,6 +393,19 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
         </div>
 
         <div className="ab-card divide-y" style={{ borderColor: 'var(--border)' }}>
+          {supportsRemoteInput && (
+            <RemoteInputCard
+              isConnected={isConnected}
+              isHost={isHost}
+              hostLabel={hostLabel}
+              allowRemoteInput={allowRemoteInput}
+              canUpdateRoomSettings={canUpdateRoomSettings}
+              capabilities={remoteInputCapabilities}
+              onSendRemoteInput={onSendRemoteInput}
+              onUpdateRoomSettings={onUpdateRoomSettings}
+            />
+          )}
+
           {supportsRemoteMedia && (
             <RemoteMediaCard
               isConnected={isConnected}

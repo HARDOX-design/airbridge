@@ -726,6 +726,7 @@ func (s *Server) serverCapabilities() map[string]any {
 		"remoteMediaControl":       true,
 		"remoteHostCommands":       true,
 		"remoteHostCommandPresets": s.supportedRemoteHostCommandPresets(),
+		"remoteInputControl":       s.hub.InputCapabilities(),
 	}
 }
 

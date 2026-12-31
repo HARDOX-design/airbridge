@@ -1,5 +1,14 @@
 import type { RemoteHostCommandPresetId } from './remoteHostCommands.ts';
 
+export interface RemoteInputCapability {
+  pointer: boolean;
+  keyboard: boolean;
+  presenter: boolean;
+  permissionRequired?: boolean;
+  platform?: string;
+  backend?: string;
+}
+
 export interface ServerCapabilities {
   qrJoinTickets?: boolean;
   pairingEvents?: boolean;
@@ -18,6 +27,7 @@ export interface ServerCapabilities {
   remoteMediaControl?: boolean;
   remoteHostCommands?: boolean;
   remoteHostCommandPresets?: RemoteHostCommandPresetId[];
+  remoteInputControl?: boolean | RemoteInputCapability;
 }
 
 export type ServerCapabilityKey = Exclude<

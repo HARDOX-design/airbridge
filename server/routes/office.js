@@ -1225,6 +1225,7 @@ function createOfficeRouter(options) {
         allowRemoteMediaControl: false,
         allowRemoteHostCommands: false,
         remoteHostCommandPresets: { ...DEFAULT_REMOTE_HOST_COMMAND_PRESETS },
+        allowRemoteInput: false,
       };
     }
 
@@ -1239,6 +1240,7 @@ function createOfficeRouter(options) {
       allowRemoteMediaControl,
       allowRemoteHostCommands,
       remoteHostCommandPresets,
+      allowRemoteInput,
     } = req.body || {};
 
     if (typeof roomName === 'string') {
@@ -1288,6 +1290,8 @@ function createOfficeRouter(options) {
         ...DEFAULT_REMOTE_HOST_COMMAND_PRESETS,
       };
     }
+    if (typeof allowRemoteInput === 'boolean')
+      state.roomSettings.allowRemoteInput = allowRemoteInput;
 
     if (collisionPolicy !== undefined) {
       if (!isValidCollisionPolicy(collisionPolicy)) {
