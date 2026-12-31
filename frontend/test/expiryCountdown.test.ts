@@ -158,6 +158,15 @@ describe('expiryCountdown boundary delay math', () => {
     assert.equal(getNextShortCountdownDelayMs(base + 59 * SEC, base), 1 * SEC);
   });
 
+  it('supports a custom localized expiredLabel in formatShareCountdown while preserving default Expired', () => {
+    const base = 1_700_000_000_000;
+    assert.equal(formatShareCountdown(base, base), 'Expired');
+    assert.equal(formatShareCountdown(base - 1000, base), 'Expired');
+    assert.equal(formatShareCountdown(base, base, 'Caducado'), 'Caducado');
+    assert.equal(formatShareCountdown(base - 1000, base, '期限切れ'), '期限切れ');
+    assert.equal(formatShareCountdown(base + 30 * SEC, base, 'Caducado'), '30s');
+  });
+
   it('clamps timeout delays to MAX_SAFE_TIMEOUT_MS and handles edge inputs', () => {
     assert.equal(clampTimeoutDelay(-100), 0);
     assert.equal(clampTimeoutDelay(0), 0);

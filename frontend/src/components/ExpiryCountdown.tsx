@@ -84,20 +84,21 @@ export const ExpiryCountdown: React.FC<ExpiryCountdownProps> = React.memo(
       };
     }, [expiresAt, mode]);
 
+    const diffMs = expiresAt - nowMs;
+    if (diffMs <= 0) {
+      return <>{t('shareDownload.expired')}</>;
+    }
+
     if (mode === 'short') {
       return (
         <>
           {t('shareLink.expiresIn', {
-            duration: formatShareCountdown(expiresAt, nowMs),
+            duration: formatShareCountdown(expiresAt, nowMs, t('shareDownload.expired')),
           })}
         </>
       );
     }
 
-    const diffMs = expiresAt - nowMs;
-    if (diffMs <= 0) {
-      return <>{t('shareDownload.expired')}</>;
-    }
     return (
       <>
         {t('shareDownload.expiresIn', {

@@ -14,11 +14,14 @@ import {
   createShareLinkSyncController,
   didShareLinkMaxDownloadsApply,
   extractAndStripSharePinFromUrl,
+  hasEncryptedShareLinkTarget,
   mergeShareLinkRecord,
   parseCustomDownloadLimit,
   resolveInactiveShareMeta,
   resolveShareErrorMode,
   resolveShareLinkMaxDownloads,
+  resolveShareLinkOrigin,
+  resolveShareOrigin,
   shouldPollShareLink,
   shouldRefreshShareLinkForEvent,
   shouldWarnEncryptedBundleDownloadLimit,
@@ -586,6 +589,187 @@ describe('shareLinkSync', () => {
       assert.equal(buildShareDecryptCacheKey('tok-bundle', null), 'tok-bundle');
       assert.equal(buildShareDecryptCacheKey('tok-bundle', 0), 'tok-bundle:item:0');
       assert.equal(buildShareDecryptCacheKey('tok-bundle', 2), 'tok-bundle:item:2');
+    });
+  });
+
+  describe('hasEncryptedShareLinkTarget, resolveShareOrigin & resolveShareLinkOrigin', () => {
+    const dualStackServer = {
+      primaryIp: '192.168.1.42',
+      port: 5050,
+      httpsPort: 5443,
+    };
+
+    const httpOnlyServer = {
+      primaryIp: '192.168.1.42',
+      port: 5050,
+      httpsPort: null,
+    };
+
+    it('detects encrypted .abenc targets for single files, legacy empty items, and bundles', () => {
+      const singleEncrypted = makeShareLink({
+        name: 'secret.pdf.abenc',
+        path: 'secret.pdf.abenc',
+        items: [
+          {
+            index: 0,
+            relPath: 'secret.pdf.abenc',
+            name: 'secret.pdf.abenc',
+            isDirectory: false,
+            size: 512,
+            fileCount: null,
+          },
+        ],
+      });
+      assert.equal(hasEncryptedShareLinkTarget(singleEncrypted), true);
+
+      const legacySingleEncrypted = makeShareLink({
+        name: 'legacy.zip.ABENC',
+        path: 'legacy.zip.ABENC',
+        isDirectory: false,
+        items: [],
+      });
+      assert.equal(hasEncryptedShareLinkTarget(legacySingleEncrypted), true);
+
+      const encryptedBundle = makeShareLink({
+        isBundle: true,
+        name: '2 files',
+        items: [
+          {
+            index: 0,
+            relPath: 'readme.txt',
+            name: 'readme.txt',
+            isDirectory: false,
+            size: 100,
+            fileCount: null,
+          },
+          {
+            index: 1,
+            relPath: 'vault.pdf.abenc',
+            name: 'vault.pdf.abenc',
+            isDirectory: false,
+            size: 2048,
+            fileCount: null,
+          },
+        ],
+      });
+      assert.equal(hasEncryptedShareLinkTarget(encryptedBundle), true);
+
+      const unencrypted = makeShareLink();
+      assert.equal(hasEncryptedShareLinkTarget(unencrypted), false);
+
+      const encryptedNamedDir = makeShareLink({
+        name: 'folder.abenc',
+        isDirectory: true,
+        items: [],
+      });
+      assert.equal(hasEncryptedShareLinkTarget(encryptedNamedDir), false);
+
+      const receiveLink = makeShareLink({
+        mode: 'receive',
+        name: 'drop.abenc',
+        items: [
+          {
+            index: 0,
+            relPath: 'drop.abenc',
+            name: 'drop.abenc',
+            isDirectory: false,
+            size: 512,
+            fileCount: null,
+          },
+        ],
+      });
+      assert.equal(hasEncryptedShareLinkTarget(receiveLink), false);
+      assert.equal(hasEncryptedShareLinkTarget(null), false);
+      assert.equal(hasEncryptedShareLinkTarget(undefined), false);
+    });
+
+    it('resolves https:// origin for encrypted send links when httpsPort is available and http:// otherwise', () => {
+      const singleEncrypted = makeShareLink({
+        name: 'secret.pdf.abenc',
+        items: [
+          {
+            index: 0,
+            relPath: 'secret.pdf.abenc',
+            name: 'secret.pdf.abenc',
+            isDirectory: false,
+            size: 512,
+            fileCount: null,
+          },
+        ],
+      });
+      const encryptedBundle = makeShareLink({
+        isBundle: true,
+        items: [
+          {
+            index: 0,
+            relPath: 'notes.txt',
+            name: 'notes.txt',
+            isDirectory: false,
+            size: 64,
+            fileCount: null,
+          },
+          {
+            index: 1,
+            relPath: 'keys.txt.abenc',
+            name: 'keys.txt.abenc',
+            isDirectory: false,
+            size: 128,
+            fileCount: null,
+          },
+        ],
+      });
+      const unencrypted = makeShareLink();
+      const receiveLink = makeShareLink({ mode: 'receive', name: 'Guest Drop', items: [] });
+
+      assert.equal(
+        resolveShareLinkOrigin(singleEncrypted, dualStackServer),
+        'https://192.168.1.42:5443'
+      );
+      assert.equal(
+        resolveShareLinkOrigin(encryptedBundle, dualStackServer),
+        'https://192.168.1.42:5443'
+      );
+      assert.equal(
+        resolveShareLinkOrigin(unencrypted, dualStackServer),
+        'http://192.168.1.42:5050'
+      );
+      assert.equal(
+        resolveShareLinkOrigin(receiveLink, dualStackServer),
+        'http://192.168.1.42:5050'
+      );
+      assert.equal(
+        resolveShareLinkOrigin(singleEncrypted, httpOnlyServer),
+        'http://192.168.1.42:5050'
+      );
+    });
+
+    it('supports explicit preferHttps toggle and falls back to serverOrigin() when serverInfo is null', () => {
+      assert.equal(resolveShareOrigin(dualStackServer, true), 'https://192.168.1.42:5443');
+      assert.equal(resolveShareOrigin(dualStackServer, false), 'http://192.168.1.42:5050');
+      assert.equal(resolveShareOrigin(httpOnlyServer, true), 'http://192.168.1.42:5050');
+
+      const originalWindow = globalThis.window;
+      try {
+        // Without window, returns empty string safely
+        // @ts-expect-error testing non-browser fallback
+        delete globalThis.window;
+        assert.equal(resolveShareOrigin(null, true), '');
+        assert.equal(resolveShareOrigin(undefined, false), '');
+
+        // With window, falls back to window.location.origin via serverOrigin()
+        globalThis.window = {
+          location: { origin: 'https://lan.example:5443' },
+        } as unknown as Window & typeof globalThis;
+        assert.equal(resolveShareOrigin(null, true), 'https://lan.example:5443');
+        assert.equal(resolveShareLinkOrigin(makeShareLink(), undefined), 'https://lan.example:5443');
+      } finally {
+        if (originalWindow === undefined) {
+          // @ts-expect-error restoring undefined window
+          delete globalThis.window;
+        } else {
+          globalThis.window = originalWindow;
+        }
+      }
     });
   });
 
