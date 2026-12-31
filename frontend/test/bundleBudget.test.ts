@@ -15,8 +15,8 @@ const INDEX_HTML_PATH = path.join(PUBLIC_DIR, 'index.html');
 const ENTRY_BUDGET_BYTES = 350_000;
 // Initial dashboard static JS gzipped budget (adjusted for PRs #360, #413-#416, #420,
 // #425-#500, #477/#485/#495/#508/#510/#516/#522, lazy /join, iOS Wake Lock notice,
-// and standalone sha256Sync for mutual SAS verification codes and duplicate-name tags)
-const INITIAL_DASHBOARD_GZIP_BUDGET_BYTES = 264_500;
+// standalone sha256Sync, and Wave 2B PRs #1097/#1104/#1114/#1127/#1129/#1130)
+const INITIAL_DASHBOARD_GZIP_BUDGET_BYTES = 265_000;
 
 function listSourceFiles(dir: string): string[] {
   const results: string[] = [];
