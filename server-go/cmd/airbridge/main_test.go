@@ -689,3 +689,94 @@ func TestHandleTrayActionRingPeerAndSendClipboard(t *testing.T) {
 		t.Fatalf("expected no connected peers feedback, got shared=%q feedback=%q", sharedClip, feedback)
 	}
 }
+
+func TestTrayExcludesHostClientsFromPeerListAndClipboardSend(t *testing.T) {
+	st := state.New()
+	hb := hub.New(st, nil)
+
+	connectClient := func(id, name, osName string, isHost bool) (net.Conn, *bytes.Buffer) {
+		t.Helper()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := ws.Upgrade(w, r, ws.DefaultMaxSize)
+			if err != nil {
+				return
+			}
+			hb.ServeConn(conn, state.DeviceInfo{ID: id, Name: name, OS: osName}, isHost, map[string]any{})
+		}))
+		t.Cleanup(srv.Close)
+		conn, rem := dialMainTestWS(t, srv.URL, "/ws")
+		_ = waitMainTestWSType(t, conn, rem, "init")
+		return conn, rem
+	}
+
+	// 1. Only a host browser tab connected -> Connected Peers (0), Send Clipboard disabled & rejected.
+	connectClient("host_tab_1", "Host Dashboard", "macOS", true)
+
+	devs := hb.RemoteDevices()
+	if len(devs) != 0 || hb.RemoteConnectedCount() != 0 {
+		t.Fatalf("expected 0 remote peers with only host tab, got devs=%+v count=%d", devs, hb.RemoteConnectedCount())
+	}
+	hostOnlyMenu := tray.BuildMenu(tray.Snapshot{
+		LANURL:         "http://192.168.1.10:5050",
+		ConnectedPeers: len(devs),
+		Peers:          buildTrayPeers(devs),
+		AllowClipboard: true,
+	})
+	for _, it := range hostOnlyMenu.Items {
+		if it.ID == "peers_info" && it.Label != "Connected Peers (0)" {
+			t.Fatalf("expected Connected Peers (0) with only host tab, got %q", it.Label)
+		}
+		if it.ID == tray.ActionSendClipboardToPeers && it.Enabled {
+			t.Fatalf("expected Send Clipboard to Peers disabled with only host tab")
+		}
+	}
+
+	var feedback string
+	var shared string
+	handleTrayAction(tray.ActionSendClipboardToPeers, trayActionDeps{
+		resolveURLs:        func() (string, string, int) { return "http://192.168.1.10:5050", "", 5050 },
+		devices:            hb.RemoteDevices,
+		connectedCount:     hb.RemoteConnectedCount,
+		roomAllowClipboard: func() bool { return true },
+		readHostClipboard:  func() (string, error) { return "hello", nil },
+		shareClipboardText: func(text string) { shared = text },
+		setFeedback:        func(msg string) { feedback = msg },
+	})
+	if shared != "" || feedback != "No connected peers" {
+		t.Fatalf("expected Send Clipboard to Peers rejected with only host tab, got shared=%q feedback=%q", shared, feedback)
+	}
+
+	// 2. Three remote peers + one host tab -> all 3 remote peers visible, no overflow row.
+	connectClient("peer_1", "Pixel 9", "Android", false)
+	connectClient("peer_2", "iPhone 16", "iOS", false)
+	connectClient("peer_3", "Linux Workstation", "Linux", false)
+
+	remoteDevs := hb.RemoteDevices()
+	if len(remoteDevs) != 3 || hb.RemoteConnectedCount() != 3 {
+		t.Fatalf("expected 3 remote peers alongside host tab, got len=%d count=%d", len(remoteDevs), hb.RemoteConnectedCount())
+	}
+	threeMenu := tray.BuildMenu(tray.Snapshot{
+		LANURL:         "http://192.168.1.10:5050",
+		ConnectedPeers: len(remoteDevs),
+		Peers:          buildTrayPeers(remoteDevs),
+		AllowClipboard: true,
+	})
+	peersIdx := -1
+	for i, it := range threeMenu.Items {
+		if it.ID == "peers_info" {
+			peersIdx = i
+			break
+		}
+	}
+	if peersIdx < 0 || threeMenu.Items[peersIdx].Label != "Connected Peers (3)" {
+		t.Fatalf("expected Connected Peers (3) header, got idx=%d items=%+v", peersIdx, threeMenu.Items)
+	}
+	for i := 1; i <= 3; i++ {
+		if strings.Contains(threeMenu.Items[peersIdx+i].Label, "Host Dashboard") {
+			t.Fatalf("host tab must not appear in tray peer rows: %+v", threeMenu.Items[peersIdx+i])
+		}
+	}
+	if threeMenu.Items[peersIdx+4].Type != "separator" {
+		t.Fatalf("expected no overflow row for 3 remote peers + 1 host tab, got %+v", threeMenu.Items[peersIdx+4])
+	}
+}

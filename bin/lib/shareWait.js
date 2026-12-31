@@ -335,16 +335,14 @@ async function waitForShareReceipts(options = {}) {
 
   const controller = new AbortController();
 
-  const onSigInt = () => {
+  const createSignalAbortHandler = (signalName) => () => {
     if (abortedBySignal) return;
-    abortedBySignal = 'SIGINT';
+    abortedBySignal = signalName;
     controller.abort();
   };
-  const onSigTerm = () => {
-    if (abortedBySignal) return;
-    abortedBySignal = 'SIGTERM';
-    controller.abort();
-  };
+
+  const onSigInt = createSignalAbortHandler('SIGINT');
+  const onSigTerm = createSignalAbortHandler('SIGTERM');
 
   if (signalTarget && typeof signalTarget.on === 'function') {
     signalTarget.on('SIGINT', onSigInt);
@@ -371,9 +369,7 @@ async function waitForShareReceipts(options = {}) {
     ...extra,
   });
 
-  const handleStatusPayload = (payload) => {
-    if (!payload || typeof payload !== 'object') return null;
-
+  const applyCounters = (payload) => {
     const prevDownloadCount = downloadCount;
     const prevCompleted = completedDownloads;
 
@@ -390,50 +386,30 @@ async function waitForShareReceipts(options = {}) {
       activeDownloads = Math.max(0, payload.activeDownloads);
     }
 
+    return { prevDownloadCount, prevCompleted };
+  };
+
+  const emitProgress = (event) => {
+    if (typeof onProgress === 'function') {
+      onProgress({
+        event,
+        downloadCount,
+        completedDownloads,
+        activeDownloads,
+        targetDownloads: normalizedTarget,
+      });
+    }
+  };
+
+  const resolveTerminalReceipt = (payload, mode) => {
     const status = payload.status;
-    if (status === 'download_started') {
-      if (typeof payload.downloadCount !== 'number') {
-        downloadCount = prevDownloadCount + 1;
-      }
-      if (typeof onProgress === 'function') {
-        onProgress({
-          event: 'download_started',
-          downloadCount,
-          completedDownloads,
-          activeDownloads,
-          targetDownloads: normalizedTarget,
-        });
-      }
-      return null;
+    const isPoll = mode === 'poll';
+
+    if (isPoll && completedDownloads >= normalizedTarget) {
+      return buildReceipt('completed');
     }
 
-    if (status === 'download_completed') {
-      if (typeof payload.completedDownloads !== 'number') {
-        completedDownloads = prevCompleted + 1;
-      }
-      if (typeof onProgress === 'function') {
-        onProgress({
-          event: 'download_completed',
-          downloadCount,
-          completedDownloads,
-          activeDownloads,
-          targetDownloads: normalizedTarget,
-        });
-      }
-      if (completedDownloads >= normalizedTarget) {
-        return buildReceipt('completed');
-      }
-      return null;
-    }
-
-    if (status === 'exhausted') {
-      if (completedDownloads >= normalizedTarget) {
-        return buildReceipt('completed');
-      }
-      return buildReceipt('exhausted');
-    }
-
-    if (status === 'revoked') {
+    if (status === 'revoked' || (isPoll && payload.revoked)) {
       revoked = true;
       return buildReceipt('revoked');
     }
@@ -446,7 +422,46 @@ async function waitForShareReceipts(options = {}) {
       return buildReceipt('unavailable');
     }
 
+    if (status === 'exhausted') {
+      if (isPoll) {
+        return activeDownloads === 0 ? buildReceipt('exhausted') : null;
+      }
+      return buildReceipt(
+        completedDownloads >= normalizedTarget ? 'completed' : 'exhausted',
+      );
+    }
+
+    if (!isPoll && status === 'download_completed') {
+      return completedDownloads >= normalizedTarget
+        ? buildReceipt('completed')
+        : null;
+    }
+
     return null;
+  };
+
+  const handleStatusPayload = (payload) => {
+    if (!payload || typeof payload !== 'object') return null;
+
+    const { prevDownloadCount, prevCompleted } = applyCounters(payload);
+    const status = payload.status;
+
+    if (status === 'download_started') {
+      if (typeof payload.downloadCount !== 'number') {
+        downloadCount = prevDownloadCount + 1;
+      }
+      emitProgress('download_started');
+      return null;
+    }
+
+    if (status === 'download_completed') {
+      if (typeof payload.completedDownloads !== 'number') {
+        completedDownloads = prevCompleted + 1;
+      }
+      emitProgress('download_completed');
+    }
+
+    return resolveTerminalReceipt(payload, 'sse');
   };
 
   try {
@@ -532,61 +547,18 @@ async function waitForShareReceipts(options = {}) {
             payload = null;
           }
           if (payload && typeof payload === 'object') {
-            const prevStarted = downloadCount;
-            const prevCompleted = completedDownloads;
-            if (typeof payload.downloadCount === 'number') {
-              downloadCount = Math.max(downloadCount, payload.downloadCount);
+            const { prevDownloadCount, prevCompleted } = applyCounters(payload);
+
+            if (downloadCount > prevDownloadCount) {
+              emitProgress('download_started');
             }
-            if (typeof payload.completedDownloads === 'number') {
-              completedDownloads = Math.max(
-                completedDownloads,
-                payload.completedDownloads,
-              );
-            }
-            if (typeof payload.activeDownloads === 'number') {
-              activeDownloads = Math.max(0, payload.activeDownloads);
+            if (completedDownloads > prevCompleted) {
+              emitProgress('download_completed');
             }
 
-            if (
-              downloadCount > prevStarted &&
-              typeof onProgress === 'function'
-            ) {
-              onProgress({
-                event: 'download_started',
-                downloadCount,
-                completedDownloads,
-                activeDownloads,
-                targetDownloads: normalizedTarget,
-              });
-            }
-            if (
-              completedDownloads > prevCompleted &&
-              typeof onProgress === 'function'
-            ) {
-              onProgress({
-                event: 'download_completed',
-                downloadCount,
-                completedDownloads,
-                activeDownloads,
-                targetDownloads: normalizedTarget,
-              });
-            }
-
-            if (completedDownloads >= normalizedTarget) {
-              return buildReceipt('completed');
-            }
-            if (payload.revoked || payload.status === 'revoked') {
-              revoked = true;
-              return buildReceipt('revoked');
-            }
-            if (payload.status === 'expired') {
-              return buildReceipt('expired');
-            }
-            if (payload.status === 'unavailable') {
-              return buildReceipt('unavailable');
-            }
-            if (payload.status === 'exhausted' && activeDownloads === 0) {
-              return buildReceipt('exhausted');
+            const terminal = resolveTerminalReceipt(payload, 'poll');
+            if (terminal) {
+              return terminal;
             }
           }
         } else if (pollRes && pollRes.status === 404) {

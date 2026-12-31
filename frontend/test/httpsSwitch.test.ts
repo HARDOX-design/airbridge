@@ -71,7 +71,8 @@ describe('HTTPS origin stability and plain-HTTP upgrade controls', () => {
     assert.ok(fileTransferSource.includes('getActiveTransferCount'));
     assert.ok(fileTransferSource.includes('subscribeActiveTransferCount'));
     assert.ok(fileTransferSource.includes('data-testid="vault-switch-to-https-btn"'));
-    assert.ok(fileTransferSource.includes('data-testid="http-upgrade-https-banner"'));
+    assert.ok(fileTransferSource.includes('http-upgrade-https-banner'));
+    assert.ok(fileTransferSource.includes('ios-transfer-awake-banner'));
     assert.ok(fileTransferSource.includes('disabled={hasActiveTransfers}'));
     assert.ok(fileTransferSource.includes('showHttpsSwitchConfirm'));
   });

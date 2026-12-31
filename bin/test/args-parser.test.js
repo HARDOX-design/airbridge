@@ -749,4 +749,43 @@ describe('bin/lib/args.js consolidated option parsing and action validation', ()
       /Cannot use --zip with "wait"/i,
     );
   });
+
+  it('parses --no-verify for send, get, and watch, documents it in help, and rejects it on unsupported commands', () => {
+    const verifySpec = CLI_SPEC.options.find(
+      (opt) => Array.isArray(opt.flags) && opt.flags.includes('--no-verify'),
+    );
+    assert.ok(verifySpec, '--no-verify should exist in CLI_SPEC.options');
+    assert.deepEqual([...verifySpec.commands].sort(), ['get', 'send', 'watch']);
+
+    assert.equal(parseArgs(['send', 'file.txt'], {}).noVerify, false);
+    assert.equal(
+      parseArgs(['send', '--no-verify', 'file.txt'], {}).noVerify,
+      true,
+    );
+    assert.equal(parseArgs(['get', 'file.txt'], {}).noVerify, false);
+    assert.equal(
+      parseArgs(['get', '--no-verify', 'file.txt'], {}).noVerify,
+      true,
+    );
+    assert.equal(parseArgs(['watch'], {}).noVerify, false);
+    assert.equal(parseArgs(['watch', '--no-verify'], {}).noVerify, true);
+
+    assert.match(argsModule.getHelpText(), /--no-verify/);
+    assert.match(argsModule.getHelpText('send'), /--no-verify/);
+    assert.match(argsModule.getHelpText('get'), /--no-verify/);
+    assert.match(argsModule.getHelpText('watch'), /--no-verify/);
+
+    assert.throws(
+      () => parseArgs(['ls', '--no-verify'], {}),
+      /Cannot use --no-verify with "ls"/,
+    );
+    assert.throws(
+      () => parseArgs(['status', '--no-verify'], {}),
+      /Cannot use --no-verify with "status"/,
+    );
+    assert.throws(
+      () => parseArgs(['clipboard', '--no-verify', 'hello'], {}),
+      /Cannot use --no-verify with "clipboard"/,
+    );
+  });
 });

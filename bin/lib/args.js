@@ -762,6 +762,15 @@ const CLI_SPEC = Object.freeze({
       description: 'Disable live progress bars on stderr',
     }),
     Object.freeze({
+      flags: Object.freeze(['--no-verify']),
+      valueType: 'boolean',
+      repeatable: false,
+      group: 'Transfer & Speed',
+      commands: Object.freeze(['send', 'get', 'watch']),
+      description:
+        'Skip SHA-256 content verification for "send", "get", and "watch"',
+    }),
+    Object.freeze({
       flags: Object.freeze(['--timeout']),
       valueType: 'number',
       valueHint: '<ms>',
@@ -2346,6 +2355,7 @@ function parseArgs(argv, env = process.env) {
     passphraseEnv: null,
     passphraseFile: null,
     progress: true,
+    noVerify: false,
     name: null,
     exclude: [],
     excludeFiles: [],
@@ -2513,6 +2523,12 @@ function parseArgs(argv, env = process.env) {
 
     if (arg === '--no-progress') {
       parsed.progress = false;
+      explicitFlags.push(arg);
+      continue;
+    }
+
+    if (arg === '--no-verify') {
+      parsed.noVerify = true;
       explicitFlags.push(arg);
       continue;
     }
