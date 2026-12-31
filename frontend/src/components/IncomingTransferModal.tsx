@@ -61,6 +61,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
   const [files, setFiles] = useState<IncomingTransferReviewFile[]>(() => session.files);
   const [collisionCount, setCollisionCount] = useState<number>(() => session.collisionCount);
   const [isRechecking, setIsRechecking] = useState(false);
+  const [hasRechecked, setHasRechecked] = useState(false);
   const [isPickingFolder, setIsPickingFolder] = useState(false);
   const isPickingFolderRef = useRef(false);
   const [isEditingFolder, setIsEditingFolder] = useState(false);
@@ -130,6 +131,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
           ? result.collisionCount
           : updatedFiles.filter((f) => f.hasCollision).length
       );
+      setHasRechecked(true);
       setPreviewDestinationDisplay(
         nextOverride ? (result.destinationDisplay || nextOverride) : null
       );
@@ -144,6 +146,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
       });
       setErrorMessage('');
     } else if (!result.ok && result.error) {
+      setHasRechecked(false);
       setPreviewDestinationDisplay(null);
       setErrorMessage(result.error);
     }
@@ -393,14 +396,23 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
               </span>
             )}
           </div>
-          <p className="mt-0.5 font-mono text-xs text-[#64748B] dark:text-zinc-400">
+          <div className="mt-0.5 font-mono text-xs text-[#64748B] dark:text-zinc-400">
             {t('incomingTransfer.fileCountSummary', { count: files.length, size: formatByteCount(session.totalBytes) })}
-            {isRechecking
-              ? ' · Checking conflicts...'
-              : collisionCount > 0
-                ? ` · ${t('incomingTransfer.collisionWarning', { count: collisionCount })}`
-                : ''}
-          </p>
+            <LiveStatusRegion
+              politeness="polite"
+              active={isRechecking || collisionCount > 0 || hasRechecked}
+              data-testid="incoming-transfer-conflict-status"
+              className="inline"
+            >
+              {isRechecking ? (
+                ` · ${t('incomingTransfer.checkingConflicts')}`
+              ) : collisionCount > 0 ? (
+                ` · ${t('incomingTransfer.collisionWarning', { count: collisionCount })}`
+              ) : hasRechecked ? (
+                <span className="sr-only">{t('incomingTransfer.readyStatus')}</span>
+              ) : null}
+            </LiveStatusRegion>
+          </div>
         </div>
         <button
           type="button"
@@ -582,7 +594,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
                       </p>
                       {file.hasCollision && (
                         <span className="inline-flex shrink-0 items-center rounded-full ab-badge-warning px-2 py-0.5 text-[10px] font-medium">
-                          Conflict
+                          {t('incomingTransfer.conflictBadge')}
                         </span>
                       )}
                     </div>
@@ -645,7 +657,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
                     </div>
                   ) : (
                     <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
-                      Ready
+                      {t('incomingTransfer.readyStatus')}
                     </span>
                   )}
                 </div>

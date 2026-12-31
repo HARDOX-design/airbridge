@@ -132,7 +132,9 @@ export function focusElement(
 export function focusFallbackElement(): boolean {
   if (typeof document === 'undefined') return false;
   const fallback =
-    document.querySelector<HTMLElement>('main, [role="main"], #root') || document.body;
+    (['main', '[role="main"]', '#root'] as const)
+      .map((s) => document.querySelector<HTMLElement>(s))
+      .find(Boolean) || document.body;
   if (!fallback) return false;
   if (!fallback.hasAttribute('tabindex')) {
     fallback.setAttribute('tabindex', '-1');

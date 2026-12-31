@@ -1702,4 +1702,49 @@ describe('i18n core locale resolution & typed catalogs', () => {
       `Found untagged hardcoded English in showToast calls:\n${toastViolations.join('\n')}`
     );
   });
+
+  it('localizes IncomingTransferModal conflict checking, conflict badge, and ready status across all 8 locales', async () => {
+    const keys: TranslationKey[] = [
+      'incomingTransfer.checkingConflicts',
+      'incomingTransfer.conflictBadge',
+      'incomingTransfer.readyStatus',
+    ];
+    const loaded = Object.fromEntries(
+      await Promise.all(
+        SUPPORTED_LOCALES.map(async (locale) => [locale, await loadLocaleCatalog(locale)] as const)
+      )
+    ) as Record<SupportedLocale, TranslationCatalog>;
+
+    for (const locale of SUPPORTED_LOCALES) {
+      for (const key of keys) {
+        const value = loaded[locale][key];
+        assert.equal(typeof value, 'string', `${locale}.${key} must be a string`);
+        assert.ok(value.trim().length > 0, `${locale}.${key} must be non-empty`);
+        if (locale !== 'en') {
+          assert.notEqual(
+            value,
+            loaded.en[key],
+            `${locale}.${key} must be localized rather than hardcoded English "${loaded.en[key]}"`
+          );
+        }
+      }
+    }
+
+    const modalSource = fs.readFileSync(
+      path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src/components/IncomingTransferModal.tsx'),
+      'utf8'
+    );
+    assert.ok(
+      !modalSource.includes('Checking conflicts...'),
+      'IncomingTransferModal.tsx must not hardcode "Checking conflicts..."'
+    );
+    assert.ok(
+      !/\n\s*Conflict\s*\n/.test(modalSource),
+      'IncomingTransferModal.tsx must not hardcode visible "Conflict" badge text'
+    );
+    assert.ok(
+      !/\n\s*Ready\s*\n/.test(modalSource),
+      'IncomingTransferModal.tsx must not hardcode visible "Ready" status text'
+    );
+  });
 });
