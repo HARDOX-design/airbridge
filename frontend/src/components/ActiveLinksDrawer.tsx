@@ -12,7 +12,7 @@ import { M3DocumentIcon, M3FolderIcon } from './M3Icons';
 import { ShareRequestCard } from './ShareRequestCard';
 import { copyToClipboard } from '../utils/clipboard';
 import { getEarliestActiveExpiry, scheduleExpiryTimer } from '../utils/expiryCountdown';
-import { serverOrigin } from '../utils/serverUrl';
+import { resolveShareLinkOrigin } from '../utils/shareLinkSync';
 import { useTranslation } from '../i18n';
 
 interface ActiveLinksDrawerProps {
@@ -46,18 +46,13 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
     });
   }, [isOpen, nextExpiryAt]);
 
-  const baseOrigin = serverInfo
-    ? `http://${serverInfo.primaryIp}:${serverInfo.port}`
-    : typeof window !== 'undefined'
-      ? serverOrigin()
-      : '';
-
   const activeLinks = shareLinksContext.links.filter(
     (item) => !item.revoked && item.expiresAt > expiryClockMs
   );
 
   const handleCopyUrl = async (item: ShareLinkRecord) => {
-    const fullUrl = `${baseOrigin}${item.sharePath}`;
+    const origin = resolveShareLinkOrigin(item, serverInfo);
+    const fullUrl = `${origin}${item.sharePath}`;
     const ok = await copyToClipboard(fullUrl);
     if (ok) {
       setCopiedId(item.id);
@@ -355,7 +350,7 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                   style={{ color: 'var(--text-secondary)' }}
                 />
                 <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                  Changes sync immediately to open guest share pages.
+                  {t('shareLink.drawerSyncNote')}
                 </p>
               </div>
             </div>

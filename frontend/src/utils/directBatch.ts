@@ -1,3 +1,5 @@
+import { applyThumbnailBatchBudget } from './directThumbnail.ts';
+
 export type DirectBatchFileStatus =
   | 'ready'
   | 'queued'
@@ -15,6 +17,7 @@ export interface DirectBatchManifestItem {
   relativePath: string;
   size: number;
   mime: string;
+  thumbnailDataUrl?: string;
 }
 
 export interface DirectBatchRow extends DirectBatchManifestItem {
@@ -169,6 +172,9 @@ export function buildIncomingBatchRows(manifest: DirectBatchManifestItem[]): {
 } {
   const rows: DirectBatchRow[] = [];
   let totalSize = 0;
+  const budgetedThumbnails = applyThumbnailBatchBudget(
+    manifest.map((item) => item?.thumbnailDataUrl)
+  );
 
   for (let i = 0; i < manifest.length; i += 1) {
     const item = manifest[i];
@@ -176,6 +182,7 @@ export function buildIncomingBatchRows(manifest: DirectBatchManifestItem[]): {
     const name = String(item.name || `file-${i + 1}`);
     const relativePath = sanitizeRelativeDisplayPath(item.relativePath || name, name);
     const size = Math.max(0, Number(item.size) || 0);
+    const thumbnailDataUrl = budgetedThumbnails[i];
     totalSize += size;
     rows.push({
       fileId: String(item.fileId || `f_${i + 1}`),
@@ -183,6 +190,7 @@ export function buildIncomingBatchRows(manifest: DirectBatchManifestItem[]): {
       relativePath,
       size,
       mime: String(item.mime || 'application/octet-stream'),
+      ...(thumbnailDataUrl ? { thumbnailDataUrl } : {}),
       selected: true,
       status: 'ready',
       transferred: 0,
@@ -194,13 +202,20 @@ export function buildIncomingBatchRows(manifest: DirectBatchManifestItem[]): {
 }
 
 export function toBatchManifest(rows: DirectBatchRow[]): DirectBatchManifestItem[] {
-  return rows.map((r) => ({
-    fileId: r.fileId,
-    name: r.name,
-    relativePath: r.relativePath,
-    size: r.size,
-    mime: r.mime,
-  }));
+  const budgetedThumbnails = applyThumbnailBatchBudget(
+    rows.map((r) => r.thumbnailDataUrl)
+  );
+  return rows.map((r, idx) => {
+    const thumbnailDataUrl = budgetedThumbnails[idx];
+    return {
+      fileId: r.fileId,
+      name: r.name,
+      relativePath: r.relativePath,
+      size: r.size,
+      mime: r.mime,
+      ...(thumbnailDataUrl ? { thumbnailDataUrl } : {}),
+    };
+  });
 }
 
 export function summarizeBatchSelection(rows: DirectBatchRow[]): DirectBatchSelectionSummary {

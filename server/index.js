@@ -96,6 +96,7 @@ const {
   getPublicUrl,
   createRequireOfficeAuth,
   isDownloadTokenAllowedRoute,
+  isShortcutTokenAllowedRoute,
   verifySessionToken,
   getNormalizedRemoteAddress,
   getPinLockoutInfo,
@@ -129,7 +130,10 @@ const {
 
 const { createInfoRouter, createServerInfoBuilder } = require('./routes/info');
 const { createNetworkSettingsRouter } = require('./routes/networkSettings');
-const { createOfficeRouter } = require('./routes/office');
+const {
+  createOfficeRouter,
+  createShortcutTokenHandler,
+} = require('./routes/office');
 const {
   createChatRouter,
   filterChatHistoryForClient,
@@ -3151,6 +3155,7 @@ const requireOfficeAuthForFiles = createRequireOfficeAuth(
   () => stateStore.getState(),
   {
     allowDownloadToken: isDownloadTokenAllowedRoute,
+    allowShortcutToken: isShortcutTokenAllowedRoute,
   },
 );
 
@@ -3211,7 +3216,7 @@ function getTrayStateSnapshot() {
       deviceType: typeof dev.deviceType === 'string' ? dev.deviceType : '',
     })),
     hostClipboardSync: {
-      paused: Boolean(hostClipboardSync?.paused),
+      paused: Boolean(hostClipboardSync?.paused === true),
       excludePasswords: hostClipboardSync?.excludePasswords !== false,
     },
     roomSettings: {
@@ -3554,6 +3559,7 @@ app.use(
   }),
 );
 
+app.post('/api/shortcut-token', createShortcutTokenHandler(stateStore));
 app.use('/api', requireOfficeAuthForFiles, filesRouter);
 
 // Minimal accessible fallback for /join when the built frontend (publicDir/index.html) is absent

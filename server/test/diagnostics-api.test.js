@@ -296,3 +296,307 @@ describe('POST /api/diagnostics/open-firewall', () => {
     assert.deepEqual(linuxResult.calls, []);
   });
 });
+
+describe('POST /api/diagnostics/apply-firewall-rule', () => {
+  it('rejects non-host peer requests and unauthenticated host requests with HTTP 403', async () => {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    try {
+      const peerRes = await fetch(
+        `${baseUrl}/api/diagnostics/apply-firewall-rule`,
+        {
+          method: 'POST',
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+        },
+      );
+      assert.equal(peerRes.status, 403);
+
+      const peerWithTokenRes = await fetch(
+        `${baseUrl}/api/diagnostics/apply-firewall-rule`,
+        {
+          method: 'POST',
+          headers: {
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+        },
+      );
+      assert.equal(peerWithTokenRes.status, 403);
+
+      const missingTokenRes = await fetch(
+        `${baseUrl}/api/diagnostics/apply-firewall-rule`,
+        {
+          method: 'POST',
+        },
+      );
+      assert.equal(missingTokenRes.status, 403);
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('applies and verifies Windows firewall rules using runtime ports and handles partial verification', async () => {
+    const runWindowsScenario = async ({
+      httpsPort = null,
+      failVerifyFor = null,
+      bodyPayload = null,
+    }) => {
+      const calls = [];
+      const app = express();
+      app.use(express.json());
+      app.use(
+        '/api',
+        createInfoRouter({
+          getNetworkIps: () => ({ primaryIp: '127.0.0.1', allIps: [] }),
+          PORT: 5050,
+          getHttpPort: () => 5050,
+          getHttpsPort: () => httpsPort,
+          getSanitizedHostname: () => 'test-host',
+          isWindows: true,
+          isMac: false,
+          isLinux: false,
+          getSanitizedDownloadsDir: () => '/tmp',
+          getUniqueDevices: () => [],
+          stateStore,
+          getHostBattery: async () => null,
+          execFileImpl: (file, args, cb) => {
+            calls.push({ file, args });
+            if (file === 'powershell.exe') {
+              return cb(null, '', '');
+            }
+            if (file === 'netsh') {
+              const nameArg = args.find((a) => a.startsWith('name=')) || '';
+              const ruleName = nameArg.slice('name='.length);
+              if (failVerifyFor && ruleName.includes(failVerifyFor)) {
+                return cb(null, 'No rules match the specified criteria.', '');
+              }
+              return cb(null, `Rule Name: ${ruleName}\r\nEnabled: Yes`, '');
+            }
+            return cb(new Error(`Unexpected executable: ${file}`));
+          },
+        }),
+      );
+
+      const testServer = http.createServer(app);
+      await new Promise((resolve) =>
+        testServer.listen(0, '127.0.0.1', resolve),
+      );
+      const port = testServer.address().port;
+
+      try {
+        const res = await fetch(
+          `http://127.0.0.1:${port}/api/diagnostics/apply-firewall-rule`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-airbridge-host-token': BOOT_HOST_SECRET,
+            },
+            body: bodyPayload ? JSON.stringify(bodyPayload) : undefined,
+          },
+        );
+        const body = await res.json();
+        return { status: res.status, body, calls, port };
+      } finally {
+        testServer.closeAllConnections?.();
+        await new Promise((resolve) => testServer.close(resolve));
+      }
+    };
+
+    // Full apply & verify with HTTPS enabled and spoofed body ports ignored
+    const full = await runWindowsScenario({
+      httpsPort: 5443,
+      bodyPayload: { httpPort: 9999, httpsPort: 8888 },
+    });
+    assert.equal(full.status, 200);
+    assert.equal(full.body.ok, true);
+    assert.equal(full.body.supported, true);
+    assert.equal(full.body.platform, 'windows');
+    assert.equal(full.body.applied, true);
+    assert.equal(full.body.verified, true);
+    assert.equal(full.body.rules.length, 3);
+    assert.deepEqual(
+      full.body.rules.map((r) => ({
+        key: r.key,
+        protocol: r.protocol,
+        port: r.port,
+        verified: r.verified,
+      })),
+      [
+        { key: 'http', protocol: 'TCP', port: full.port, verified: true },
+        { key: 'https', protocol: 'TCP', port: 5443, verified: true },
+        { key: 'mdns', protocol: 'UDP', port: 5353, verified: true },
+      ],
+    );
+
+    // Elevated powershell call replaces existing rules before adding new ones and ignores spoofed ports
+    assert.equal(full.calls[0].file, 'powershell.exe');
+    const psCmd = full.calls[0].args[full.calls[0].args.length - 1];
+    assert.ok(psCmd.includes('-Verb RunAs'));
+    assert.ok(psCmd.includes(`localport=${full.port}`));
+    assert.ok(psCmd.includes('localport=5443'));
+    assert.ok(psCmd.includes('localport=5353'));
+    assert.ok(psCmd.includes('delete rule'));
+    assert.ok(psCmd.includes('add rule'));
+    assert.equal(psCmd.includes('9999'), false);
+    assert.equal(psCmd.includes('8888'), false);
+
+    // Followed by 3 read-only netsh show rule calls
+    assert.equal(full.calls.length, 4);
+    assert.equal(full.calls[1].file, 'netsh');
+    assert.equal(full.calls[2].file, 'netsh');
+    assert.equal(full.calls[3].file, 'netsh');
+
+    // Partial verification when mDNS rule check fails
+    const partial = await runWindowsScenario({
+      httpsPort: null,
+      failVerifyFor: 'mDNS',
+    });
+    assert.equal(partial.status, 200);
+    assert.equal(partial.body.applied, true);
+    assert.equal(partial.body.verified, false);
+    assert.equal(partial.body.rules.length, 2);
+    assert.equal(partial.body.rules[0].verified, true);
+    assert.equal(partial.body.rules[1].verified, false);
+  });
+
+  it('returns clear non-fatal errors on UAC cancellation and command timeout', async () => {
+    const runErrorScenario = async (errToReturn, stderr = '') => {
+      const app = express();
+      app.use(
+        '/api',
+        createInfoRouter({
+          getNetworkIps: () => ({ primaryIp: '127.0.0.1', allIps: [] }),
+          PORT: 5050,
+          getSanitizedHostname: () => 'test-host',
+          isWindows: true,
+          isMac: false,
+          isLinux: false,
+          getSanitizedDownloadsDir: () => '/tmp',
+          getUniqueDevices: () => [],
+          stateStore,
+          getHostBattery: async () => null,
+          execFileImpl: (_file, _args, cb) => {
+            cb(errToReturn, '', stderr);
+          },
+        }),
+      );
+
+      const testServer = http.createServer(app);
+      await new Promise((resolve) =>
+        testServer.listen(0, '127.0.0.1', resolve),
+      );
+      const port = testServer.address().port;
+
+      try {
+        const res = await fetch(
+          `http://127.0.0.1:${port}/api/diagnostics/apply-firewall-rule`,
+          {
+            method: 'POST',
+            headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
+          },
+        );
+        const body = await res.json();
+        return { status: res.status, body };
+      } finally {
+        testServer.closeAllConnections?.();
+        await new Promise((resolve) => testServer.close(resolve));
+      }
+    };
+
+    const uacCancel = await runErrorScenario(
+      new Error('Command failed'),
+      'Start-Process : This command cannot be run due to the error: The operation was canceled by the user.',
+    );
+    assert.equal(uacCancel.status, 400);
+    assert.equal(uacCancel.body.ok, false);
+    assert.equal(uacCancel.body.canceled, true);
+    assert.equal(uacCancel.body.code, 'UAC_CANCELED');
+    assert.equal(uacCancel.body.applied, false);
+    assert.equal(uacCancel.body.verified, false);
+
+    const timeoutErr = Object.assign(new Error('Process timed out'), {
+      killed: true,
+      code: 'ETIMEDOUT',
+    });
+    const timeoutRes = await runErrorScenario(timeoutErr);
+    assert.equal(timeoutRes.status, 504);
+    assert.equal(timeoutRes.body.ok, false);
+    assert.equal(timeoutRes.body.code, 'TIMEOUT');
+    assert.equal(timeoutRes.body.applied, false);
+  });
+
+  it('returns supported: false on macOS and Linux without running any commands', async () => {
+    const runNonWindows = async ({ isMac, isLinux }) => {
+      const calls = [];
+      const app = express();
+      app.use(
+        '/api',
+        createInfoRouter({
+          getNetworkIps: () => ({ primaryIp: '127.0.0.1', allIps: [] }),
+          PORT: 5050,
+          getSanitizedHostname: () => 'test-host',
+          isWindows: false,
+          isMac,
+          isLinux,
+          getSanitizedDownloadsDir: () => '/tmp',
+          getUniqueDevices: () => [],
+          stateStore,
+          getHostBattery: async () => null,
+          execFileImpl: (file, args, cb) => {
+            calls.push({ file, args });
+            cb(null, '', '');
+          },
+        }),
+      );
+
+      const testServer = http.createServer(app);
+      await new Promise((resolve) =>
+        testServer.listen(0, '127.0.0.1', resolve),
+      );
+      const port = testServer.address().port;
+
+      try {
+        const res = await fetch(
+          `http://127.0.0.1:${port}/api/diagnostics/apply-firewall-rule`,
+          {
+            method: 'POST',
+            headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
+          },
+        );
+        const body = await res.json();
+        return { status: res.status, body, calls };
+      } finally {
+        testServer.closeAllConnections?.();
+        await new Promise((resolve) => testServer.close(resolve));
+      }
+    };
+
+    const macRes = await runNonWindows({ isMac: true, isLinux: false });
+    assert.equal(macRes.status, 200);
+    assert.deepEqual(macRes.body, {
+      ok: true,
+      supported: false,
+      platform: 'macos',
+      applied: false,
+      verified: false,
+      rules: [],
+    });
+    assert.deepEqual(macRes.calls, []);
+
+    const linuxRes = await runNonWindows({ isMac: false, isLinux: true });
+    assert.equal(linuxRes.status, 200);
+    assert.deepEqual(linuxRes.body, {
+      ok: true,
+      supported: false,
+      platform: 'linux',
+      applied: false,
+      verified: false,
+      rules: [],
+    });
+    assert.deepEqual(linuxRes.calls, []);
+  });
+});

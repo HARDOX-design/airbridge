@@ -77,6 +77,7 @@ type Server struct {
 	openFileManager        func(targetPath string, isDir bool) (string, error)
 	openBrowserURL         func(targetURL string) (string, error)
 	openFirewall           func() (bool, string, error)
+	applyFirewallRule      func(ctx context.Context, httpPort, httpsPort int) (ApplyFirewallResult, error)
 	pickFolder             func(ctx context.Context, initialPath string) (string, bool, error)
 	pickFolderBusy         atomic.Bool
 	updateStatusFn         func() updater.Status
@@ -132,6 +133,7 @@ type Options struct {
 	OpenFileManager   func(targetPath string, isDir bool) (string, error)
 	OpenBrowserURL    func(targetURL string) (string, error)
 	OpenFirewall      func() (bool, string, error)
+	ApplyFirewallRule func(ctx context.Context, httpPort, httpsPort int) (ApplyFirewallResult, error)
 	PickFolder        func(ctx context.Context, initialPath string) (string, bool, error)
 	UpdateStatus      func() updater.Status
 	RelaunchProcess   func(execPath string, args []string, env []string) error
@@ -177,6 +179,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	var openFM func(string, bool) (string, error)
 	var openURL func(string) (string, error)
 	var openFW func() (bool, string, error)
+	var applyFW func(context.Context, int, int) (ApplyFirewallResult, error)
 	var pickFld func(context.Context, string) (string, bool, error)
 	var updateStatusFn func() updater.Status
 	var relaunchFn func(string, []string, []string) error
@@ -211,6 +214,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		openFM = opts[0].OpenFileManager
 		openURL = opts[0].OpenBrowserURL
 		openFW = opts[0].OpenFirewall
+		applyFW = opts[0].ApplyFirewallRule
 		pickFld = opts[0].PickFolder
 		updateStatusFn = opts[0].UpdateStatus
 		relaunchFn = opts[0].RelaunchProcess
@@ -265,6 +269,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		openFileManager:   openFM,
 		openBrowserURL:    openURL,
 		openFirewall:      openFW,
+		applyFirewallRule: applyFW,
 		pickFolder:        pickFld,
 		updateStatusFn:    updateStatusFn,
 		relaunchFn:        relaunchFn,
@@ -356,8 +361,16 @@ func (s *Server) UpdateRuntime(httpPort, httpsPort int, bundle *tlscert.Bundle, 
 	}
 	s.httpsPort = httpsPort
 	if bundle != nil && httpsPort > 0 {
-		s.tlsCertPEM = bundle.CertPEM
-		s.tlsFingerprint = bundle.Fingerprint
+		if len(bundle.CACertPEM) > 0 {
+			s.tlsCertPEM = bundle.CACertPEM
+		} else {
+			s.tlsCertPEM = bundle.CertPEM
+		}
+		if bundle.CAFingerprint != "" {
+			s.tlsFingerprint = bundle.CAFingerprint
+		} else {
+			s.tlsFingerprint = bundle.Fingerprint
+		}
 		s.tlsValidTo = bundle.ValidTo
 	} else if httpsPort <= 0 {
 		s.tlsCertPEM = nil
@@ -689,6 +702,7 @@ func (s *Server) serverCapabilities() map[string]bool {
 		"autostart":          true,
 		"hostDiagnostics":    true,
 		"openFirewall":       true,
+		"applyFirewallRule":  true,
 		"openInFinder":       true,
 		"folderPicker":       true,
 		"openUrl":            true,

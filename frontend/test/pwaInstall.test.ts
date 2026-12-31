@@ -15,11 +15,16 @@ import {
   triggerPwaInstallPrompt,
   type BeforeInstallPromptEvent,
 } from '../src/utils/pwaInstall.ts';
+import {
+  formatSharedText,
+  readAndClearShareQueryParams,
+} from '../src/utils/shareTarget.ts';
 import { SUPPORTED_LOCALES, loadLocaleCatalog, translate } from '../src/i18n/locale.ts';
 import type { TranslationKey } from '../src/i18n/types.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MANIFEST_PATH = path.resolve(__dirname, '../public/manifest.webmanifest');
+const PWA_BANNER_PATH = path.resolve(__dirname, '../src/components/PwaInstallBanner.tsx');
 
 describe('PWA install eligibility and helpers', () => {
   it('shows native install banner on desktop and Android when beforeinstallprompt is available', () => {
@@ -241,6 +246,94 @@ describe('PWA install eligibility and helpers', () => {
     assert.equal('orientation' in manifest, false, 'manifest.webmanifest must not lock orientation');
     assert.ok(manifest.share_target && typeof manifest.share_target === 'object');
     assert.equal((manifest.share_target as Record<string, unknown>).action, '/share-target');
+  });
+
+  it('parses and immediately clears iOS Shortcut deep-link query params while preserving unrelated params', () => {
+    const replaced: string[] = [];
+    const mockHistory = {
+      replaceState: (_data: unknown, _unused: string, url?: string | URL | null) => {
+        if (url != null) replaced.push(String(url));
+      },
+    };
+
+    const textState = readAndClearShareQueryParams(
+      {
+        href: 'http://192.168.1.10:5050/?room=1&share_target=text&share_title=Notes&share_text=Hello&share_url=https%3A%2F%2Fexample.com#clipboard',
+      },
+      mockHistory,
+    );
+    assert.deepEqual(textState, {
+      shareTarget: 'text',
+      shareError: null,
+      shareTitle: 'Notes',
+      shareText: 'Hello',
+      shareUrl: 'https://example.com',
+    });
+    assert.equal(replaced.length, 1);
+    assert.equal(replaced[0], '/?room=1#clipboard');
+    assert.equal(
+      formatSharedText({
+        title: textState.shareTitle ?? undefined,
+        text: textState.shareText ?? undefined,
+        url: textState.shareUrl ?? undefined,
+      }),
+      'Notes\nHello\nhttps://example.com',
+    );
+
+    const fileState = readAndClearShareQueryParams(
+      {
+        href: 'http://192.168.1.10:5050/?share_target=files&shortcut_uploaded=3',
+      },
+      mockHistory,
+    );
+    assert.deepEqual(fileState, {
+      shareTarget: 'files',
+      shareError: null,
+      shortcutUploadedCount: 3,
+    });
+    assert.equal(replaced[1], '/');
+
+    // Subsequent read on cleared URL produces empty state and does not touch history again
+    const reloadState = readAndClearShareQueryParams(
+      { href: `http://192.168.1.10:5050${replaced[1]}` },
+      mockHistory,
+    );
+    assert.equal(reloadState.shareTarget, null);
+    assert.equal(reloadState.shortcutUploadedCount, undefined);
+    assert.equal(replaced.length, 2);
+  });
+
+  it('provides localized iOS Shortcut guide strings across all 8 locales and exposes setup controls in PwaInstallBanner', async () => {
+    await Promise.all(SUPPORTED_LOCALES.map((locale) => loadLocaleCatalog(locale)));
+
+    const shortcutKeys: readonly TranslationKey[] = [
+      'app.iosShortcutSetupAction',
+      'app.iosShortcutGuideTitle',
+      'app.iosShortcutGuideSubtitle',
+      'app.iosShortcutUrlLabel',
+      'app.iosShortcutTokenLabel',
+      'app.iosShortcutTokenLoading',
+      'app.iosShortcutTokenError',
+      'app.iosShortcutStep1',
+      'app.iosShortcutStep2',
+      'app.iosShortcutStep3',
+      'app.shortcutUploadedOne',
+      'app.shortcutUploadedMany',
+    ];
+
+    for (const locale of SUPPORTED_LOCALES) {
+      for (const key of shortcutKeys) {
+        const value = translate(locale, key, { count: 2 });
+        assert.ok(value.trim().length > 0, `${locale}.${key} must be non-empty`);
+        assert.notEqual(value, key, `${locale}.${key} must resolve from locale catalog`);
+      }
+    }
+
+    const bannerSource = fs.readFileSync(PWA_BANNER_PATH, 'utf8');
+    assert.ok(bannerSource.includes('data-ios-shortcut-toggle="true"'));
+    assert.ok(bannerSource.includes('data-ios-shortcut-guide="true"'));
+    assert.ok(bannerSource.includes('onMintShortcutToken'));
+    assert.ok(bannerSource.includes('shortcutEndpointUrl'));
   });
 
   it('clears deferredPrompt on accepted, dismissed, and rejected install prompt outcomes', async () => {

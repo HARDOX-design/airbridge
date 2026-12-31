@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ursishant/airbridge/server-go/internal/osmedia"
 	"github.com/ursishant/airbridge/server-go/internal/state"
@@ -278,5 +279,221 @@ func TestHubSeekAndPlayerSelection(t *testing.T) {
 	badSeek := readOutboundJSON(t, c1)
 	if badSeek["type"] != "media_error" || badSeek["code"] != "INVALID_ARGUMENT" {
 		t.Fatalf("expected INVALID_ARGUMENT for negative seek, got %+v", badSeek)
+	}
+}
+
+func TestSlidingWindowLimiterAllow(t *testing.T) {
+	base := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	window := 10 * time.Second
+
+	type step struct {
+		offset time.Duration
+		want   bool
+	}
+	tests := []struct {
+		name   string
+		max    int
+		window time.Duration
+		steps  []step
+	}{
+		{
+			name:   "enforces cap within window",
+			max:    3,
+			window: window,
+			steps: []step{
+				{offset: 0, want: true},
+				{offset: 1 * time.Second, want: true},
+				{offset: 2 * time.Second, want: true},
+				{offset: 3 * time.Second, want: false},
+				{offset: 9 * time.Second, want: false},
+			},
+		},
+		{
+			name:   "exact window boundary expires oldest entry while 1ns before does not",
+			max:    2,
+			window: window,
+			steps: []step{
+				{offset: 0, want: true},
+				{offset: 2 * time.Second, want: true},
+				{offset: window - time.Nanosecond, want: false},
+				{offset: window, want: true},
+				{offset: window + time.Second, want: false},
+				{offset: window + 2*time.Second, want: true},
+			},
+		},
+		{
+			name:   "full window expiry restores full capacity",
+			max:    2,
+			window: window,
+			steps: []step{
+				{offset: 0, want: true},
+				{offset: 1 * time.Second, want: true},
+				{offset: 2 * time.Second, want: false},
+				{offset: 11 * time.Second, want: true},
+				{offset: 11 * time.Second, want: true},
+				{offset: 11 * time.Second, want: false},
+			},
+		},
+		{
+			name:   "non-positive max always denies",
+			max:    0,
+			window: window,
+			steps: []step{
+				{offset: 0, want: false},
+				{offset: window + time.Second, want: false},
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var limiter slidingWindowLimiter
+			for i, st := range tc.steps {
+				got := limiter.allow(base.Add(st.offset), tc.max, tc.window)
+				if got != st.want {
+					t.Fatalf("step %d (offset %v): allow() = %v, want %v", i, st.offset, got, st.want)
+				}
+			}
+		})
+	}
+}
+
+func TestDecodeMediaEnvelope(t *testing.T) {
+	floatPtr := func(v float64) *float64 { return &v }
+	boolPtr := func(v bool) *bool { return &v }
+
+	tests := []struct {
+		name            string
+		raw             string
+		env             wsEnvelope
+		wantAction      string
+		wantVolume      *float64
+		wantMuted       *bool
+		wantInvalidMute bool
+	}{
+		{
+			name:       "top-level action takes precedence over payload action",
+			raw:        `{"type":"media_command","action":"play","payload":{"action":"pause"}}`,
+			env:        wsEnvelope{Payload: json.RawMessage(`{"action":"pause"}`)},
+			wantAction: "play",
+		},
+		{
+			name:       "empty top-level action falls back to payload action",
+			raw:        `{"type":"media_command","action":"","payload":{"action":"next"}}`,
+			env:        wsEnvelope{Payload: json.RawMessage(`{"action":"next"}`)},
+			wantAction: "next",
+		},
+		{
+			name:       "top-level volume wins over top-level level and payload fields",
+			raw:        `{"type":"volume_set","volume":40,"level":50,"payload":{"volume":60,"level":70}}`,
+			env:        wsEnvelope{Payload: json.RawMessage(`{"volume":60,"level":70}`)},
+			wantVolume: floatPtr(40),
+		},
+		{
+			name:       "top-level level wins over nested payload volume",
+			raw:        `{"type":"volume_set","level":35,"payload":{"volume":80,"level":90}}`,
+			env:        wsEnvelope{Payload: json.RawMessage(`{"volume":80,"level":90}`)},
+			wantVolume: floatPtr(35),
+		},
+		{
+			name:       "nested payload volume wins over nested payload level",
+			raw:        `{"type":"volume_set","payload":{"volume":65,"level":75}}`,
+			env:        wsEnvelope{Payload: json.RawMessage(`{"volume":65,"level":75}`)},
+			wantVolume: floatPtr(65),
+		},
+		{
+			name:       "falls back to nested payload level when other volume fields absent",
+			raw:        `{"type":"volume_set","payload":{"level":25}}`,
+			env:        wsEnvelope{Payload: json.RawMessage(`{"level":25}`)},
+			wantVolume: floatPtr(25),
+		},
+		{
+			name:       "zero top-level volume is preserved and does not fall back",
+			raw:        `{"type":"volume_set","volume":0,"level":50,"payload":{"volume":80}}`,
+			env:        wsEnvelope{Payload: json.RawMessage(`{"volume":80}`)},
+			wantVolume: floatPtr(0),
+		},
+		{
+			name:      "top-level boolean muted takes precedence over payload muted",
+			raw:       `{"type":"volume_mute","muted":false,"payload":{"muted":true}}`,
+			env:       wsEnvelope{Payload: json.RawMessage(`{"muted":true}`)},
+			wantMuted: boolPtr(false),
+		},
+		{
+			name:      "top-level null muted falls back to payload muted",
+			raw:       `{"type":"volume_mute","muted":null,"payload":{"muted":true}}`,
+			env:       wsEnvelope{Payload: json.RawMessage(`{"muted":true}`)},
+			wantMuted: boolPtr(true),
+		},
+		{
+			name: "omitted or null muted in both top-level and payload toggles mute",
+			raw:  `{"type":"volume_mute","muted":null,"payload":{"muted":null}}`,
+			env:  wsEnvelope{Payload: json.RawMessage(`{"muted":null}`)},
+		},
+		{
+			name:            "non-boolean top-level muted sets InvalidMute without falling back to payload",
+			raw:             `{"type":"volume_mute","muted":"yes","payload":{"muted":true}}`,
+			env:             wsEnvelope{Payload: json.RawMessage(`{"muted":true}`)},
+			wantInvalidMute: true,
+		},
+		{
+			name:            "non-boolean payload muted sets InvalidMute when top-level is null",
+			raw:             `{"type":"volume_mute","muted":null,"payload":{"muted":1}}`,
+			env:             wsEnvelope{Payload: json.RawMessage(`{"muted":1}`)},
+			wantInvalidMute: true,
+		},
+		{
+			name:       "malformed outer JSON falls back to env.Payload",
+			raw:        `{not-valid-json`,
+			env:        wsEnvelope{Payload: json.RawMessage(`{"action":"previous","level":42,"muted":true}`)},
+			wantAction: "previous",
+			wantVolume: floatPtr(42),
+			wantMuted:  boolPtr(true),
+		},
+		{
+			name:       "malformed payload JSON preserves outer fields",
+			raw:        `{"action":"pause","volume":12,"muted":false}`,
+			env:        wsEnvelope{Payload: json.RawMessage(`{broken`)},
+			wantAction: "pause",
+			wantVolume: floatPtr(12),
+			wantMuted:  boolPtr(false),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := decodeMediaEnvelope([]byte(tc.raw), tc.env)
+			if got.Action != tc.wantAction {
+				t.Fatalf("Action = %q, want %q", got.Action, tc.wantAction)
+			}
+			if (got.Volume == nil) != (tc.wantVolume == nil) || (got.Volume != nil && *got.Volume != *tc.wantVolume) {
+				t.Fatalf("Volume = %v, want %v", got.Volume, tc.wantVolume)
+			}
+			if (got.Muted == nil) != (tc.wantMuted == nil) || (got.Muted != nil && *got.Muted != *tc.wantMuted) {
+				t.Fatalf("Muted = %v, want %v", got.Muted, tc.wantMuted)
+			}
+			if got.InvalidMute != tc.wantInvalidMute {
+				t.Fatalf("InvalidMute = %v, want %v", got.InvalidMute, tc.wantInvalidMute)
+			}
+		})
+	}
+}
+
+func TestHubVolumeMuteInvalidArgumentError(t *testing.T) {
+	st := state.New()
+	rs := st.RoomSettings()
+	rs.AllowRemoteMediaControl = true
+	st.SetRoomSettings(rs)
+
+	h := New(st, nil)
+	c := newTestMediaClient("dev_phone_mute", false)
+	h.mu.Lock()
+	h.clients[c] = struct{}{}
+	h.mu.Unlock()
+
+	h.handleMessage(c, []byte(`{"type":"volume_mute","muted":"yes"}`))
+	errMsg := readOutboundJSON(t, c)
+	if errMsg["type"] != "media_error" || errMsg["code"] != "INVALID_ARGUMENT" || errMsg["reason"] != "invalid_mute" {
+		t.Fatalf("expected INVALID_ARGUMENT/invalid_mute error, got %+v", errMsg)
 	}
 }

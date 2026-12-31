@@ -172,7 +172,7 @@ function main() {
   const postjectBin = resolveTool(options.postjectBin, 'postject');
 
   console.log(
-    `[1/5] Bundling server with esbuild (version ${options.version})`,
+    `[1/5] Bundling server and CLI with esbuild (version ${options.version})`,
   );
   runTool(esbuildBin, [
     path.join(ROOT_DIR, 'scripts', 'standalone-entry.cjs'),
