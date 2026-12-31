@@ -740,6 +740,60 @@ async function run() {
     }
     await handoffContext.close();
 
+    // 9b. Desktop clipboard-error contrast & fallback border audit across all 2 themes x 3 surfaces
+    const clipboardContext = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+      reducedMotion: 'reduce',
+    });
+    const clipboardPage = await clipboardContext.newPage();
+    await clipboardPage.route('https://api.github.com/**', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ stargazers_count: 128 }) }),
+    );
+    await clipboardPage.addInitScript(() => {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: () => Promise.reject(new Error('Clipboard blocked in test')),
+        },
+      });
+    });
+    await clipboardPage.goto(url, { waitUntil: 'domcontentloaded' });
+    await clipboardPage.waitForSelector('#copy-term');
+    await clipboardPage.addStyleTag({ content: '*, *::before, *::after { transition: none !important; }' });
+    await clipboardPage.evaluate(() => {
+      document.querySelectorAll('.reveal').forEach((el) => el.classList.add('is-visible'));
+    });
+
+    for (const th of THEMES) {
+      await clipboardPage.evaluate(({ theme, surface }) => {
+        document.documentElement.classList.toggle('dark', theme === 'dark');
+        document.documentElement.setAttribute('data-surface-style', surface);
+      }, th);
+      await clipboardPage.click('#copy-term');
+      await clipboardPage.waitForSelector('#copy-term.is-copy-error');
+      await clipboardPage.waitForSelector('.term-card .copy-fallback-input');
+      const termBorders = await measureControlBorders(clipboardPage, [
+        '.term-card .copy-fallback-input',
+        '#copy-term.is-copy-error',
+      ]);
+      assertBorderChecks(termBorders, `copy-term-error/${th.name}`, failures);
+      await runAxe(clipboardPage, `copy-term-error/${th.name}`, failures);
+    }
+
+    await clipboardPage.click('#open-pair-modal');
+    await clipboardPage.waitForSelector('#pair-modal[open]');
+    for (const th of THEMES) {
+      await clipboardPage.evaluate(({ theme, surface }) => {
+        document.documentElement.classList.toggle('dark', theme === 'dark');
+        document.documentElement.setAttribute('data-surface-style', surface);
+      }, th);
+      await clipboardPage.click('#pair-copy-btn');
+      await clipboardPage.waitForSelector('#pair-copy-btn.is-copy-error');
+      await runAxe(clipboardPage, `pair-copy-error/${th.name}`, failures);
+    }
+    await clipboardPage.click('#close-pair-modal');
+    await clipboardContext.close();
+
     // 10. Bounded animations & declarative ARIA updates (SC 1.1.1, 2.2.2, 2.5.3, 4.1.2, 4.1.3)
     const a11yContext = await browser.newContext({
       viewport: { width: 1280, height: 800 },
