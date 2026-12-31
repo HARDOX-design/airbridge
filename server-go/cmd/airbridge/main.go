@@ -312,8 +312,8 @@ func main() {
 		DetectNet:     netinfo.DetectWithSettings,
 	}
 	if tlsBundle != nil {
-		opts.TLSCertPEM = tlsBundle.CertPEM
-		opts.TLSFingerprint = tlsBundle.Fingerprint
+		opts.TLSCertPEM = tlsBundle.CACertPEM
+		opts.TLSFingerprint = tlsBundle.CAFingerprint
 		opts.TLSValidTo = tlsBundle.ValidTo
 	}
 	api := httpapi.New(cfg, store, info, opts)

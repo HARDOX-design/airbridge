@@ -20,6 +20,7 @@ import { SlidingIndicator } from './SlidingIndicator';
 import { copyToClipboard } from '../utils/clipboard';
 import { isCapabilitySupported } from '../utils/serverCapabilities';
 import { serverUrl } from '../utils/serverUrl';
+import { buildTlsCertInstallTarget, detectTlsTrustPlatform } from '../utils/tlsTrust';
 import {
   PairingAddressModeToggle,
   PairingIpSelector,
@@ -439,6 +440,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
               fingerprint={serverInfo.tlsFingerprint}
               label={t('pairing.tlsFingerprint')}
               certDownloadHref={serverUrl('/api/office/tls-cert')}
+              profileDownloadHref={serverUrl('/api/office/tls-cert?format=mobileconfig')}
               onCopied={() => showToast?.(t('officeSecurity.tlsFingerprintCopied'), 'success')}
             />
           )}
@@ -543,38 +545,59 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                   </div>
                 </button>
 
-                {/* Tile 2: TLS Certificate (gated on local TLS certificate availability) */}
+                {/* Tile 2: TLS Certificate (OS-aware: iOS .mobileconfig profile or inline Root CA) */}
                 {hasTlsCert ? (
-                  <a
-                    href={serverUrl('/api/office/tls-cert')}
-                    download="airbridge-local-cert.pem"
-                    className="apple-press flex items-start gap-3 p-3 rounded-lg border text-start transition-colors group hover:border-[#94A3B8] dark:hover:border-[#3F3F46]"
-                    style={{
-                      background: 'var(--surface)',
-                      borderColor: 'var(--border)',
-                    }}
-                  >
-                    <span
-                      className="mt-0.5 w-7 h-7 rounded-md border flex items-center justify-center shrink-0 text-ab-textSecondary group-hover:text-[#0F172A] dark:group-hover:text-white transition-colors"
-                      style={{
-                        background: 'var(--surface-alt)',
-                        borderColor: 'var(--border)',
-                      }}
-                    >
-                      <Shield className="w-3.5 h-3.5" aria-hidden="true" />
-                    </span>
-                    <div className="min-w-0">
-                      <div
-                        className="text-xs font-semibold mb-0.5"
-                        style={{ color: 'var(--text-primary)' }}
+                  (() => {
+                    const trustTarget = buildTlsCertInstallTarget(
+                      detectTlsTrustPlatform(),
+                      serverUrl('/api/office/tls-cert'),
+                      serverUrl('/api/office/tls-cert?format=mobileconfig'),
+                    );
+                    const tileTitle =
+                      trustTarget.platform === 'ios'
+                        ? t('tlsTrust.installIosProfileBtn')
+                        : trustTarget.platform === 'android'
+                          ? t('tlsTrust.installAndroidCaBtn')
+                          : t('pairing.troubleTlsTitle');
+                    const tileDesc =
+                      trustTarget.platform === 'ios'
+                        ? t('tlsTrust.iosRecoveryDesc')
+                        : trustTarget.platform === 'android'
+                          ? t('tlsTrust.androidRecoveryDesc')
+                          : t('pairing.troubleTlsDesc');
+                    return (
+                      <a
+                        href={trustTarget.href}
+                        data-testid="first-run-tls-install-link"
+                        className="apple-press flex items-start gap-3 p-3 rounded-lg border text-start transition-colors group hover:border-[#94A3B8] dark:hover:border-[#3F3F46]"
+                        style={{
+                          background: 'var(--surface)',
+                          borderColor: 'var(--border)',
+                        }}
                       >
-                        {t('pairing.troubleTlsTitle')}
-                      </div>
-                      <p className="text-[11px] text-ab-textSecondary leading-snug">
-                        {t('pairing.troubleTlsDesc')}
-                      </p>
-                    </div>
-                  </a>
+                        <span
+                          className="mt-0.5 w-7 h-7 rounded-md border flex items-center justify-center shrink-0 text-ab-textSecondary group-hover:text-[#0F172A] dark:group-hover:text-white transition-colors"
+                          style={{
+                            background: 'var(--surface-alt)',
+                            borderColor: 'var(--border)',
+                          }}
+                        >
+                          <Shield className="w-3.5 h-3.5" aria-hidden="true" />
+                        </span>
+                        <div className="min-w-0">
+                          <div
+                            className="text-xs font-semibold mb-0.5"
+                            style={{ color: 'var(--text-primary)' }}
+                          >
+                            {tileTitle}
+                          </div>
+                          <p className="text-[11px] text-ab-textSecondary leading-snug">
+                            {tileDesc}
+                          </p>
+                        </div>
+                      </a>
+                    );
+                  })()
                 ) : (
                   <div
                     data-testid="first-run-tls-unavailable"

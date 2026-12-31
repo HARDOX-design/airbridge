@@ -355,8 +355,16 @@ func (s *Server) UpdateRuntime(httpPort, httpsPort int, bundle *tlscert.Bundle, 
 	}
 	s.httpsPort = httpsPort
 	if bundle != nil && httpsPort > 0 {
-		s.tlsCertPEM = bundle.CertPEM
-		s.tlsFingerprint = bundle.Fingerprint
+		if len(bundle.CACertPEM) > 0 {
+			s.tlsCertPEM = bundle.CACertPEM
+		} else {
+			s.tlsCertPEM = bundle.CertPEM
+		}
+		if bundle.CAFingerprint != "" {
+			s.tlsFingerprint = bundle.CAFingerprint
+		} else {
+			s.tlsFingerprint = bundle.Fingerprint
+		}
 		s.tlsValidTo = bundle.ValidTo
 	} else if httpsPort <= 0 {
 		s.tlsCertPEM = nil
