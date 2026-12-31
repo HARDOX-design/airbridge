@@ -41,58 +41,32 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/vault"
 )
 
-func isServerOnlyArgs(args []string) bool {
-	for _, arg := range args {
-		if arg != "--hidden" && arg != "--no-tray" {
-			return false
-		}
-	}
-	return true
-}
+const serverUsageText = `Usage: airbridge-server [options | command]
 
-func goCLIUsageText() string {
-	return `AirBridge (Go beta binary)
+Start the standalone AirBridge local host server.
 
-Usage:
-  airbridge [--hidden] [--no-tray]
-  airbridge <command> [options]
+Server options:
+  --hidden       Start without automatically opening the browser
+  --no-tray      Disable the native system tray / menu bar helper
+  -h, --help     Show this help message
+  -v, --version  Show version information
 
-Server flags:
-  --hidden           Start server in background mode without opening a browser
-  --no-tray          Disable native system tray / menu bar helper
+Installer commands:
+  install        Configure AirBridge directories, config, and optional autostart
+  uninstall      Remove AirBridge service, shortcuts, and installed binary
+  autostart      Manage login autostart (status, enable, disable)
 
-Commands:
-  install            Install the AirBridge binary and optional autostart service
-  uninstall          Remove the installed AirBridge binary and autostart service
-  autostart          Manage login autostart (on, off, status)
-
-Options:
-  -h, --help         Show this help message
-  -v, --version      Show AirBridge version
-
-Note: Transfer, discovery, clipboard, peer, and shell completion CLI subcommands
-(discover, send, ls, get, clipboard, peers, completions, etc.) are included in
-the stable standalone binary (install.sh) and are not yet ported to the Go beta.
+Note: Transfer CLI subcommands (discover, send, ls, get, clipboard, peers, completions)
+are provided by the Node.js ` + "`airbridge`" + ` CLI (bin/airbridge.js).
+Install it from a repository checkout with: npm link
 `
-}
 
 func runCLI(args []string, opts installer.Options) (bool, error) {
-	if len(args) == 0 || isServerOnlyArgs(args) {
+	if len(args) == 0 {
 		return false, nil
 	}
 
-	stdout := opts.Stdout
-	if stdout == nil {
-		stdout = os.Stdout
-	}
-
 	switch args[0] {
-	case "--help", "-h":
-		_, _ = fmt.Fprint(stdout, goCLIUsageText())
-		return true, nil
-	case "--version", "-v":
-		_, _ = fmt.Fprintf(stdout, "airbridge v%s\n", strings.TrimPrefix(config.Version, "v"))
-		return true, nil
 	case "install":
 		return true, installer.RunInstall(args[1:], opts)
 	case "uninstall":
@@ -107,19 +81,51 @@ func runCLI(args []string, opts installer.Options) (bool, error) {
 			Stdout:   opts.Stdout,
 			Stderr:   opts.Stderr,
 		})
-	default:
-		unexpected := args[0]
-		for _, arg := range args {
-			if arg != "--hidden" && arg != "--no-tray" {
-				unexpected = arg
-				break
-			}
-		}
-		if strings.HasPrefix(unexpected, "-") {
-			return true, fmt.Errorf("unknown flag %q (supported server flags: --hidden, --no-tray; run \"airbridge --help\" for usage)", unexpected)
-		}
-		return true, fmt.Errorf("unsupported command %q in the Go beta binary (supported commands: install, uninstall, autostart; transfer CLI subcommands are available in the stable standalone binary — run \"airbridge --help\" for usage)", unexpected)
 	}
+
+	stdout := opts.Stdout
+	if stdout == nil {
+		stdout = os.Stdout
+	}
+
+	var unknown []string
+	showHelp := false
+	showVersion := false
+	for _, arg := range args {
+		switch arg {
+		case "--hidden", "--no-tray":
+		case "-h", "--help":
+			showHelp = true
+		case "-v", "--version":
+			showVersion = true
+		default:
+			unknown = append(unknown, arg)
+		}
+	}
+
+	if len(unknown) > 0 {
+		return true, fmt.Errorf(
+			"unknown argument(s): %s\n"+
+				"airbridge-server starts the standalone AirBridge host server and does not implement transfer CLI subcommands.\n"+
+				"To run CLI commands (discover, send, ls, get, clipboard, peers, completions), install the Node.js `airbridge` CLI:\n"+
+				"  git clone https://github.com/ursishant/airbridge.git && cd airbridge && npm link\n"+
+				"  airbridge %s\n\n"+
+				"Run 'airbridge-server --help' for supported server options.",
+			strings.Join(unknown, " "),
+			strings.Join(args, " "),
+		)
+	}
+
+	if showHelp {
+		_, err := fmt.Fprint(stdout, serverUsageText)
+		return true, err
+	}
+	if showVersion {
+		_, err := fmt.Fprintf(stdout, "airbridge-server %s\n", config.Version)
+		return true, err
+	}
+
+	return false, nil
 }
 
 func resolveStartupConfig(cfg config.Config, snap persist.Snapshot, hasSnap bool, getenv func(string) string, st *state.Store) config.Config {

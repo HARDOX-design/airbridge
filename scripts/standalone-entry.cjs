@@ -8,12 +8,6 @@ const {
   runAutoUpdaterWorker,
 } = require('../server/lib/autoUpdater');
 
-const SERVER_ONLY_FLAGS = new Set(['--hidden', '--no-tray']);
-
-function isServerInvocation(args) {
-  return args.every((arg) => SERVER_ONLY_FLAGS.has(arg));
-}
-
 if (process.argv.includes(INTERNAL_WORKER_FLAG)) {
   runAutoUpdaterWorker()
     .then((exitCode) => {
@@ -26,19 +20,6 @@ if (process.argv.includes(INTERNAL_WORKER_FLAG)) {
           err && err.message ? err.message : err,
         );
       }
-      process.exitCode = 1;
-    });
-} else if (!isServerInvocation(process.argv.slice(2))) {
-  const cliArgs = process.argv.slice(2);
-  const { runCli } = require('../bin/airbridge.js');
-  Promise.resolve()
-    .then(() => runCli(cliArgs))
-    .then((exitCode) => {
-      process.exitCode = typeof exitCode === 'number' ? exitCode : 0;
-    })
-    .catch((err) => {
-      const message = err && err.message ? err.message : String(err);
-      process.stderr.write(`Error: ${message}\n`);
       process.exitCode = 1;
     });
 } else {
@@ -108,53 +89,90 @@ if (process.argv.includes(INTERNAL_WORKER_FLAG)) {
     return activeRoot;
   }
 
+  const ALLOWED_SERVER_FLAGS = new Set(['--hidden', '--no-tray']);
+  const HELP_FLAGS = new Set(['-h', '--help']);
+  const USAGE_TEXT = [
+    'Usage: airbridge-server [options]',
+    '',
+    'Start the standalone AirBridge local host server.',
+    '',
+    'Options:',
+    '  --hidden     Start without automatically opening the browser',
+    '  --no-tray    Disable the native system tray / menu bar helper',
+    '  -h, --help   Show this help message',
+    '',
+    'Note: Transfer CLI subcommands (discover, send, ls, get, clipboard, peers, completions)',
+    'are provided by the Node.js `airbridge` CLI (bin/airbridge.js).',
+    'Install it from a repository checkout with: npm link',
+    '',
+  ].join('\n');
+
   const cliArgs = process.argv.slice(2);
-  if (cliArgs.includes('--hidden')) {
-    process.env.AIRBRIDGE_HIDDEN = '1';
-    process.env.AUTO_OPEN = 'false';
-  }
-  if (cliArgs.includes('--no-tray')) {
-    process.env.AIRBRIDGE_NO_TRAY = '1';
-  }
+  const unknownArgs = cliArgs.filter(
+    (arg) => !ALLOWED_SERVER_FLAGS.has(arg) && !HELP_FLAGS.has(arg),
+  );
 
-  let sea = null;
-  try {
-    sea = require('node:sea');
-  } catch {}
-
-  if (sea && typeof sea.isSea === 'function' && sea.isSea()) {
-    cleanupOldBinary(process.execPath);
-
-    const manifest = JSON.parse(sea.getAsset('asset-manifest.json', 'utf8'));
-    const keys = filterManifestKeys(manifest, 'public/');
-    const activeWebRoot = extractSeaAssetCache(sea, 'web', keys);
-
-    const trayKeys = filterManifestKeys(manifest, 'tray/');
-    if (trayKeys.length > 0) {
-      const trayKey = trayKeys[0];
-      const activeTrayRoot = extractSeaAssetCache(sea, 'tray', [trayKey]);
-
-      const extractedTrayPath = path.resolve(activeTrayRoot, trayKey);
-      if (
-        extractedTrayPath.startsWith(path.resolve(activeTrayRoot) + path.sep)
-      ) {
-        if (process.platform !== 'win32') {
-          try {
-            fs.chmodSync(extractedTrayPath, 0o755);
-          } catch {}
-        }
-        process.env.AIRBRIDGE_TRAY_HELPER_PATH = extractedTrayPath;
-      }
+  if (unknownArgs.length > 0) {
+    process.stderr.write(
+      `error: unknown argument(s): ${unknownArgs.join(' ')}\n` +
+        'airbridge-server starts the standalone AirBridge host server and does not implement transfer CLI subcommands.\n' +
+        'To run CLI commands (discover, send, ls, get, clipboard, peers, completions), install the Node.js `airbridge` CLI:\n' +
+        '  git clone https://github.com/ursishant/airbridge.git && cd airbridge && npm link\n' +
+        `  airbridge ${cliArgs.join(' ')}\n\n` +
+        "Run 'airbridge-server --help' for supported server options.\n",
+    );
+    process.exitCode = 1;
+  } else if (cliArgs.some((arg) => HELP_FLAGS.has(arg))) {
+    process.stdout.write(USAGE_TEXT);
+    process.exitCode = 0;
+  } else {
+    if (cliArgs.includes('--hidden')) {
+      process.env.AIRBRIDGE_HIDDEN = '1';
+      process.env.AUTO_OPEN = 'false';
+    }
+    if (cliArgs.includes('--no-tray')) {
+      process.env.AIRBRIDGE_NO_TRAY = '1';
     }
 
-    process.env.AIRBRIDGE_PUBLIC_DIR = path.join(activeWebRoot, 'public');
-    process.env.AIRBRIDGE_FALLBACK_UPLOADS_DIR = path.join(
-      os.homedir(),
-      'Downloads',
-      'AirBridge',
-    );
-    process.env.AIRBRIDGE_STANDALONE = '1';
-  }
+    let sea = null;
+    try {
+      sea = require('node:sea');
+    } catch {}
 
-  require('../server/index.js');
+    if (sea && typeof sea.isSea === 'function' && sea.isSea()) {
+      cleanupOldBinary(process.execPath);
+
+      const manifest = JSON.parse(sea.getAsset('asset-manifest.json', 'utf8'));
+      const keys = filterManifestKeys(manifest, 'public/');
+      const activeWebRoot = extractSeaAssetCache(sea, 'web', keys);
+
+      const trayKeys = filterManifestKeys(manifest, 'tray/');
+      if (trayKeys.length > 0) {
+        const trayKey = trayKeys[0];
+        const activeTrayRoot = extractSeaAssetCache(sea, 'tray', [trayKey]);
+
+        const extractedTrayPath = path.resolve(activeTrayRoot, trayKey);
+        if (
+          extractedTrayPath.startsWith(path.resolve(activeTrayRoot) + path.sep)
+        ) {
+          if (process.platform !== 'win32') {
+            try {
+              fs.chmodSync(extractedTrayPath, 0o755);
+            } catch {}
+          }
+          process.env.AIRBRIDGE_TRAY_HELPER_PATH = extractedTrayPath;
+        }
+      }
+
+      process.env.AIRBRIDGE_PUBLIC_DIR = path.join(activeWebRoot, 'public');
+      process.env.AIRBRIDGE_FALLBACK_UPLOADS_DIR = path.join(
+        os.homedir(),
+        'Downloads',
+        'AirBridge',
+      );
+      process.env.AIRBRIDGE_STANDALONE = '1';
+    }
+
+    require('../server/index.js');
+  }
 }

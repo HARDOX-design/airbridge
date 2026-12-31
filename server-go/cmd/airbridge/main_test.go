@@ -120,20 +120,85 @@ func TestResolveStartupConfigRespectsPersistedAndEnvOverrides(t *testing.T) {
 
 func TestRunCLIDispatch(t *testing.T) {
 	var stdout bytes.Buffer
+	var stderr bytes.Buffer
 	opts := installer.Options{
 		Platform: "linux",
 		HomeDir:  t.TempDir(),
-		ExecPath: "/tmp/airbridge",
+		ExecPath: "/tmp/airbridge-server",
 		Stdout:   &stdout,
-		Stderr:   &stdout,
+		Stderr:   &stderr,
 	}
 
-	// Server flags like --hidden are not intercepted by CLI dispatch.
-	if handled, err := runCLI([]string{"--hidden"}, opts); handled || err != nil {
-		t.Fatalf("expected --hidden to fall through to server startup, got handled=%v err=%v", handled, err)
+	// Zero args and valid server flags fall through to server startup.
+	for _, args := range [][]string{
+		{},
+		{"--hidden"},
+		{"--no-tray"},
+		{"--hidden", "--no-tray"},
+	} {
+		if handled, err := runCLI(args, opts); handled || err != nil {
+			t.Fatalf("expected %v to fall through to server startup, got handled=%v err=%v", args, handled, err)
+		}
+	}
+
+	// --help and -h print usage to stdout and exit cleanly.
+	for _, flag := range []string{"--help", "-h"} {
+		stdout.Reset()
+		stderr.Reset()
+		if handled, err := runCLI([]string{flag}, opts); !handled || err != nil {
+			t.Fatalf("expected %s to be handled cleanly, got handled=%v err=%v", flag, handled, err)
+		}
+		if !strings.Contains(stdout.String(), "Usage: airbridge-server") || !strings.Contains(stdout.String(), "--hidden") || !strings.Contains(stdout.String(), "--no-tray") {
+			t.Fatalf("expected usage output for %s, got %q", flag, stdout.String())
+		}
+		if stderr.Len() != 0 {
+			t.Fatalf("expected empty stderr for %s, got %q", flag, stderr.String())
+		}
+	}
+
+	// --version and -v print version to stdout and exit cleanly.
+	for _, flag := range []string{"--version", "-v"} {
+		stdout.Reset()
+		stderr.Reset()
+		if handled, err := runCLI([]string{flag}, opts); !handled || err != nil {
+			t.Fatalf("expected %s to be handled cleanly, got handled=%v err=%v", flag, handled, err)
+		}
+		if !strings.Contains(stdout.String(), "airbridge-server "+config.Version) {
+			t.Fatalf("expected version output for %s, got %q", flag, stdout.String())
+		}
+		if stderr.Len() != 0 {
+			t.Fatalf("expected empty stderr for %s, got %q", flag, stderr.String())
+		}
+	}
+
+	// Unknown CLI subcommands and flags fail fast with an error and write nothing to stdout.
+	for _, args := range [][]string{
+		{"discover"},
+		{"completions", "bash"},
+		{"completions", "zsh"},
+		{"send", "./file.txt"},
+		{"--unknown"},
+		{"discover", "--help"},
+		{"--hidden", "discover"},
+		{"--no-tray", "--bogus"},
+	} {
+		stdout.Reset()
+		stderr.Reset()
+		handled, err := runCLI(args, opts)
+		if !handled || err == nil {
+			t.Fatalf("expected %v to be rejected with handled=true and error, got handled=%v err=%v", args, handled, err)
+		}
+		if stdout.Len() != 0 {
+			t.Fatalf("expected empty stdout for invalid args %v, got %q", args, stdout.String())
+		}
+		if !strings.Contains(err.Error(), "unknown argument") || !strings.Contains(err.Error(), "npm link") {
+			t.Fatalf("expected actionable CLI guidance for %v, got %q", args, err.Error())
+		}
 	}
 
 	// autostart status is handled cleanly.
+	stdout.Reset()
+	stderr.Reset()
 	if handled, err := runCLI([]string{"autostart", "status"}, opts); !handled || err != nil {
 		t.Fatalf("expected autostart status to be handled, got handled=%v err=%v", handled, err)
 	}
@@ -148,118 +213,6 @@ func TestRunCLIDispatch(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "airbridge mac-launch") {
 		t.Fatalf("expected mac-launch help output, got %q", stdout.String())
-	}
-}
-
-func TestRunCLIServerFlagPassthrough(t *testing.T) {
-	cases := [][]string{
-		nil,
-		{},
-		{"--hidden"},
-		{"--no-tray"},
-		{"--hidden", "--no-tray"},
-		{"--no-tray", "--hidden"},
-	}
-
-	for _, args := range cases {
-		var stdout, stderr bytes.Buffer
-		opts := installer.Options{
-			Platform: "linux",
-			HomeDir:  t.TempDir(),
-			ExecPath: "/tmp/airbridge",
-			Stdout:   &stdout,
-			Stderr:   &stderr,
-		}
-		handled, err := runCLI(args, opts)
-		if handled || err != nil {
-			t.Fatalf("args %v: expected server passthrough (handled=false, err=nil), got handled=%v err=%v", args, handled, err)
-		}
-		if stdout.Len() != 0 || stderr.Len() != 0 {
-			t.Fatalf("args %v: expected no CLI output, got stdout=%q stderr=%q", args, stdout.String(), stderr.String())
-		}
-	}
-}
-
-func TestRunCLIHelpAndVersion(t *testing.T) {
-	for _, flag := range []string{"--help", "-h"} {
-		var stdout, stderr bytes.Buffer
-		opts := installer.Options{
-			Stdout: &stdout,
-			Stderr: &stderr,
-		}
-		handled, err := runCLI([]string{flag}, opts)
-		if !handled || err != nil {
-			t.Fatalf("%s: expected handled=true err=nil, got handled=%v err=%v", flag, handled, err)
-		}
-		if stderr.Len() != 0 {
-			t.Fatalf("%s: expected empty stderr, got %q", flag, stderr.String())
-		}
-		out := stdout.String()
-		for _, want := range []string{"Usage:", "--hidden", "--no-tray", "install", "uninstall", "autostart"} {
-			if !strings.Contains(out, want) {
-				t.Fatalf("%s: expected help output to contain %q, got:\n%s", flag, want, out)
-			}
-		}
-	}
-
-	for _, flag := range []string{"--version", "-v"} {
-		var stdout, stderr bytes.Buffer
-		opts := installer.Options{
-			Stdout: &stdout,
-			Stderr: &stderr,
-		}
-		handled, err := runCLI([]string{flag}, opts)
-		if !handled || err != nil {
-			t.Fatalf("%s: expected handled=true err=nil, got handled=%v err=%v", flag, handled, err)
-		}
-		if stderr.Len() != 0 {
-			t.Fatalf("%s: expected empty stderr, got %q", flag, stderr.String())
-		}
-		want := "airbridge v" + strings.TrimPrefix(config.Version, "v") + "\n"
-		if stdout.String() != want {
-			t.Fatalf("%s: expected stdout %q, got %q", flag, want, stdout.String())
-		}
-	}
-}
-
-func TestRunCLIRejectsUnknownAndUnportedSubcommands(t *testing.T) {
-	cases := []struct {
-		args        []string
-		wantContain string
-	}{
-		{args: []string{"discover"}, wantContain: `unsupported command "discover"`},
-		{args: []string{"completions", "zsh"}, wantContain: `unsupported command "completions"`},
-		{args: []string{"send", "./report.pdf"}, wantContain: `unsupported command "send"`},
-		{args: []string{"--unknown-flag"}, wantContain: `unknown flag "--unknown-flag"`},
-		{args: []string{"--hidden", "discover"}, wantContain: `unsupported command "discover"`},
-		{args: []string{"--no-tray", "--bogus"}, wantContain: `unknown flag "--bogus"`},
-	}
-
-	for _, tc := range cases {
-		var stdout, stderr bytes.Buffer
-		opts := installer.Options{
-			Platform: "linux",
-			HomeDir:  t.TempDir(),
-			ExecPath: "/tmp/airbridge",
-			Stdout:   &stdout,
-			Stderr:   &stderr,
-		}
-		handled, err := runCLI(tc.args, opts)
-		if !handled {
-			t.Fatalf("args %v: expected handled=true to prevent server startup", tc.args)
-		}
-		if err == nil {
-			t.Fatalf("args %v: expected non-nil error", tc.args)
-		}
-		if stdout.Len() != 0 {
-			t.Fatalf("args %v: expected empty stdout so redirected files are never corrupted, got %q", tc.args, stdout.String())
-		}
-		if !strings.Contains(err.Error(), tc.wantContain) {
-			t.Fatalf("args %v: expected error containing %q, got %q", tc.args, tc.wantContain, err.Error())
-		}
-		if !strings.Contains(err.Error(), "--help") {
-			t.Fatalf("args %v: expected actionable --help hint in error, got %q", tc.args, err.Error())
-		}
 	}
 }
 
