@@ -25,6 +25,7 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/hub"
 	"github.com/ursishant/airbridge/server-go/internal/installer"
 	"github.com/ursishant/airbridge/server-go/internal/lifecycle"
+	"github.com/ursishant/airbridge/server-go/internal/maclaunch"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
 	"github.com/ursishant/airbridge/server-go/internal/osclip"
 	"github.com/ursishant/airbridge/server-go/internal/osmedia"
@@ -45,15 +46,15 @@ const serverUsageText = `Usage: airbridge-server [options | command]
 Start the standalone AirBridge local host server.
 
 Server options:
-  --hidden     Start without automatically opening the browser
-  --no-tray    Disable the native system tray / menu bar helper
-  -h, --help   Show this help message
-  --version    Show version information
+  --hidden       Start without automatically opening the browser
+  --no-tray      Disable the native system tray / menu bar helper
+  -h, --help     Show this help message
+  -v, --version  Show version information
 
 Installer commands:
-  install      Configure AirBridge directories, config, and optional autostart
-  uninstall    Remove AirBridge service, shortcuts, and installed binary
-  autostart    Manage login autostart (status, enable, disable)
+  install        Configure AirBridge directories, config, and optional autostart
+  uninstall      Remove AirBridge service, shortcuts, and installed binary
+  autostart      Manage login autostart (status, enable, disable)
 
 Note: Transfer CLI subcommands (discover, send, ls, get, clipboard, peers, completions)
 are provided by the Node.js ` + "`airbridge`" + ` CLI (bin/airbridge.js).
@@ -64,6 +65,7 @@ func runCLI(args []string, opts installer.Options) (bool, error) {
 	if len(args) == 0 {
 		return false, nil
 	}
+
 	switch args[0] {
 	case "install":
 		return true, installer.RunInstall(args[1:], opts)
@@ -71,6 +73,14 @@ func runCLI(args []string, opts installer.Options) (bool, error) {
 		return true, installer.RunUninstall(args[1:], opts)
 	case "autostart":
 		return true, installer.RunAutostart(args[1:], opts)
+	case "mac-launch":
+		return true, maclaunch.Run(args[1:], maclaunch.Options{
+			HomeDir:  opts.HomeDir,
+			ExecPath: opts.ExecPath,
+			RunCmd:   opts.RunCmd,
+			Stdout:   opts.Stdout,
+			Stderr:   opts.Stderr,
+		})
 	}
 
 	stdout := opts.Stdout
@@ -86,7 +96,7 @@ func runCLI(args []string, opts installer.Options) (bool, error) {
 		case "--hidden", "--no-tray":
 		case "-h", "--help":
 			showHelp = true
-		case "--version":
+		case "-v", "--version":
 			showVersion = true
 		default:
 			unknown = append(unknown, arg)
@@ -505,7 +515,7 @@ func main() {
 					off := sec.OfficeStatus()
 					hc := st.HostClipboardSync()
 					rs := st.RoomSettings()
-					devs := hb.Devices()
+					devs := hb.RemoteDevices()
 					return tray.Snapshot{
 						LANURL:              lanURL,
 						HTTPSURL:            httpsURL,
@@ -533,8 +543,8 @@ func main() {
 							off := sec.OfficeStatus()
 							return off.Enabled, off.PIN
 						},
-						devices:        hb.Devices,
-						connectedCount: hb.ConnectedCount,
+						devices:        hb.RemoteDevices,
+						connectedCount: hb.RemoteConnectedCount,
 						sendToDevice:   hb.SendToDevice,
 						hostName:       info.Hostname,
 						roomAllowClipboard: func() bool {

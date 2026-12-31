@@ -1691,6 +1691,127 @@ describe('CLI connection target and transfer abort helpers', () => {
         followTextOut.getText(),
         /Skipped 1 unsafe or broken symlink\(s\)\./,
       );
+      assert.match(
+        followTextOut.getText(),
+        /workspace\/escape-link\.txt \(outside root\)/,
+      );
+      assert.deepEqual(payload.skippedSymlinkDetails, [
+        { path: 'workspace/escape-link.txt', reason: 'outside_root' },
+      ]);
+      assert.equal(payload.excludedCount, 1);
+
+      // 4. Nested repository folder with --git prints excludedCount in human-readable output
+      const repoDir = path.join(workDir, 'nested-repo');
+      const subPkg = path.join(repoDir, 'packages', 'web');
+      fs.mkdirSync(path.join(repoDir, '.git'), { recursive: true });
+      fs.mkdirSync(path.join(subPkg, 'dist'), { recursive: true });
+      fs.writeFileSync(path.join(repoDir, '.gitignore'), 'dist/\n*.log\n');
+      fs.writeFileSync(path.join(subPkg, 'index.js'), 'export default 1;\n');
+      fs.writeFileSync(path.join(subPkg, 'debug.log'), 'ignored log');
+      fs.writeFileSync(path.join(subPkg, 'dist', 'bundle.js'), 'ignored dist');
+
+      const gitTextOut = createCaptureStream();
+      const gitTextErr = createCaptureStream();
+      const gitTextCode = await runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--no-progress',
+          '--git',
+          subPkg,
+        ],
+        {
+          stdout: gitTextOut,
+          stderr: gitTextErr,
+          cwd: repoDir,
+        },
+      );
+      assert.equal(gitTextCode, 0, gitTextErr.getText());
+      assert.match(gitTextOut.getText(), /Uploaded 1 file\(s\)/);
+      assert.match(gitTextOut.getText(), /web\/index\.js/);
+      assert.match(
+        gitTextOut.getText(),
+        /Excluded 2 item\(s\) by \.gitignore rules\./,
+      );
+
+      // 5. More than 5 skipped symlinks displays first 5 with reasons and remaining count
+      const manyLinksDir = path.join(workDir, 'many-links');
+      fs.mkdirSync(path.join(manyLinksDir, 'loop-dir'), { recursive: true });
+      fs.writeFileSync(path.join(manyLinksDir, 'real.txt'), 'ok');
+      fs.symlinkSync(
+        path.join(manyLinksDir, 'missing-1.txt'),
+        path.join(manyLinksDir, 'a-broken-1.txt'),
+      );
+      fs.symlinkSync(
+        path.join(manyLinksDir, 'missing-2.txt'),
+        path.join(manyLinksDir, 'b-broken-2.txt'),
+      );
+      fs.symlinkSync(outsideFile, path.join(manyLinksDir, 'c-outside-1.txt'));
+      fs.symlinkSync(outsideFile, path.join(manyLinksDir, 'd-outside-2.txt'));
+      fs.symlinkSync(outsideFile, path.join(manyLinksDir, 'e-outside-3.txt'));
+      fs.symlinkSync(
+        manyLinksDir,
+        path.join(manyLinksDir, 'loop-dir', 'f-cycle'),
+      );
+
+      const capOut = createCaptureStream();
+      const capErr = createCaptureStream();
+      const capCode = await runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--no-progress',
+          '--follow-symlinks',
+          manyLinksDir,
+        ],
+        {
+          stdout: capOut,
+          stderr: capErr,
+          cwd: workDir,
+        },
+      );
+      assert.equal(capCode, 0, capErr.getText());
+      const capText = capOut.getText();
+      assert.match(capText, /Skipped 6 unsafe or broken symlink\(s\)\./);
+      assert.match(capText, /\(broken target\)/);
+      assert.match(capText, /\(outside root\)/);
+      assert.match(capText, /\.\.\. and 1 more/);
+
+      const capJsonOut = createCaptureStream();
+      const capJsonErr = createCaptureStream();
+      const capJsonCode = await runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--follow-symlinks',
+          '--json',
+          manyLinksDir,
+        ],
+        {
+          stdout: capJsonOut,
+          stderr: capJsonErr,
+          cwd: workDir,
+        },
+      );
+      assert.equal(capJsonCode, 0, capJsonErr.getText());
+      const capJson = JSON.parse(capJsonOut.getText());
+      assert.equal(capJson.skippedSymlinks.length, 6);
+      assert.equal(capJson.skippedSymlinkDetails.length, 6);
+      assert.ok(
+        capJson.skippedSymlinkDetails.some((d) => d.reason === 'cycle'),
+      );
+      assert.ok(
+        capJson.skippedSymlinkDetails.some((d) => d.reason === 'broken'),
+      );
+      assert.ok(
+        capJson.skippedSymlinkDetails.some((d) => d.reason === 'outside_root'),
+      );
     } finally {
       if (typeof httpServer.closeAllConnections === 'function') {
         httpServer.closeAllConnections();

@@ -11,6 +11,7 @@ import {
 import { getDeviceName, MAX_DEVICE_NAME_LENGTH, setDeviceName } from '../utils/device';
 import { isCapabilitySupported, type ServerCapabilities } from '../utils/serverCapabilities';
 import { serverUrl } from '../utils/serverUrl';
+import { getPairingApprovalCode } from '../utils/verificationCode';
 import { AirBridgeEmblem } from './AirBridgeLogo';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { PinCodeInput } from './PinCodeInput';
@@ -60,6 +61,8 @@ export const JoinRoomPage: React.FC = () => {
   const [deviceName, setDeviceNameState] = useState<string>(() => getDeviceName());
   const [submitting, setSubmitting] = useState(false);
   const [pendingApproval, setPendingApproval] = useState(false);
+  const [pendingDeviceId, setPendingDeviceId] = useState('');
+  const [tlsFingerprint, setTlsFingerprint] = useState('');
   const [statusMessage, setStatusMessage] = useState('');
   const [statusIsFallback, setStatusIsFallback] = useState(false);
   const [statusTone, setStatusTone] = useState<StatusTone>('neutral');
@@ -122,7 +125,11 @@ export const JoinRoomPage: React.FC = () => {
         if (!res.ok) return true;
         const info = (await res.json().catch(() => null)) as {
           capabilities?: ServerCapabilities;
+          tlsFingerprint?: string;
         } | null;
+        if (typeof info?.tlsFingerprint === 'string' && info.tlsFingerprint.trim()) {
+          setTlsFingerprint(info.tlsFingerprint.trim());
+        }
         return isCapabilitySupported(info?.capabilities, 'pairingEvents');
       })
       .catch(() => true)
@@ -322,6 +329,7 @@ export const JoinRoomPage: React.FC = () => {
 
           if (data.pendingApproval) {
             setSubmitting(false);
+            setPendingDeviceId(activeDeviceIdRef.current);
             setPendingApproval(true);
             const resolved = translateOfficeStatus(
               locale,
@@ -484,6 +492,24 @@ export const JoinRoomPage: React.FC = () => {
               <span>{statusMessage}</span>
             </LiveStatusRegion>
           </div>
+
+          {pendingApproval && getPairingApprovalCode(pendingDeviceId, tlsFingerprint) && (
+            <div
+              data-testid="join-approval-sas"
+              className="mt-3 px-3 py-2.5 rounded-xl border text-center"
+              style={{ background: 'var(--surface-alt)', borderColor: 'var(--border)' }}
+            >
+              <p className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                {t('pairing.verifyCodeHint')}
+              </p>
+              <p
+                className="mt-1 font-mono text-lg font-bold tracking-[0.18em] tabular-nums"
+                style={{ color: 'var(--accent)' }}
+              >
+                {getPairingApprovalCode(pendingDeviceId, tlsFingerprint)}
+              </p>
+            </div>
+          )}
 
           {pendingApproval && (
             <button

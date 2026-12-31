@@ -4352,4 +4352,220 @@ describe('Automatic retry logic in downloadUrlToFile and watch pulls', () => {
       'watch-recovered-content',
     );
   });
+
+  it('verifies SHA-256 by default on non-resume downloads, cleans up on mismatch, handles missing header, and honors --no-verify', async () => {
+    const nodeCrypto = require('node:crypto');
+    const outDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'verify-default-'));
+    const payload = Buffer.from('verified-download-payload');
+    const validSha = nodeCrypto
+      .createHash('sha256')
+      .update(payload)
+      .digest('hex');
+    const wrongSha = nodeCrypto
+      .createHash('sha256')
+      .update('corrupted-payload')
+      .digest('hex');
+
+    // 1. Default download sends X-Request-Content-SHA256: 1 and succeeds on valid digest
+    let capturedHeaders = null;
+    const okPath = path.join(outDir, 'ok.bin');
+    await downloadUrlToFile({
+      url: 'http://127.0.0.1:5050/api/files/ok.bin',
+      destPath: okPath,
+      fetchImpl: async (_url, opts) => {
+        capturedHeaders = opts && opts.headers ? opts.headers : {};
+        return new Response(payload, {
+          status: 200,
+          headers: { 'X-Content-SHA256': validSha },
+        });
+      },
+    });
+    assert.equal(capturedHeaders['X-Request-Content-SHA256'], '1');
+    assert.deepEqual(fs.readFileSync(okPath), payload);
+
+    // 2. Mismatch deletes corrupted file, throws ECHECKSUM without retrying, and includes recovery guidance
+    const badPath = path.join(outDir, 'corrupt.bin');
+    let mismatchAttempts = 0;
+    await assert.rejects(
+      () =>
+        downloadUrlToFile({
+          url: 'http://127.0.0.1:5050/api/files/corrupt.bin',
+          destPath: badPath,
+          maxRetries: 2,
+          retryBaseMs: 5,
+          fetchImpl: async () => {
+            mismatchAttempts += 1;
+            return new Response(payload, {
+              status: 200,
+              headers: { 'X-Content-SHA256': wrongSha },
+            });
+          },
+        }),
+      (err) =>
+        err &&
+        err.code === 'ECHECKSUM' &&
+        /ECHECKSUM/.test(err.message) &&
+        /--no-verify/.test(err.message),
+    );
+    assert.equal(mismatchAttempts, 1);
+    assert.equal(
+      fs.existsSync(badPath),
+      false,
+      'corrupted local file should be deleted on ECHECKSUM',
+    );
+
+    // 3. Missing X-Content-SHA256 header (e.g. Go server / legacy host) completes cleanly
+    const legacyPath = path.join(outDir, 'legacy.bin');
+    await downloadUrlToFile({
+      url: 'http://127.0.0.1:5050/api/files/legacy.bin',
+      destPath: legacyPath,
+      fetchImpl: async () => new Response(payload, { status: 200 }),
+    });
+    assert.deepEqual(fs.readFileSync(legacyPath), payload);
+
+    // 4. --no-verify omits X-Request-Content-SHA256 and skips digest comparison
+    let noVerifyHeaders = null;
+    const stdoutBuf = createCaptureStream();
+    const stderrBuf = createCaptureStream();
+    const exitCode = await runCli(
+      [
+        'get',
+        '--no-autostart',
+        '--no-verify',
+        '--url',
+        'http://127.0.0.1:5050',
+        '--out',
+        outDir,
+        'skip.bin',
+      ],
+      {
+        stdout: stdoutBuf,
+        stderr: stderrBuf,
+        probeImpl: async () => ({
+          status: 'ready',
+          info: { hostname: 'test-host' },
+        }),
+        fetchImpl: async (_url, opts) => {
+          noVerifyHeaders = opts && opts.headers ? opts.headers : {};
+          return new Response(payload, {
+            status: 200,
+            headers: { 'X-Content-SHA256': wrongSha },
+          });
+        },
+      },
+    );
+    assert.equal(exitCode, 0, stderrBuf.getText());
+    assert.equal(noVerifyHeaders['X-Request-Content-SHA256'], undefined);
+    assert.deepEqual(fs.readFileSync(path.join(outDir, 'skip.bin')), payload);
+  });
+
+  it('verifies SHA-256 on --stdout streams by default, exits non-zero with ECHECKSUM on mismatch, and honors --no-verify', async () => {
+    const nodeCrypto = require('node:crypto');
+    const payload = Buffer.from('stdout-stream-payload');
+    const validSha = nodeCrypto
+      .createHash('sha256')
+      .update(payload)
+      .digest('hex');
+    const wrongSha = nodeCrypto
+      .createHash('sha256')
+      .update('different-stdout-payload')
+      .digest('hex');
+
+    // 1. Default --stdout requests X-Request-Content-SHA256 and succeeds on valid digest
+    let okHeaders = null;
+    const okStdout = createCaptureStream();
+    const okStderr = createCaptureStream();
+    const okCode = await runCli(
+      [
+        'get',
+        '--no-autostart',
+        '--stdout',
+        '--url',
+        'http://127.0.0.1:5050',
+        'stream.txt',
+      ],
+      {
+        stdout: okStdout,
+        stderr: okStderr,
+        probeImpl: async () => ({
+          status: 'ready',
+          info: { hostname: 'test-host' },
+        }),
+        fetchImpl: async (_url, opts) => {
+          okHeaders = opts && opts.headers ? opts.headers : {};
+          return new Response(payload, {
+            status: 200,
+            headers: { 'X-Content-SHA256': validSha },
+          });
+        },
+      },
+    );
+    assert.equal(okCode, 0, okStderr.getText());
+    assert.equal(okHeaders['X-Request-Content-SHA256'], '1');
+    assert.equal(okStdout.getText(), 'stdout-stream-payload');
+
+    // 2. Mismatch on --stdout exits non-zero with ECHECKSUM and --no-verify hint on stderr
+    const badStdout = createCaptureStream();
+    const badStderr = createCaptureStream();
+    const badCode = await runCli(
+      [
+        'get',
+        '--no-autostart',
+        '--stdout',
+        '--url',
+        'http://127.0.0.1:5050',
+        'stream.txt',
+      ],
+      {
+        stdout: badStdout,
+        stderr: badStderr,
+        probeImpl: async () => ({
+          status: 'ready',
+          info: { hostname: 'test-host' },
+        }),
+        fetchImpl: async () =>
+          new Response(payload, {
+            status: 200,
+            headers: { 'X-Content-SHA256': wrongSha },
+          }),
+      },
+    );
+    assert.equal(badCode, 1);
+    assert.match(badStderr.getText(), /ECHECKSUM/);
+    assert.match(badStderr.getText(), /--no-verify/);
+
+    // 3. --stdout --no-verify omits header and succeeds even with mismatched server header
+    let skipHeaders = null;
+    const skipStdout = createCaptureStream();
+    const skipStderr = createCaptureStream();
+    const skipCode = await runCli(
+      [
+        'get',
+        '--no-autostart',
+        '--stdout',
+        '--no-verify',
+        '--url',
+        'http://127.0.0.1:5050',
+        'stream.txt',
+      ],
+      {
+        stdout: skipStdout,
+        stderr: skipStderr,
+        probeImpl: async () => ({
+          status: 'ready',
+          info: { hostname: 'test-host' },
+        }),
+        fetchImpl: async (_url, opts) => {
+          skipHeaders = opts && opts.headers ? opts.headers : {};
+          return new Response(payload, {
+            status: 200,
+            headers: { 'X-Content-SHA256': wrongSha },
+          });
+        },
+      },
+    );
+    assert.equal(skipCode, 0, skipStderr.getText());
+    assert.equal(skipHeaders['X-Request-Content-SHA256'], undefined);
+    assert.equal(skipStdout.getText(), 'stdout-stream-payload');
+  });
 });

@@ -5,8 +5,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
+const require = createRequire(import.meta.url);
+const { INTERNAL_WORKER_FLAG } = require('../server/lib/autoUpdater.js');
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const STANDALONE_ENTRY = path.join(__dirname, 'standalone-entry.cjs');
 
@@ -110,11 +113,58 @@ Module._load = function patchedLoad(request, parent, isMain) {
     return mockSea;
   }
   if (
+    request === '../server/lib/autoUpdater' &&
+    config.mockUpdater &&
+    parent &&
+    path.basename(parent.filename) === 'standalone-entry.cjs'
+  ) {
+    const actual = origLoad.apply(this, arguments);
+    return {
+      ...actual,
+      runAutoUpdaterWorker: async () => {
+        fs.writeFileSync(
+          resultPath,
+          JSON.stringify({ updaterCalled: true, argv: process.argv.slice(2) }),
+          'utf8',
+        );
+        return typeof config.mockUpdaterExitCode === 'number'
+          ? config.mockUpdaterExitCode
+          : 0;
+      },
+    };
+  }
+  if (
+    request === '../bin/airbridge.js' &&
+    config.mockCli &&
+    parent &&
+    path.basename(parent.filename) === 'standalone-entry.cjs'
+  ) {
+    return {
+      runCli: async (args) => {
+        fs.writeFileSync(
+          resultPath,
+          JSON.stringify({
+            cliCalled: true,
+            args,
+            mkdtempCalls,
+            renameCalls,
+            chmodCalls,
+          }),
+          'utf8',
+        );
+        return typeof config.mockCliExitCode === 'number'
+          ? config.mockCliExitCode
+          : 0;
+      },
+    };
+  }
+  if (
     request === '../server/index.js' &&
     parent &&
     path.basename(parent.filename) === 'standalone-entry.cjs'
   ) {
     const summary = {
+      serverLoaded: true,
       env: {
         AIRBRIDGE_PUBLIC_DIR: process.env.AIRBRIDGE_PUBLIC_DIR,
         AIRBRIDGE_TRAY_HELPER_PATH: process.env.AIRBRIDGE_TRAY_HELPER_PATH,
@@ -145,6 +195,8 @@ Module._load = function patchedLoad(request, parent, isMain) {
     failRename = false,
     failChmod = false,
     extraArgs = [],
+    mockUpdater = false,
+    mockUpdaterExitCode = 0,
   } = {}) {
     runCounter += 1;
     const configPath = path.join(tmpDir, `config-${runCounter}.json`);
@@ -160,6 +212,8 @@ Module._load = function patchedLoad(request, parent, isMain) {
         assets: encodedAssets,
         failRename,
         failChmod,
+        mockUpdater,
+        mockUpdaterExitCode,
       }),
       'utf8',
     );
@@ -494,4 +548,21 @@ test('rejects unknown CLI subcommands and flags on stderr with empty stdout and 
     assert.match(proc.stderr, /airbridge-server/);
     assert.match(proc.stderr, /npm link/);
   }
+});
+
+test('keeps INTERNAL_WORKER_FLAG routed to the auto-updater worker', (t) => {
+  const { runEntryRaw } = createHarness(t);
+
+  const workerRun = runEntryRaw({
+    extraArgs: [INTERNAL_WORKER_FLAG, '/tmp/source', '/tmp/target'],
+    mockUpdater: true,
+    mockUpdaterExitCode: 0,
+  });
+  assert.equal(workerRun.proc.status, 0);
+  assert.equal(workerRun.result.updaterCalled, true);
+  assert.deepEqual(workerRun.result.argv, [
+    INTERNAL_WORKER_FLAG,
+    '/tmp/source',
+    '/tmp/target',
+  ]);
 });

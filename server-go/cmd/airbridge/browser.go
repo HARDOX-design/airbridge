@@ -5,13 +5,20 @@ import (
 	"os/exec"
 	"runtime"
 
-	"github.com/ursishant/airbridge/server-go/internal/installer"
+	"github.com/ursishant/airbridge/server-go/internal/maclaunch"
 )
 
-func browserCommand(goos, rawURL string) (string, []string) {
+func browserCommand(goos, rawURL string, candidateOrigins ...string) (string, []string) {
 	switch goos {
 	case "darwin":
-		return "bash", []string{"-c", installer.MacFocusOrOpenScript(), "airbridge-open", rawURL}
+		args := make([]string, 0, 4+len(candidateOrigins))
+		args = append(args, "-c", maclaunch.FocusOrOpenScript(), "airbridge-open", rawURL)
+		for _, orig := range candidateOrigins {
+			if orig != "" && orig != rawURL {
+				args = append(args, orig)
+			}
+		}
+		return "bash", args
 	case "windows":
 		return "rundll32", []string{"url.dll,FileProtocolHandler", rawURL}
 	default:
@@ -24,7 +31,11 @@ func openBrowser(rawURL string) error {
 }
 
 func openBrowserForOS(goos, rawURL string) error {
-	name, args := browserCommand(goos, rawURL)
+	var origins []string
+	if goos == "darwin" {
+		origins = maclaunch.DiscoverCandidateOrigins(rawURL)
+	}
+	name, args := browserCommand(goos, rawURL, origins...)
 	cmd := exec.Command(name, args...)
 	if err := cmd.Start(); err != nil {
 		return err

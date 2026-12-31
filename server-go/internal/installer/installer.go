@@ -17,6 +17,7 @@ import (
 
 	"github.com/ursishant/airbridge/server-go/internal/autostart"
 	"github.com/ursishant/airbridge/server-go/internal/config"
+	"github.com/ursishant/airbridge/server-go/internal/maclaunch"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
 	"github.com/ursishant/airbridge/server-go/internal/persist"
 	"github.com/ursishant/airbridge/server-go/internal/security"
@@ -135,6 +136,11 @@ func defaultOpenURL(platform, target string) error {
 	case "darwin":
 		name = "bash"
 		args = []string{"-c", MacFocusOrOpenScript(), "airbridge-open", target}
+		for _, orig := range maclaunch.DiscoverCandidateOrigins(target) {
+			if orig != "" && orig != target {
+				args = append(args, orig)
+			}
+		}
 	case "win32":
 		name = "rundll32"
 		args = []string{"url.dll,FileProtocolHandler", target}
@@ -275,104 +281,12 @@ func psSingleQuote(s string) string {
 
 const macLSRegisterPath = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
-// MacFocusOrOpenScript returns a bash script (expecting the target URL as $1)
-// that focuses an existing Chrome, Brave, Edge, or Safari window displaying the
-// URL, or opens a single-instance browser window using an isolated Chromium
-// profile without spawning duplicate app instances.
+// MacFocusOrOpenScript returns a bash script (expecting the target URL as $1
+// and optional additional candidate origins as $2..$N) that focuses an existing
+// Chrome, Brave, Edge, or Safari window displaying any candidate origin, or
+// opens a visible AirBridge window using an isolated Chromium profile.
 func MacFocusOrOpenScript() string {
-	return `URL="${1:-}"
-if [ -z "$URL" ]; then
-  exit 1
-fi
-
-focus_chromium_browser() {
-  local app_name="$1"
-  local target_url="$2"
-  pgrep -f "${app_name}.app/Contents/MacOS/" >/dev/null 2>&1 || return 1
-  local result
-  result="$(osascript - "$app_name" "$target_url" <<'APPLESCRIPT' 2>/dev/null || true
-on run argv
-  set appName to item 1 of argv
-  set baseURL to item 2 of argv
-  set altURL to ""
-  if baseURL starts with "http://localhost:" then
-    set altURL to "http://127.0.0.1:" & text 18 thru -1 of baseURL
-  end if
-  try
-    tell application appName
-      repeat with w in windows
-        set tabCount to count of tabs of w
-        repeat with tIdx from 1 to tabCount
-          set tabURL to URL of tab tIdx of w
-          if (tabURL is baseURL) or (tabURL starts with (baseURL & "/")) or (tabURL starts with (baseURL & "?")) or (tabURL starts with (baseURL & "#")) or (altURL is not "" and ((tabURL is altURL) or (tabURL starts with (altURL & "/")) or (tabURL starts with (altURL & "?")) or (tabURL starts with (altURL & "#")))) then
-            set active tab index of w to tIdx
-            set index of w to 1
-            activate
-            return "focused"
-          end if
-        end repeat
-      end repeat
-    end tell
-  end try
-  return ""
-end run
-APPLESCRIPT
-)"
-  [ "$result" = "focused" ]
-}
-
-focus_safari_browser() {
-  local target_url="$1"
-  pgrep -f "Safari.app/Contents/MacOS/Safari" >/dev/null 2>&1 || return 1
-  local result
-  result="$(osascript - "$target_url" <<'APPLESCRIPT' 2>/dev/null || true
-on run argv
-  set baseURL to item 1 of argv
-  set altURL to ""
-  if baseURL starts with "http://localhost:" then
-    set altURL to "http://127.0.0.1:" & text 18 thru -1 of baseURL
-  end if
-  try
-    tell application "Safari"
-      repeat with w in windows
-        repeat with t in tabs of w
-          set tabURL to URL of t
-          if (tabURL is baseURL) or (tabURL starts with (baseURL & "/")) or (tabURL starts with (baseURL & "?")) or (tabURL starts with (baseURL & "#")) or (altURL is not "" and ((tabURL is altURL) or (tabURL starts with (altURL & "/")) or (tabURL starts with (altURL & "?")) or (tabURL starts with (altURL & "#")))) then
-            set current tab of w to t
-            set index of w to 1
-            activate
-            return "focused"
-          end if
-        end repeat
-      end repeat
-    end tell
-  end try
-  return ""
-end run
-APPLESCRIPT
-)"
-  [ "$result" = "focused" ]
-}
-
-if focus_chromium_browser "Google Chrome" "$URL" \
-  || focus_chromium_browser "Brave Browser" "$URL" \
-  || focus_chromium_browser "Microsoft Edge" "$URL" \
-  || focus_safari_browser "$URL"; then
-  exit 0
-fi
-
-CHROME_PROFILE="$HOME/Library/Application Support/AirBridge/chrome-profile"
-mkdir -p "$CHROME_PROFILE"
-if [ -d "/Applications/Google Chrome.app" ]; then
-  open -a "/Applications/Google Chrome.app" --args --user-data-dir="$CHROME_PROFILE" --app="$URL" --window-size=1150,820
-elif [ -d "/Applications/Brave Browser.app" ]; then
-  open -a "/Applications/Brave Browser.app" --args --user-data-dir="$CHROME_PROFILE" --app="$URL" --window-size=1150,820
-elif [ -d "/Applications/Microsoft Edge.app" ]; then
-  open -a "/Applications/Microsoft Edge.app" --args --user-data-dir="$CHROME_PROFILE" --app="$URL" --window-size=1150,820
-else
-  open "$URL"
-fi
-`
+	return maclaunch.FocusOrOpenScript()
 }
 
 func buildMacAppInfoPlist(version string, hasIcon bool) string {
@@ -493,113 +407,18 @@ end sendToAirBridge
 `
 }
 
-func buildMacAppLauncher(binPath, dataDir, uploadsDir string, port int) string {
+func buildMacAppLauncher(binPath, dataDir, uploadsDir string) string {
 	return fmt.Sprintf(`#!/usr/bin/env bash
 set -euo pipefail
 ENGINE=%s
 DATA_DIR=%s
 UPLOADS_DIR=%s
-PORT="${PORT:-%d}"
-LOG_DIR="$HOME/Library/Logs/AirBridge"
-mkdir -p "$LOG_DIR" "$DATA_DIR" "$UPLOADS_DIR"
-chmod 700 "$LOG_DIR"
-
-CLIPBOARD_TEXT=""
-DROP_PATHS=()
-EXPECT_CLIPBOARD_TEXT=0
-for arg in "$@"; do
-  if [ "$EXPECT_CLIPBOARD_TEXT" -eq 1 ]; then
-    CLIPBOARD_TEXT="$arg"
-    EXPECT_CLIPBOARD_TEXT=0
-    continue
-  fi
-  case "$arg" in
-    --clipboard-text)
-      EXPECT_CLIPBOARD_TEXT=1
-      ;;
-    -psn_*)
-      ;;
-    *)
-      DROP_PATHS+=("$arg")
-      ;;
-  esac
-done
-
-if ! curl -sf "http://127.0.0.1:${PORT}/api/health" >/dev/null 2>&1; then
-  AIRBRIDGE_UPLOADS_DIR="$UPLOADS_DIR" \
-    AIRBRIDGE_DATA_DIR="$DATA_DIR" \
-    AUTO_OPEN=false \
-    nohup "$ENGINE" --hidden >> "$LOG_DIR/airbridge.log" 2>&1 &
-  for _ in {1..24}; do
-    if curl -sf "http://127.0.0.1:${PORT}/api/health" >/dev/null 2>&1; then
-      break
-    fi
-    sleep 0.25
-  done
-fi
-
-json_escape() {
-  local s="$1"
-  s="${s//\\/\\\\}"
-  s="${s//\"/\\\"}"
-  s="${s//$'\n'/\\n}"
-  s="${s//$'\r'/\\r}"
-  s="${s//$'\t'/\\t}"
-  printf '%%s' "$s"
+export AIRBRIDGE_DATA_DIR="${AIRBRIDGE_DATA_DIR:-$DATA_DIR}"
+exec "$ENGINE" mac-launch --default-uploads-dir "$UPLOADS_DIR" "$@"
+`, shellSingleQuote(binPath), shellSingleQuote(dataDir), shellSingleQuote(uploadsDir))
 }
 
-curl_form_escape() {
-  local s="$1"
-  s="${s//\\/\\\\}"
-  s="${s//\"/\\\"}"
-  printf '%%s' "$s"
-}
-
-upload_file_to_airbridge() {
-  local abs_path="$1"
-  local rel_path="$2"
-  local json_rel
-  local form_abs
-  json_rel="$(json_escape "$rel_path")"
-  form_abs="$(curl_form_escape "$abs_path")"
-  curl -sf -X POST \
-    --form-string "paths=[\"${json_rel}\"]" \
-    -F "files=@\"${form_abs}\"" \
-    "http://127.0.0.1:${PORT}/api/upload" >/dev/null 2>&1 || true
-}
-
-if [ -n "$CLIPBOARD_TEXT" ]; then
-  ESCAPED_TEXT="$(json_escape "$CLIPBOARD_TEXT")"
-  curl -sf -X POST \
-    -H "Content-Type: application/json" \
-    -d "{\"text\":\"${ESCAPED_TEXT}\",\"from\":\"macOS Services\"}" \
-    "http://127.0.0.1:${PORT}/api/clipboard" >/dev/null 2>&1 || true
-fi
-
-if [ "${#DROP_PATHS[@]}" -gt 0 ]; then
-  for item in "${DROP_PATHS[@]}"; do
-    if [ -f "$item" ]; then
-      upload_file_to_airbridge "$item" "$(basename "$item")"
-    elif [ -d "$item" ]; then
-      clean_dir="${item%%/}"
-      base_dir="$(basename "$clean_dir")"
-      while IFS= read -r -d '' file_path; do
-        sub_rel="${file_path#"$clean_dir"/}"
-        upload_file_to_airbridge "$file_path" "${base_dir}/${sub_rel}"
-      done < <(find "$clean_dir" -type f -print0)
-    fi
-  done
-fi
-
-focus_or_open_airbridge() {
-%s
-}
-
-focus_or_open_airbridge "http://localhost:${PORT}"
-`, shellSingleQuote(binPath), shellSingleQuote(dataDir), shellSingleQuote(uploadsDir), port, MacFocusOrOpenScript())
-}
-
-func createMacAppBundle(opts Options, appDir, appName, binPath, dataDir, uploadsDir, iconPath string, port int) (string, error) {
+func createMacAppBundle(opts Options, appDir, appName, binPath, dataDir, uploadsDir, iconPath string) (string, error) {
 	appBundle := filepath.Join(appDir, appName)
 	macosDir := filepath.Join(appBundle, "Contents", "MacOS")
 	resDir := filepath.Join(appBundle, "Contents", "Resources")
@@ -637,7 +456,7 @@ func createMacAppBundle(opts Options, appDir, appName, binPath, dataDir, uploads
 		}
 	}
 
-	launcher := buildMacAppLauncher(binPath, dataDir, uploadsDir, port)
+	launcher := buildMacAppLauncher(binPath, dataDir, uploadsDir)
 	launcherPath := filepath.Join(macosDir, "AirBridge")
 	if err := os.WriteFile(launcherPath, []byte(launcher), 0o755); err != nil {
 		return "", fmt.Errorf("write macOS app launcher: %w", err)
@@ -762,7 +581,7 @@ func RunInstall(args []string, opts Options) error {
 	var appBundle string
 	switch opts.Platform {
 	case "darwin":
-		bundle, err := createMacAppBundle(opts, *appDir, *appName, *binPath, *dataDir, *uploadsDir, *iconPath, *port)
+		bundle, err := createMacAppBundle(opts, *appDir, *appName, *binPath, *dataDir, *uploadsDir, *iconPath)
 		if err != nil {
 			return err
 		}
