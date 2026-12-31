@@ -527,10 +527,56 @@ try {
   const modalEvents = await page.evaluate(() => window.__pairingEvents);
   assert.deepEqual(modalEvents, ['modal-diagnostics']);
 
-  // Verify DevicePairingQR HTTPS mode renders the 4x4 visual TLS fingerprint card & hex toggle
+  // Verify DevicePairingQR join link copy announces polite status and preserves Label in Name
+  const modalCopyBtn = page.getByTestId('pairing-modal-copy-link');
+  assert.equal(await modalCopyBtn.getAttribute('aria-label'), null, 'DevicePairingQR copy button must not set static aria-label');
+  const modalCopyDescId = await modalCopyBtn.getAttribute('aria-describedby');
+  assert.ok(modalCopyDescId, 'DevicePairingQR copy button must expose aria-describedby');
+  await modalCopyBtn.click();
+  await page.waitForFunction(() => {
+    const btn = document.querySelector('[data-testid="pairing-modal-copy-link"]');
+    return btn && btn.textContent?.includes('Copied');
+  });
+  await page.waitForFunction(() => {
+    const status = document.querySelector('[data-testid="pairing-modal-copy-link-status"]');
+    return (
+      status &&
+      status.getAttribute('role') === 'status' &&
+      status.getAttribute('aria-live') === 'polite' &&
+      status.classList.contains('sr-only') &&
+      status.textContent?.trim() === 'Pairing link copied'
+    );
+  });
+
+  // Verify DevicePairingQR HTTPS mode renders the 4x4 visual TLS fingerprint card, unique grid aria-describedby while collapsed, and copy live region
   await page.getByRole('button', { name: /HTTPS \(PWA\)/i }).click();
-  await page.getByTestId('tls-fingerprint-grid').waitFor({ state: 'visible' });
-  assert.equal(await page.getByTestId('tls-fingerprint-grid').locator('[data-testid="tls-fingerprint-cell"]').count(), 16);
+  const modalFpGrid = page.getByTestId('tls-fingerprint-grid');
+  await modalFpGrid.waitFor({ state: 'visible' });
+  assert.equal(await modalFpGrid.locator('[data-testid="tls-fingerprint-cell"]').count(), 16);
+  const modalFpDescId = await modalFpGrid.getAttribute('aria-describedby');
+  assert.ok(modalFpDescId, 'TLS visual grid must expose aria-describedby while hex panel is collapsed');
+  const modalFpDescText = await page.evaluate(
+    (id) => document.getElementById(id)?.textContent?.trim() || '',
+    modalFpDescId
+  );
+  assert.ok(
+    modalFpDescText.includes('AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99'),
+    `Expected TLS visual grid description to include fingerprint digest, got: ${modalFpDescText}`
+  );
+  const modalFpCopyBtn = page.getByTestId('tls-fingerprint-copy');
+  assert.equal(await modalFpCopyBtn.getAttribute('aria-label'), null, 'TlsFingerprintCard copy button must not set static aria-label');
+  await modalFpCopyBtn.click();
+  await page.waitForFunction(() => {
+    const status = document.querySelector('[data-testid="tls-fingerprint-copy-status"]');
+    return (
+      status &&
+      status.getAttribute('role') === 'status' &&
+      status.getAttribute('aria-live') === 'polite' &&
+      status.classList.contains('sr-only') &&
+      status.textContent?.trim() === 'Copied TLS SHA-256 fingerprint'
+    );
+  });
+
   await page.getByTestId('tls-fingerprint-toggle').click();
   await page.getByTestId('tls-fingerprint-hex').waitFor({ state: 'visible' });
   assert.equal((await page.getByTestId('tls-fingerprint-hex').textContent())?.trim(), 'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99');
@@ -633,6 +679,11 @@ try {
     const btn = document.querySelector('[data-testid="tls-fingerprint-copy"]');
     return btn && btn.textContent?.includes('Copied');
   });
+  assert.equal(
+    await page.getByTestId('tls-fingerprint-copy-status').count(),
+    0,
+    'SecurityTabPanel must suppress local TlsFingerprintCard live status region when showToast handles confirmation'
+  );
   const remoteEvents = await page.evaluate(() => window.__pairingEvents);
   assert.deepEqual(remoteEvents, ['remote-copy-fingerprint']);
   assert.equal(await page.getByText('Live Security Audit Log').count(), 0, 'Host-only Live Security Audit Log must remain hidden for remote clients');

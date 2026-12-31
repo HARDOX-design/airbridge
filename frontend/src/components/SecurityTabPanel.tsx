@@ -696,6 +696,7 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
             label={t('officeSecurity.tlsFingerprintLabel')}
             onCopy={onCopyFingerprint}
             copied={copiedFingerprint}
+            announceCopyStatus={false}
           />
         </div>
       )}

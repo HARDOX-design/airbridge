@@ -1,6 +1,6 @@
 import { serverUrl } from '../utils/serverUrl';
 import { isCapabilitySupported } from '../utils/serverCapabilities';
-import React, { useState, useId } from 'react';
+import React, { useId } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   X,
@@ -17,7 +17,6 @@ import {
   M3CheckIcon 
 } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
-import { copyToClipboard } from '../utils/clipboard';
 import {
   TICKET_EXPIRING_THRESHOLD_SECONDS,
   formatTicketCountdown,
@@ -30,6 +29,7 @@ import {
   PairingQrFrame,
   PairingTicketRefreshButton,
 } from './PairingControls';
+import { AccessibleCopyButton } from './AccessibleCopyButton';
 import { AccessibleModal } from './AccessibleModal';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { ScrollableRegion } from './ScrollableRegion';
@@ -59,7 +59,6 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
 }) => {
   const { t } = useTranslation();
   const titleId = useId();
-  const [copied, setCopied] = useState(false);
 
   const isHost = Boolean(serverInfo?.isHost);
   const canUseQrJoinTickets = isCapabilitySupported(serverInfo?.capabilities, 'qrJoinTickets');
@@ -112,15 +111,6 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
         : t('pairing.singleUseLinkAutoRefresh', {
             time: formatTicketCountdown(autoRefreshSeconds),
           });
-
-  const handleCopy = async () => {
-    if (!currentUrl) return;
-    const success = await copyToClipboard(currentUrl);
-    if (success) {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    }
-  };
 
   return (
     <AccessibleModal
@@ -325,24 +315,19 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                   </span>
                 )}
               </div>
-              <button
-                type="button"
-                onClick={handleCopy}
+              <AccessibleCopyButton
+                data-testid="pairing-modal-copy-link"
+                statusTestId="pairing-modal-copy-link-status"
+                text={currentUrl}
                 disabled={!currentUrl}
+                description={t('pairing.copyJoinLink')}
+                copiedStatusMessage={t('pairing.linkCopied')}
+                failedStatusMessage={t('pairing.linkCopyFailed')}
+                idleIcon={<M3CopyIcon className="w-3.5 h-3.5" />}
+                copiedIcon={<M3CheckIcon className="w-3.5 h-3.5 text-ab-statusSuccess" />}
+                copiedLabelClassName="text-ab-statusSuccess font-semibold"
                 className="ab-btn ab-btn-ghost px-3 py-1.5 rounded-xl text-xs shrink-0 disabled:opacity-40 disabled:pointer-events-none"
-              >
-                {copied ? (
-                  <>
-                    <M3CheckIcon className="w-3.5 h-3.5 text-ab-statusSuccess" />
-                    <span className="text-ab-statusSuccess font-semibold">{t('common.copied')}</span>
-                  </>
-                ) : (
-                  <>
-                    <M3CopyIcon className="w-3.5 h-3.5" />
-                    <span>{t('common.copy')}</span>
-                  </>
-                )}
-              </button>
+              />
             </div>
 
             {useHttps && serverInfo?.tlsFingerprint && (

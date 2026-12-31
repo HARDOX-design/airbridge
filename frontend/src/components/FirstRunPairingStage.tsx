@@ -17,7 +17,6 @@ import { useDisclosure } from '../hooks/useDisclosure';
 import { usePairingState } from '../hooks/usePairingState';
 import { useTabList } from '../hooks/useTabList';
 import { SlidingIndicator } from './SlidingIndicator';
-import { copyToClipboard } from '../utils/clipboard';
 import { isCapabilitySupported } from '../utils/serverCapabilities';
 import { serverUrl } from '../utils/serverUrl';
 import {
@@ -29,6 +28,7 @@ import {
 } from './PairingControls';
 import { useTranslation } from '../i18n';
 import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
+import { AccessibleCopyButton } from './AccessibleCopyButton';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { TlsFingerprintCard } from './TlsFingerprintCard';
 
@@ -60,7 +60,6 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
     getTriggerProps: getRecoveryTriggerProps,
     getPanelProps: getRecoveryPanelProps,
   } = useDisclosure({ defaultOpen: true });
-  const [copied, setCopied] = useState(false);
 
   const isHost = Boolean(serverInfo?.isHost);
   const hasTlsCert = Boolean(serverInfo?.tlsFingerprint);
@@ -122,17 +121,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
     'polite'
   );
 
-  const handleCopy = async () => {
-    if (!linkToCopy) return;
-    const success = await copyToClipboard(linkToCopy);
-    if (success) {
-      setCopied(true);
-      showToast?.(t('pairing.linkCopied'), 'success');
-      setTimeout(() => setCopied(false), 1800);
-    } else {
-      showToast?.(t('pairing.linkCopyFailed'), 'error');
-    }
-  };
+  const shouldAnnounceCopyLocally = !showToast;
 
   return (
     <section
@@ -262,31 +251,25 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                         : t('pairing.ticketLoading')
                       : baseUrl || t('pairing.detectingAddress')}
                   </span>
-                  <button
-                    type="button"
-                    onClick={handleCopy}
+                  <AccessibleCopyButton
+                    data-testid="first-run-qr-copy"
+                    statusTestId="first-run-qr-copy-status"
+                    text={linkToCopy}
                     disabled={!linkToCopy}
-                    aria-label={t('pairing.copyJoinLink')}
+                    resetDelayMs={1800}
+                    description={t('pairing.copyJoinLink')}
                     title={t('pairing.copyJoinLink')}
+                    copiedStatusMessage={t('pairing.linkCopied')}
+                    failedStatusMessage={t('pairing.linkCopyFailed')}
+                    announceStatus={shouldAnnounceCopyLocally}
+                    onCopied={() => showToast?.(t('pairing.linkCopied'), 'success')}
+                    onCopyFailed={() => showToast?.(t('pairing.linkCopyFailed'), 'error')}
+                    idleIcon={<Copy className="w-3 h-3" aria-hidden="true" />}
+                    copiedIcon={<Check className="w-3 h-3" aria-hidden="true" />}
                     className="apple-press shrink-0 inline-flex items-center gap-1 h-7 px-2.5 rounded-full text-[11px] font-semibold transition-colors disabled:opacity-40"
-                    style={
-                      copied
-                        ? { background: 'rgba(16, 185, 129, 0.14)', color: 'var(--status-success-text)' }
-                        : { background: 'var(--surface-alt)', color: 'var(--text-primary)' }
-                    }
-                  >
-                    {copied ? (
-                      <>
-                        <Check className="w-3 h-3" aria-hidden="true" />
-                        <span>{t('common.copied')}</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3 h-3" aria-hidden="true" />
-                        <span>{t('common.copy')}</span>
-                      </>
-                    )}
-                  </button>
+                    style={{ background: 'var(--surface-alt)', color: 'var(--text-primary)' }}
+                    copiedStyle={{ background: 'rgba(16, 185, 129, 0.14)', color: 'var(--status-success-text)' }}
+                  />
                 </div>
 
                 {useMdns && fallbackIpPort && (
@@ -411,24 +394,30 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                 />
               )}
               {isHost && activeTab === 'code' && (
-                <button
-                  type="button"
-                  onClick={handleCopy}
+                <AccessibleCopyButton
+                  data-testid="first-run-code-copy"
+                  statusTestId="first-run-code-copy-status"
+                  text={linkToCopy}
                   disabled={!linkToCopy}
+                  resetDelayMs={1800}
+                  idleLabel={t('pairing.copyJoinLink')}
+                  copiedLabel={t('common.copied')}
+                  copiedStatusMessage={t('pairing.linkCopied')}
+                  failedStatusMessage={t('pairing.linkCopyFailed')}
+                  announceStatus={shouldAnnounceCopyLocally}
+                  onCopied={() => showToast?.(t('pairing.linkCopied'), 'success')}
+                  onCopyFailed={() => showToast?.(t('pairing.linkCopyFailed'), 'error')}
+                  idleIcon={<Copy className="w-3.5 h-3.5" aria-hidden="true" />}
+                  copiedIcon={
+                    <Check
+                      className="w-3.5 h-3.5"
+                      style={{ color: 'var(--status-success-text)' }}
+                      aria-hidden="true"
+                    />
+                  }
+                  copiedLabelStyle={{ color: 'var(--status-success-text)' }}
                   className="ab-btn ab-btn-ghost h-8 px-3.5 text-xs rounded-full"
-                >
-                  {copied ? (
-                    <>
-                      <Check className="w-3.5 h-3.5" style={{ color: 'var(--status-success-text)' }} aria-hidden="true" />
-                      <span style={{ color: 'var(--status-success-text)' }}>{t('common.copied')}</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>{t('pairing.copyJoinLink')}</span>
-                    </>
-                  )}
-                </button>
+                />
               )}
             </div>
           )}
@@ -440,6 +429,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
               label={t('pairing.tlsFingerprint')}
               certDownloadHref={serverUrl('/api/office/tls-cert')}
               onCopied={() => showToast?.(t('officeSecurity.tlsFingerprintCopied'), 'success')}
+              announceCopyStatus={shouldAnnounceCopyLocally}
             />
           )}
 
