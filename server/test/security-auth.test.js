@@ -1786,6 +1786,7 @@ describe('Security & Auth Unit Tests', () => {
       const { createFilesRouter } = require('../routes/files');
       const { createShortcutTokenHandler } = require('../routes/office');
       const {
+        createApiRateLimiter,
         createRequireOfficeAuth,
         isShortcutTokenAllowedRoute,
       } = require('../security');
@@ -1818,6 +1819,7 @@ describe('Security & Auth Unit Tests', () => {
 
       const app = express();
       app.use(express.json());
+      app.use('/api', createApiRateLimiter());
       app.use(
         '/api/office',
         createOfficeRouter({ stateStore: mockStateStore, broadcast: () => {} }),

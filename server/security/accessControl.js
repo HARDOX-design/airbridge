@@ -25,20 +25,23 @@ const {
   getClientDeviceId,
 } = require('./deviceRegistry');
 
+function extractBearerToken(authHeader) {
+  if (typeof authHeader !== 'string') return '';
+  const trimmed = authHeader.trim();
+  if (trimmed.length <= 7) return '';
+  if (trimmed.slice(0, 6).toLowerCase() !== 'bearer') return '';
+  const sep = trimmed.charCodeAt(6);
+  if (sep !== 32 && sep !== 9) return '';
+  return trimmed.slice(7).trim();
+}
+
 function extractRawShortcutToken(req) {
   if (!req || !req.headers || typeof req.headers !== 'object') return '';
   const explicit = req.headers['x-airbridge-shortcut-token'];
   if (typeof explicit === 'string' && explicit.trim()) {
     return explicit.trim();
   }
-  const authHeader = req.headers.authorization;
-  if (typeof authHeader === 'string') {
-    const match = authHeader.match(/^Bearer\s+(.+)$/i);
-    if (match && match[1] && match[1].trim()) {
-      return match[1].trim();
-    }
-  }
-  return '';
+  return extractBearerToken(req.headers.authorization);
 }
 
 /**
@@ -103,10 +106,10 @@ function isAuthorizedRequest(req, state, options = {}) {
     allowShortcutToken && reqMethod === 'POST'
       ? extractRawShortcutToken(req)
       : '';
-  const shortcutPayload =
-    !isPinAuthed && rawShortcutToken
-      ? verifyShortcutToken(rawShortcutToken, getNormalizedRemoteAddress(req))
-      : null;
+  // Always verify outside user-controlled presence checks
+  const shortcutPayload = !isPinAuthed
+    ? verifyShortcutToken(rawShortcutToken, getNormalizedRemoteAddress(req))
+    : null;
   if (shortcutPayload) {
     isPinAuthed = true;
   }

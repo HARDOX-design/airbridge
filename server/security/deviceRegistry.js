@@ -605,15 +605,19 @@ function getClientDeviceId(req, options = {}) {
       const deviceIdentity = extractVerifiedDeviceToken(req);
       if (deviceIdentity && deviceIdentity.deviceId) {
         result = String(deviceIdentity.deviceId).trim();
-      } else if (dlToken) {
+      } else {
+        // Always verify tokens outside user-controlled presence checks
         const dlPayload = verifyDownloadToken(dlToken, remoteIp);
         if (dlPayload && dlPayload.deviceId) {
           result = String(dlPayload.deviceId).trim();
-        }
-      } else if (rawShortcutToken) {
-        const shortcutPayload = verifyShortcutToken(rawShortcutToken, remoteIp);
-        if (shortcutPayload && shortcutPayload.deviceId) {
-          result = String(shortcutPayload.deviceId).trim();
+        } else {
+          const shortcutPayload = verifyShortcutToken(
+            rawShortcutToken,
+            remoteIp,
+          );
+          if (shortcutPayload && shortcutPayload.deviceId) {
+            result = String(shortcutPayload.deviceId).trim();
+          }
         }
       }
     }
