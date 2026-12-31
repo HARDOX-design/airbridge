@@ -1680,6 +1680,9 @@
   "ws.mediaErrorUnavailable": "هذا التحكم في الوسائط أو الصوت غير متوفر على المضيف",
   "ws.mediaErrorInvalid": "أمر وسائط أو صوت غير صالح",
   "ws.mediaErrorFailed": "فشل تحديث وسائط أو صوت المضيف",
+  "incomingTransfer.checkingConflicts": "جارٍ التحقق من التعارضات...",
+  "incomingTransfer.conflictBadge": "تعارض",
+  "incomingTransfer.readyStatus": "جاهز",
   "officeSecurity.auditEvent.remote_host_command_executed": "تم تنفيذ أمر المضيف المسبق",
   "officeSecurity.auditEvent.remote_host_command_rejected": "تم حظر أمر المضيف المسبق",
   "officeSecurity.auditEvent.remote_host_command_rate_limited": "تم تقييد معدل أمر المضيف",
@@ -1739,5 +1742,10 @@
   "tlsTrust.desktopStep2": "استوردها إلى Keychain Access (macOS، الثقة دائماً) أو المراجع المصدقة الجذرية الموثوقة (Windows).",
   "tlsTrust.persistsAcrossIpChanges": "ثبّتها مرة واحدة — تبقى موثوقة حتى عند تغيّر عنوان IP المحلي للمضيف.",
   "tlsTrust.iosRecoveryDesc": "ثبّت ملف AirBridge Local CA في Safari لاتصال HTTPS موثوق وتثبيت PWA",
-  "tlsTrust.androidRecoveryDesc": "ثبّت شهادة AirBridge Root CA لاتصال HTTPS موثوق وتثبيت PWA"
+  "tlsTrust.androidRecoveryDesc": "ثبّت شهادة AirBridge Root CA لاتصال HTTPS موثوق وتثبيت PWA",
+  "directDrop.statusPaused": "متوقف مؤقتاً",
+  "directDrop.batchSubtitlePaused": "متوقف مؤقتاً · {done}/{total} · {percent}%",
+  "directDrop.batchSubtitlePausedOffline": "متوقف مؤقتاً (غير متصل) · {done}/{total} · {percent}%",
+  "directDrop.resumeUnavailableToast": "مساحة تخزين المتصفح غير متوفرة؛ سيستمر النقل دون نقاط إيقاف/استئناف",
+  "directDrop.integrityCheckFailed": "فشل التحقق من سلامة النقل؛ تم تجاهل الملف الجزئي"
 }

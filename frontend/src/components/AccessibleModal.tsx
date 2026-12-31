@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { m, AnimatePresence } from 'framer-motion';
 import type { TargetAndTransition, Transition } from 'framer-motion';
 import { useModalFocusTrap } from '../hooks/useModalFocusTrap';
+import type { FocusTargetResolver } from '../utils/focusManagement';
 
 export interface AccessibleModalProps {
   isOpen: boolean;
@@ -13,6 +14,7 @@ export interface AccessibleModalProps {
   ariaDescribedBy?: string;
   dismissible?: boolean;
   initialFocusRef?: React.RefObject<HTMLElement | null>;
+  fallbackReturnFocusTarget?: FocusTargetResolver;
   focusTransitionKey?: unknown;
   className?: string;
   barePanel?: boolean;
@@ -63,6 +65,7 @@ export const AccessibleModal: React.FC<AccessibleModalProps> = ({
   ariaDescribedBy,
   dismissible = true,
   initialFocusRef,
+  fallbackReturnFocusTarget,
   focusTransitionKey,
   className = '',
   barePanel = false,
@@ -83,6 +86,7 @@ export const AccessibleModal: React.FC<AccessibleModalProps> = ({
     containerRef: dialogRef,
     portalRef,
     initialFocusRef,
+    fallbackReturnFocusTarget,
     focusTransitionKey,
     dismissible,
     onClose,

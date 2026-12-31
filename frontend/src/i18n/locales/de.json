@@ -1680,6 +1680,9 @@
   "ws.mediaErrorUnavailable": "Diese Medien- oder Lautstärkesteuerung ist auf dem Host nicht verfügbar",
   "ws.mediaErrorInvalid": "Ungültiger Medien- oder Lautstärkebefehl",
   "ws.mediaErrorFailed": "Host-Medien oder Lautstärke konnten nicht aktualisiert werden",
+  "incomingTransfer.checkingConflicts": "Konflikte werden geprüft...",
+  "incomingTransfer.conflictBadge": "Konflikt",
+  "incomingTransfer.readyStatus": "Bereit",
   "officeSecurity.auditEvent.remote_host_command_executed": "Host-Befehl ausgeführt",
   "officeSecurity.auditEvent.remote_host_command_rejected": "Host-Befehl blockiert",
   "officeSecurity.auditEvent.remote_host_command_rate_limited": "Host-Befehl gedrosselt",
@@ -1739,5 +1742,10 @@
   "tlsTrust.desktopStep2": "Importiere es in die Schlüsselbundverwaltung (macOS, Immer vertrauen) oder Vertrauenswürdige Stammzertifizierungsstellen (Windows).",
   "tlsTrust.persistsAcrossIpChanges": "Einmal installieren — bleibt auch bei Änderungen der LAN-IP des Hosts vertrauenswürdig.",
   "tlsTrust.iosRecoveryDesc": "AirBridge Local CA-Profil in Safari für vertrauenswürdiges HTTPS und PWA installieren",
-  "tlsTrust.androidRecoveryDesc": "AirBridge Root-CA-Zertifikat für vertrauenswürdiges HTTPS und PWA installieren"
+  "tlsTrust.androidRecoveryDesc": "AirBridge Root-CA-Zertifikat für vertrauenswürdiges HTTPS und PWA installieren",
+  "directDrop.statusPaused": "Pausiert",
+  "directDrop.batchSubtitlePaused": "Pausiert · {done}/{total} · {percent}%",
+  "directDrop.batchSubtitlePausedOffline": "Pausiert (offline) · {done}/{total} · {percent}%",
+  "directDrop.resumeUnavailableToast": "Browserspeicher ist nicht verfügbar; Übertragung läuft ohne Pause/Fortsetzen-Prüfpunkte",
+  "directDrop.integrityCheckFailed": "Integritätsprüfung der Übertragung fehlgeschlagen; unvollständige Datei verworfen"
 }

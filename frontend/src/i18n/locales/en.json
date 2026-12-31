@@ -1680,6 +1680,9 @@
   "ws.mediaErrorUnavailable": "This media or volume control is unavailable on the host",
   "ws.mediaErrorInvalid": "Invalid media or volume command",
   "ws.mediaErrorFailed": "Failed to update host media or volume",
+  "incomingTransfer.checkingConflicts": "Checking conflicts...",
+  "incomingTransfer.conflictBadge": "Conflict",
+  "incomingTransfer.readyStatus": "Ready",
   "officeSecurity.auditEvent.remote_host_command_executed": "Host Command Preset Executed",
   "officeSecurity.auditEvent.remote_host_command_rejected": "Host Command Preset Blocked",
   "officeSecurity.auditEvent.remote_host_command_rate_limited": "Host Command Preset Rate Limited",
@@ -1739,5 +1742,10 @@
   "tlsTrust.desktopStep2": "Import it into Keychain Access (macOS, Always Trust) or Trusted Root Certification Authorities (Windows).",
   "tlsTrust.persistsAcrossIpChanges": "Install once — stays trusted even when the host LAN IP changes.",
   "tlsTrust.iosRecoveryDesc": "Install the AirBridge Local CA profile in Safari for trusted HTTPS and PWA install",
-  "tlsTrust.androidRecoveryDesc": "Install the AirBridge Root CA certificate for trusted HTTPS and PWA install"
+  "tlsTrust.androidRecoveryDesc": "Install the AirBridge Root CA certificate for trusted HTTPS and PWA install",
+  "directDrop.statusPaused": "Paused",
+  "directDrop.batchSubtitlePaused": "Paused · {done}/{total} · {percent}%",
+  "directDrop.batchSubtitlePausedOffline": "Paused (offline) · {done}/{total} · {percent}%",
+  "directDrop.resumeUnavailableToast": "Browser storage is unavailable; transfer will stream without pause/resume checkpoints",
+  "directDrop.integrityCheckFailed": "Transfer integrity check failed; partial file discarded"
 }

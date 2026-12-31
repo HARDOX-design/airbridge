@@ -26,7 +26,7 @@ const HARNESS_HTML = `<!doctype html>
 const HARNESS_ENTRY = `
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { LazyMotion, domAnimation } from 'framer-motion';
+import { LazyMotion, MotionConfig, domAnimation } from 'framer-motion';
 import '/src/index.css';
 import { loadLocaleCatalog } from '/src/i18n/locale.ts';
 import { DirectDropManager } from '/src/components/DirectDropManager.tsx';
@@ -72,32 +72,36 @@ function BatchHarness() {
       LazyMotion,
       { features: domAnimation, strict: true },
       React.createElement(
-        'main',
-        {
-          className: 'min-h-screen p-6',
-          style: { background: 'var(--surface)', color: 'var(--text-primary)' },
-        },
-        React.createElement('h1', { className: 'sr-only' }, 'Direct Drop Batch Session Harness'),
-        React.createElement(DirectDropManager, {
-          myDeviceName: 'Studio Mac',
-          sendDirectSignal: (targetId, signal) => {
-            window.__sentSignals.push({ targetId, signal });
-            return true;
+        MotionConfig,
+        { reducedMotion: 'user' },
+        React.createElement(
+          'main',
+          {
+            className: 'min-h-screen p-6',
+            style: { background: 'var(--surface)', color: 'var(--text-primary)' },
           },
-          pendingSend,
-          onClearPendingSend: () => setPendingSend(null),
-          composerRequest,
-          onClearComposerRequest: () => setComposerRequest(null),
-          onFallbackToVault: (items, targetPeerId) => {
-            window.__vaultFallbacks.push({
-              targetPeerId,
-              names: items.map((i) => i.relativePath),
-            });
-          },
-          showToast: (msg, type) => {
-            window.__toasts.push({ msg, type });
-          },
-        })
+          React.createElement('h1', { className: 'sr-only' }, 'Direct Drop Batch Session Harness'),
+          React.createElement(DirectDropManager, {
+            myDeviceName: 'Studio Mac',
+            sendDirectSignal: (targetId, signal) => {
+              window.__sentSignals.push({ targetId, signal });
+              return true;
+            },
+            pendingSend,
+            onClearPendingSend: () => setPendingSend(null),
+            composerRequest,
+            onClearComposerRequest: () => setComposerRequest(null),
+            onFallbackToVault: (items, targetPeerId) => {
+              window.__vaultFallbacks.push({
+                targetPeerId,
+                names: items.map((i) => i.relativePath),
+              });
+            },
+            showToast: (msg, type) => {
+              window.__toasts.push({ msg, type });
+            },
+          })
+        )
       )
     )
   );
@@ -131,6 +135,22 @@ async function maybeScreenshot(page, filename) {
 }
 
 async function assertZeroAxeViolations(page, label) {
+  // Wait for CSS/WAAPI and Framer Motion opacity fades on modal panels and backdrops
+  await page.evaluate(async () => {
+    await Promise.all(
+      document.getAnimations({ subtree: true }).map((anim) => anim.finished.catch(() => {}))
+    );
+  });
+  await page.waitForFunction(
+    () => {
+      const nodes = document.querySelectorAll(
+        '[role="dialog"], [role="alertdialog"], .ab-modal-backdrop'
+      );
+      return Array.from(nodes).every((el) => getComputedStyle(el).opacity === '1');
+    },
+    undefined,
+    { timeout: 5000 }
+  );
   const results = await new AxeBuilder({ page })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
     .analyze();

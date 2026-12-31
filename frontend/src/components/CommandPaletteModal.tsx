@@ -26,6 +26,7 @@ import type { VaultFileItem } from '../hooks/useVaultFiles';
 import type { TabType } from '../utils/uiPreferences';
 import type { PeerPreference } from '../utils/peerPreferences';
 import { AccessibleModal } from './AccessibleModal';
+import type { FocusTargetResolver } from '../utils/focusManagement';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { useTranslation } from '../i18n';
 import { isEncryptedPayloadFilename } from '../utils/e2ee';
@@ -54,6 +55,7 @@ interface CommandItem {
 interface CommandPaletteModalProps {
   isOpen: boolean;
   onClose: () => void;
+  fallbackReturnFocusTarget?: FocusTargetResolver;
   theme: 'dark' | 'light';
   isHost: boolean;
   files: VaultFileItem[];
@@ -75,6 +77,7 @@ interface CommandPaletteModalProps {
 export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   isOpen,
   onClose,
+  fallbackReturnFocusTarget,
   theme,
   isHost,
   files,
@@ -436,6 +439,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     <AccessibleModal
       isOpen={isOpen}
       onClose={onClose}
+      fallbackReturnFocusTarget={fallbackReturnFocusTarget}
       role="dialog"
       ariaLabel={t('commandPalette.title')}
       initialFocusRef={inputRef}

@@ -1680,6 +1680,9 @@
   "ws.mediaErrorUnavailable": "Ce contrôle média ou volume est indisponible sur l’hôte",
   "ws.mediaErrorInvalid": "Commande média ou volume invalide",
   "ws.mediaErrorFailed": "Impossible de mettre à jour le média ou le volume de l’hôte",
+  "incomingTransfer.checkingConflicts": "Vérification des conflits...",
+  "incomingTransfer.conflictBadge": "Conflit",
+  "incomingTransfer.readyStatus": "Prêt",
   "officeSecurity.auditEvent.remote_host_command_executed": "Commande hôte exécutée",
   "officeSecurity.auditEvent.remote_host_command_rejected": "Commande hôte bloquée",
   "officeSecurity.auditEvent.remote_host_command_rate_limited": "Commande hôte limitée",
@@ -1739,5 +1742,10 @@
   "tlsTrust.desktopStep2": "Importez-le dans Trousseau d’accès (macOS, Toujours approuver) ou Autorités de certification racines de confiance (Windows).",
   "tlsTrust.persistsAcrossIpChanges": "Installez-le une fois — reste approuvé même si l’adresse IP locale change.",
   "tlsTrust.iosRecoveryDesc": "Installer le profil AirBridge Local CA dans Safari pour le HTTPS approuvé et la PWA",
-  "tlsTrust.androidRecoveryDesc": "Installer le certificat AirBridge Root CA pour le HTTPS approuvé et la PWA"
+  "tlsTrust.androidRecoveryDesc": "Installer le certificat AirBridge Root CA pour le HTTPS approuvé et la PWA",
+  "directDrop.statusPaused": "En pause",
+  "directDrop.batchSubtitlePaused": "En pause · {done}/{total} · {percent}%",
+  "directDrop.batchSubtitlePausedOffline": "En pause (hors ligne) · {done}/{total} · {percent}%",
+  "directDrop.resumeUnavailableToast": "Le stockage du navigateur est indisponible ; le transfert continuera sans points de reprise",
+  "directDrop.integrityCheckFailed": "Échec de la vérification d’intégrité du transfert ; fichier partiel supprimé"
 }

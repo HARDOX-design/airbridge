@@ -235,7 +235,7 @@ function createGitIgnoreEvaluator(options = {}) {
             return null;
           }
           const repoRoot = path.resolve(rawRoot);
-          let repoRootReal = repoRoot;
+          let repoRootReal;
           try {
             repoRootReal = await fs.promises.realpath(repoRoot);
           } catch {

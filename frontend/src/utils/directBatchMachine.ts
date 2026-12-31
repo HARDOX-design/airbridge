@@ -8,6 +8,8 @@ import {
   type DirectBatchRow,
 } from './directBatch.ts';
 
+import type { DirectDropPauseReason } from './directDropMachine.ts';
+
 export type DirectBatchRole = 'incoming' | 'sending' | 'receiving';
 
 export type DirectBatchPhase =
@@ -15,6 +17,7 @@ export type DirectBatchPhase =
   | 'offering'
   | 'awaiting_accept'
   | 'transferring'
+  | 'paused'
   | 'partial_failure'
   | 'declined'
   | 'timed_out'
@@ -33,6 +36,7 @@ export interface DirectBatchSessionData {
   receiverIsMobile: boolean;
   legacyFallback: boolean;
   autoAccepted: boolean;
+  pausedReason?: DirectDropPauseReason;
   rows: DirectBatchRow[];
   error?: string;
   errorLang?: 'en';
@@ -105,11 +109,23 @@ export type DirectBatchAction =
       type: 'START_ROW_TRANSFER';
       fileId: string;
       sessionId?: string;
+      startOffset?: number;
     }
   | {
       type: 'ROW_PROGRESS';
       fileId: string;
       transferred: number;
+    }
+  | {
+      type: 'PAUSE_BATCH';
+      reason: DirectDropPauseReason;
+      fileId?: string;
+      resumeOffset?: number;
+    }
+  | {
+      type: 'RESUME_BATCH';
+      fileId?: string;
+      resumeOffset?: number;
     }
   | {
       type: 'COMPLETE_ROW';
@@ -122,6 +138,7 @@ export type DirectBatchAction =
       fileId: string;
       error: string;
       errorLang?: 'en';
+      resumeOffset?: number;
       multiFailureError?: string;
       multiFailureErrorLang?: 'en';
     }
@@ -157,7 +174,12 @@ export type DirectBatchAction =
     };
 
 export function isBatchCancellablePhase(phase: DirectBatchPhase): boolean {
-  return phase === 'offering' || phase === 'awaiting_accept' || phase === 'transferring';
+  return (
+    phase === 'offering' ||
+    phase === 'awaiting_accept' ||
+    phase === 'transferring' ||
+    phase === 'paused'
+  );
 }
 
 export function isBatchWaitingForAccept(state: DirectBatchState): boolean {
@@ -358,20 +380,85 @@ export function directBatchReducer(
     }
 
     case 'START_ROW_TRANSFER': {
-      if (state.phase !== 'transferring') {
+      if (state.phase !== 'transferring' && state.phase !== 'paused') {
         return state;
       }
       const activeStatus = state.role === 'sending' ? 'sending' : 'receiving';
       return {
         ...state,
+        phase: 'transferring',
+        pausedReason: undefined,
         sessionId: action.sessionId ?? state.sessionId,
-        rows: state.rows.map((row) =>
-          row.fileId === action.fileId
-            ? { ...row, status: activeStatus, transferred: 0, error: undefined, errorLang: undefined }
-            : row
-        ),
+        rows: state.rows.map((row) => {
+          if (row.fileId !== action.fileId) return row;
+          const nextOffset =
+            action.startOffset !== undefined
+              ? Math.max(0, Math.floor(action.startOffset))
+              : (row.resumeOffset ?? 0);
+          return {
+            ...row,
+            status: activeStatus,
+            transferred: nextOffset,
+            resumeOffset: nextOffset > 0 ? nextOffset : undefined,
+            error: undefined,
+            errorLang: undefined,
+          };
+        }),
         error: undefined,
         errorLang: undefined,
+      };
+    }
+
+    case 'PAUSE_BATCH': {
+      if (state.phase !== 'transferring') {
+        return state;
+      }
+      return {
+        ...state,
+        phase: 'paused',
+        pausedReason: action.reason,
+        rows: state.rows.map((row) => {
+          const isTarget = action.fileId
+            ? row.fileId === action.fileId
+            : row.status === 'sending' || row.status === 'receiving';
+          if (!isTarget) return row;
+          const checkpoint = Math.max(
+            0,
+            Math.floor(action.resumeOffset ?? row.transferred)
+          );
+          return {
+            ...row,
+            status: 'paused' as const,
+            transferred: checkpoint,
+            resumeOffset: checkpoint > 0 ? checkpoint : row.resumeOffset,
+          };
+        }),
+      };
+    }
+
+    case 'RESUME_BATCH': {
+      if (state.phase !== 'paused') {
+        return state;
+      }
+      const activeStatus = state.role === 'sending' ? 'sending' : 'receiving';
+      return {
+        ...state,
+        phase: 'transferring',
+        pausedReason: undefined,
+        rows: state.rows.map((row) => {
+          const isTarget = action.fileId ? row.fileId === action.fileId : row.status === 'paused';
+          if (!isTarget || row.status !== 'paused') return row;
+          const checkpoint = Math.max(
+            0,
+            Math.floor(action.resumeOffset ?? row.resumeOffset ?? row.transferred)
+          );
+          return {
+            ...row,
+            status: activeStatus,
+            transferred: checkpoint,
+            resumeOffset: checkpoint > 0 ? checkpoint : undefined,
+          };
+        }),
       };
     }
 
@@ -393,7 +480,14 @@ export function directBatchReducer(
       }
       const nextRows = state.rows.map((row) =>
         row.fileId === action.fileId
-          ? { ...row, status: 'done' as const, transferred: row.size, error: undefined, errorLang: undefined }
+          ? {
+              ...row,
+              status: 'done' as const,
+              transferred: row.size,
+              resumeOffset: undefined,
+              error: undefined,
+              errorLang: undefined,
+            }
           : row
       );
       const prog = summarizeBatchProgress(nextRows);
@@ -426,14 +520,26 @@ export function directBatchReducer(
     }
 
     case 'FAIL_ROW': {
-      if (state.phase !== 'transferring') {
+      if (state.phase !== 'transferring' && state.phase !== 'paused') {
         return state;
       }
-      const nextRows = state.rows.map((row) =>
-        row.fileId === action.fileId
-          ? { ...row, status: 'failed' as const, error: action.error, errorLang: action.errorLang }
-          : row
-      );
+      const nextRows = state.rows.map((row) => {
+        if (row.fileId !== action.fileId) return row;
+        const checkpoint =
+          action.resumeOffset !== undefined
+            ? Math.max(0, Math.floor(action.resumeOffset))
+            : row.resumeOffset;
+        return {
+          ...row,
+          status: 'failed' as const,
+          resumeOffset:
+            checkpoint !== undefined && checkpoint > 0 && checkpoint < row.size
+              ? checkpoint
+              : undefined,
+          error: action.error,
+          errorLang: action.errorLang,
+        };
+      });
       const prog = summarizeBatchProgress(nextRows);
       if (state.role === 'sending') {
         if (findNextQueuedRow(nextRows)) {

@@ -167,7 +167,6 @@ export const NetworkTabPanel: React.FC<NetworkTabPanelProps> = ({
               checked={netHttpsEnabled}
               aria-label={t('networkSettings.toggleHttps')}
               disabled={networkInputsDisabled}
-              inactiveColor="bg-black/20 dark:bg-zinc-700"
               expandTouchTarget
               onChange={onHttpsEnabledChange}
             />

@@ -1680,6 +1680,9 @@
   "ws.mediaErrorUnavailable": "このメディアまたは音量操作はホストで利用できません",
   "ws.mediaErrorInvalid": "無効なメディアまたは音量コマンドです",
   "ws.mediaErrorFailed": "ホストのメディアまたは音量の更新に失敗しました",
+  "incomingTransfer.checkingConflicts": "重複を確認中...",
+  "incomingTransfer.conflictBadge": "重複",
+  "incomingTransfer.readyStatus": "準備完了",
   "officeSecurity.auditEvent.remote_host_command_executed": "ホストコマンドを実行",
   "officeSecurity.auditEvent.remote_host_command_rejected": "ホストコマンドを拒否",
   "officeSecurity.auditEvent.remote_host_command_rate_limited": "ホストコマンドをレート制限",
@@ -1739,5 +1742,10 @@
   "tlsTrust.desktopStep2": "キーチェーンアクセス（macOS・常に信頼）または信頼されたルート証明機関（Windows）にインポートします。",
   "tlsTrust.persistsAcrossIpChanges": "一度インストールすれば、ホストの LAN IP が変わっても信頼が維持されます。",
   "tlsTrust.iosRecoveryDesc": "信頼された HTTPS と PWA インストールのため Safari で AirBridge Local CA プロファイルをインストール",
-  "tlsTrust.androidRecoveryDesc": "信頼された HTTPS と PWA インストールのため AirBridge ルート CA 証明書をインストール"
+  "tlsTrust.androidRecoveryDesc": "信頼された HTTPS と PWA インストールのため AirBridge ルート CA 証明書をインストール",
+  "directDrop.statusPaused": "一時停止",
+  "directDrop.batchSubtitlePaused": "一時停止 · {done}/{total} · {percent}%",
+  "directDrop.batchSubtitlePausedOffline": "一時停止（オフライン） · {done}/{total} · {percent}%",
+  "directDrop.resumeUnavailableToast": "ブラウザのストレージが利用できないため、一時停止/再開チェックポイントなしで転送します",
+  "directDrop.integrityCheckFailed": "転送の整合性チェックに失敗しました。不完全なファイルを破棄しました"
 }
