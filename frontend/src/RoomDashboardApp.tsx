@@ -2759,6 +2759,7 @@ const RoomDashboardContent: React.FC = () => {
         <Suspense fallback={<div aria-hidden="true" className="hidden" />}>
           <DirectDropManager
             myDeviceName={deviceName}
+            myDeviceId={myDeviceId}
             sendDirectSignal={sendDirectSignal}
             pendingSend={pendingDirectSend}
             onClearPendingSend={handleClearPendingDirectSend}

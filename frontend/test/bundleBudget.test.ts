@@ -14,8 +14,9 @@ const INDEX_HTML_PATH = path.join(PUBLIC_DIR, 'index.html');
 // 350 kB entry bundle budget (decimal kilobytes, matching Vite build output)
 const ENTRY_BUDGET_BYTES = 350_000;
 // Initial dashboard static JS gzipped budget (adjusted for PRs #360, #413-#416, #420,
-// #425-#500, #477/#485/#495/#508/#510/#516/#522, lazy /join, and iOS Wake Lock status notice)
-const INITIAL_DASHBOARD_GZIP_BUDGET_BYTES = 262_500;
+// #425-#500, #477/#485/#495/#508/#510/#516/#522, lazy /join, iOS Wake Lock notice,
+// and standalone sha256Sync for mutual SAS verification codes and duplicate-name tags)
+const INITIAL_DASHBOARD_GZIP_BUDGET_BYTES = 264_500;
 
 function listSourceFiles(dir: string): string[] {
   const results: string[] = [];
