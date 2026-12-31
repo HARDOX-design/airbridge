@@ -585,10 +585,18 @@ describe('shareLinkSync', () => {
       );
     });
 
-    it('builds item-indexed share decrypt cache keys', () => {
+    it('builds item-indexed and subPath-scoped share decrypt cache keys', () => {
       assert.equal(buildShareDecryptCacheKey('tok-bundle', null), 'tok-bundle');
       assert.equal(buildShareDecryptCacheKey('tok-bundle', 0), 'tok-bundle:item:0');
       assert.equal(buildShareDecryptCacheKey('tok-bundle', 2), 'tok-bundle:item:2');
+      assert.equal(
+        buildShareDecryptCacheKey('tok-folder', null, 'sub/secret.pdf.abenc'),
+        'tok-folder:path:sub/secret.pdf.abenc'
+      );
+      assert.equal(
+        buildShareDecryptCacheKey('tok-bundle', 1, 'sub/secret.pdf.abenc'),
+        'tok-bundle:item:1:path:sub/secret.pdf.abenc'
+      );
     });
   });
 

@@ -23,6 +23,7 @@ type OwnerAccessRequest struct {
 	DeviceLabel string `json:"deviceLabel"`
 	Action      string `json:"action"`
 	ItemIndex   *int   `json:"itemIndex"`
+	SubPath     string `json:"subPath,omitempty"`
 	Summary     string `json:"summary"`
 	Status      string `json:"status"`
 	CreatedAt   int64  `json:"createdAt"`
@@ -43,6 +44,7 @@ type accessRequest struct {
 	deviceLabel    string
 	action         string
 	itemIndex      *int
+	subPath        string
 	summary        string
 	uploadManifest *UploadManifest
 	status         string
@@ -62,6 +64,7 @@ type approvalTokenPayload struct {
 	IP             string `json:"ip,omitempty"`
 	Action         string `json:"action"`
 	ItemIndex      *int   `json:"itemIndex"`
+	SubPath        string `json:"subPath,omitempty"`
 	ManifestDigest string `json:"manifestDigest,omitempty"`
 	IAT            int64  `json:"iat"`
 	Exp            int64  `json:"exp"`
@@ -172,6 +175,7 @@ func (s *Store) signApprovalToken(l *Link, req *accessRequest) string {
 		IP:             req.clientIP,
 		Action:         req.action,
 		ItemIndex:      copyIntPtr(req.itemIndex),
+		SubPath:        strings.TrimSpace(req.subPath),
 		ManifestDigest: digest,
 		IAT:            now,
 		Exp:            exp,
@@ -184,7 +188,7 @@ func (s *Store) signApprovalToken(l *Link, req *accessRequest) string {
 	return enc + "." + sig
 }
 
-func (s *Store) parseApprovalToken(rawTok, expectedLinkID, clientIP, expectedAction string, expectedItemIndex *int) (*approvalTokenPayload, bool) {
+func (s *Store) parseApprovalToken(rawTok, expectedLinkID, clientIP, expectedAction string, expectedItemIndex *int, expectedSubPath string) (*approvalTokenPayload, bool) {
 	if rawTok == "" || expectedLinkID == "" {
 		return nil, false
 	}
@@ -221,6 +225,9 @@ func (s *Store) parseApprovalToken(rawTok, expectedLinkID, clientIP, expectedAct
 		return nil, false
 	}
 	if !intPtrEqual(payload.ItemIndex, expectedItemIndex) {
+		return nil, false
+	}
+	if strings.TrimSpace(payload.SubPath) != strings.TrimSpace(expectedSubPath) {
 		return nil, false
 	}
 	return &payload, true
@@ -301,6 +308,10 @@ func (s *Store) approveAllPendingLocked(l *Link, now int64) {
 }
 
 func (s *Store) CreateAccessRequestWithPolicy(token, clientIP, deviceLabel, action string, itemIndex *int, summary string, manifest *UploadManifest, forceApproval bool) (GuestAccessRequest, Link, error) {
+	return s.CreateAccessRequestWithPolicyAndPath(token, clientIP, deviceLabel, action, itemIndex, "", summary, manifest, forceApproval)
+}
+
+func (s *Store) CreateAccessRequestWithPolicyAndPath(token, clientIP, deviceLabel, action string, itemIndex *int, subPath string, summary string, manifest *UploadManifest, forceApproval bool) (GuestAccessRequest, Link, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	l, err := s.validateActiveLocked(token)
@@ -334,6 +345,7 @@ func (s *Store) CreateAccessRequestWithPolicy(token, clientIP, deviceLabel, acti
 		deviceLabel:    label,
 		action:         normAction,
 		itemIndex:      copyIntPtr(itemIndex),
+		subPath:        strings.TrimSpace(subPath),
 		summary:        sum,
 		uploadManifest: manifest,
 		status:         "pending",
@@ -454,6 +466,7 @@ func (s *Store) DecideAccessRequest(linkID, requestID, decision string) (OwnerAc
 		DeviceLabel: rec.deviceLabel,
 		Action:      rec.action,
 		ItemIndex:   copyIntPtr(rec.itemIndex),
+		SubPath:     rec.subPath,
 		Summary:     rec.summary,
 		Status:      rec.status,
 		CreatedAt:   rec.createdAt,
@@ -475,6 +488,7 @@ func (s *Store) PendingRequestsForOwner(linkID string) []OwnerAccessRequest {
 				DeviceLabel: rec.deviceLabel,
 				Action:      rec.action,
 				ItemIndex:   copyIntPtr(rec.itemIndex),
+				SubPath:     rec.subPath,
 				Summary:     rec.summary,
 				Status:      rec.status,
 				CreatedAt:   rec.createdAt,
@@ -489,7 +503,11 @@ func (s *Store) PendingRequestsForOwner(linkID string) []OwnerAccessRequest {
 }
 
 func (s *Store) VerifyApprovalToken(approvalToken, linkID, clientIP, action string, itemIndex *int) bool {
-	payload, ok := s.parseApprovalToken(approvalToken, linkID, clientIP, action, itemIndex)
+	return s.VerifyApprovalTokenWithPath(approvalToken, linkID, clientIP, action, itemIndex, "")
+}
+
+func (s *Store) VerifyApprovalTokenWithPath(approvalToken, linkID, clientIP, action string, itemIndex *int, subPath string) bool {
+	payload, ok := s.parseApprovalToken(approvalToken, linkID, clientIP, action, itemIndex, subPath)
 	if !ok {
 		return false
 	}
@@ -506,7 +524,7 @@ func (s *Store) VerifyApprovalToken(approvalToken, linkID, clientIP, action stri
 }
 
 func (s *Store) ClaimUploadApproval(linkID, approvalToken, clientIP string) (*UploadApprovalClaim, error) {
-	payload, ok := s.parseApprovalToken(approvalToken, linkID, clientIP, "upload", nil)
+	payload, ok := s.parseApprovalToken(approvalToken, linkID, clientIP, "upload", nil, "")
 	if !ok || payload.RequestID == "" {
 		return nil, ErrApprovalRequired
 	}

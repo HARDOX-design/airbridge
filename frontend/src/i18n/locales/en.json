@@ -1719,5 +1719,13 @@
   "directDrop.batchSubtitlePaused": "Paused · {done}/{total} · {percent}%",
   "directDrop.batchSubtitlePausedOffline": "Paused (offline) · {done}/{total} · {percent}%",
   "directDrop.resumeUnavailableToast": "Browser storage is unavailable; transfer will stream without pause/resume checkpoints",
-  "directDrop.integrityCheckFailed": "Transfer integrity check failed; partial file discarded"
+  "directDrop.integrityCheckFailed": "Transfer integrity check failed; partial file discarded",
+  "shareDownload.browseFolder": "Browse",
+  "shareDownload.hideFolder": "Hide",
+  "shareDownload.browseFolderAria": "Browse folder {{name}}",
+  "shareDownload.folderBreadcrumbAria": "Folder path",
+  "shareDownload.openFolderAria": "Open folder {{name}}",
+  "shareDownload.emptyFolder": "This folder is empty.",
+  "shareDownload.folderLoadError": "Could not load folder contents.",
+  "shareDownload.folderItemCount": "{count} items"
 }

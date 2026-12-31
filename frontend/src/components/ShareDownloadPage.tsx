@@ -11,6 +11,7 @@ import {
   Loader2,
   CheckCircle2,
   FolderArchive,
+  FolderOpen,
   FileText,
   FileCode2,
   Image as ImageIcon,
@@ -51,6 +52,7 @@ import { EncryptedDecryptPanel } from './EncryptedDecryptPanel';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { PinCodeInput } from './PinCodeInput';
 import { ProgressBar } from './ProgressBar';
+import { ShareFolderBrowser, type ShareFolderEntry } from './ShareFolderBrowser';
 import { isAbortError } from '../utils/abortError';
 import { serverUrl } from '../utils/serverUrl';
 import { buildShareEndpointUrl } from '../utils/shareUrlHelpers';
@@ -125,10 +127,19 @@ interface ShareMeta {
 
 type ShareErrorStatus = ShareEncryptedErrorStatus;
 
+interface ShareSubFileTarget {
+  path: string;
+  name: string;
+  size: number;
+}
+
 interface PendingApprovalState {
   requestId: string;
   action: 'download' | 'upload';
   itemIndex: number | null;
+  subPath?: string | null;
+  fileName?: string;
+  fileSize?: number;
   label: string;
 }
 
@@ -136,6 +147,9 @@ interface ApprovedDecryptState {
   approvalToken: string;
   label: string;
   itemIndex: number | null;
+  subPath?: string | null;
+  fileName?: string;
+  fileSize?: number;
 }
 
 interface ShareDownloadPageProps {
@@ -146,6 +160,7 @@ interface SharePreviewTarget {
   name: string;
   size: number;
   itemIndex: number | null;
+  subPath?: string | null;
 }
 
 const loadMotionFeatures = () => import('../motionFeatures').then((mod) => mod.default);
@@ -203,7 +218,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const [downloadStarted, setDownloadStarted] = useState<string | null>(null);
   const [unlockedFilename, setUnlockedFilename] = useState('');
   const [expandedEncryptItemIndex, setExpandedEncryptItemIndex] = useState<number | null>(null);
+  const [expandedBundleFolderIndex, setExpandedBundleFolderIndex] = useState<number | null>(null);
   const [unlockedBundleItems, setUnlockedBundleItems] = useState<Record<number, string>>({});
+  const [unlockedFolderEntries, setUnlockedFolderEntries] = useState<Record<string, string>>({});
   const [isPreflighting, setIsPreflighting] = useState(false);
   const [downloadError, setDownloadError] = useState('');
 
@@ -215,14 +232,19 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const pendingDecryptPassphraseRef = useRef('');
 
   const buildDownloadUrl = useCallback(
-    (itemIndex: number | null, approvalToken?: string) =>
-      buildShareEndpointUrl(token, 'download', { accessToken, approvalToken, itemIndex }),
+    (itemIndex: number | null, approvalToken?: string, subPath?: string | null) =>
+      buildShareEndpointUrl(token, 'download', { accessToken, approvalToken, itemIndex, subPath }),
     [accessToken, token]
   );
 
   const buildEncryptedHeaderUrl = useCallback(
-    (itemIndex: number | null, approvalToken?: string) =>
-      buildShareEndpointUrl(token, 'encrypted-header', { accessToken, approvalToken, itemIndex }),
+    (itemIndex: number | null, approvalToken?: string, subPath?: string | null) =>
+      buildShareEndpointUrl(token, 'encrypted-header', {
+        accessToken,
+        approvalToken,
+        itemIndex,
+        subPath,
+      }),
     [accessToken, token]
   );
 
@@ -243,10 +265,13 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   }, []);
 
   const handleEncryptedDecryptSuccess = useCallback(
-    (decryptedName: string, itemIndex: number | null) => {
+    (decryptedName: string, itemIndex: number | null, subPath?: string | null) => {
       setUnlockedFilename(decryptedName);
       setDownloadStarted(decryptedName);
-      if (itemIndex !== null) {
+      if (subPath) {
+        const unlockKey = `${itemIndex ?? 'root'}:${subPath}`;
+        setUnlockedFolderEntries((prev) => ({ ...prev, [unlockKey]: decryptedName }));
+      } else if (itemIndex !== null) {
         setUnlockedBundleItems((prev) => ({ ...prev, [itemIndex]: decryptedName }));
         setExpandedEncryptItemIndex((prev) => (prev === itemIndex ? null : prev));
       }
@@ -267,6 +292,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     hasCachedCiphertext,
     cancelDecrypt,
     decryptingItemIndex,
+    decryptingSubPath,
     isDecryptDownloadActive,
     decryptAndSaveWithUrl,
   } = useShareEncryptedDownload({
@@ -360,7 +386,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     setDownloadStarted(null);
     setUnlockedFilename('');
     setExpandedEncryptItemIndex(null);
+    setExpandedBundleFolderIndex(null);
     setUnlockedBundleItems({});
+    setUnlockedFolderEntries({});
     setDownloadError('');
     setPinError('');
     setPinErrorIsFallback(false);
@@ -578,6 +606,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       setApprovedDecrypt(null);
       setPassphrase('');
       setPreviewTarget(null);
+      setExpandedBundleFolderIndex(null);
       setMeta(null);
       setErrorState(nextError);
     },
@@ -700,6 +729,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           );
           if (nextRequirePin) {
             setPreviewTarget(null);
+            setExpandedBundleFolderIndex(null);
             setVerified(false);
             setAccessToken('');
             setPinInput('');
@@ -756,8 +786,8 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   };
 
   const buildPreviewUrl = useCallback(
-    (itemIndex: number | null) =>
-      buildShareEndpointUrl(token, 'preview', { accessToken, itemIndex }),
+    (itemIndex: number | null, subPath?: string | null) =>
+      buildShareEndpointUrl(token, 'preview', { accessToken, itemIndex, subPath }),
     [accessToken, token]
   );
 
@@ -772,8 +802,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         autoAccept: meta.autoAccept,
         singleUse: meta.singleUse,
         maxDownloads: meta.maxDownloads,
-        isDirectory:
-          previewTarget.itemIndex !== null
+        isDirectory: previewTarget.subPath
+          ? false
+          : previewTarget.itemIndex !== null
             ? Boolean(meta.items[previewTarget.itemIndex]?.isDirectory)
             : meta.isDirectory,
         name: previewTarget.name,
@@ -786,9 +817,11 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
 
   const activePreviewTarget = canPreviewOpenTarget ? previewTarget : null;
   const previewKind = activePreviewTarget ? getPreviewKind(activePreviewTarget.name) : 'unknown';
-  const previewMediaUrl = activePreviewTarget ? buildPreviewUrl(activePreviewTarget.itemIndex) : '';
+  const previewMediaUrl = activePreviewTarget
+    ? buildPreviewUrl(activePreviewTarget.itemIndex, activePreviewTarget.subPath)
+    : '';
   const previewKey = activePreviewTarget
-    ? `${activePreviewTarget.itemIndex ?? 'single'}:${activePreviewTarget.name}:${activePreviewTarget.size}:${previewKind}:${accessToken}`
+    ? `${activePreviewTarget.itemIndex ?? 'single'}:${activePreviewTarget.subPath ?? ''}:${activePreviewTarget.name}:${activePreviewTarget.size}:${previewKind}:${accessToken}`
     : null;
 
   const [prevPreviewKey, setPrevPreviewKey] = useState<string | null>(previewKey);
@@ -836,13 +869,19 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   };
 
   const triggerBrowserDownload = useCallback(
-    async (itemIndex: number | null, approvalToken?: string) => {
+    async (
+      itemIndex: number | null,
+      approvalToken?: string,
+      subTarget?: ShareSubFileTarget | null
+    ) => {
       if (!meta || isPreflighting) return;
       if (meta.singleUse && downloadStarted) return;
 
-      const url = buildDownloadUrl(itemIndex, approvalToken);
+      const url = buildDownloadUrl(itemIndex, approvalToken, subTarget?.path);
       let downloadName = meta.isDirectory || meta.isBundle ? `${meta.name}.zip` : meta.name;
-      if (itemIndex !== null && meta.items[itemIndex]) {
+      if (subTarget) {
+        downloadName = subTarget.name;
+      } else if (itemIndex !== null && meta.items[itemIndex]) {
         const chosen = meta.items[itemIndex];
         downloadName = chosen.isDirectory ? `${chosen.name}.zip` : chosen.name;
       }
@@ -922,12 +961,14 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     activePassphrase,
     approvalToken,
     itemIndex,
+    subTarget,
     beforeDecrypt,
   }: {
     suggestedName: string;
     activePassphrase: string;
     approvalToken?: string;
     itemIndex: number | null;
+    subTarget?: ShareSubFileTarget | null;
     beforeDecrypt?: () => void;
   }) => {
     const pickerResult = await acquireSaveFileHandle(suggestedName);
@@ -935,12 +976,23 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       return;
     }
     beforeDecrypt?.();
-    await decryptAndSaveWithUrl(activePassphrase, approvalToken, itemIndex, pickerResult.handle);
+    await decryptAndSaveWithUrl(
+      activePassphrase,
+      approvalToken,
+      itemIndex,
+      pickerResult.handle,
+      subTarget
+        ? { subPath: subTarget.path, name: subTarget.name, size: subTarget.size }
+        : null
+    );
   };
 
-  const startEncryptedShareDownload = async (item: ShareMetaItem | null) => {
+  const startEncryptedShareDownload = async (
+    item: ShareMetaItem | null,
+    subTarget?: ShareSubFileTarget | null
+  ) => {
     if (!meta || decryptStage !== 'idle' || isRequestingAccess) return;
-    if (item !== null && meta.singleUse && Boolean(downloadStarted)) return;
+    if ((item !== null || subTarget) && meta.singleUse && Boolean(downloadStarted)) return;
     if (!webCryptoReady) {
       setDecryptError(
         httpsRecoveryMode === 'manual'
@@ -954,13 +1006,17 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       return;
     }
     const itemIndex = item ? item.index : null;
-    const suggestedName = stripEncryptedExtension(item ? item.name : meta.name);
-    const cacheKey = buildShareDecryptCacheKey(token, itemIndex);
+    const rawName = subTarget ? subTarget.name : item ? item.name : meta.name;
+    const suggestedName = stripEncryptedExtension(rawName);
+    const cacheKey = buildShareDecryptCacheKey(token, itemIndex, subTarget?.path);
     if (!meta.autoAccept && !hasCachedCiphertext(cacheKey)) {
       pendingDecryptPassphraseRef.current = passphrase;
       await requestHostApproval({
         action: 'download',
         itemIndex,
+        subPath: subTarget?.path ?? null,
+        fileName: subTarget?.name,
+        fileSize: subTarget?.size,
         label: suggestedName,
       });
       return;
@@ -969,6 +1025,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       suggestedName,
       activePassphrase: passphrase,
       itemIndex,
+      subTarget,
     });
   };
 
@@ -989,13 +1046,17 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       approvedDecrypt.itemIndex !== null
         ? (meta.items.find((entry) => entry.index === approvedDecrypt.itemIndex) ?? null)
         : null;
-    const suggestedName = stripEncryptedExtension(approvedItem ? approvedItem.name : meta.name);
-    const { approvalToken, itemIndex } = approvedDecrypt;
+    const rawName = approvedDecrypt.fileName || (approvedItem ? approvedItem.name : meta.name);
+    const suggestedName = stripEncryptedExtension(rawName);
+    const { approvalToken, itemIndex, subPath, fileName, fileSize } = approvedDecrypt;
     await pickAndDecryptShareTarget({
       suggestedName,
       activePassphrase: activePass,
       approvalToken,
       itemIndex,
+      subTarget: subPath
+        ? { path: subPath, name: fileName || rawName, size: fileSize ?? 0 }
+        : null,
       beforeDecrypt: () => {
         setApprovedDecrypt(null);
         pendingDecryptPassphraseRef.current = '';
@@ -1009,6 +1070,19 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   ) => {
     e.preventDefault();
     await startEncryptedShareDownload(item);
+  };
+
+  const handleDecryptFolderEntry = async (
+    e: React.SubmitEvent<HTMLFormElement>,
+    item: ShareMetaItem | null,
+    entry: ShareFolderEntry
+  ) => {
+    e.preventDefault();
+    await startEncryptedShareDownload(item, {
+      path: entry.path,
+      name: entry.name,
+      size: entry.size,
+    });
   };
 
   const executeGuestUpload = useCallback(
@@ -1157,6 +1231,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       if (data.status === 'approved' && typeof data.approvalToken === 'string') {
         const action = pendingApproval.action;
         const itemIdx = pendingApproval.itemIndex;
+        const subPath = pendingApproval.subPath ?? null;
+        const fileName = pendingApproval.fileName;
+        const fileSize = pendingApproval.fileSize;
         const label = pendingApproval.label;
         setPendingApproval(null);
         setApprovalFeedback('');
@@ -1168,9 +1245,16 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
             approvalToken: data.approvalToken,
             label,
             itemIndex: itemIdx,
+            subPath,
+            fileName,
+            fileSize,
           });
         } else {
-          void triggerBrowserDownload(itemIdx, data.approvalToken);
+          void triggerBrowserDownload(
+            itemIdx,
+            data.approvalToken,
+            subPath ? { path: subPath, name: fileName || label, size: fileSize ?? 0 } : null
+          );
         }
         return true;
       }
@@ -1301,6 +1385,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const requestHostApproval = async (opts: {
     action: 'download' | 'upload';
     itemIndex: number | null;
+    subPath?: string | null;
+    fileName?: string;
+    fileSize?: number;
     label: string;
     fileNames?: string[];
     totalSize?: number;
@@ -1319,6 +1406,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         body: JSON.stringify({
           action: opts.action,
           itemIndex: opts.itemIndex,
+          ...(opts.subPath ? { path: opts.subPath } : {}),
           fileNames: opts.fileNames,
           totalSize: opts.totalSize,
         }),
@@ -1373,9 +1461,18 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
             approvalToken: data.approvalToken,
             label: opts.label,
             itemIndex: opts.itemIndex,
+            subPath: opts.subPath,
+            fileName: opts.fileName,
+            fileSize: opts.fileSize,
           });
         } else {
-          await triggerBrowserDownload(opts.itemIndex, data.approvalToken);
+          await triggerBrowserDownload(
+            opts.itemIndex,
+            data.approvalToken,
+            opts.subPath
+              ? { path: opts.subPath, name: opts.fileName || opts.label, size: opts.fileSize ?? 0 }
+              : null
+          );
         }
       } else if (data.requestId) {
         setPreviewTarget(null);
@@ -1383,6 +1480,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           requestId: data.requestId,
           action: opts.action,
           itemIndex: opts.itemIndex,
+          subPath: opts.subPath,
+          fileName: opts.fileName,
+          fileSize: opts.fileSize,
           label: opts.label,
         });
       }
@@ -1395,23 +1495,73 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     }
   };
 
-  const handleDownloadAction = (itemIndex: number | null = null) => {
+  const handleDownloadAction = (
+    itemIndex: number | null = null,
+    subTarget: ShareSubFileTarget | null = null
+  ) => {
     if (!meta || (meta.singleUse && Boolean(downloadStarted))) return;
     setApprovalFeedback('');
     setApprovalFeedbackIsFallback(false);
     setDownloadError('');
     if (meta.autoAccept) {
-      void triggerBrowserDownload(itemIndex);
+      void triggerBrowserDownload(itemIndex, undefined, subTarget);
       return;
     }
-    const label =
-      itemIndex !== null && meta.items[itemIndex]
+    const label = subTarget
+      ? subTarget.name
+      : itemIndex !== null && meta.items[itemIndex]
         ? meta.items[itemIndex].name
         : meta.isBundle
           ? t('shareDownload.downloadAllCountLabel', { count: meta.items.length })
           : meta.name;
-    void requestHostApproval({ action: 'download', itemIndex, label });
+    void requestHostApproval({
+      action: 'download',
+      itemIndex,
+      subPath: subTarget?.path ?? null,
+      fileName: subTarget?.name,
+      fileSize: subTarget?.size,
+      label,
+    });
   };
+
+  const handleFolderUnauthorized = useCallback(() => {
+    setPreviewTarget(null);
+    setExpandedBundleFolderIndex(null);
+    setMeta((prev) => (prev ? { ...prev, requirePin: true } : prev));
+    setVerified(false);
+    setAccessToken('');
+    setPinError(t('shareDownload.pinRequiredToDownload'));
+    setPinErrorIsFallback(false);
+  }, [t]);
+
+  const handleFolderLinkInactive = useCallback(
+    (statusCode: number, errBody: Record<string, unknown>) => {
+      const resolved = translateShareError(
+        locale,
+        typeof errBody.errorCode === 'string' ? errBody.errorCode : undefined,
+        { waitSeconds: typeof errBody.waitSeconds === 'number' ? errBody.waitSeconds : '' },
+        typeof errBody.error === 'string' ? errBody.error : undefined,
+        statusCode === 404 ? 'shareDownload.linkNotFound' : 'shareDownload.linkInactive'
+      );
+      setPreviewTarget(null);
+      setExpandedBundleFolderIndex(null);
+      setMeta(null);
+      setErrorState({
+        status:
+          (typeof errBody.status === 'string'
+            ? (errBody.status as ShareErrorStatus)
+            : null) || (statusCode === 404 ? 'not_found' : 'expired'),
+        message: resolved.text,
+        mode: resolveShareErrorMode(
+          typeof errBody.mode === 'string' ? errBody.mode : undefined,
+          meta?.mode,
+          (typeof errBody.error === 'string' ? errBody.error : '') || resolved.text
+        ),
+        isFallback: resolved.isFallback,
+      });
+    },
+    [locale, meta?.mode]
+  );
 
   const handleUploadAction = () => {
     if (!meta || selectedFiles.length === 0) return;
@@ -2789,6 +2939,55 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                     </div>
                   )}
 
+                  {!isBundle && meta && meta.isDirectory && verified && (
+                    <ShareFolderBrowser
+                      token={token}
+                      itemIndex={null}
+                      rootName={meta.name}
+                      mode={meta.mode}
+                      verified={verified}
+                      accessToken={accessToken}
+                      autoAccept={meta.autoAccept}
+                      singleUse={meta.singleUse}
+                      maxDownloads={meta.maxDownloads}
+                      isRequestingAccess={isRequestingAccess}
+                      isPreflighting={isPreflighting}
+                      isSingleUseCompleted={isSingleUseCompleted}
+                      webCryptoReady={webCryptoReady}
+                      httpsSwitchUrl={httpsSwitchUrl}
+                      httpsManualGuidance={t('shareDownload.httpsManualGuidance')}
+                      passphrase={passphrase}
+                      onPassphraseChange={setPassphrase}
+                      decryptStage={decryptStage}
+                      decryptProgress={decryptProgress}
+                      decryptError={decryptError}
+                      onClearDecryptError={() => setDecryptError('')}
+                      decryptingItemIndex={decryptingItemIndex}
+                      decryptingSubPath={decryptingSubPath}
+                      unlockedEntries={unlockedFolderEntries}
+                      onCancelDecrypt={cancelDecrypt}
+                      onPreviewEntry={(entry) =>
+                        openPreviewTarget({
+                          name: entry.name,
+                          size: entry.size,
+                          itemIndex: null,
+                          subPath: entry.path,
+                        })
+                      }
+                      onDownloadEntry={(entry) =>
+                        handleDownloadAction(null, {
+                          path: entry.path,
+                          name: entry.name,
+                          size: entry.size,
+                        })
+                      }
+                      onDecryptEntry={(e, entry) => void handleDecryptFolderEntry(e, null, entry)}
+                      onUnauthorized={handleFolderUnauthorized}
+                      onLinkInactive={handleFolderLinkInactive}
+                      t={t}
+                    />
+                  )}
+
                   {isBundle && hasEncryptedBundleItems && !webCryptoReady && (
                     <div
                       className="rounded-xl p-3.5 text-xs space-y-2.5"
@@ -2824,7 +3023,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                   {isBundle && (
                     <div
                       className={`rounded-xl overflow-hidden divide-y ${
-                        hasEncryptedBundleItems ? 'max-h-96' : 'max-h-60'
+                        hasEncryptedBundleItems || expandedBundleFolderIndex !== null
+                          ? 'max-h-[32rem]'
+                          : 'max-h-60'
                       } overflow-y-auto`}
                       style={{
                         background: 'var(--surface)',
@@ -2838,8 +3039,12 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                           : item.name;
                         const isExpanded =
                           itemIsEncrypted && webCryptoReady && expandedEncryptItemIndex === item.index;
+                        const isFolderExpanded =
+                          item.isDirectory && verified && expandedBundleFolderIndex === item.index;
                         const isThisItemDecrypting =
-                          decryptingItemIndex === item.index && decryptStage !== 'idle';
+                          decryptingItemIndex === item.index &&
+                          decryptingSubPath === null &&
+                          decryptStage !== 'idle';
                         const isItemUnlocked = Boolean(unlockedBundleItems[item.index]);
                         const itemCanPreview = canPreviewSharedItem({
                           mode: meta.mode,
@@ -2902,6 +3107,27 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                                 </div>
                               </div>
                               <div className="flex items-center gap-1.5 shrink-0">
+                                {item.isDirectory && verified && (
+                                  <button
+                                    type="button"
+                                    aria-expanded={isFolderExpanded}
+                                    aria-label={t('shareDownload.browseFolderAria', { name: item.name })}
+                                    onClick={() =>
+                                      setExpandedBundleFolderIndex((prev) =>
+                                        prev === item.index ? null : item.index
+                                      )
+                                    }
+                                    className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] shrink-0"
+                                    data-testid={`share-bundle-browse-${item.index}`}
+                                  >
+                                    <FolderOpen className="w-3 h-3" aria-hidden="true" />
+                                    <span>
+                                      {isFolderExpanded
+                                        ? t('shareDownload.hideFolder')
+                                        : t('shareDownload.browseFolder')}
+                                    </span>
+                                  </button>
+                                )}
                                 {itemCanPreview && (
                                   <button
                                     type="button"
@@ -2952,11 +3178,67 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                                     aria-label={t('shareDownload.downloadItemAria', { name: item.name })}
                                   >
                                     <Download className="w-3 h-3" aria-hidden="true" />
-                                    <span>{t('shareDownload.downloadNow')}</span>
+                                    <span>
+                                      {item.isDirectory
+                                        ? t('fileTransfer.downloadZip')
+                                        : t('shareDownload.downloadNow')}
+                                    </span>
                                   </button>
                                 )}
                               </div>
                             </div>
+
+                            {isFolderExpanded && (
+                              <ShareFolderBrowser
+                                compact
+                                token={token}
+                                itemIndex={item.index}
+                                rootName={item.name}
+                                mode={meta.mode}
+                                verified={verified}
+                                accessToken={accessToken}
+                                autoAccept={meta.autoAccept}
+                                singleUse={meta.singleUse}
+                                maxDownloads={meta.maxDownloads}
+                                isRequestingAccess={isRequestingAccess}
+                                isPreflighting={isPreflighting}
+                                isSingleUseCompleted={isSingleUseCompleted}
+                                webCryptoReady={webCryptoReady}
+                                httpsSwitchUrl={httpsSwitchUrl}
+                                httpsManualGuidance={t('shareDownload.httpsManualGuidance')}
+                                passphrase={passphrase}
+                                onPassphraseChange={setPassphrase}
+                                decryptStage={decryptStage}
+                                decryptProgress={decryptProgress}
+                                decryptError={decryptError}
+                                onClearDecryptError={() => setDecryptError('')}
+                                decryptingItemIndex={decryptingItemIndex}
+                                decryptingSubPath={decryptingSubPath}
+                                unlockedEntries={unlockedFolderEntries}
+                                onCancelDecrypt={cancelDecrypt}
+                                onPreviewEntry={(entry) =>
+                                  openPreviewTarget({
+                                    name: entry.name,
+                                    size: entry.size,
+                                    itemIndex: item.index,
+                                    subPath: entry.path,
+                                  })
+                                }
+                                onDownloadEntry={(entry) =>
+                                  handleDownloadAction(item.index, {
+                                    path: entry.path,
+                                    name: entry.name,
+                                    size: entry.size,
+                                  })
+                                }
+                                onDecryptEntry={(e, entry) =>
+                                  void handleDecryptFolderEntry(e, item, entry)
+                                }
+                                onUnauthorized={handleFolderUnauthorized}
+                                onLinkInactive={handleFolderLinkInactive}
+                                t={t}
+                              />
+                            )}
 
                             {isExpanded && (
                               <EncryptedDecryptPanel
@@ -3213,7 +3495,18 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                       type="button"
                       disabled={isRequestingAccess || isPreflighting || isSingleUseCompleted}
                       aria-busy={isRequestingAccess || isPreflighting || undefined}
-                      onClick={() => handleDownloadAction(activePreviewTarget.itemIndex)}
+                      onClick={() =>
+                        handleDownloadAction(
+                          activePreviewTarget.itemIndex,
+                          activePreviewTarget.subPath
+                            ? {
+                                path: activePreviewTarget.subPath,
+                                name: activePreviewTarget.name,
+                                size: activePreviewTarget.size,
+                              }
+                            : null
+                        )
+                      }
                       data-testid="share-preview-download-btn"
                       className="apple-press flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#F8FAFC] hover:bg-[#E2E8F0] text-[#0B0D11] text-xs font-semibold transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
                     >
@@ -3288,7 +3581,18 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                     mediaUrl={previewMediaUrl}
                     zoomed={previewZoomed}
                     onToggleZoom={() => setPreviewZoomed((z) => !z)}
-                    onDownload={() => handleDownloadAction(activePreviewTarget.itemIndex)}
+                    onDownload={() =>
+                      handleDownloadAction(
+                        activePreviewTarget.itemIndex,
+                        activePreviewTarget.subPath
+                          ? {
+                              path: activePreviewTarget.subPath,
+                              name: activePreviewTarget.name,
+                              size: activePreviewTarget.size,
+                            }
+                          : null
+                      )
+                    }
                     codeLoading={previewCodeLoading}
                     codeError={previewCodeError}
                     codeContent={previewCodeContent}

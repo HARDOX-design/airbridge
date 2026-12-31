@@ -1719,5 +1719,13 @@
   "directDrop.batchSubtitlePaused": "En pause · {done}/{total} · {percent}%",
   "directDrop.batchSubtitlePausedOffline": "En pause (hors ligne) · {done}/{total} · {percent}%",
   "directDrop.resumeUnavailableToast": "Le stockage du navigateur est indisponible ; le transfert continuera sans points de reprise",
-  "directDrop.integrityCheckFailed": "Échec de la vérification d’intégrité du transfert ; fichier partiel supprimé"
+  "directDrop.integrityCheckFailed": "Échec de la vérification d’intégrité du transfert ; fichier partiel supprimé",
+  "shareDownload.browseFolder": "Parcourir",
+  "shareDownload.hideFolder": "Masquer",
+  "shareDownload.browseFolderAria": "Parcourir le dossier {{name}}",
+  "shareDownload.folderBreadcrumbAria": "Chemin du dossier",
+  "shareDownload.openFolderAria": "Ouvrir le dossier {{name}}",
+  "shareDownload.emptyFolder": "Ce dossier est vide.",
+  "shareDownload.folderLoadError": "Impossible de charger le contenu du dossier.",
+  "shareDownload.folderItemCount": "{count} éléments"
 }

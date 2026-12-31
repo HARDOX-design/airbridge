@@ -1719,5 +1719,13 @@
   "directDrop.batchSubtitlePaused": "一時停止 · {done}/{total} · {percent}%",
   "directDrop.batchSubtitlePausedOffline": "一時停止（オフライン） · {done}/{total} · {percent}%",
   "directDrop.resumeUnavailableToast": "ブラウザのストレージが利用できないため、一時停止/再開チェックポイントなしで転送します",
-  "directDrop.integrityCheckFailed": "転送の整合性チェックに失敗しました。不完全なファイルを破棄しました"
+  "directDrop.integrityCheckFailed": "転送の整合性チェックに失敗しました。不完全なファイルを破棄しました",
+  "shareDownload.browseFolder": "参照",
+  "shareDownload.hideFolder": "非表示",
+  "shareDownload.browseFolderAria": "フォルダ {{name}} を参照",
+  "shareDownload.folderBreadcrumbAria": "フォルダパス",
+  "shareDownload.openFolderAria": "フォルダ {{name}} を開く",
+  "shareDownload.emptyFolder": "このフォルダは空です。",
+  "shareDownload.folderLoadError": "フォルダの内容を読み込めませんでした。",
+  "shareDownload.folderItemCount": "{count} 件"
 }

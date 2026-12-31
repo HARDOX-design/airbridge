@@ -21,6 +21,99 @@ type Manifest struct {
 	Files      []ManifestFile `json:"files"`
 }
 
+// DirChildEntry represents an immediate child inside a shared folder listing.
+type DirChildEntry struct {
+	Name        string `json:"name"`
+	Path        string `json:"path"`
+	IsDirectory bool   `json:"isDirectory"`
+	Size        int64  `json:"size"`
+	FileCount   *int   `json:"fileCount"`
+}
+
+// ListDirFiltered returns immediate non-hidden, non-symlink children inside
+// rootRel (or rootRel/subPath when subPath is non-empty), excluding files
+// rejected by permit and directories that contain only unpermitted files.
+func (s *Store) ListDirFiltered(rootRel, subPath string, permit func(vaultRel string) bool) ([]DirChildEntry, error) {
+	targetRel := rootRel
+	if subPath != "" {
+		targetRel = rootRel + "/" + subPath
+	}
+	clean, info, err := s.resolveSafeEntry(targetRel)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, ErrForbidden
+	}
+	f, err := s.root.Open(clean)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	dirEntries, err := f.ReadDir(-1)
+	if err != nil {
+		return nil, err
+	}
+
+	cleanSlash := filepath.ToSlash(clean)
+	entries := make([]DirChildEntry, 0, len(dirEntries))
+	for _, d := range dirEntries {
+		name := d.Name()
+		if shouldSkipName(name) || d.Type()&fs.ModeSymlink != 0 {
+			continue
+		}
+		childVaultRel := cleanSlash + "/" + name
+		childInfo, statErr := s.lstatSafe(filepath.FromSlash(childVaultRel))
+		if statErr != nil {
+			continue
+		}
+		childSubPath := name
+		if subPath != "" {
+			childSubPath = subPath + "/" + name
+		}
+		if childInfo.IsDir() {
+			count, total, excluded := s.dirStatsFiltered(childVaultRel, permit)
+			if excluded > 0 && count == 0 {
+				continue
+			}
+			fc := count
+			entries = append(entries, DirChildEntry{
+				Name:        name,
+				Path:        childSubPath,
+				IsDirectory: true,
+				Size:        total,
+				FileCount:   &fc,
+			})
+		} else if childInfo.Mode().IsRegular() {
+			if permit != nil && !permit(childVaultRel) {
+				continue
+			}
+			entries = append(entries, DirChildEntry{
+				Name:        name,
+				Path:        childSubPath,
+				IsDirectory: false,
+				Size:        childInfo.Size(),
+				FileCount:   nil,
+			})
+		}
+	}
+
+	slices.SortFunc(entries, func(a, b DirChildEntry) int {
+		if a.IsDirectory != b.IsDirectory {
+			if a.IsDirectory {
+				return -1
+			}
+			return 1
+		}
+		if c := cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Name, b.Name)
+	})
+	return entries, nil
+}
+
 // List returns non-hidden files and directories sorted newest-first.
 func (s *Store) List() ([]Entry, error) {
 	return s.ListFiltered(nil)

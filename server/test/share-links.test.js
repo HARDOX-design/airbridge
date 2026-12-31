@@ -8302,4 +8302,366 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       }
     }
   });
+
+  it('supports lazy directory browsing, per-file download/preview/encrypted-header, and full ZIP on shared folders and bundles', async () => {
+    await withServer(async (url) => {
+      const folderName = 'BrowseRoot';
+      const folderDir = path.join(UPLOADS_DIR, folderName);
+      const subDir = path.join(folderDir, 'docs');
+      const hiddenDir = path.join(folderDir, '.hidden-dir');
+      const privateOnlyDir = path.join(folderDir, 'private-only');
+      fs.mkdirSync(subDir, { recursive: true });
+      fs.mkdirSync(hiddenDir, { recursive: true });
+      fs.mkdirSync(privateOnlyDir, { recursive: true });
+
+      fs.writeFileSync(path.join(folderDir, 'readme.txt'), 'root-readme-body');
+      fs.writeFileSync(path.join(folderDir, '.env'), 'SECRET=1');
+      fs.writeFileSync(
+        path.join(folderDir, 'targeted.txt'),
+        'private-targeted',
+      );
+      fs.writeFileSync(path.join(subDir, 'guide.md'), '# Nested Guide');
+      fs.writeFileSync(path.join(hiddenDir, 'nope.txt'), 'hidden');
+      fs.writeFileSync(
+        path.join(privateOnlyDir, 'host-only.txt'),
+        'host-only-secret',
+      );
+
+      // Build a minimal valid ABENC2 fixture (42-byte fixed prefix + 16-byte meta + 16-byte GCM tag + ciphertext)
+      const abencBuf = Buffer.alloc(42 + 16 + 16 + 24);
+      abencBuf.write('ABENC2', 0, 'ascii');
+      abencBuf.writeUInt32BE(64 * 1024, 34); // chunkSize
+      abencBuf.writeUInt32BE(16, 38); // metaLen
+      abencBuf.fill(0x41, 42, 74);
+      abencBuf.fill(0x42, 74);
+      fs.writeFileSync(path.join(subDir, 'vault.txt.abenc'), abencBuf);
+
+      // External file + symlink escaping the shared folder root
+      const outsidePath = path.join(UPLOADS_DIR, 'outside-secret.txt');
+      fs.writeFileSync(outsidePath, 'outside-do-not-leak');
+      const escapeLink = path.join(folderDir, 'escape.txt');
+      try {
+        fs.symlinkSync(outsidePath, escapeLink);
+      } catch {}
+
+      // Mark targeted files in stateStore
+      stateStore.targetedFiles.set('BrowseRoot/targeted.txt', {
+        recipientIds: ['dev_alice'],
+      });
+      stateStore.targetedFiles.set('BrowseRoot/private-only/host-only.txt', {
+        recipientIds: ['dev_alice'],
+      });
+
+      // Create PIN-protected shared folder link
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          path: folderName,
+          requirePin: true,
+          pin: '4321',
+          maxDownloads: 3,
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+
+      // Entries without PIN -> 401
+      const noPinEntries = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/entries`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(noPinEntries.status, 401);
+
+      // Verify PIN
+      const verifyRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/verify`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-simulated-peer': 'true',
+          },
+          body: JSON.stringify({ pin: '4321' }),
+        },
+      );
+      assert.equal(verifyRes.status, 200);
+      const { accessToken } = await verifyRes.json();
+      const guestHeaders = {
+        'x-airbridge-simulated-peer': 'true',
+        'x-airbridge-share-access': accessToken,
+      };
+
+      // Root entries: directories first, excludes hidden/targeted/private-only/symlink
+      const rootRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/entries`,
+        { headers: guestHeaders },
+      );
+      assert.equal(rootRes.status, 200);
+      assert.match(rootRes.headers.get('cache-control') || '', /no-store/);
+      const rootData = await rootRes.json();
+      assert.equal(rootData.rootName, folderName);
+      assert.equal(rootData.path, '');
+      assert.equal(rootData.itemIndex, null);
+      assert.deepEqual(
+        rootData.entries.map((e) => ({
+          name: e.name,
+          path: e.path,
+          isDirectory: e.isDirectory,
+        })),
+        [
+          { name: 'docs', path: 'docs', isDirectory: true },
+          { name: 'readme.txt', path: 'readme.txt', isDirectory: false },
+        ],
+      );
+      assert.equal(rootData.entries[0].fileCount, 2);
+
+      // Nested entries under docs
+      const nestedRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/entries?path=docs`,
+        { headers: guestHeaders },
+      );
+      assert.equal(nestedRes.status, 200);
+      const nestedData = await nestedRes.json();
+      assert.equal(nestedData.path, 'docs');
+      assert.deepEqual(
+        nestedData.entries.map((e) => e.path),
+        ['docs/guide.md', 'docs/vault.txt.abenc'],
+      );
+
+      // Reject path traversal, backslashes, absolute paths, null bytes, dotfiles, and symlink escapes
+      for (const badPath of [
+        '../outside-secret.txt',
+        'docs/../../outside-secret.txt',
+        'docs\\guide.md',
+        '/etc/passwd',
+        'bad\0name',
+        '.env',
+        '.hidden-dir',
+        'escape.txt',
+      ]) {
+        const badEntries = await fetch(
+          `${url}/api/share/${encodeURIComponent(created.token)}/entries?path=${encodeURIComponent(badPath)}`,
+          { headers: guestHeaders },
+        );
+        assert.ok(
+          [400, 403, 404].includes(badEntries.status),
+          `entries should reject ${badPath}, got ${badEntries.status}`,
+        );
+        const badDl = await fetch(
+          `${url}/api/share/${encodeURIComponent(created.token)}/download?path=${encodeURIComponent(badPath)}`,
+          { headers: guestHeaders },
+        );
+        assert.ok(
+          [400, 403, 404].includes(badDl.status),
+          `download should reject ${badPath}, got ${badDl.status}`,
+        );
+      }
+
+      // Targeted file returns 404 on download, preview, and encrypted-header
+      const targetedDl = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/download?path=${encodeURIComponent('targeted.txt')}`,
+        { headers: guestHeaders },
+      );
+      assert.equal(targetedDl.status, 404);
+
+      // Preview blocked when maxDownloads is set (403)
+      const cappedPreview = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/preview?path=${encodeURIComponent('docs/guide.md')}`,
+        { headers: guestHeaders },
+      );
+      assert.equal(cappedPreview.status, 403);
+
+      // Encrypted header HEAD and GET for nested .abenc do not consume download quota
+      const hdrHead = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/encrypted-header?path=${encodeURIComponent('docs/vault.txt.abenc')}`,
+        { method: 'HEAD', headers: guestHeaders },
+      );
+      assert.equal(hdrHead.status, 200);
+      assert.equal(hdrHead.headers.get('content-length'), '58');
+
+      const hdrGet = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/encrypted-header?path=${encodeURIComponent('docs/vault.txt.abenc')}`,
+        { headers: guestHeaders },
+      );
+      assert.equal(hdrGet.status, 200);
+      const hdrBytes = Buffer.from(await hdrGet.arrayBuffer());
+      assert.equal(hdrBytes.length, 58);
+      assert.equal(hdrBytes.subarray(0, 6).toString('ascii'), 'ABENC2');
+
+      // HEAD download for single file does not consume quota
+      const headDl = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/download?path=${encodeURIComponent('docs/guide.md')}`,
+        { method: 'HEAD', headers: guestHeaders },
+      );
+      assert.equal(headDl.status, 200);
+      assert.equal(
+        headDl.headers.get('content-length'),
+        String('# Nested Guide'.length),
+      );
+
+      // GET download for single file streams exact content and consumes 1 quota unit
+      const fileDl = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/download?path=${encodeURIComponent('docs/guide.md')}`,
+        { headers: guestHeaders },
+      );
+      assert.equal(fileDl.status, 200);
+      assert.equal(await fileDl.text(), '# Nested Guide');
+      assert.match(
+        fileDl.headers.get('content-disposition') || '',
+        /guide\.md/,
+      );
+
+      // Full folder ZIP download still works when path is omitted
+      const zipDl = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/download`,
+        { headers: guestHeaders },
+      );
+      assert.equal(zipDl.status, 200);
+      assert.match(zipDl.headers.get('content-type') || '', /application\/zip/);
+
+      // Unlimited link supports GET & HEAD preview for nested non-encrypted file, rejects .abenc preview
+      const unlimRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          paths: [folderName, 'outside-secret.txt'],
+        }),
+      });
+      assert.equal(unlimRes.status, 201);
+      const bundle = await unlimRes.json();
+
+      // Bundle entries without ?item= returns 400
+      const bundleNoItem = await fetch(
+        `${url}/api/share/${encodeURIComponent(bundle.token)}/entries`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(bundleNoItem.status, 400);
+
+      // Bundle entries on non-directory item returns 400
+      const bundleFileItem = await fetch(
+        `${url}/api/share/${encodeURIComponent(bundle.token)}/entries?item=1`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(bundleFileItem.status, 400);
+
+      // Bundle entries on folder item=0 succeeds
+      const bundleFolderEntries = await fetch(
+        `${url}/api/share/${encodeURIComponent(bundle.token)}/entries?item=0&path=docs`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(bundleFolderEntries.status, 200);
+      const bundleFolderData = await bundleFolderEntries.json();
+      assert.equal(bundleFolderData.itemIndex, 0);
+      assert.equal(bundleFolderData.entries.length, 2);
+
+      // Preview HEAD and GET on bundle folder child file succeed
+      const prevHead = await fetch(
+        `${url}/api/share/${encodeURIComponent(bundle.token)}/preview?item=0&path=${encodeURIComponent('docs/guide.md')}`,
+        { method: 'HEAD', headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(prevHead.status, 200);
+
+      const prevGet = await fetch(
+        `${url}/api/share/${encodeURIComponent(bundle.token)}/preview?item=0&path=${encodeURIComponent('docs/guide.md')}`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(prevGet.status, 200);
+      assert.equal(await prevGet.text(), '# Nested Guide');
+
+      // Preview of nested .abenc returns 403
+      const prevAbenc = await fetch(
+        `${url}/api/share/${encodeURIComponent(bundle.token)}/preview?item=0&path=${encodeURIComponent('docs/vault.txt.abenc')}`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(prevAbenc.status, 403);
+    });
+  });
+
+  it('scopes host approval tokens to the requested subPath inside a shared folder', async () => {
+    await withServer(async (url) => {
+      const dirPath = path.join(UPLOADS_DIR, 'ApprovalFolder');
+      fs.mkdirSync(dirPath, { recursive: true });
+      fs.writeFileSync(path.join(dirPath, 'a.txt'), 'alpha-file');
+      fs.writeFileSync(path.join(dirPath, 'b.txt'), 'beta-file');
+
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          path: 'ApprovalFolder',
+          autoAccept: false,
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+
+      // Request access specifically for a.txt
+      const reqRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/request-access`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-simulated-peer': 'true',
+          },
+          body: JSON.stringify({ action: 'download', path: 'a.txt' }),
+        },
+      );
+      assert.equal(reqRes.status, 202);
+      const reqData = await reqRes.json();
+
+      // Host approves
+      const decRes = await fetch(
+        `${url}/api/share-links/${encodeURIComponent(created.id)}/requests/${encodeURIComponent(reqData.requestId)}/decision`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ decision: 'approve' }),
+        },
+      );
+      assert.equal(decRes.status, 200);
+
+      const statusRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/request-status/${encodeURIComponent(reqData.requestId)}`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      const { approvalToken } = await statusRes.json();
+      assert.ok(approvalToken);
+
+      // Reusing a.txt approval token for b.txt -> 403
+      const wrongFileRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/download?path=b.txt&approval=${encodeURIComponent(approvalToken)}`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(wrongFileRes.status, 403);
+
+      // Reusing a.txt approval token for full folder ZIP -> 403
+      const wrongZipRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/download?approval=${encodeURIComponent(approvalToken)}`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(wrongZipRes.status, 403);
+
+      // Using a.txt approval token for a.txt -> 200
+      const okRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/download?path=a.txt&approval=${encodeURIComponent(approvalToken)}`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(okRes.status, 200);
+      assert.equal(await okRes.text(), 'alpha-file');
+    });
+  });
 });

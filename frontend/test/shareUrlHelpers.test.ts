@@ -25,7 +25,7 @@ describe('buildShareEndpointUrl', () => {
     }
   });
 
-  it('builds bare URLs for download, encrypted-header, and preview endpoints without query params', () => {
+  it('builds bare URLs for download, encrypted-header, preview, and entries endpoints without query params', () => {
     assert.equal(
       buildShareEndpointUrl('tok-abc', 'download'),
       'http://192.168.1.42:5050/api/share/tok-abc/download'
@@ -38,6 +38,10 @@ describe('buildShareEndpointUrl', () => {
       buildShareEndpointUrl('tok-abc', 'preview'),
       'http://192.168.1.42:5050/api/share/tok-abc/preview'
     );
+    assert.equal(
+      buildShareEndpointUrl('tok-abc', 'entries'),
+      'http://192.168.1.42:5050/api/share/tok-abc/entries'
+    );
   });
 
   it('encodes special characters in the share token', () => {
@@ -47,14 +51,15 @@ describe('buildShareEndpointUrl', () => {
     );
   });
 
-  it('attaches access, approval, and item query parameters in consistent order', () => {
+  it('attaches access, approval, item, and path query parameters in consistent order', () => {
     assert.equal(
       buildShareEndpointUrl('tok-abc', 'download', {
         accessToken: 'acc-1',
         approvalToken: 'app-2',
         itemIndex: 3,
+        subPath: 'docs/report final.pdf',
       }),
-      'http://192.168.1.42:5050/api/share/tok-abc/download?access=acc-1&approval=app-2&item=3'
+      'http://192.168.1.42:5050/api/share/tok-abc/download?access=acc-1&approval=app-2&item=3&path=docs%2Freport+final.pdf'
     );
 
     assert.equal(
@@ -62,35 +67,48 @@ describe('buildShareEndpointUrl', () => {
         accessToken: 'acc-1',
         approvalToken: 'app-2',
         itemIndex: 0,
+        subPath: 'vault/secret.txt.abenc',
       }),
-      'http://192.168.1.42:5050/api/share/tok-abc/encrypted-header?access=acc-1&approval=app-2&item=0'
+      'http://192.168.1.42:5050/api/share/tok-abc/encrypted-header?access=acc-1&approval=app-2&item=0&path=vault%2Fsecret.txt.abenc'
     );
 
     assert.equal(
       buildShareEndpointUrl('tok-abc', 'preview', {
         accessToken: 'acc-1',
         itemIndex: 0,
+        subPath: 'photos/beach.png',
       }),
-      'http://192.168.1.42:5050/api/share/tok-abc/preview?access=acc-1&item=0'
+      'http://192.168.1.42:5050/api/share/tok-abc/preview?access=acc-1&item=0&path=photos%2Fbeach.png'
+    );
+
+    assert.equal(
+      buildShareEndpointUrl('tok-abc', 'entries', {
+        accessToken: 'acc-1',
+        itemIndex: 1,
+        subPath: 'nested/sub',
+      }),
+      'http://192.168.1.42:5050/api/share/tok-abc/entries?access=acc-1&item=1&path=nested%2Fsub'
     );
   });
 
-  it('omits empty access/approval tokens and null/undefined itemIndex', () => {
+  it('omits empty access/approval tokens, null/undefined itemIndex, and empty subPath', () => {
     assert.equal(
       buildShareEndpointUrl('tok-abc', 'download', {
         accessToken: '',
         approvalToken: '',
         itemIndex: null,
+        subPath: '',
       }),
       'http://192.168.1.42:5050/api/share/tok-abc/download'
     );
 
     assert.equal(
-      buildShareEndpointUrl('tok-abc', 'preview', {
+      buildShareEndpointUrl('tok-abc', 'entries', {
         accessToken: '',
         itemIndex: undefined,
+        subPath: null,
       }),
-      'http://192.168.1.42:5050/api/share/tok-abc/preview'
+      'http://192.168.1.42:5050/api/share/tok-abc/entries'
     );
   });
 

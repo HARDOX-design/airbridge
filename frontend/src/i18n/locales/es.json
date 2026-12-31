@@ -1719,5 +1719,13 @@
   "directDrop.batchSubtitlePaused": "En pausa · {done}/{total} · {percent}%",
   "directDrop.batchSubtitlePausedOffline": "En pausa (sin conexión) · {done}/{total} · {percent}%",
   "directDrop.resumeUnavailableToast": "El almacenamiento del navegador no está disponible; la transferencia se transmitirá sin puntos de pausa/reanudación",
-  "directDrop.integrityCheckFailed": "Error al verificar la integridad de la transferencia; se descartó el archivo parcial"
+  "directDrop.integrityCheckFailed": "Error al verificar la integridad de la transferencia; se descartó el archivo parcial",
+  "shareDownload.browseFolder": "Explorar",
+  "shareDownload.hideFolder": "Ocultar",
+  "shareDownload.browseFolderAria": "Explorar carpeta {{name}}",
+  "shareDownload.folderBreadcrumbAria": "Ruta de la carpeta",
+  "shareDownload.openFolderAria": "Abrir carpeta {{name}}",
+  "shareDownload.emptyFolder": "Esta carpeta está vacía.",
+  "shareDownload.folderLoadError": "No se pudo cargar el contenido de la carpeta.",
+  "shareDownload.folderItemCount": "{count} elementos"
 }
