@@ -1028,7 +1028,7 @@ func (s *Server) handleShareEntries(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	entries, err := store.ListDirFiltered(target.RelPath, subPath, func(vaultRel string) bool {
+	entries, err := store.ListShareDirFiltered(target.RelPath, subPath, func(vaultRel string) bool {
 		return !s.isShareTargetedExcluded(vaultRel)
 	})
 	if err != nil {

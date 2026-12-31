@@ -8345,11 +8345,11 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
         fs.symlinkSync(outsidePath, escapeLink);
       } catch {}
 
-      // Mark targeted files in stateStore
-      stateStore.targetedFiles.set('BrowseRoot/targeted.txt', {
+      // Mark targeted files in stateStore using normalized keys (case-safe on macOS/Windows)
+      stateStore.setTargetedFile('BrowseRoot/targeted.txt', {
         recipientIds: ['dev_alice'],
       });
-      stateStore.targetedFiles.set('BrowseRoot/private-only/host-only.txt', {
+      stateStore.setTargetedFile('BrowseRoot/private-only/host-only.txt', {
         recipientIds: ['dev_alice'],
       });
 

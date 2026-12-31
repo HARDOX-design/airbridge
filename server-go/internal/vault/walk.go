@@ -30,10 +30,10 @@ type DirChildEntry struct {
 	FileCount   *int   `json:"fileCount"`
 }
 
-// ListDirFiltered returns immediate non-hidden, non-symlink children inside
+// ListShareDirFiltered returns immediate non-hidden, non-symlink children inside
 // rootRel (or rootRel/subPath when subPath is non-empty), excluding files
 // rejected by permit and directories that contain only unpermitted files.
-func (s *Store) ListDirFiltered(rootRel, subPath string, permit func(vaultRel string) bool) ([]DirChildEntry, error) {
+func (s *Store) ListShareDirFiltered(rootRel, subPath string, permit func(vaultRel string) bool) ([]DirChildEntry, error) {
 	targetRel := rootRel
 	if subPath != "" {
 		targetRel = rootRel + "/" + subPath
