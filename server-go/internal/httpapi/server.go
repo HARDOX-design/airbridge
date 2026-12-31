@@ -28,6 +28,7 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/hub"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
 	"github.com/ursishant/airbridge/server-go/internal/osclip"
+	"github.com/ursishant/airbridge/server-go/internal/oscommands"
 	"github.com/ursishant/airbridge/server-go/internal/persist"
 	"github.com/ursishant/airbridge/server-go/internal/preflight"
 	"github.com/ursishant/airbridge/server-go/internal/ratelimit"
@@ -96,6 +97,14 @@ type Server struct {
 	pairingSSE      *pairingSSEBroker
 	ephemeralMu     sync.Mutex
 	ephemeralTimers map[string]*time.Timer
+	hostCmdExec     *oscommands.Executor
+	hostCmdMu       sync.Mutex
+	hostCmdCooldown map[string]time.Time
+	hostCmdRateHits map[string][]time.Time
+	hostCmdNow      func() time.Time
+	hostCmdCoolDur  time.Duration
+	hostCmdRateWin  time.Duration
+	hostCmdRateMax  int
 	mux             *http.ServeMux
 	pubAbs          string
 }
@@ -277,6 +286,13 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		thumbs:            thumbnails.New(thumbnails.Options{}),
 		pairingSSE:        newPairingSSEBroker(maxPairingSSEClientsTotal, maxPairingSSEClientsPerIP),
 		ephemeralTimers:   make(map[string]*time.Timer),
+		hostCmdExec:       oscommands.New(),
+		hostCmdCooldown:   make(map[string]time.Time),
+		hostCmdRateHits:   make(map[string][]time.Time),
+		hostCmdNow:        time.Now,
+		hostCmdCoolDur:    defaultRemoteHostCommandCooldown,
+		hostCmdRateWin:    defaultRemoteHostCommandRateWindow,
+		hostCmdRateMax:    defaultRemoteHostCommandRateMax,
 		mux:               http.NewServeMux(),
 		pubAbs:            pubAbs,
 	}
@@ -510,6 +526,7 @@ func (s *Server) routes() {
 	s.registerPhase5Routes()
 	s.registerDirectRoutes()
 	s.registerDesktopSettingsRoutes()
+	s.registerRemoteCommandRoutes()
 	s.mux.HandleFunc("/api/", s.handleAPIUnmatched)
 	s.mux.HandleFunc("/", s.handleStatic)
 }
@@ -674,23 +691,25 @@ func (s *Server) currentUpdateStatus() updater.Status {
 	}
 }
 
-func (s *Server) serverCapabilities() map[string]bool {
+func (s *Server) serverCapabilities() map[string]any {
 	canApplyUpdateRestart := s.activeLifecycle() != nil && s.currentUpdateStatus().IsStandalone
-	return map[string]bool{
-		"qrJoinTickets":      true,
-		"pairingEvents":      true,
-		"roomSettings":       true,
-		"receiveReview":      true,
-		"vaultDestination":   true,
-		"updateApplyRestart": canApplyUpdateRestart,
-		"networkSettings":    true,
-		"autostart":          true,
-		"hostDiagnostics":    true,
-		"openFirewall":       true,
-		"openInFinder":       true,
-		"folderPicker":       true,
-		"openUrl":            true,
-		"remoteMediaControl": true,
+	return map[string]any{
+		"qrJoinTickets":            true,
+		"pairingEvents":            true,
+		"roomSettings":             true,
+		"receiveReview":            true,
+		"vaultDestination":         true,
+		"updateApplyRestart":       canApplyUpdateRestart,
+		"networkSettings":          true,
+		"autostart":                true,
+		"hostDiagnostics":          true,
+		"openFirewall":             true,
+		"openInFinder":             true,
+		"folderPicker":             true,
+		"openUrl":                  true,
+		"remoteMediaControl":       true,
+		"remoteHostCommands":       true,
+		"remoteHostCommandPresets": s.supportedRemoteHostCommandPresets(),
 	}
 }
 

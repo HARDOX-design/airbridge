@@ -333,6 +333,10 @@ export const SECURITY_AUDIT_EVENT_KEY_MAP: Readonly<Record<string, TranslationKe
   host_stage_denied: 'officeSecurity.auditEvent.host_stage_denied',
   network_settings_updated: 'officeSecurity.auditEvent.network_settings_updated',
   ws_device_reg_rate_limited: 'officeSecurity.auditEvent.ws_device_reg_rate_limited',
+  remote_host_command_executed: 'officeSecurity.auditEvent.remote_host_command_executed',
+  remote_host_command_rejected: 'officeSecurity.auditEvent.remote_host_command_rejected',
+  remote_host_command_rate_limited: 'officeSecurity.auditEvent.remote_host_command_rate_limited',
+  remote_host_command_failed: 'officeSecurity.auditEvent.remote_host_command_failed',
 };
 
 function formatUnknownAuditEventType(rawType: string): string {

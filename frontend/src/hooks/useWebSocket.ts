@@ -12,6 +12,7 @@ import {
   type MediaAction,
   type RemoteMediaState,
 } from '../utils/remoteMedia';
+import type { RemoteHostCommandPresetFlags } from '../utils/remoteHostCommands';
 import type { HostClipboardStatus } from '../utils/networkDiagnostics';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { SoundEffects } from '../components/SoundEffects';
@@ -275,6 +276,8 @@ export interface RoomSettings {
   collisionPolicy?: CollisionPolicy;
   requireReceiveReview?: boolean;
   allowRemoteMediaControl?: boolean;
+  allowRemoteHostCommands?: boolean;
+  remoteHostCommandPresets?: RemoteHostCommandPresetFlags;
 }
 
 export interface HostClipboardSyncPolicy {

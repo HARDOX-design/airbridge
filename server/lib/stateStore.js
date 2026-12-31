@@ -10,6 +10,10 @@ const {
   deleteHierarchicalKeys,
   renameHierarchicalKeys,
 } = require('./pathMapUtils');
+const {
+  DEFAULT_REMOTE_HOST_COMMAND_PRESETS,
+  normalizeRemoteHostCommandPresets,
+} = require('./osHostCommands');
 
 const MAX_PERSISTED_KNOWN_DEVICE_IPS = 1000;
 const MAX_IPS_PER_DEVICE = 16;
@@ -389,6 +393,8 @@ class StateStore {
         collisionPolicy: DEFAULT_COLLISION_POLICY,
         requireReceiveReview: false,
         allowRemoteMediaControl: false,
+        allowRemoteHostCommands: false,
+        remoteHostCommandPresets: { ...DEFAULT_REMOTE_HOST_COMMAND_PRESETS },
       },
       networkSettings: {
         ...DEFAULT_NETWORK_SETTINGS,
@@ -1075,6 +1081,19 @@ class StateStore {
           this.state.roomSettings.allowRemoteMediaControl =
             parsed.roomSettings.allowRemoteMediaControl;
         }
+        if (typeof parsed.roomSettings.allowRemoteHostCommands === 'boolean') {
+          this.state.roomSettings.allowRemoteHostCommands =
+            parsed.roomSettings.allowRemoteHostCommands;
+        }
+        if (
+          parsed.roomSettings.remoteHostCommandPresets &&
+          typeof parsed.roomSettings.remoteHostCommandPresets === 'object'
+        ) {
+          this.state.roomSettings.remoteHostCommandPresets =
+            normalizeRemoteHostCommandPresets(
+              parsed.roomSettings.remoteHostCommandPresets,
+            );
+        }
       }
       if (
         parsed.networkSettings &&
@@ -1489,6 +1508,12 @@ class StateStore {
         ),
         allowRemoteMediaControl: Boolean(
           this.state.roomSettings?.allowRemoteMediaControl,
+        ),
+        allowRemoteHostCommands: Boolean(
+          this.state.roomSettings?.allowRemoteHostCommands,
+        ),
+        remoteHostCommandPresets: normalizeRemoteHostCommandPresets(
+          this.state.roomSettings?.remoteHostCommandPresets,
         ),
       },
       networkSettings: normalizeNetworkSettings(this.state.networkSettings),

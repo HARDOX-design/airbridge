@@ -275,7 +275,7 @@ func TestInfoCapabilitiesAndUnmatchedAPI(t *testing.T) {
 		t.Fatalf("expected 200 from /api/info, got %d", infoRes.StatusCode)
 	}
 	var info struct {
-		Capabilities map[string]bool `json:"capabilities"`
+		Capabilities map[string]any `json:"capabilities"`
 	}
 	if err := json.NewDecoder(infoRes.Body).Decode(&info); err != nil {
 		t.Fatal(err)
@@ -295,18 +295,23 @@ func TestInfoCapabilitiesAndUnmatchedAPI(t *testing.T) {
 		"folderPicker":       true,
 		"openUrl":            true,
 		"remoteMediaControl": true,
+		"remoteHostCommands": true,
 	}
-	if len(info.Capabilities) != len(expectedFlags) {
-		t.Fatalf("expected %d capability flags, got %d: %#v", len(expectedFlags), len(info.Capabilities), info.Capabilities)
+	if len(info.Capabilities) != len(expectedFlags)+1 {
+		t.Fatalf("expected %d capability entries, got %d: %#v", len(expectedFlags)+1, len(info.Capabilities), info.Capabilities)
 	}
 	for flag, want := range expectedFlags {
-		val, ok := info.Capabilities[flag]
+		rawVal, ok := info.Capabilities[flag]
 		if !ok {
 			t.Fatalf("missing capability flag %q in /api/info: %#v", flag, info.Capabilities)
 		}
-		if val != want {
-			t.Fatalf("expected capability flag %q to be %v on Go server, got %v", flag, want, val)
+		val, ok := rawVal.(bool)
+		if !ok || val != want {
+			t.Fatalf("expected capability flag %q to be %v on Go server, got %#v", flag, want, rawVal)
 		}
+	}
+	if _, ok := info.Capabilities["remoteHostCommandPresets"].([]any); !ok {
+		t.Fatalf("expected remoteHostCommandPresets array in /api/info capabilities, got %#v", info.Capabilities["remoteHostCommandPresets"])
 	}
 
 	// Verify unmatched /api/* endpoints (including exact /api via handleStatic) return HTTP 501 with FEATURE_UNAVAILABLE.

@@ -134,6 +134,7 @@ const { createClipboardRouter } = require('./routes/clipboard');
 const { createFilesRouter } = require('./routes/files');
 const { createDirectPipeRouter } = require('./routes/directPipe');
 const { createHostStageRouter } = require('./routes/hostStage');
+const { createRemoteCommandsRouter } = require('./routes/remoteCommands');
 const { createDirectPipeManager } = require('./lib/directPipe');
 const {
   writeHostRuntimeToken,
@@ -3423,6 +3424,15 @@ app.use(
     stateStore,
     hasActiveDevice,
     sendToDevice,
+  }),
+);
+
+// Authenticated built-in remote host command presets (fail-closed, host opt-in)
+app.use(
+  '/api/remote-commands',
+  requireOfficeAuth,
+  createRemoteCommandsRouter({
+    stateStore,
   }),
 );
 
