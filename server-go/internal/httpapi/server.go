@@ -76,6 +76,7 @@ type Server struct {
 	openFileManager        func(targetPath string, isDir bool) (string, error)
 	openBrowserURL         func(targetURL string) (string, error)
 	openFirewall           func() (bool, string, error)
+	applyFirewallRule      func(ctx context.Context, httpPort, httpsPort int) (ApplyFirewallResult, error)
 	pickFolder             func(ctx context.Context, initialPath string) (string, bool, error)
 	pickFolderBusy         atomic.Bool
 	updateStatusFn         func() updater.Status
@@ -131,6 +132,7 @@ type Options struct {
 	OpenFileManager   func(targetPath string, isDir bool) (string, error)
 	OpenBrowserURL    func(targetURL string) (string, error)
 	OpenFirewall      func() (bool, string, error)
+	ApplyFirewallRule func(ctx context.Context, httpPort, httpsPort int) (ApplyFirewallResult, error)
 	PickFolder        func(ctx context.Context, initialPath string) (string, bool, error)
 	UpdateStatus      func() updater.Status
 	RelaunchProcess   func(execPath string, args []string, env []string) error
@@ -176,6 +178,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	var openFM func(string, bool) (string, error)
 	var openURL func(string) (string, error)
 	var openFW func() (bool, string, error)
+	var applyFW func(context.Context, int, int) (ApplyFirewallResult, error)
 	var pickFld func(context.Context, string) (string, bool, error)
 	var updateStatusFn func() updater.Status
 	var relaunchFn func(string, []string, []string) error
@@ -210,6 +213,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		openFM = opts[0].OpenFileManager
 		openURL = opts[0].OpenBrowserURL
 		openFW = opts[0].OpenFirewall
+		applyFW = opts[0].ApplyFirewallRule
 		pickFld = opts[0].PickFolder
 		updateStatusFn = opts[0].UpdateStatus
 		relaunchFn = opts[0].RelaunchProcess
@@ -264,6 +268,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		openFileManager:   openFM,
 		openBrowserURL:    openURL,
 		openFirewall:      openFW,
+		applyFirewallRule: applyFW,
 		pickFolder:        pickFld,
 		updateStatusFn:    updateStatusFn,
 		relaunchFn:        relaunchFn,
@@ -355,8 +360,16 @@ func (s *Server) UpdateRuntime(httpPort, httpsPort int, bundle *tlscert.Bundle, 
 	}
 	s.httpsPort = httpsPort
 	if bundle != nil && httpsPort > 0 {
-		s.tlsCertPEM = bundle.CertPEM
-		s.tlsFingerprint = bundle.Fingerprint
+		if len(bundle.CACertPEM) > 0 {
+			s.tlsCertPEM = bundle.CACertPEM
+		} else {
+			s.tlsCertPEM = bundle.CertPEM
+		}
+		if bundle.CAFingerprint != "" {
+			s.tlsFingerprint = bundle.CAFingerprint
+		} else {
+			s.tlsFingerprint = bundle.Fingerprint
+		}
 		s.tlsValidTo = bundle.ValidTo
 	} else if httpsPort <= 0 {
 		s.tlsCertPEM = nil
@@ -687,6 +700,7 @@ func (s *Server) serverCapabilities() map[string]any {
 		"autostart":          true,
 		"hostDiagnostics":    true,
 		"openFirewall":       true,
+		"applyFirewallRule":  true,
 		"openInFinder":       true,
 		"folderPicker":       true,
 		"openUrl":            true,
@@ -981,6 +995,49 @@ func serveFileFastTLS(w http.ResponseWriter, r *http.Request, f *os.File, baseNa
 	return serveFileStreamed(w, r, f, baseName, info, nil)
 }
 
+func parseSingleByteRange(rawRange string, size int64) (start, end int64, hasRange, ok bool) {
+	rng := strings.TrimSpace(rawRange)
+	if rng == "" {
+		return 0, size - 1, false, true
+	}
+	if size <= 0 || !strings.HasPrefix(rng, "bytes=") || strings.Contains(rng, ",") {
+		return 0, 0, true, false
+	}
+	spec := strings.TrimPrefix(rng, "bytes=")
+	parts := strings.SplitN(spec, "-", 2)
+	if len(parts) != 2 {
+		return 0, 0, true, false
+	}
+	start = 0
+	end = size - 1
+	if parts[0] == "" {
+		suffix, err := strconv.ParseInt(parts[1], 10, 64)
+		if err != nil || suffix <= 0 {
+			return 0, 0, true, false
+		}
+		if suffix > size {
+			suffix = size
+		}
+		start = size - suffix
+		return start, end, true, true
+	}
+	s, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil || s < 0 || s >= size {
+		return 0, 0, true, false
+	}
+	start = s
+	if parts[1] != "" {
+		e, err := strconv.ParseInt(parts[1], 10, 64)
+		if err != nil || e < start {
+			return 0, 0, true, false
+		}
+		if e < end {
+			end = e
+		}
+	}
+	return start, end, true, true
+}
+
 func serveFileStreamed(w http.ResponseWriter, r *http.Request, f *os.File, baseName string, info os.FileInfo, rl *ratelimit.Limiter) bool {
 	size := info.Size()
 	start := int64(0)
@@ -988,44 +1045,18 @@ func serveFileStreamed(w http.ResponseWriter, r *http.Request, f *os.File, baseN
 	status := http.StatusOK
 
 	if rng := strings.TrimSpace(r.Header.Get("Range")); rng != "" {
-		if !strings.HasPrefix(rng, "bytes=") || strings.Contains(rng, ",") {
+		var hasRange, ok bool
+		start, end, hasRange, ok = parseSingleByteRange(rng, size)
+		if hasRange && !ok {
 			return false
 		}
-		spec := strings.TrimPrefix(rng, "bytes=")
-		parts := strings.SplitN(spec, "-", 2)
-		if len(parts) != 2 {
-			return false
-		}
-		if parts[0] == "" {
-			suffix, err := strconv.ParseInt(parts[1], 10, 64)
-			if err != nil || suffix <= 0 {
+		if hasRange {
+			if _, err := f.Seek(start, io.SeekStart); err != nil {
 				return false
 			}
-			if suffix > size {
-				suffix = size
-			}
-			start = size - suffix
-		} else {
-			s, err := strconv.ParseInt(parts[0], 10, 64)
-			if err != nil || s < 0 || s >= size {
-				return false
-			}
-			start = s
-			if parts[1] != "" {
-				e, err := strconv.ParseInt(parts[1], 10, 64)
-				if err != nil || e < start {
-					return false
-				}
-				if e < end {
-					end = e
-				}
-			}
+			status = http.StatusPartialContent
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, size))
 		}
-		if _, err := f.Seek(start, io.SeekStart); err != nil {
-			return false
-		}
-		status = http.StatusPartialContent
-		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, size))
 	}
 
 	contentLen := end - start + 1

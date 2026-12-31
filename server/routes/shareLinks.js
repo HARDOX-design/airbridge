@@ -2259,7 +2259,8 @@ function createShareLinksPublicRouter({
     }
 
     const onConsumeDownload = (request, rangeInfo) => {
-      const allowed = consumeShareDownload(request, link, rangeInfo);
+      const leaseMeta = { deferCommit: true };
+      const allowed = consumeShareDownload(request, link, rangeInfo, leaseMeta);
       if (!allowed) {
         if (wantsHtmlResponse(request)) {
           sendDownloadError(request, res, {
@@ -2331,17 +2332,23 @@ function createShareLinksPublicRouter({
           res.off?.('finish', onFinish);
           res.off?.('close', settleDownload);
 
-          const completed =
+          const streamCompleted =
             finished &&
             !aborted &&
             !request.aborted &&
             (typeof res.statusCode !== 'number' || res.statusCode < 400);
-          const { activeDownloads, completedDownloads } = finishShareDownload(
-            link,
-            { completed },
-          );
+          const {
+            activeDownloads,
+            completedDownloads,
+            downloadCompleted,
+            hasActiveLeases,
+            exhausted,
+          } = finishShareDownload(link, {
+            completed: streamCompleted,
+            leaseMeta,
+          });
 
-          if (completed) {
+          if (downloadCompleted) {
             emitShareLinksChanged({
               type: 'share_links_updated',
               action: 'download_completed',
@@ -2366,9 +2373,7 @@ function createShareLinksPublicRouter({
             });
           }
 
-          const reachedLimit =
-            downloadLimit !== null && link.downloadCount >= downloadLimit;
-          if (reachedLimit && activeDownloads === 0) {
+          if (exhausted && activeDownloads === 0 && !hasActiveLeases) {
             notifyShareLinkSubscribers(
               link.id,
               {
@@ -2391,7 +2396,8 @@ function createShareLinksPublicRouter({
             (link.purgeRequested ||
               link.revoked ||
               Date.now() > link.expiresAt) &&
-            activeDownloads === 0
+            activeDownloads === 0 &&
+            !hasActiveLeases
           ) {
             requestEphemeralPurge(link);
           }

@@ -27,9 +27,13 @@ export function normalizeShareRelPath(relPath: string): string {
   return relPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/');
 }
 
-export function formatShareCountdown(expiresAt: number, nowMs: number): string {
+export function formatShareCountdown(
+  expiresAt: number,
+  nowMs: number,
+  expiredLabel = 'Expired'
+): string {
   const diffMs = expiresAt - nowMs;
-  if (diffMs <= 0) return 'Expired';
+  if (diffMs <= 0) return expiredLabel;
   const totalSeconds = Math.ceil(diffMs / 1000);
   if (totalSeconds < 60) {
     return `${totalSeconds}s`;
@@ -73,14 +77,13 @@ export async function revokeShareLinkApi(id: string): Promise<ShareLinkRevokeRes
     });
     if (!res.ok) {
       const errData = (await res.json().catch(() => ({}))) as { error?: string };
-      return { ok: false, error: errData.error || 'Could not revoke share link' };
+      const error = typeof errData.error === 'string' && errData.error.trim() ? errData.error : undefined;
+      return error ? { ok: false, error } : { ok: false };
     }
     return { ok: true };
   } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : 'Could not revoke share link',
-    };
+    const error = err instanceof Error && err.message.trim() ? err.message : undefined;
+    return error ? { ok: false, error } : { ok: false };
   }
 }
 
@@ -102,15 +105,14 @@ export async function decideShareRequestApi(
     );
     if (!res.ok) {
       const errData = (await res.json().catch(() => ({}))) as { error?: string };
-      return { ok: false, error: errData.error || 'Could not process guest request' };
+      const error = typeof errData.error === 'string' && errData.error.trim() ? errData.error : undefined;
+      return error ? { ok: false, error } : { ok: false };
     }
     const data = (await res.json()) as { link?: ShareLinkRecord };
     return data.link ? { ok: true, link: data.link } : { ok: true };
   } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : 'Could not process guest request',
-    };
+    const error = err instanceof Error && err.message.trim() ? err.message : undefined;
+    return error ? { ok: false, error } : { ok: false };
   }
 }
 

@@ -621,6 +621,109 @@ func TestNetworkSettingsAutostartAndDiagnostics(t *testing.T) {
 	}
 }
 
+func TestApplyFirewallRule(t *testing.T) {
+	var mode atomic.Int32 // 0 = windows verified, 1 = uac canceled, 2 = timeout, 3 = linux unsupported
+	var gotHTTP, gotHTTPS int
+
+	env := newDesktopTestEnv(t, func(o *Options) {
+		o.HTTPSPort = 5443
+		o.ApplyFirewallRule = func(_ context.Context, httpPort, httpsPort int) (ApplyFirewallResult, error) {
+			gotHTTP = httpPort
+			gotHTTPS = httpsPort
+			rules := buildWindowsFirewallRules(httpPort, httpsPort)
+			switch mode.Load() {
+			case 1:
+				return ApplyFirewallResult{
+					Supported: true,
+					Platform:  "windows",
+					Applied:   false,
+					Verified:  false,
+					Canceled:  true,
+					Code:      "UAC_CANCELED",
+					Rules:     rules,
+				}, errors.New("canceled by the user")
+			case 2:
+				return ApplyFirewallResult{
+					Supported: true,
+					Platform:  "windows",
+					Applied:   false,
+					Verified:  false,
+					Code:      "TIMEOUT",
+					Rules:     rules,
+				}, context.DeadlineExceeded
+			case 3:
+				return ApplyFirewallResult{
+					Supported: false,
+					Platform:  "linux",
+					Applied:   false,
+					Verified:  false,
+					Rules:     []FirewallRuleStatus{},
+				}, nil
+			default:
+				for i := range rules {
+					rules[i].Verified = true
+				}
+				return ApplyFirewallResult{
+					Supported: true,
+					Platform:  "windows",
+					Applied:   true,
+					Verified:  true,
+					Rules:     rules,
+				}, nil
+			}
+		}
+	})
+
+	// Missing host token must be rejected with 403.
+	res, _ := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/diagnostics/apply-firewall-rule", "", nil, nil)
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 without host token, got %d", res.StatusCode)
+	}
+
+	// Simulated peer even with host token must be rejected with 403.
+	res, _ = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/diagnostics/apply-firewall-rule?simulatePeer=1", env.hostToken, nil, nil)
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for simulated peer, got %d", res.StatusCode)
+	}
+
+	// Windows verified apply uses runtime ports (ignores spoofed body).
+	res, body := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/diagnostics/apply-firewall-rule", env.hostToken, map[string]any{
+		"httpPort":  9999,
+		"httpsPort": 8888,
+	}, nil)
+	if res.StatusCode != http.StatusOK || body["ok"] != true || body["applied"] != true || body["verified"] != true {
+		t.Fatalf("unexpected verified apply response: %d %v", res.StatusCode, body)
+	}
+	if gotHTTP == 9999 || gotHTTPS != 5443 {
+		t.Fatalf("expected runtime ports instead of spoofed body, got http=%d https=%d", gotHTTP, gotHTTPS)
+	}
+	rulesRaw, ok := body["rules"].([]any)
+	if !ok || len(rulesRaw) != 3 {
+		t.Fatalf("expected 3 rules (HTTP, HTTPS, mDNS), got %v", body["rules"])
+	}
+
+	// UAC cancellation returns 400 with canceled: true.
+	mode.Store(1)
+	res, body = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/diagnostics/apply-firewall-rule", env.hostToken, nil, nil)
+	if res.StatusCode != http.StatusBadRequest || body["canceled"] != true || body["code"] != "UAC_CANCELED" {
+		t.Fatalf("expected 400 UAC_CANCELED, got %d %v", res.StatusCode, body)
+	}
+
+	// Timeout returns 504 with TIMEOUT code.
+	mode.Store(2)
+	res, body = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/diagnostics/apply-firewall-rule", env.hostToken, nil, nil)
+	if res.StatusCode != http.StatusGatewayTimeout || body["code"] != "TIMEOUT" {
+		t.Fatalf("expected 504 TIMEOUT, got %d %v", res.StatusCode, body)
+	}
+
+	// Non-Windows fallback returns 200 with supported: false.
+	mode.Store(3)
+	res, body = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/diagnostics/apply-firewall-rule", env.hostToken, nil, nil)
+	if res.StatusCode != http.StatusOK || body["supported"] != false || body["applied"] != false {
+		t.Fatalf("expected 200 supported=false, got %d %v", res.StatusCode, body)
+	}
+}
+
 func TestVaultPickFolder(t *testing.T) {
 	pickedDir := t.TempDir()
 	initialDir := t.TempDir()

@@ -18,6 +18,7 @@ export interface ServerCapabilities {
   autostart?: boolean;
   hostDiagnostics?: boolean;
   openFirewall?: boolean;
+  applyFirewallRule?: boolean;
   openInFinder?: boolean;
   folderPicker?: boolean;
   openUrl?: boolean;

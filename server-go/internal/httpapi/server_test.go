@@ -291,6 +291,7 @@ func TestInfoCapabilitiesAndUnmatchedAPI(t *testing.T) {
 		"autostart":          true,
 		"hostDiagnostics":    true,
 		"openFirewall":       true,
+		"applyFirewallRule":  true,
 		"openInFinder":       true,
 		"folderPicker":       true,
 		"openUrl":            true,

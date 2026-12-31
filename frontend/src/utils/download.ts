@@ -1793,6 +1793,89 @@ export async function downloadFileSafely(
     return { outcome: 'fallback', skipDirectSw: false };
   };
 
+  const tryDirectSwDownload = async (
+    targetSize: number,
+    saveHint: string,
+    warnMessage: string
+  ): Promise<DownloadResult | null> => {
+    // Direct non-checkpointed SW streaming fallback
+    options?.onCanPauseChange?.(false);
+    try {
+      const swResult = await withTransferGuard(() =>
+        downloadParallelViaServiceWorker(url, filename, targetSize, onProgress, signal, socketSemaphore)
+      );
+      if (swResult.ok) {
+        const stats = reportDone('parallel', {
+          mimeType: swResult.mimeType,
+          saveHint,
+          totalBytes: targetSize,
+        });
+        return {
+          ok: true,
+          status: 'saved',
+          mode: 'parallel',
+          durationMs: stats.durationMs,
+          avgSpeedMBs: stats.avgSpeedMBs,
+          mimeType: swResult.mimeType,
+          saveHint,
+        };
+      }
+    } catch (swErr) {
+      const classified = classifyTierError(swErr);
+      if (classified) return classified;
+      console.warn(warnMessage, swErr);
+    }
+    return null;
+  };
+
+  const tryParallelBlobDownload = async (
+    targetSize: number,
+    saveHint: string,
+    warnMessage: string
+  ): Promise<DownloadResult | null> => {
+    const activeCheckpoint = isSingleFileUrl ? checkpoint : undefined;
+    if (activeCheckpoint) {
+      options?.onCanPauseChange?.(true);
+    }
+    try {
+      const result = await withTransferGuard(() =>
+        downloadFileParallel(
+          url,
+          filename,
+          targetSize,
+          onProgress,
+          signal,
+          socketSemaphore,
+          deferBlobRevocation,
+          activeCheckpoint
+        )
+      );
+      if (result) {
+        const stats = reportDone('parallel', {
+          blobUrl: result.blobUrl,
+          mimeType: result.mimeType,
+          saveHint,
+          totalBytes: targetSize,
+        });
+        return {
+          ok: true,
+          status: 'saved',
+          mode: 'parallel',
+          durationMs: stats.durationMs,
+          avgSpeedMBs: stats.avgSpeedMBs,
+          blobUrl: result.blobUrl,
+          mimeType: result.mimeType,
+          saveHint,
+        };
+      }
+    } catch (parallelErr) {
+      const classified = classifyTierError(parallelErr, activeCheckpoint);
+      if (classified) return classified;
+      console.warn(warnMessage, parallelErr);
+    }
+    return null;
+  };
+
   if (mobile) {
     if (rangedTargetSize && rangedTargetSize >= MOBILE_PARALLEL_MIN_SIZE && supportsParallel) {
       if (canSwStream) {
@@ -1800,79 +1883,22 @@ export async function downloadFileSafely(
         if (mobileOpfsAttempt.outcome === 'done') return mobileOpfsAttempt.result;
 
         if (!mobileOpfsAttempt.skipDirectSw) {
-          // Direct non-checkpointed SW streaming fallback
-          options?.onCanPauseChange?.(false);
-          try {
-            const swResult = await withTransferGuard(() =>
-              downloadParallelViaServiceWorker(url, filename, rangedTargetSize!, onProgress, signal, socketSemaphore)
-            );
-            if (swResult.ok) {
-              const saveHint = getMobileSaveHint();
-              const stats = reportDone('parallel', {
-                mimeType: swResult.mimeType,
-                saveHint,
-                totalBytes: rangedTargetSize,
-              });
-              return {
-                ok: true,
-                status: 'saved',
-                mode: 'parallel',
-                durationMs: stats.durationMs,
-                avgSpeedMBs: stats.avgSpeedMBs,
-                mimeType: swResult.mimeType,
-                saveHint,
-              };
-            }
-          } catch (mobileSwErr) {
-            const classified = classifyTierError(mobileSwErr);
-            if (classified) return classified;
-            console.warn('Mobile SW stream download failed, falling back:', mobileSwErr);
-          }
+          const directSwResult = await tryDirectSwDownload(
+            rangedTargetSize,
+            getMobileSaveHint(),
+            'Mobile SW stream download failed, falling back:'
+          );
+          if (directSwResult) return directSwResult;
         }
       }
 
       if (rangedTargetSize <= MOBILE_MAX_BLOB_SIZE) {
-        const mobileParallelCheckpoint = isSingleFileUrl ? checkpoint : undefined;
-        if (mobileParallelCheckpoint) {
-          options?.onCanPauseChange?.(true);
-        }
-        try {
-          const result = await withTransferGuard(() =>
-            downloadFileParallel(
-              url,
-              filename,
-              rangedTargetSize!,
-              onProgress,
-              signal,
-              socketSemaphore,
-              deferBlobRevocation,
-              mobileParallelCheckpoint
-            )
-          );
-          if (result) {
-            const saveHint = getMobileSaveHint();
-            const stats = reportDone('parallel', {
-              blobUrl: result.blobUrl,
-              mimeType: result.mimeType,
-              saveHint,
-              totalBytes: rangedTargetSize,
-            });
-            return {
-              ok: true,
-              status: 'saved',
-              mode: 'parallel',
-              durationMs: stats.durationMs,
-              avgSpeedMBs: stats.avgSpeedMBs,
-              blobUrl: result.blobUrl,
-              mimeType: result.mimeType,
-              saveHint,
-            };
-          }
-        } catch (mobileParallelErr) {
-          const classified = classifyTierError(mobileParallelErr, isSingleFileUrl ? checkpoint : undefined);
-          if (classified) return classified;
-          console.warn('Mobile parallel download failed, falling back to OS download manager:', mobileParallelErr);
-        }
+        const parallelResult = await tryParallelBlobDownload(
+          rangedTargetSize,
+          getMobileSaveHint(),
+          'Mobile parallel download failed, falling back to OS download manager:'
+        );
+        if (parallelResult) return parallelResult;
       }
     }
     if (signal?.aborted) {
@@ -1956,34 +1982,12 @@ export async function downloadFileSafely(
     if (desktopOpfsAttempt.outcome === 'done') return desktopOpfsAttempt.result;
 
     if (!desktopOpfsAttempt.skipDirectSw) {
-      // Direct non-checkpointed SW streaming fallback
-      options?.onCanPauseChange?.(false);
-      try {
-        const swResult = await withTransferGuard(() =>
-          downloadParallelViaServiceWorker(url, filename, rangedTargetSize!, onProgress, signal, socketSemaphore)
-        );
-        if (swResult.ok) {
-          const saveHint = 'Downloads folder';
-          const stats = reportDone('parallel', {
-            mimeType: swResult.mimeType,
-            saveHint,
-            totalBytes: rangedTargetSize,
-          });
-          return {
-            ok: true,
-            status: 'saved',
-            mode: 'parallel',
-            durationMs: stats.durationMs,
-            avgSpeedMBs: stats.avgSpeedMBs,
-            mimeType: swResult.mimeType,
-            saveHint,
-          };
-        }
-      } catch (swErr) {
-        const classified = classifyTierError(swErr);
-        if (classified) return classified;
-        console.warn('Desktop SW parallel stream failed, falling back:', swErr);
-      }
+      const directSwResult = await tryDirectSwDownload(
+        rangedTargetSize,
+        'Downloads folder',
+        'Desktop SW parallel stream failed, falling back:'
+      );
+      if (directSwResult) return directSwResult;
     }
   }
 
@@ -1994,46 +1998,12 @@ export async function downloadFileSafely(
     rangedTargetSize <= DESKTOP_MAX_BLOB_SIZE &&
     supportsParallel
   ) {
-    const desktopParallelCheckpoint = isSingleFileUrl ? checkpoint : undefined;
-    if (desktopParallelCheckpoint) {
-      options?.onCanPauseChange?.(true);
-    }
-    try {
-      const result = await withTransferGuard(() =>
-        downloadFileParallel(
-          url,
-          filename,
-          rangedTargetSize!,
-          onProgress,
-          signal,
-          socketSemaphore,
-          deferBlobRevocation,
-          desktopParallelCheckpoint
-        )
-      );
-      if (result) {
-        const saveHint = 'Downloads folder';
-        const stats = reportDone('parallel', {
-          blobUrl: result.blobUrl,
-          mimeType: result.mimeType,
-          saveHint,
-        });
-        return {
-          ok: true,
-          status: 'saved',
-          mode: 'parallel',
-          durationMs: stats.durationMs,
-          avgSpeedMBs: stats.avgSpeedMBs,
-          blobUrl: result.blobUrl,
-          mimeType: result.mimeType,
-          saveHint,
-        };
-      }
-    } catch (parallelErr) {
-      const classified = classifyTierError(parallelErr, isSingleFileUrl ? checkpoint : undefined);
-      if (classified) return classified;
-      console.warn('Parallel range download failed, falling back:', parallelErr);
-    }
+    const parallelResult = await tryParallelBlobDownload(
+      rangedTargetSize,
+      'Downloads folder',
+      'Parallel range download failed, falling back:'
+    );
+    if (parallelResult) return parallelResult;
   }
 
   if (signal?.aborted) {

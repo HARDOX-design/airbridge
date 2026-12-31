@@ -114,6 +114,14 @@ export async function uploadChatAttachmentsWithPreflight(
     formData.append('recipients', JSON.stringify(params.recipients));
   }
   formData.append('paths', JSON.stringify(activeItems.map((item) => item.relativePath)));
+  formData.append(
+    'mtimes',
+    JSON.stringify(
+      activeItems.map(({ file: { lastModified: t } }) =>
+        Number.isFinite(t) && t >= 0 && t <= 8.64e15 ? Math.trunc(t) : null
+      )
+    )
+  );
   for (const item of activeItems) {
     formData.append('files', item.file, item.file.name);
   }

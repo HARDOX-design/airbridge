@@ -13,7 +13,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -875,8 +877,14 @@ func TestShareDownloadCompletedEventsAndEphemeralPurge(t *testing.T) {
 	if ev1["status"] != "download_started" || ev2["status"] != "download_completed" || ev3["status"] != "exhausted" {
 		t.Fatalf("expected download_started -> download_completed -> exhausted, got %v -> %v -> %v", ev1["status"], ev2["status"], ev3["status"])
 	}
-	if ev2["completedDownloads"] != float64(1) {
-		t.Fatalf("expected completedDownloads=1, got %v", ev2["completedDownloads"])
+	if ev1["mode"] != "send" || ev1["downloadCount"] != float64(1) || ev1["activeDownloads"] != float64(1) || ev1["maxDownloads"] != float64(1) || ev1["singleUse"] != true || ev1["ephemeral"] != true {
+		t.Fatalf("unexpected download_started payload: %#v", ev1)
+	}
+	if ev2["mode"] != "send" || ev2["completedDownloads"] != float64(1) || ev2["activeDownloads"] != float64(0) || ev2["maxDownloads"] != float64(1) || ev2["singleUse"] != true || ev2["ephemeral"] != true {
+		t.Fatalf("unexpected download_completed payload: %#v", ev2)
+	}
+	if ev3["mode"] != "send" || ev3["downloadCount"] != float64(1) || ev3["completedDownloads"] != float64(1) || ev3["activeDownloads"] != float64(0) || ev3["maxDownloads"] != float64(1) || ev3["singleUse"] != true || ev3["ephemeral"] != true {
+		t.Fatalf("unexpected exhausted payload: %#v", ev3)
 	}
 
 	if _, statErr := os.Stat(file1Path); !os.IsNotExist(statErr) {
@@ -922,5 +930,611 @@ func TestShareDownloadCompletedEventsAndEphemeralPurge(t *testing.T) {
 	}
 	if _, statErr := os.Stat(revPath); !os.IsNotExist(statErr) {
 		t.Fatalf("expected ephemeral file to be deleted on revoke, statErr=%v", statErr)
+	}
+}
+
+type failingResponseWriter struct {
+	header    http.Header
+	status    int
+	failAfter int
+	written   int
+}
+
+func (f *failingResponseWriter) Header() http.Header {
+	if f.header == nil {
+		f.header = make(http.Header)
+	}
+	return f.header
+}
+
+func (f *failingResponseWriter) WriteHeader(code int) {
+	f.status = code
+}
+
+func (f *failingResponseWriter) Write(p []byte) (int, error) {
+	if f.status == 0 {
+		f.status = http.StatusOK
+	}
+	if f.written >= f.failAfter {
+		return 0, errors.New("simulated client disconnect")
+	}
+	rem := f.failAfter - f.written
+	if len(p) > rem {
+		f.written += rem
+		return rem, errors.New("simulated client disconnect")
+	}
+	f.written += len(p)
+	return len(p), nil
+}
+
+func newShareParityTestServer(t *testing.T) (*httptest.Server, *Server, string, string) {
+	t.Helper()
+	base := t.TempDir()
+	upDir := filepath.Join(base, "uploads")
+	dataDir := filepath.Join(base, "data")
+	store, err := vault.Open(upDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	cs, err := clipimg.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	mgr, err := uploads.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	st := state.New()
+	sec := security.New()
+	sh := share.New()
+	hb := hub.New(st, cs)
+	cfg := config.Config{Host: "127.0.0.1", Port: 5050, UploadsDir: upDir, DataDir: dataDir, Version: "1.2.0"}
+	info := netinfo.Info{PrimaryIP: "192.168.1.10", AllIPs: []string{"192.168.1.10"}, Hostname: "host-mac", LocalHostname: "host-mac.local", OSDisplay: "macOS", IsMac: true}
+	apiSrv := New(cfg, store, info, Options{State: st, Clips: cs, Hub: hb, Uploads: mgr, Security: sec, Shares: sh})
+	srv := httptest.NewServer(apiSrv.Handler())
+	t.Cleanup(func() {
+		sh.CloseAllSSE()
+		srv.Close()
+	})
+	return srv, apiSrv, upDir, sec.HostSecret()
+}
+
+func waitForShareCondition(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		if cond() {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", desc)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestShareParityByteRangeLeasesAbortsAndMultiClient(t *testing.T) {
+	srv, apiSrv, upDir, hostTok := newShareParityTestServer(t)
+
+	// 1. Sequential 206 Range requests on single-use ephemeral link:
+	//    file stays intact between chunks and purges only after full [0, size-1] coverage.
+	seqPayload := []byte("0123456789abcdefghijklmnopqrstuvwxyzABCD") // 40 bytes
+	seqPath := filepath.Join(upDir, "seq-ephemeral.bin")
+	if err := os.WriteFile(seqPath, seqPayload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	createRes := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"seq-ephemeral.bin","singleUse":true,"ephemeral":true}`)
+	var link1 map[string]any
+	_ = json.NewDecoder(createRes.Body).Decode(&link1)
+	createRes.Body.Close()
+	tok1, _ := link1["token"].(string)
+	id1, _ := link1["id"].(string)
+
+	// Unsatisfiable / invalid Range requests return 416 without consuming quota.
+	for _, badRange := range []string{"bytes=40-50", "bytes=20-10", "bytes=abc-def", "bytes=0-5, 10-15"} {
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/share/"+tok1+"/download", nil)
+		req.Header.Set("Range", badRange)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusRequestedRangeNotSatisfiable {
+			t.Fatalf("range %q: expected 416, got %d", badRange, res.StatusCode)
+		}
+		if gotCR := res.Header.Get("Content-Range"); gotCR != "bytes */40" {
+			t.Fatalf("range %q: expected Content-Range bytes */40, got %q", badRange, gotCR)
+		}
+	}
+	if cur, ok := apiSrv.shares.GetByID(id1); !ok || cur.DownloadCount != 0 || cur.CompletedDownloads != 0 {
+		t.Fatalf("416 requests must not consume quota, got %+v", cur)
+	}
+
+	// Open SSE stream to verify download_completed and exhausted fire once after final chunk.
+	sseCtx, sseCancel := context.WithCancel(context.Background())
+	defer sseCancel()
+	sseReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, srv.URL+"/api/share/"+tok1+"/events", nil)
+	sseRes, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sseRes.Body.Close()
+	sseEvents := make(chan map[string]any, 16)
+	go func() {
+		sc := bufio.NewScanner(sseRes.Body)
+		for sc.Scan() {
+			line := sc.Text()
+			if strings.HasPrefix(line, "data: ") {
+				var ev map[string]any
+				if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &ev) == nil {
+					sseEvents <- ev
+				}
+			}
+		}
+		close(sseEvents)
+	}()
+
+	// Chunk 1: bytes=0-19 (first half).
+	req1, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/share/"+tok1+"/download", nil)
+	req1.Header.Set("Range", "bytes=0-19")
+	res1, err := http.DefaultClient.Do(req1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body1, _ := io.ReadAll(res1.Body)
+	res1.Body.Close()
+	if res1.StatusCode != http.StatusPartialContent || string(body1) != string(seqPayload[:20]) {
+		t.Fatalf("chunk 1: status=%d body=%q", res1.StatusCode, string(body1))
+	}
+	waitForShareCondition(t, 2*time.Second, "chunk 1 settlement", func() bool {
+		cur, ok := apiSrv.shares.GetByID(id1)
+		return ok && cur.ActiveDownloads == 0
+	})
+	if _, err := os.Stat(seqPath); err != nil {
+		t.Fatalf("ephemeral file must remain intact between sequential range chunks: %v", err)
+	}
+	if cur, ok := apiSrv.shares.GetByID(id1); !ok || cur.DownloadCount != 1 || cur.CompletedDownloads != 0 {
+		t.Fatalf("after chunk 1 expected downloadCount=1 completedDownloads=0, got %+v", cur)
+	}
+
+	// Chunk 2: bytes=20-39 (second half) completes full coverage -> purge + exhausted.
+	req2, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/share/"+tok1+"/download", nil)
+	req2.Header.Set("Range", "bytes=20-39")
+	res2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body2, _ := io.ReadAll(res2.Body)
+	res2.Body.Close()
+	if res2.StatusCode != http.StatusPartialContent || string(body2) != string(seqPayload[20:]) {
+		t.Fatalf("chunk 2: status=%d body=%q", res2.StatusCode, string(body2))
+	}
+	waitForShareCondition(t, 2*time.Second, "seq-ephemeral.bin purge after full byte coverage", func() bool {
+		_, err := os.Stat(seqPath)
+		return os.IsNotExist(err)
+	})
+	if cur, ok := apiSrv.shares.GetByID(id1); !ok || cur.DownloadCount != 1 || cur.CompletedDownloads != 1 {
+		t.Fatalf("after chunk 2 expected downloadCount=1 completedDownloads=1, got %+v", cur)
+	}
+
+	// Collect SSE statuses and verify download_completed and exhausted occurred once each.
+	var statuses []string
+	deadline := time.After(2 * time.Second)
+	for len(statuses) < 4 {
+		select {
+		case ev, ok := <-sseEvents:
+			if !ok {
+				goto doneSSE
+			}
+			if st, _ := ev["status"].(string); st != "" {
+				statuses = append(statuses, st)
+			}
+		case <-deadline:
+			goto doneSSE
+		}
+	}
+doneSSE:
+	completedCount, exhaustedCount := 0, 0
+	for _, st := range statuses {
+		if st == "download_completed" {
+			completedCount++
+		}
+		if st == "exhausted" {
+			exhaustedCount++
+		}
+	}
+	if completedCount != 1 || exhaustedCount != 1 {
+		t.Fatalf("expected 1 download_completed and 1 exhausted SSE event, got statuses=%v", statuses)
+	}
+
+	// Subsequent download must be 410 Gone.
+	afterRes, err := http.Get(srv.URL + "/api/share/" + tok1 + "/download")
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterRes.Body.Close()
+	if afterRes.StatusCode != http.StatusGone {
+		t.Fatalf("expected 410 Gone after completion, got %d", afterRes.StatusCode)
+	}
+
+	// 2. Out-of-order / media-player tail probe (bytes=-10) then head (bytes=0-29).
+	probePath := filepath.Join(upDir, "media-probe.bin")
+	_ = os.WriteFile(probePath, seqPayload, 0o644)
+	probeCreate := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"media-probe.bin","singleUse":true,"ephemeral":true}`)
+	var linkProbe map[string]any
+	_ = json.NewDecoder(probeCreate.Body).Decode(&linkProbe)
+	probeCreate.Body.Close()
+	tokProbe, _ := linkProbe["token"].(string)
+	idProbe, _ := linkProbe["id"].(string)
+
+	tailReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/share/"+tokProbe+"/download", nil)
+	tailReq.Header.Set("Range", "bytes=-10")
+	tailRes, err := http.DefaultClient.Do(tailReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tailBody, _ := io.ReadAll(tailRes.Body)
+	tailRes.Body.Close()
+	if tailRes.StatusCode != http.StatusPartialContent || string(tailBody) != string(seqPayload[30:]) {
+		t.Fatalf("tail probe: status=%d body=%q", tailRes.StatusCode, string(tailBody))
+	}
+	waitForShareCondition(t, 2*time.Second, "tail probe settlement", func() bool {
+		cur, ok := apiSrv.shares.GetByID(idProbe)
+		return ok && cur.ActiveDownloads == 0
+	})
+	if _, err := os.Stat(probePath); err != nil {
+		t.Fatalf("ephemeral file must remain intact after tail probe: %v", err)
+	}
+	if cur, ok := apiSrv.shares.GetByID(idProbe); !ok || cur.CompletedDownloads != 0 {
+		t.Fatalf("tail probe must not increment completedDownloads, got %+v", cur)
+	}
+
+	headReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/share/"+tokProbe+"/download", nil)
+	headReq.Header.Set("Range", "bytes=0-29")
+	headRes, err := http.DefaultClient.Do(headReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	headBody, _ := io.ReadAll(headRes.Body)
+	headRes.Body.Close()
+	if headRes.StatusCode != http.StatusPartialContent || string(headBody) != string(seqPayload[:30]) {
+		t.Fatalf("head chunk: status=%d body=%q", headRes.StatusCode, string(headBody))
+	}
+	waitForShareCondition(t, 2*time.Second, "media-probe.bin purge after full coalesced coverage", func() bool {
+		_, err := os.Stat(probePath)
+		return os.IsNotExist(err)
+	})
+
+	// 3. Parallel non-overlapping Range requests from one client consume 1 download and complete once.
+	parPath := filepath.Join(upDir, "parallel.bin")
+	_ = os.WriteFile(parPath, seqPayload, 0o644)
+	parCreate := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"parallel.bin","singleUse":true,"ephemeral":true}`)
+	var linkPar map[string]any
+	_ = json.NewDecoder(parCreate.Body).Decode(&linkPar)
+	parCreate.Body.Close()
+	tokPar, _ := linkPar["token"].(string)
+	idPar, _ := linkPar["id"].(string)
+
+	ranges := []string{"bytes=0-9", "bytes=10-19", "bytes=20-29", "bytes=30-39"}
+	var wg sync.WaitGroup
+	errs := make(chan error, len(ranges))
+	for _, rg := range ranges {
+		wg.Add(1)
+		go func(rangeHdr string) {
+			defer wg.Done()
+			r, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/share/"+tokPar+"/download", nil)
+			r.Header.Set("Range", rangeHdr)
+			resp, err := http.DefaultClient.Do(r)
+			if err != nil {
+				errs <- err
+				return
+			}
+			_, _ = io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusPartialContent {
+				errs <- errors.New("expected 206 for parallel range " + rangeHdr)
+			}
+		}(rg)
+	}
+	wg.Wait()
+	close(errs)
+	for e := range errs {
+		t.Fatal(e)
+	}
+	waitForShareCondition(t, 2*time.Second, "parallel.bin purge after all parallel ranges completed", func() bool {
+		_, err := os.Stat(parPath)
+		return os.IsNotExist(err)
+	})
+	if cur, ok := apiSrv.shares.GetByID(idPar); !ok || cur.DownloadCount != 1 || cur.CompletedDownloads != 1 {
+		t.Fatalf("parallel ranges expected downloadCount=1 completedDownloads=1, got %+v", cur)
+	}
+
+	// 4. Aborted 200 OK full download and aborted 206 chunk on single-use ephemeral links refund/release and allow retry.
+	abortPayload := bytes.Repeat([]byte("A"), 64*1024)
+	abortFullPath := filepath.Join(upDir, "abort-full.bin")
+	_ = os.WriteFile(abortFullPath, abortPayload, 0o644)
+	afCreate := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"abort-full.bin","singleUse":true,"ephemeral":true}`)
+	var linkAF map[string]any
+	_ = json.NewDecoder(afCreate.Body).Decode(&linkAF)
+	afCreate.Body.Close()
+	tokAF, _ := linkAF["token"].(string)
+	idAF, _ := linkAF["id"].(string)
+
+	abortReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:5050/api/share/"+tokAF+"/download", nil)
+	abortReq.RemoteAddr = "10.0.0.10:12345"
+	fw := &failingResponseWriter{failAfter: 1024}
+	apiSrv.Handler().ServeHTTP(fw, abortReq)
+
+	if _, err := os.Stat(abortFullPath); err != nil {
+		t.Fatalf("aborted 200 OK must leave ephemeral file intact: %v", err)
+	}
+	if cur, ok := apiSrv.shares.GetByID(idAF); !ok || cur.DownloadCount != 0 || cur.CompletedDownloads != 0 {
+		t.Fatalf("aborted 200 OK must refund downloadCount to 0, got %+v", cur)
+	}
+	// Retry succeeds and purges file.
+	retryRes, err := http.Get(srv.URL + "/api/share/" + tokAF + "/download")
+	if err != nil {
+		t.Fatal(err)
+	}
+	retryBody, _ := io.ReadAll(retryRes.Body)
+	retryRes.Body.Close()
+	if retryRes.StatusCode != http.StatusOK || len(retryBody) != len(abortPayload) {
+		t.Fatalf("retry after 200 abort failed: status=%d len=%d", retryRes.StatusCode, len(retryBody))
+	}
+	waitForShareCondition(t, 2*time.Second, "abort-full.bin purge after successful retry", func() bool {
+		_, err := os.Stat(abortFullPath)
+		return os.IsNotExist(err)
+	})
+
+	// Aborted 206 middle chunk releases in-flight reservation so retry succeeds without overlap.
+	abortRangePath := filepath.Join(upDir, "abort-range.bin")
+	_ = os.WriteFile(abortRangePath, abortPayload, 0o644)
+	arCreate := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"abort-range.bin","singleUse":true,"ephemeral":true}`)
+	var linkAR map[string]any
+	_ = json.NewDecoder(arCreate.Body).Decode(&linkAR)
+	arCreate.Body.Close()
+	tokAR, _ := linkAR["token"].(string)
+
+	// Commit first half [0, 32767].
+	rec1 := httptest.NewRecorder()
+	r1 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:5050/api/share/"+tokAR+"/download", nil)
+	r1.RemoteAddr = "10.0.0.11:12345"
+	r1.Header.Set("Range", "bytes=0-32767")
+	apiSrv.Handler().ServeHTTP(rec1, r1)
+	if rec1.Code != http.StatusPartialContent {
+		t.Fatalf("first half expected 206, got %d", rec1.Code)
+	}
+
+	// Abort second half [32768, 65535] mid-stream.
+	r2Abort := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:5050/api/share/"+tokAR+"/download", nil)
+	r2Abort.RemoteAddr = "10.0.0.11:12345"
+	r2Abort.Header.Set("Range", "bytes=32768-65535")
+	fw2 := &failingResponseWriter{failAfter: 512}
+	apiSrv.Handler().ServeHTTP(fw2, r2Abort)
+	if _, err := os.Stat(abortRangePath); err != nil {
+		t.Fatalf("aborted 206 chunk must leave ephemeral file intact: %v", err)
+	}
+
+	// Retry second half [32768, 65535] -> succeeds without overlap and purges!
+	rec2 := httptest.NewRecorder()
+	r2Retry := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:5050/api/share/"+tokAR+"/download", nil)
+	r2Retry.RemoteAddr = "10.0.0.11:12345"
+	r2Retry.Header.Set("Range", "bytes=32768-65535")
+	apiSrv.Handler().ServeHTTP(rec2, r2Retry)
+	if rec2.Code != http.StatusPartialContent || rec2.Body.Len() != 32768 {
+		t.Fatalf("retry of aborted 206 chunk failed: code=%d len=%d", rec2.Code, rec2.Body.Len())
+	}
+	if _, err := os.Stat(abortRangePath); !os.IsNotExist(err) {
+		t.Fatalf("expected abort-range.bin to purge after retry completed file, err=%v", err)
+	}
+
+	// 5. Multi-download link (maxDownloads=2) allows 2 distinct clients to complete and blocks 3rd with 410 Gone.
+	multiPath := filepath.Join(upDir, "multi-two.bin")
+	_ = os.WriteFile(multiPath, seqPayload, 0o644)
+	multiCreate := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"multi-two.bin","maxDownloads":2}`)
+	var linkMulti map[string]any
+	_ = json.NewDecoder(multiCreate.Body).Decode(&linkMulti)
+	multiCreate.Body.Close()
+	tokMulti, _ := linkMulti["token"].(string)
+
+	for _, ip := range []string{"10.0.0.21:1111", "10.0.0.22:2222"} {
+		for _, rg := range []string{"bytes=0-19", "bytes=20-39"} {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:5050/api/share/"+tokMulti+"/download", nil)
+			req.RemoteAddr = ip
+			req.Header.Set("Range", rg)
+			apiSrv.Handler().ServeHTTP(rec, req)
+			if rec.Code != http.StatusPartialContent {
+				t.Fatalf("client %s range %s expected 206, got %d", ip, rg, rec.Code)
+			}
+		}
+	}
+	rec3 := httptest.NewRecorder()
+	req3 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:5050/api/share/"+tokMulti+"/download", nil)
+	req3.RemoteAddr = "10.0.0.23:3333"
+	apiSrv.Handler().ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusGone {
+		t.Fatalf("3rd client on maxDownloads=2 expected 410 Gone, got %d", rec3.Code)
+	}
+
+	// 6. Aborted folder ZIP stream on single-use link refunds quota and allows retry.
+	zipDir := filepath.Join(upDir, "abort-zip-folder")
+	_ = os.MkdirAll(zipDir, 0o755)
+	_ = os.WriteFile(filepath.Join(zipDir, "payload.bin"), abortPayload, 0o644)
+	zipCreate := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"abort-zip-folder","singleUse":true}`)
+	var linkZip map[string]any
+	_ = json.NewDecoder(zipCreate.Body).Decode(&linkZip)
+	zipCreate.Body.Close()
+	tokZip, _ := linkZip["token"].(string)
+	idZip, _ := linkZip["id"].(string)
+
+	zipAbortReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:5050/api/share/"+tokZip+"/download", nil)
+	zipAbortReq.RemoteAddr = "10.0.0.30:4444"
+	fwZip := &failingResponseWriter{failAfter: 128}
+	apiSrv.Handler().ServeHTTP(fwZip, zipAbortReq)
+	if cur, ok := apiSrv.shares.GetByID(idZip); !ok || cur.DownloadCount != 0 || cur.CompletedDownloads != 0 {
+		t.Fatalf("aborted folder ZIP must refund downloadCount to 0, got %+v", cur)
+	}
+	zipRetryRec := httptest.NewRecorder()
+	zipRetryReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:5050/api/share/"+tokZip+"/download", nil)
+	zipRetryReq.RemoteAddr = "10.0.0.30:4444"
+	apiSrv.Handler().ServeHTTP(zipRetryRec, zipRetryReq)
+	if zipRetryRec.Code != http.StatusOK {
+		t.Fatalf("retry of folder ZIP after abort expected 200, got %d", zipRetryRec.Code)
+	}
+}
+
+func TestShareDownloadPayloadAndSSEHelpers(t *testing.T) {
+	unlimitedLink := share.Link{
+		ID:                 "link-unlimited",
+		Path:               "report.pdf",
+		Mode:               "send",
+		DownloadCount:      2,
+		CompletedDownloads: 1,
+		ActiveDownloads:    1,
+		MaxDownloads:       0,
+		SingleUse:          false,
+		Ephemeral:          false,
+	}
+	limitedLink := share.Link{
+		ID:                 "link-limited",
+		Path:               "secret.txt",
+		Mode:               "receive",
+		DownloadCount:      3,
+		CompletedDownloads: 3,
+		ActiveDownloads:    0,
+		MaxDownloads:       3,
+		SingleUse:          true,
+		Ephemeral:          true,
+	}
+
+	gotBroadcastNil := shareDownloadBroadcastPayload("consumed", unlimitedLink)
+	wantBroadcastNil := map[string]any{
+		"type":               "share_links_updated",
+		"action":             "consumed",
+		"id":                 "link-unlimited",
+		"path":               "report.pdf",
+		"downloadCount":      2,
+		"completedDownloads": 1,
+		"activeDownloads":    1,
+		"maxDownloads":       nil,
+		"singleUse":          false,
+		"ephemeral":          false,
+	}
+	if !reflect.DeepEqual(gotBroadcastNil, wantBroadcastNil) {
+		t.Fatalf("shareDownloadBroadcastPayload(nil maxDownloads) mismatch:\ngot:  %#v\nwant: %#v", gotBroadcastNil, wantBroadcastNil)
+	}
+
+	gotBroadcastLimited := shareDownloadBroadcastPayload("download_completed", limitedLink)
+	wantBroadcastLimited := map[string]any{
+		"type":               "share_links_updated",
+		"action":             "download_completed",
+		"id":                 "link-limited",
+		"path":               "secret.txt",
+		"downloadCount":      3,
+		"completedDownloads": 3,
+		"activeDownloads":    0,
+		"maxDownloads":       3,
+		"singleUse":          true,
+		"ephemeral":          true,
+	}
+	if !reflect.DeepEqual(gotBroadcastLimited, wantBroadcastLimited) {
+		t.Fatalf("shareDownloadBroadcastPayload(non-zero maxDownloads) mismatch:\ngot:  %#v\nwant: %#v", gotBroadcastLimited, wantBroadcastLimited)
+	}
+
+	gotSSENil := shareReceiptSSEPayload("download_started", "send", unlimitedLink)
+	wantSSENil := map[string]any{
+		"status":             "download_started",
+		"mode":               "send",
+		"downloadCount":      2,
+		"completedDownloads": 1,
+		"activeDownloads":    1,
+		"maxDownloads":       nil,
+		"singleUse":          false,
+		"ephemeral":          false,
+	}
+	if !reflect.DeepEqual(gotSSENil, wantSSENil) {
+		t.Fatalf("shareReceiptSSEPayload(nil maxDownloads) mismatch:\ngot:  %#v\nwant: %#v", gotSSENil, wantSSENil)
+	}
+
+	gotSSELimited := shareReceiptSSEPayload("revoked", limitedLink.Mode, limitedLink)
+	wantSSELimited := map[string]any{
+		"status":             "revoked",
+		"mode":               "receive",
+		"downloadCount":      3,
+		"completedDownloads": 3,
+		"activeDownloads":    0,
+		"maxDownloads":       3,
+		"singleUse":          true,
+		"ephemeral":          true,
+	}
+	if !reflect.DeepEqual(gotSSELimited, wantSSELimited) {
+		t.Fatalf("shareReceiptSSEPayload(non-zero maxDownloads) mismatch:\ngot:  %#v\nwant: %#v", gotSSELimited, wantSSELimited)
+	}
+
+	rec := httptest.NewRecorder()
+	writeSSEHeaders(rec)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("writeSSEHeaders status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	for header, want := range map[string]string{
+		"Content-Type":      "text/event-stream",
+		"Cache-Control":     "no-store",
+		"Connection":        "keep-alive",
+		"X-Accel-Buffering": "no",
+	} {
+		if got := rec.Header().Get(header); got != want {
+			t.Fatalf("writeSSEHeaders header %q = %q, want %q", header, got, want)
+		}
+	}
+
+	// Verify inactive-link SSE payloads preserve link mode and SSE headers for receive links.
+	srv, _, _, sec := newPhase4TestServer(t)
+	hostTok := sec.HostSecret()
+
+	createRes := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"receive","label":"Dropzone"}`)
+	if createRes.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 creating receive link, got %d", createRes.StatusCode)
+	}
+	var created map[string]any
+	_ = json.NewDecoder(createRes.Body).Decode(&created)
+	createRes.Body.Close()
+	linkID, _ := created["id"].(string)
+	tok, _ := created["token"].(string)
+
+	revRes := doHostJSON(t, http.MethodPatch, srv.URL+"/api/share-links/"+linkID, hostTok, `{"revoked":true}`)
+	revRes.Body.Close()
+	if revRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 revoking receive link, got %d", revRes.StatusCode)
+	}
+
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/share/"+tok+"/events", nil)
+	req.Header.Set("Accept", "text/event-stream")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for inactive receive SSE, got %d", res.StatusCode)
+	}
+	if res.Header.Get("Content-Type") != "text/event-stream" || res.Header.Get("Cache-Control") != "no-store" || res.Header.Get("X-Accel-Buffering") != "no" {
+		t.Fatalf("unexpected SSE headers on inactive receive link: %v", res.Header)
+	}
+	body, _ := io.ReadAll(res.Body)
+	lines := strings.Split(strings.TrimSpace(string(body)), "\n")
+	if len(lines) < 2 || lines[0] != "event: status" || !strings.HasPrefix(lines[1], "data: ") {
+		t.Fatalf("unexpected inactive SSE frame: %q", string(body))
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(lines[1], "data: ")), &payload); err != nil {
+		t.Fatalf("invalid inactive SSE JSON: %v", err)
+	}
+	if payload["status"] != "revoked" || payload["mode"] != "receive" || payload["maxDownloads"] != nil || payload["downloadCount"] != float64(0) || payload["completedDownloads"] != float64(0) || payload["activeDownloads"] != float64(0) || payload["singleUse"] != false || payload["ephemeral"] != false {
+		t.Fatalf("unexpected inactive receive SSE payload: %#v", payload)
 	}
 }

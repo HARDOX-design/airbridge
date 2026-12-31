@@ -92,6 +92,7 @@ const {
   getPublicUrl,
   createRequireOfficeAuth,
   isDownloadTokenAllowedRoute,
+  isShortcutTokenAllowedRoute,
   verifySessionToken,
   getNormalizedRemoteAddress,
   getPinLockoutInfo,
@@ -125,7 +126,10 @@ const {
 
 const { createInfoRouter, createServerInfoBuilder } = require('./routes/info');
 const { createNetworkSettingsRouter } = require('./routes/networkSettings');
-const { createOfficeRouter } = require('./routes/office');
+const {
+  createOfficeRouter,
+  createShortcutTokenHandler,
+} = require('./routes/office');
 const {
   createChatRouter,
   filterChatHistoryForClient,
@@ -3147,6 +3151,7 @@ async function updateHostClipboardSyncPolicy(patch = {}) {
   if (osClipboardPoller) {
     await osClipboardPoller.refresh({ reseed: resumed });
   }
+  trayController?.scheduleRefresh();
   return next;
 }
 
@@ -3317,6 +3322,7 @@ const requireOfficeAuthForFiles = createRequireOfficeAuth(
   () => stateStore.getState(),
   {
     allowDownloadToken: isDownloadTokenAllowedRoute,
+    allowShortcutToken: isShortcutTokenAllowedRoute,
   },
 );
 
@@ -3358,16 +3364,81 @@ function getTrayStateSnapshot() {
   const httpPort = activeHttpPort;
   const httpsPort = activeHttpsPort;
   const isSecEnabled = Boolean(state.officeSecurity?.enabled);
+  const devices = getUniqueDevices();
+  const hostClipboardSync = getHostClipboardSyncPolicy();
+  const allowClipboard = state.roomSettings?.allowClipboard !== false;
   return {
     port: httpPort,
     url: `http://${net.primaryIp}:${httpPort}`,
     httpsUrl: httpsPort ? `https://${net.primaryIp}:${httpsPort}` : undefined,
-    connectedCount: getUniqueDevices().length,
+    connectedCount: devices.length,
+    peers: devices.map((dev) => ({
+      id: typeof dev.id === 'string' ? dev.id : '',
+      name:
+        typeof dev.roomAlias === 'string' && dev.roomAlias.trim()
+          ? dev.roomAlias.trim()
+          : typeof dev.name === 'string'
+            ? dev.name
+            : '',
+      os: typeof dev.os === 'string' ? dev.os : '',
+      deviceType: typeof dev.deviceType === 'string' ? dev.deviceType : '',
+    })),
+    hostClipboardSync: {
+      paused: Boolean(hostClipboardSync?.paused === true),
+      excludePasswords: hostClipboardSync?.excludePasswords !== false,
+    },
+    roomSettings: {
+      allowClipboard,
+    },
     officeSecurity: {
       enabled: isSecEnabled,
       pin: isSecEnabled ? state.officeSecurity?.pin : undefined,
     },
   };
+}
+
+async function shareHostClipboardText(text) {
+  const clipItem = {
+    id: generateClipboardItemId(),
+    kind: 'text',
+    text,
+    from: getSanitizedHostname(),
+    timestamp: Date.now(),
+    isUrl: /^https?:\/\//i.test(text.trim()),
+    isPhone: /^\+?[0-9\s-]{7,15}$/.test(text.trim()),
+  };
+  lastSyncedOsClip = text;
+  await stateStore.recordClipboardItem(clipItem);
+  broadcast({
+    type: 'clipboard_sync',
+    payload: clipItem,
+  });
+  return clipItem;
+}
+
+async function updateRoomClipboardSetting(allowClipboard) {
+  const state = stateStore.getState();
+  if (!state.roomSettings || typeof state.roomSettings !== 'object') {
+    state.roomSettings = {
+      roomName: 'AirBridge Room',
+      maxParticipants: 0,
+      allowUploads: true,
+      allowChat: true,
+      allowClipboard: true,
+      collisionPolicy: 'auto_suffix',
+      requireReceiveReview: false,
+      allowRemoteMediaControl: false,
+    };
+  }
+  state.roomSettings.allowClipboard = Boolean(allowClipboard);
+  await stateStore.save();
+  osClipboardPoller?.refresh();
+  broadcast({
+    type: 'room_settings_updated',
+    roomSettings: state.roomSettings,
+  });
+  trayController.scheduleRefresh();
+  return state.roomSettings.allowClipboard;
 }
 
 const trayController = createTrayController({
@@ -3378,6 +3449,11 @@ const trayController = createTrayController({
   getStateSnapshot: getTrayStateSnapshot,
   getAutostartStatus: () => autostart.getAutostartStatus(),
   getHostToken: () => BOOT_HOST_SECRET,
+  sendToDevice,
+  getHostName: () => getSanitizedHostname(),
+  shareClipboardText: shareHostClipboardText,
+  updateHostClipboardSync: updateHostClipboardSyncPolicy,
+  updateRoomClipboard: updateRoomClipboardSetting,
 });
 
 const serverLifecycle = createServerLifecycleManager({
@@ -3505,6 +3581,7 @@ app.use(
           force: true,
         });
       }
+      trayController.scheduleRefresh();
     },
     onOfficeSecurityUpdated: () => {
       trayController.scheduleRefresh();
@@ -3540,6 +3617,9 @@ app.use(
     },
     getHostClipboardSyncPolicy,
     updateHostClipboardSyncPolicy,
+    onHostClipboardSyncUpdated: () => {
+      trayController.scheduleRefresh();
+    },
   }),
 );
 
@@ -3619,6 +3699,7 @@ app.use(
   }),
 );
 
+app.post('/api/shortcut-token', createShortcutTokenHandler(stateStore));
 app.use('/api', requireOfficeAuthForFiles, filesRouter);
 
 // Minimal accessible fallback for /join when the built frontend (publicDir/index.html) is absent
