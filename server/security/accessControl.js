@@ -89,10 +89,10 @@ function isAuthorizedRequest(req, state, options = {}) {
     typeof req.query.dlToken === 'string'
       ? req.query.dlToken
       : '';
-  const dlPayload =
-    !isPinAuthed && rawDlToken
-      ? verifyDownloadToken(rawDlToken, getNormalizedRemoteAddress(req))
-      : null;
+  // Always verify outside user-controlled presence checks
+  const dlPayload = !isPinAuthed
+    ? verifyDownloadToken(rawDlToken, getNormalizedRemoteAddress(req))
+    : null;
   if (dlPayload) {
     isPinAuthed = true;
   }

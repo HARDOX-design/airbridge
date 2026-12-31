@@ -1471,7 +1471,6 @@ function ensureSelfSignedCert(ips, options = {}) {
           generator = 'openssl';
         } catch (opensslErr) {
           cleanupTempFilesSync([tmpKey, tmpCsr, tmpExt, tmpLeafCert]);
-          opensslFailedThisCall = true;
           fallbackReason = recordOpensslFailure(opensslEnvKey, opensslErr);
         }
       }
@@ -1727,7 +1726,6 @@ async function ensureSelfSignedCertAsyncImpl(sslDir, sanList, sanStr, options) {
           generator = 'openssl';
         } catch (opensslErr) {
           await cleanupTempFilesAsync([tmpKey, tmpCsr, tmpExt, tmpLeafCert]);
-          opensslFailedThisCall = true;
           fallbackReason = recordOpensslFailure(opensslEnvKey, opensslErr);
         }
       }
