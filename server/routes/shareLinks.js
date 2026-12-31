@@ -344,8 +344,79 @@ async function resolveDirectoryStatsAsync(
   return {
     totalSize: filteredSize,
     fileCount: filteredEntries.length,
+    excludedCount: baseStats.entries.length - filteredEntries.length,
     entries: filteredEntries,
   };
+}
+
+function validateShareSubPath(raw, { allowEmpty = false } = {}) {
+  if (raw === undefined || raw === null || raw === '') {
+    return allowEmpty
+      ? { ok: true, subPath: '' }
+      : {
+          ok: false,
+          httpStatus: 400,
+          status: 'bad_request',
+          error: 'Invalid path',
+        };
+  }
+  if (typeof raw !== 'string') {
+    return {
+      ok: false,
+      httpStatus: 400,
+      status: 'bad_request',
+      error: 'Invalid path',
+    };
+  }
+  if (raw.includes('\0') || raw.includes('\\')) {
+    return {
+      ok: false,
+      httpStatus: 400,
+      status: 'bad_request',
+      error: 'Invalid path',
+    };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return allowEmpty
+      ? { ok: true, subPath: '' }
+      : {
+          ok: false,
+          httpStatus: 400,
+          status: 'bad_request',
+          error: 'Invalid path',
+        };
+  }
+  if (trimmed.startsWith('/') || /^[a-zA-Z]:/.test(trimmed)) {
+    return {
+      ok: false,
+      httpStatus: 400,
+      status: 'bad_request',
+      error: 'Invalid path',
+    };
+  }
+  const segments = trimmed.split('/');
+  const cleanSegments = [];
+  for (const seg of segments) {
+    if (!seg || seg === '.' || seg === '..') {
+      return {
+        ok: false,
+        httpStatus: 400,
+        status: 'bad_request',
+        error: 'Invalid path',
+      };
+    }
+    if (seg.startsWith('.')) {
+      return {
+        ok: false,
+        httpStatus: 403,
+        status: 'forbidden',
+        error: 'Forbidden path',
+      };
+    }
+    cleanSegments.push(seg);
+  }
+  return { ok: true, subPath: cleanSegments.join('/') };
 }
 
 async function resolveVaultTarget(uploadsDir, rawRelPath, options = {}) {
@@ -1808,6 +1879,148 @@ function createShareLinksPublicRouter({
     return { ok: true, index: null };
   }
 
+  function isTargetedFileRestricted(relFromUploads) {
+    if (
+      !relFromUploads ||
+      !stateStore ||
+      typeof stateStore.getTargetedFile !== 'function'
+    ) {
+      return false;
+    }
+    return isRestrictedTargetedMeta(stateStore.getTargetedFile(relFromUploads));
+  }
+
+  async function resolveScopedFolderSubPath(
+    req,
+    selected,
+    subPath,
+    { verifiedDirs = new Set(), expectDirectory = false } = {},
+  ) {
+    if (!selected || !selected.item || !selected.item.isDirectory) {
+      return {
+        ok: false,
+        httpStatus: 400,
+        status: 'bad_request',
+        error: 'Subpaths are only supported for shared folders',
+      };
+    }
+    const folderRootFull = path.resolve(selected.resolved.fullPath);
+    if (!subPath) {
+      if (expectDirectory) {
+        return {
+          ok: true,
+          subPath: '',
+          fullPath: folderRootFull,
+          relFromUploads: selected.resolved.relPath,
+          stat: selected.stat,
+          name: selected.item.name,
+        };
+      }
+      return {
+        ok: false,
+        httpStatus: 400,
+        status: 'bad_request',
+        error: 'File path is required',
+      };
+    }
+
+    const uploadsRoot = selected.resolved.ROOT;
+    const realRoot = await resolveVaultRealRootAsync(uploadsRoot);
+    const combinedRel = `${selected.resolved.relPath}/${subPath}`;
+    const resolved = await resolveVaultTarget(uploadsRoot, combinedRel, {
+      realRoot,
+      verifiedDirs,
+      includeStat: true,
+    });
+    if (!resolved.ok) {
+      if (resolved.symlinkBlocked) {
+        recordSecurityEvent('symlink_blocked', {
+          ip: getNormalizedRemoteAddress(req),
+          detail: `Scoped share subpath blocked symlink: ${combinedRel.slice(0, 80)}`,
+        });
+      }
+      return {
+        ok: false,
+        httpStatus: resolved.status === 403 ? 403 : 400,
+        status: resolved.status === 403 ? 'forbidden' : 'bad_request',
+        error: resolved.error || 'Invalid path',
+      };
+    }
+
+    const resolvedFull = path.resolve(resolved.fullPath);
+    if (!resolvedFull.startsWith(folderRootFull + path.sep)) {
+      return {
+        ok: false,
+        httpStatus: 403,
+        status: 'forbidden',
+        error: 'Access denied',
+      };
+    }
+
+    const stat = resolved.stat;
+    if (!stat) {
+      return {
+        ok: false,
+        httpStatus: 404,
+        status: 'not_found',
+        error: 'The requested item was not found',
+      };
+    }
+    if (stat.isSymbolicLink()) {
+      return {
+        ok: false,
+        httpStatus: 403,
+        status: 'forbidden',
+        error: 'Access denied',
+      };
+    }
+
+    if (expectDirectory) {
+      if (!stat.isDirectory()) {
+        return {
+          ok: false,
+          httpStatus: 400,
+          status: 'bad_request',
+          error: 'Path is not a directory',
+        };
+      }
+    } else {
+      if (stat.isDirectory()) {
+        return {
+          ok: false,
+          httpStatus: 400,
+          status: 'bad_request',
+          error: 'Folders cannot be accessed as a single file',
+        };
+      }
+      if (!stat.isFile()) {
+        return {
+          ok: false,
+          httpStatus: 403,
+          status: 'forbidden',
+          error: 'Only regular files can be accessed',
+        };
+      }
+      if (isTargetedFileRestricted(resolved.relPath)) {
+        return {
+          ok: false,
+          httpStatus: 404,
+          status: 'not_found',
+          error: 'The requested item was not found',
+        };
+      }
+    }
+
+    return {
+      ok: true,
+      subPath,
+      fullPath: resolvedFull,
+      relFromUploads: resolved.relPath,
+      stat,
+      name: path.basename(resolvedFull),
+    };
+  }
+
   // Public metadata endpoint (strictly scoped to shared items or receive dropbox)
   router.get('/:token/meta', async (req, res) => {
     const guarded = await guardPublicShareRequest(req, res);
@@ -1929,6 +2142,154 @@ function createShareLinksPublicRouter({
       uploadCount: 0,
       verified,
       ...(httpsPort ? { httpsPort } : {}),
+    });
+  });
+
+  // Public scoped directory entries endpoint for lazy folder browsing (requires valid PIN)
+  router.get('/:token/entries', async (req, res) => {
+    const onEntriesGuardError = (err) => {
+      setNoStoreHeaders(res);
+      return sendJsonShareError(res, err);
+    };
+    const guarded = await guardScopedSendShareRequest(req, res, {
+      onError: onEntriesGuardError,
+      requireItemForBundle: true,
+      missingItemError: 'Specify an item index to browse a folder in a bundle',
+    });
+    if (!guarded) return;
+    const { live, requestedItemIndex } = guarded;
+
+    const selected = live.selectedItem || live.items[0];
+    if (!selected || !selected.item.isDirectory) {
+      setNoStoreHeaders(res);
+      return res.status(400).json({
+        status: 'bad_request',
+        error: 'Only shared folders can be browsed',
+      });
+    }
+
+    const subPathCheck = validateShareSubPath(req.query?.path, {
+      allowEmpty: true,
+    });
+    if (!subPathCheck.ok) {
+      return onEntriesGuardError(subPathCheck);
+    }
+
+    const verifiedDirs =
+      live.verifiedDirs instanceof Set ? live.verifiedDirs : new Set();
+    const targetDir = await resolveScopedFolderSubPath(
+      req,
+      selected,
+      subPathCheck.subPath,
+      { verifiedDirs, expectDirectory: true },
+    );
+    if (!targetDir.ok) {
+      return onEntriesGuardError(targetDir);
+    }
+
+    let dirents;
+    try {
+      dirents = await fs.promises.readdir(targetDir.fullPath, {
+        withFileTypes: true,
+      });
+    } catch (err) {
+      setNoStoreHeaders(res);
+      if (err && err.code === 'ENOENT') {
+        return res.status(404).json({
+          status: 'not_found',
+          error: 'The requested folder was not found',
+        });
+      }
+      return res.status(500).json({
+        status: 'error',
+        error: 'Failed to read shared folder entries',
+      });
+    }
+
+    const folderRootFull = path.resolve(selected.resolved.fullPath);
+    const uploadsRoot = selected.resolved.ROOT;
+    const entries = [];
+
+    for (const dirent of dirents) {
+      const entryName = dirent.name;
+      if (!entryName || entryName.startsWith('.') || dirent.isSymbolicLink()) {
+        continue;
+      }
+      const childFullPath = path.resolve(targetDir.fullPath, entryName);
+      if (!childFullPath.startsWith(folderRootFull + path.sep)) {
+        continue;
+      }
+      const childSubPath = targetDir.subPath
+        ? `${targetDir.subPath}/${entryName}`
+        : entryName;
+      const childRelFromUploads = `${selected.resolved.relPath}/${childSubPath}`;
+
+      let childStat;
+      try {
+        childStat = await fs.promises.lstat(childFullPath);
+      } catch {
+        continue;
+      }
+      if (childStat.isSymbolicLink()) {
+        continue;
+      }
+
+      if (childStat.isDirectory()) {
+        const isSafeDir = await isSafeVaultPathAsync(
+          uploadsRoot,
+          childFullPath,
+          { verifiedDirs },
+        );
+        if (!isSafeDir) {
+          continue;
+        }
+        const dirStats = await resolveDirectoryStatsAsync(
+          childFullPath,
+          childStat.mtimeMs,
+          getDirectoryStatsAsync,
+          {
+            rootDir: uploadsRoot,
+            stateStore,
+            excludeTargeted: true,
+          },
+        );
+        if (dirStats.excludedCount > 0 && dirStats.fileCount === 0) {
+          continue;
+        }
+        entries.push({
+          name: entryName,
+          path: childSubPath,
+          isDirectory: true,
+          size: dirStats.totalSize,
+          fileCount: dirStats.fileCount,
+        });
+      } else if (childStat.isFile()) {
+        if (isTargetedFileRestricted(childRelFromUploads)) {
+          continue;
+        }
+        entries.push({
+          name: entryName,
+          path: childSubPath,
+          isDirectory: false,
+          size: childStat.size,
+          fileCount: null,
+        });
+      }
+    }
+
+    entries.sort((a, b) => {
+      if (a.isDirectory !== b.isDirectory) {
+        return a.isDirectory ? -1 : 1;
+      }
+      return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+    });
+
+    setNoStoreHeaders(res);
+    return res.json({
+      itemIndex: requestedItemIndex,
+      rootName: selected.item.name,
+      path: targetDir.subPath,
+      entries,
     });
   });
 
@@ -2097,6 +2458,7 @@ function createShareLinksPublicRouter({
         });
       }
       let itemIndex = null;
+      let subPath = null;
       let summary = '';
       let uploadManifest = null;
 
@@ -2118,7 +2480,51 @@ function createShareLinksPublicRouter({
             });
           }
           itemIndex = parsedIdx;
-          const targetEntry = live.items[parsedIdx];
+        }
+
+        const hasSubPath =
+          body.path !== undefined && body.path !== null && body.path !== '';
+        if (hasSubPath) {
+          if (link.isBundle && live.items.length > 1 && itemIndex === null) {
+            return res.status(400).json({
+              error:
+                'Specify an item index to request access to a file inside a bundle folder',
+              errorCode: 'SHARE_INVALID_ITEM_INDEX',
+            });
+          }
+          const subPathCheck = validateShareSubPath(body.path, {
+            allowEmpty: false,
+          });
+          if (!subPathCheck.ok) {
+            return res.status(subPathCheck.httpStatus).json({
+              error: subPathCheck.error,
+              status: subPathCheck.status,
+            });
+          }
+          const targetFolderEntry =
+            itemIndex !== null ? live.items[itemIndex] : live.items[0];
+          const resolvedChild = await resolveScopedFolderSubPath(
+            req,
+            targetFolderEntry,
+            subPathCheck.subPath,
+            {
+              verifiedDirs:
+                live.verifiedDirs instanceof Set
+                  ? live.verifiedDirs
+                  : new Set(),
+              expectDirectory: false,
+            },
+          );
+          if (!resolvedChild.ok) {
+            return res.status(resolvedChild.httpStatus).json({
+              error: resolvedChild.error,
+              status: resolvedChild.status,
+            });
+          }
+          subPath = resolvedChild.subPath;
+          summary = `${resolvedChild.name} (${formatBytesCompact(resolvedChild.stat.size)})`;
+        } else if (itemIndex !== null) {
+          const targetEntry = live.items[itemIndex];
           summary = `${targetEntry.item.name} (${formatBytesCompact(targetEntry.item.size)})`;
         } else if (link.isBundle) {
           summary = `Download All (${live.items.length} ${live.items.length === 1 ? 'file' : 'files'})`;
@@ -2163,6 +2569,7 @@ function createShareLinksPublicRouter({
         deviceLabel,
         action,
         itemIndex,
+        subPath,
         summary,
         uploadManifest,
         forceRequireApproval:
@@ -2239,6 +2646,32 @@ function createShareLinksPublicRouter({
     if (!guarded) return;
     const { link, live, clientIp, requestedItemIndex } = guarded;
 
+    const rawRequestedSubPath = req.query?.path;
+    const hasRequestedSubPath =
+      rawRequestedSubPath !== undefined && rawRequestedSubPath !== '';
+    let requestedSubPath = null;
+    if (hasRequestedSubPath) {
+      if (
+        link.isBundle &&
+        live.items.length > 1 &&
+        requestedItemIndex === null
+      ) {
+        return onDownloadGuardError({
+          httpStatus: 400,
+          status: 'bad_request',
+          error:
+            'Specify an item index to download a file inside a bundle folder',
+        });
+      }
+      const subPathCheck = validateShareSubPath(rawRequestedSubPath, {
+        allowEmpty: false,
+      });
+      if (!subPathCheck.ok) {
+        return onDownloadGuardError(subPathCheck);
+      }
+      requestedSubPath = subPathCheck.subPath;
+    }
+
     if (!link.autoAccept) {
       const approvalToken = extractShareApproval(req);
       if (
@@ -2248,6 +2681,7 @@ function createShareLinksPublicRouter({
           clientIp,
           'download',
           requestedItemIndex,
+          { expectedSubPath: requestedSubPath },
         )
       ) {
         return sendDownloadError(req, res, {
@@ -2408,6 +2842,34 @@ function createShareLinksPublicRouter({
       return true;
     };
 
+    if (requestedSubPath !== null) {
+      const selectedFolder =
+        requestedItemIndex !== null
+          ? live.selectedItem || live.items[requestedItemIndex]
+          : live.selectedItem || live.items[0];
+      const resolvedChild = await resolveScopedFolderSubPath(
+        req,
+        selectedFolder,
+        requestedSubPath,
+        {
+          verifiedDirs:
+            live.verifiedDirs instanceof Set ? live.verifiedDirs : new Set(),
+          expectDirectory: false,
+        },
+      );
+      if (!resolvedChild.ok) {
+        return onDownloadGuardError(resolvedChild);
+      }
+      return serveScopedFile(req, res, resolvedChild.relFromUploads, {
+        onConsumeDownload,
+        resolvedEntry: {
+          fullPath: resolvedChild.fullPath,
+          relFromUploads: resolvedChild.relFromUploads,
+          stat: resolvedChild.stat,
+        },
+      });
+    }
+
     if (requestedItemIndex !== null) {
       const selected = live.selectedItem || live.items[requestedItemIndex];
       if (selected.item.isDirectory) {
@@ -2556,6 +3018,20 @@ function createShareLinksPublicRouter({
     if (!guarded) return;
     const { link, live, clientIp, requestedItemIndex } = guarded;
 
+    const rawRequestedSubPath = req.query?.path;
+    const hasRequestedSubPath =
+      rawRequestedSubPath !== undefined && rawRequestedSubPath !== '';
+    let requestedSubPath = null;
+    if (hasRequestedSubPath) {
+      const subPathCheck = validateShareSubPath(rawRequestedSubPath, {
+        allowEmpty: false,
+      });
+      if (!subPathCheck.ok) {
+        return onHeaderGuardError(subPathCheck);
+      }
+      requestedSubPath = subPathCheck.subPath;
+    }
+
     if (!link.autoAccept) {
       const approvalToken = extractShareApproval(req);
       if (
@@ -2565,6 +3041,7 @@ function createShareLinksPublicRouter({
           clientIp,
           'download',
           requestedItemIndex,
+          { expectedSubPath: requestedSubPath },
         )
       ) {
         return onHeaderGuardError({
@@ -2576,16 +3053,38 @@ function createShareLinksPublicRouter({
     }
 
     const selected = live.selectedItem || live.items[0];
-    if (!selected || selected.item.isDirectory) {
-      setNoStoreHeaders(res);
-      return res.status(400).json({
-        status: 'bad_request',
-        error: 'Folders do not have an encrypted header',
-      });
+    let targetFullPath = null;
+    let targetName = '';
+    if (requestedSubPath !== null) {
+      const resolvedChild = await resolveScopedFolderSubPath(
+        req,
+        selected,
+        requestedSubPath,
+        {
+          verifiedDirs:
+            live.verifiedDirs instanceof Set ? live.verifiedDirs : new Set(),
+          expectDirectory: false,
+        },
+      );
+      if (!resolvedChild.ok) {
+        return onHeaderGuardError(resolvedChild);
+      }
+      targetFullPath = resolvedChild.fullPath;
+      targetName = resolvedChild.name;
+    } else {
+      if (!selected || selected.item.isDirectory) {
+        setNoStoreHeaders(res);
+        return res.status(400).json({
+          status: 'bad_request',
+          error: 'Folders do not have an encrypted header',
+        });
+      }
+      targetFullPath = selected.resolved.fullPath;
+      targetName = selected.item.name;
     }
 
     if (
-      !String(selected.item.name || '')
+      !String(targetName || '')
         .trim()
         .toLowerCase()
         .endsWith('.abenc')
@@ -2599,7 +3098,7 @@ function createShareLinksPublicRouter({
 
     let fh = null;
     try {
-      fh = await fs.promises.open(selected.resolved.fullPath, 'r');
+      fh = await fs.promises.open(targetFullPath, 'r');
       const fixedBuf = Buffer.alloc(ABENC2_FIXED_PREFIX_BYTES);
       let fixedRead = 0;
       while (fixedRead < ABENC2_FIXED_PREFIX_BYTES) {
@@ -2679,6 +3178,9 @@ function createShareLinksPublicRouter({
       res.setHeader('Content-Type', 'application/octet-stream');
       res.setHeader('Content-Length', String(prefixBytesLength));
       res.setHeader('X-Content-Type-Options', 'nosniff');
+      if (req.method === 'HEAD') {
+        return res.status(200).end();
+      }
       return res.status(200).send(prefixBuf);
     } catch (err) {
       setNoStoreHeaders(res);
@@ -2700,6 +3202,11 @@ function createShareLinksPublicRouter({
   };
 
   router.get(
+    '/:token/encrypted-header',
+    encryptedHeaderLimiter,
+    handleScopedEncryptedHeader,
+  );
+  router.head(
     '/:token/encrypted-header',
     encryptedHeaderLimiter,
     handleScopedEncryptedHeader,
@@ -2750,17 +3257,55 @@ function createShareLinksPublicRouter({
     const { live } = guarded;
 
     const selected = live.selectedItem || live.items[0];
+    const rawRequestedSubPath = req.query?.path;
+    const hasRequestedSubPath =
+      rawRequestedSubPath !== undefined && rawRequestedSubPath !== '';
 
-    if (!selected || selected.item.isDirectory) {
-      setNoStoreHeaders(res);
-      return res.status(400).json({
-        status: 'bad_request',
-        error: 'Folders cannot be previewed inline',
+    let targetRelPath = '';
+    let targetFullPath = '';
+    let targetStat = null;
+    let targetName = '';
+
+    if (hasRequestedSubPath) {
+      const subPathCheck = validateShareSubPath(rawRequestedSubPath, {
+        allowEmpty: false,
       });
+      if (!subPathCheck.ok) {
+        return onPreviewGuardError(subPathCheck);
+      }
+      const resolvedChild = await resolveScopedFolderSubPath(
+        req,
+        selected,
+        subPathCheck.subPath,
+        {
+          verifiedDirs:
+            live.verifiedDirs instanceof Set ? live.verifiedDirs : new Set(),
+          expectDirectory: false,
+        },
+      );
+      if (!resolvedChild.ok) {
+        return onPreviewGuardError(resolvedChild);
+      }
+      targetRelPath = resolvedChild.relFromUploads;
+      targetFullPath = resolvedChild.fullPath;
+      targetStat = resolvedChild.stat;
+      targetName = resolvedChild.name;
+    } else {
+      if (!selected || selected.item.isDirectory) {
+        setNoStoreHeaders(res);
+        return res.status(400).json({
+          status: 'bad_request',
+          error: 'Folders cannot be previewed inline',
+        });
+      }
+      targetRelPath = selected.item.relPath;
+      targetFullPath = selected.resolved.fullPath;
+      targetStat = selected.stat;
+      targetName = selected.item.name;
     }
 
     if (
-      String(selected.item.name || '')
+      String(targetName || '')
         .trim()
         .toLowerCase()
         .endsWith('.abenc')
@@ -2772,12 +3317,12 @@ function createShareLinksPublicRouter({
       });
     }
 
-    return serveScopedFile(req, res, selected.item.relPath, {
+    return serveScopedFile(req, res, targetRelPath, {
       inlineSafe: true,
       resolvedEntry: {
-        fullPath: selected.resolved.fullPath,
-        relFromUploads: selected.resolved.relPath,
-        stat: selected.stat,
+        fullPath: targetFullPath,
+        relFromUploads: targetRelPath,
+        stat: targetStat,
       },
     });
   };

@@ -1646,5 +1646,13 @@
   "ws.mediaErrorRateLimited": "Trop de requêtes de contrôle média. Veuillez patienter.",
   "ws.mediaErrorUnavailable": "Ce contrôle média ou volume est indisponible sur l’hôte",
   "ws.mediaErrorInvalid": "Commande média ou volume invalide",
-  "ws.mediaErrorFailed": "Impossible de mettre à jour le média ou le volume de l’hôte"
+  "ws.mediaErrorFailed": "Impossible de mettre à jour le média ou le volume de l’hôte",
+  "shareDownload.browseFolder": "Parcourir",
+  "shareDownload.hideFolder": "Masquer",
+  "shareDownload.browseFolderAria": "Parcourir le dossier {{name}}",
+  "shareDownload.folderBreadcrumbAria": "Chemin du dossier",
+  "shareDownload.openFolderAria": "Ouvrir le dossier {{name}}",
+  "shareDownload.emptyFolder": "Ce dossier est vide.",
+  "shareDownload.folderLoadError": "Impossible de charger le contenu du dossier.",
+  "shareDownload.folderItemCount": "{count} éléments"
 }

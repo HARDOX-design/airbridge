@@ -1646,5 +1646,13 @@
   "ws.mediaErrorRateLimited": "Zu viele Mediensteuerungs-Anfragen. Bitte kurz warten.",
   "ws.mediaErrorUnavailable": "Diese Medien- oder Lautstärkesteuerung ist auf dem Host nicht verfügbar",
   "ws.mediaErrorInvalid": "Ungültiger Medien- oder Lautstärkebefehl",
-  "ws.mediaErrorFailed": "Host-Medien oder Lautstärke konnten nicht aktualisiert werden"
+  "ws.mediaErrorFailed": "Host-Medien oder Lautstärke konnten nicht aktualisiert werden",
+  "shareDownload.browseFolder": "Durchsuchen",
+  "shareDownload.hideFolder": "Ausblenden",
+  "shareDownload.browseFolderAria": "Ordner {{name}} durchsuchen",
+  "shareDownload.folderBreadcrumbAria": "Ordnerpfad",
+  "shareDownload.openFolderAria": "Ordner {{name}} öffnen",
+  "shareDownload.emptyFolder": "Dieser Ordner ist leer.",
+  "shareDownload.folderLoadError": "Ordnerinhalt konnte nicht geladen werden.",
+  "shareDownload.folderItemCount": "{count} Elemente"
 }

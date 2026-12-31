@@ -1646,5 +1646,13 @@
   "ws.mediaErrorRateLimited": "媒体控制请求过于频繁，请稍候再试。",
   "ws.mediaErrorUnavailable": "主机不支持此媒体或音量控制功能",
   "ws.mediaErrorInvalid": "无效的媒体或音量指令",
-  "ws.mediaErrorFailed": "更新主机媒体或音量失败"
+  "ws.mediaErrorFailed": "更新主机媒体或音量失败",
+  "shareDownload.browseFolder": "浏览",
+  "shareDownload.hideFolder": "隐藏",
+  "shareDownload.browseFolderAria": "浏览文件夹 {{name}}",
+  "shareDownload.folderBreadcrumbAria": "文件夹路径",
+  "shareDownload.openFolderAria": "打开文件夹 {{name}}",
+  "shareDownload.emptyFolder": "此文件夹为空。",
+  "shareDownload.folderLoadError": "无法加载文件夹内容。",
+  "shareDownload.folderItemCount": "{count} 项"
 }

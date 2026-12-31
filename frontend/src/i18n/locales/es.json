@@ -1646,5 +1646,13 @@
   "ws.mediaErrorRateLimited": "Demasiadas solicitudes de control multimedia. Espera un momento.",
   "ws.mediaErrorUnavailable": "Este control de multimedia o volumen no está disponible en el anfitrión",
   "ws.mediaErrorInvalid": "Comando de multimedia o volumen no válido",
-  "ws.mediaErrorFailed": "No se pudo actualizar la reproducción o el volumen del anfitrión"
+  "ws.mediaErrorFailed": "No se pudo actualizar la reproducción o el volumen del anfitrión",
+  "shareDownload.browseFolder": "Explorar",
+  "shareDownload.hideFolder": "Ocultar",
+  "shareDownload.browseFolderAria": "Explorar carpeta {{name}}",
+  "shareDownload.folderBreadcrumbAria": "Ruta de la carpeta",
+  "shareDownload.openFolderAria": "Abrir carpeta {{name}}",
+  "shareDownload.emptyFolder": "Esta carpeta está vacía.",
+  "shareDownload.folderLoadError": "No se pudo cargar el contenido de la carpeta.",
+  "shareDownload.folderItemCount": "{count} elementos"
 }

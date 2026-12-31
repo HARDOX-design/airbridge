@@ -1646,5 +1646,13 @@
   "ws.mediaErrorRateLimited": "طلبات تحكم كثيرة جدًا. يرجى الانتظار لحظة.",
   "ws.mediaErrorUnavailable": "هذا التحكم في الوسائط أو الصوت غير متوفر على المضيف",
   "ws.mediaErrorInvalid": "أمر وسائط أو صوت غير صالح",
-  "ws.mediaErrorFailed": "فشل تحديث وسائط أو صوت المضيف"
+  "ws.mediaErrorFailed": "فشل تحديث وسائط أو صوت المضيف",
+  "shareDownload.browseFolder": "تصفح",
+  "shareDownload.hideFolder": "إخفاء",
+  "shareDownload.browseFolderAria": "تصفح المجلد {{name}}",
+  "shareDownload.folderBreadcrumbAria": "مسار المجلد",
+  "shareDownload.openFolderAria": "فتح المجلد {{name}}",
+  "shareDownload.emptyFolder": "هذا المجلد فارغ.",
+  "shareDownload.folderLoadError": "تعذر تحميل محتويات المجلد.",
+  "shareDownload.folderItemCount": "{count} عناصر"
 }

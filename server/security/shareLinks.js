@@ -1448,9 +1448,15 @@ function consumeShareUpload(link) {
   return true;
 }
 
+function normalizeApprovalSubPath(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 /**
  * Issues a short-lived signed host-approval token scoped strictly to one share link,
- * request, client IP, action, and optional bundle item index.
+ * request, client IP, action, optional bundle item index, and optional folder subPath.
  * Never mints an office_user session.
  */
 function issueShareApprovalToken(link, request) {
@@ -1459,6 +1465,7 @@ function issueShareApprovalToken(link, request) {
     typeof request.grantExpiresAt === 'number'
       ? request.grantExpiresAt
       : Math.min(link.expiresAt, now + SHARE_APPROVAL_GRANT_TTL_MS);
+  const subPath = normalizeApprovalSubPath(request && request.subPath);
   const payload = {
     sub: 'share_approval_grant',
     linkId: link.id,
@@ -1466,6 +1473,7 @@ function issueShareApprovalToken(link, request) {
     ip: normalizeIpForGrant(request.clientIp) || null,
     action: request.action === 'upload' ? 'upload' : 'download',
     itemIndex: Number.isInteger(request.itemIndex) ? request.itemIndex : null,
+    ...(subPath ? { subPath } : {}),
     hostApproved: Boolean(request && request.approvedByHost),
     manifestDigest:
       request && request.uploadManifest ? request.uploadManifest.digest : null,
@@ -1492,7 +1500,7 @@ function parseAndVerifyShareApprovalToken(
   clientIp,
   expectedAction,
   expectedItemIndex = null,
-  { requireHostApproval = false } = {},
+  { requireHostApproval = false, expectedSubPath = null } = {},
 ) {
   const payload = parseAndVerifyShareGrantToken(
     approvalToken,
@@ -1510,6 +1518,9 @@ function parseAndVerifyShareApprovalToken(
     ? payload.itemIndex
     : null;
   if (normPayloadIdx !== normExpectedIdx) return null;
+  const normExpectedSubPath = normalizeApprovalSubPath(expectedSubPath);
+  const normPayloadSubPath = normalizeApprovalSubPath(payload.subPath);
+  if (normPayloadSubPath !== normExpectedSubPath) return null;
   return payload;
 }
 
@@ -1519,7 +1530,7 @@ function verifyShareApprovalToken(
   clientIp,
   expectedAction,
   expectedItemIndex = null,
-  { requireHostApproval = false } = {},
+  { requireHostApproval = false, expectedSubPath = null } = {},
 ) {
   return Boolean(
     parseAndVerifyShareApprovalToken(
@@ -1528,7 +1539,7 @@ function verifyShareApprovalToken(
       clientIp,
       expectedAction,
       expectedItemIndex,
-      { requireHostApproval },
+      { requireHostApproval, expectedSubPath },
     ),
   );
 }
@@ -1680,6 +1691,7 @@ function serializeAccessRequestForOwner(reqRec) {
     deviceLabel: reqRec.deviceLabel,
     action: reqRec.action,
     itemIndex: reqRec.itemIndex,
+    ...(reqRec.subPath ? { subPath: reqRec.subPath } : {}),
     summary: reqRec.summary,
     status: reqRec.status,
     createdAt: reqRec.createdAt,
@@ -1713,6 +1725,7 @@ function createShareAccessRequest(
     deviceLabel = 'Guest Device',
     action = 'download',
     itemIndex = null,
+    subPath = null,
     summary = '',
     uploadManifest = null,
     forceRequireApproval = false,
@@ -1723,6 +1736,7 @@ function createShareAccessRequest(
 
   const normalizedAction = action === 'upload' ? 'upload' : 'download';
   const normalizedItemIndex = Number.isInteger(itemIndex) ? itemIndex : null;
+  const normalizedSubPath = normalizeApprovalSubPath(subPath);
 
   let validatedManifest = null;
   if (normalizedAction === 'upload') {
@@ -1755,6 +1769,7 @@ function createShareAccessRequest(
         .slice(0, 80) || 'Guest Device',
     action: normalizedAction,
     itemIndex: normalizedItemIndex,
+    subPath: normalizedSubPath,
     summary: String(summary || '')
       .trim()
       .slice(0, 140),

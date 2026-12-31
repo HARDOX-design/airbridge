@@ -1646,5 +1646,13 @@
   "ws.mediaErrorRateLimited": "Too many media control requests. Please wait a moment.",
   "ws.mediaErrorUnavailable": "This media or volume control is unavailable on the host",
   "ws.mediaErrorInvalid": "Invalid media or volume command",
-  "ws.mediaErrorFailed": "Failed to update host media or volume"
+  "ws.mediaErrorFailed": "Failed to update host media or volume",
+  "shareDownload.browseFolder": "Browse",
+  "shareDownload.hideFolder": "Hide",
+  "shareDownload.browseFolderAria": "Browse folder {{name}}",
+  "shareDownload.folderBreadcrumbAria": "Folder path",
+  "shareDownload.openFolderAria": "Open folder {{name}}",
+  "shareDownload.emptyFolder": "This folder is empty.",
+  "shareDownload.folderLoadError": "Could not load folder contents.",
+  "shareDownload.folderItemCount": "{count} items"
 }

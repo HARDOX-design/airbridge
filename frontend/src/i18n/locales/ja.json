@@ -1646,5 +1646,13 @@
   "ws.mediaErrorRateLimited": "メディア操作リクエストが多すぎます。しばらくお待ちください。",
   "ws.mediaErrorUnavailable": "このメディアまたは音量操作はホストで利用できません",
   "ws.mediaErrorInvalid": "無効なメディアまたは音量コマンドです",
-  "ws.mediaErrorFailed": "ホストのメディアまたは音量の更新に失敗しました"
+  "ws.mediaErrorFailed": "ホストのメディアまたは音量の更新に失敗しました",
+  "shareDownload.browseFolder": "参照",
+  "shareDownload.hideFolder": "非表示",
+  "shareDownload.browseFolderAria": "フォルダ {{name}} を参照",
+  "shareDownload.folderBreadcrumbAria": "フォルダパス",
+  "shareDownload.openFolderAria": "フォルダ {{name}} を開く",
+  "shareDownload.emptyFolder": "このフォルダは空です。",
+  "shareDownload.folderLoadError": "フォルダの内容を読み込めませんでした。",
+  "shareDownload.folderItemCount": "{count} 件"
 }

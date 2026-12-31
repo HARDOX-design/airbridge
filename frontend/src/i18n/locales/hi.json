@@ -1646,5 +1646,13 @@
   "ws.mediaErrorRateLimited": "बहुत अधिक मीडिया नियंत्रण अनुरोध। कृपया थोड़ी देर प्रतीक्षा करें।",
   "ws.mediaErrorUnavailable": "यह मीडिया या वॉल्यूम नियंत्रण होस्ट पर उपलब्ध नहीं है",
   "ws.mediaErrorInvalid": "अमान्य मीडिया या वॉल्यूम कमांड",
-  "ws.mediaErrorFailed": "होस्ट मीडिया या वॉल्यूम अपडेट करने में विफल"
+  "ws.mediaErrorFailed": "होस्ट मीडिया या वॉल्यूम अपडेट करने में विफल",
+  "shareDownload.browseFolder": "ब्राउज़ करें",
+  "shareDownload.hideFolder": "छिपाएँ",
+  "shareDownload.browseFolderAria": "फ़ोल्डर {{name}} ब्राउज़ करें",
+  "shareDownload.folderBreadcrumbAria": "फ़ोल्डर पथ",
+  "shareDownload.openFolderAria": "फ़ोल्डर {{name}} खोलें",
+  "shareDownload.emptyFolder": "यह फ़ोल्डर खाली है।",
+  "shareDownload.folderLoadError": "फ़ोल्डर की सामग्री लोड नहीं हो सकी।",
+  "shareDownload.folderItemCount": "{count} आइटम"
 }

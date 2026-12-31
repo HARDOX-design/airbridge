@@ -115,17 +115,31 @@ export async function handleShareEncryptedHttpResponse(
   return 'ok';
 }
 
+export interface ShareEncryptedSubTarget {
+  subPath: string;
+  name: string;
+  size: number;
+}
+
 export interface UseShareEncryptedDownloadOptions {
   token: string;
   meta: ShareEncryptedMeta | null;
   locale: SupportedLocale;
   t: (key: TranslationKey, params?: TranslationParams) => string;
-  buildDownloadUrl: (itemIndex: number | null, approvalToken?: string) => string;
-  buildEncryptedHeaderUrl: (itemIndex: number | null, approvalToken?: string) => string;
+  buildDownloadUrl: (itemIndex: number | null, approvalToken?: string, subPath?: string | null) => string;
+  buildEncryptedHeaderUrl: (
+    itemIndex: number | null,
+    approvalToken?: string,
+    subPath?: string | null
+  ) => string;
   onUnauthorized: (message: string) => void;
   onForbidden: (message: string) => void;
   onUnavailable: (error: ShareEncryptedErrorPayload) => void;
-  onDecryptSuccess: (decryptedName: string, itemIndex: number | null) => void;
+  onDecryptSuccess: (
+    decryptedName: string,
+    itemIndex: number | null,
+    subPath?: string | null
+  ) => void;
 }
 
 export type ShareHttpsRecoveryMode = 'none' | 'switch' | 'manual';
@@ -151,12 +165,14 @@ export interface UseShareEncryptedDownloadResult {
   hasCachedCiphertext: (cacheKey: string) => boolean;
   cancelDecrypt: () => void;
   decryptingItemIndex: number | null;
+  decryptingSubPath: string | null;
   isDecryptDownloadActive: () => boolean;
   decryptAndSaveWithUrl: (
     activePassphrase: string,
     approvalToken?: string,
     itemIndex?: number | null,
-    fileHandle?: FileSystemFileHandle | null
+    fileHandle?: FileSystemFileHandle | null,
+    subTarget?: ShareEncryptedSubTarget | null
   ) => Promise<void>;
 }
 
@@ -191,12 +207,14 @@ export function useShareEncryptedDownload({
   const httpsRecoveryMode = resolveShareHttpsRecoveryMode(webCryptoReady, httpsSwitchUrl);
 
   const [decryptingItemIndex, setDecryptingItemIndex] = useState<number | null>(null);
+  const [decryptingSubPath, setDecryptingSubPath] = useState<string | null>(null);
   const [prevToken, setPrevToken] = useState(token);
   const activeDecryptDownloadRef = useRef(false);
 
   if (token !== prevToken) {
     setPrevToken(token);
     setDecryptingItemIndex(null);
+    setDecryptingSubPath(null);
   }
 
   useEffect(() => {
@@ -213,18 +231,23 @@ export function useShareEncryptedDownload({
       activePassphrase: string,
       approvalToken?: string,
       itemIndex: number | null = null,
-      fileHandle?: FileSystemFileHandle | null
+      fileHandle?: FileSystemFileHandle | null,
+      subTarget?: ShareEncryptedSubTarget | null
     ) => {
       if (!meta) return;
       const itemMeta =
         itemIndex !== null ? (meta.items.find((entry) => entry.index === itemIndex) ?? null) : null;
-      const fallbackName = itemMeta ? itemMeta.name : meta.name;
-      const fallbackTotalBytes = itemMeta ? itemMeta.size : meta.size;
-      const cacheKey = buildShareDecryptCacheKey(token, itemIndex);
+      const subPath = subTarget?.subPath ?? null;
+      const fallbackName = subTarget ? subTarget.name : itemMeta ? itemMeta.name : meta.name;
+      const fallbackTotalBytes = subTarget ? subTarget.size : itemMeta ? itemMeta.size : meta.size;
+      const cacheKey = buildShareDecryptCacheKey(token, itemIndex, subPath);
       const clearPassphrase = () => setPassphrase('');
 
       if (itemIndex !== null) {
         setDecryptingItemIndex(itemIndex);
+      }
+      if (subPath) {
+        setDecryptingSubPath(subPath);
       }
 
       try {
@@ -233,13 +256,13 @@ export function useShareEncryptedDownload({
           fallbackName,
           fallbackTotalBytes,
           passphrase: activePassphrase,
-          clearPassphraseOnSuccess: itemIndex === null,
+          clearPassphraseOnSuccess: itemIndex === null && !subPath,
           fileHandle,
           emptyPassphraseError: t('shareDownload.enterPassphraseError'),
           fallbackDecryptError: t('shareDownload.incorrectPassphraseError'),
           revokeAfterMs: 60_000,
           fetchHeaderPrefix: async (signal) => {
-            const res = await fetch(buildEncryptedHeaderUrl(itemIndex, approvalToken), {
+            const res = await fetch(buildEncryptedHeaderUrl(itemIndex, approvalToken, subPath), {
               credentials: 'same-origin',
               signal,
             });
@@ -262,7 +285,7 @@ export function useShareEncryptedDownload({
           },
           fetchCiphertext: async (signal) => {
             activeDecryptDownloadRef.current = true;
-            const res = await fetch(buildDownloadUrl(itemIndex, approvalToken), {
+            const res = await fetch(buildDownloadUrl(itemIndex, approvalToken, subPath), {
               credentials: 'same-origin',
               signal,
             });
@@ -286,13 +309,16 @@ export function useShareEncryptedDownload({
             return res;
           },
           onSuccess: ({ decrypted }) => {
-            onDecryptSuccess(decrypted.name, itemIndex);
+            onDecryptSuccess(decrypted.name, itemIndex, subPath);
           },
         });
       } finally {
         activeDecryptDownloadRef.current = false;
         if (itemIndex !== null) {
           setDecryptingItemIndex((prev) => (prev === itemIndex ? null : prev));
+        }
+        if (subPath) {
+          setDecryptingSubPath((prev) => (prev === subPath ? null : prev));
         }
       }
     },
@@ -325,6 +351,7 @@ export function useShareEncryptedDownload({
     hasCachedCiphertext,
     cancelDecrypt,
     decryptingItemIndex,
+    decryptingSubPath,
     isDecryptDownloadActive,
     decryptAndSaveWithUrl,
   };
