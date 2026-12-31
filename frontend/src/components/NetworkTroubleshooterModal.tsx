@@ -13,6 +13,7 @@ import {
   Network,
   RefreshCw,
   Shield,
+  ShieldCheck,
   Terminal,
   WifiOff,
   X,
@@ -57,6 +58,22 @@ interface NetworkTroubleshooterModalProps {
   showToast?: (msg: string, type?: 'info' | 'success' | 'error' | 'warning') => void;
 }
 
+interface FirewallRuleStatus {
+  key: string;
+  name: string;
+  protocol: string;
+  port: number;
+  verified: boolean;
+}
+
+interface FirewallApplyState {
+  applied: boolean;
+  verified: boolean;
+  rules: FirewallRuleStatus[];
+  error?: string;
+  canceled?: boolean;
+}
+
 const FIREWALL_OS_TABS: readonly { id: FirewallOsKey; label: string }[] = [
   { id: 'macos', label: 'macOS' },
   { id: 'windows', label: 'Windows' },
@@ -99,6 +116,8 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
   const [hasUserPickedOs, setHasUserPickedOs] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [isOpeningFirewall, setIsOpeningFirewall] = useState(false);
+  const [isApplyingFirewall, setIsApplyingFirewall] = useState(false);
+  const [firewallApplyState, setFirewallApplyState] = useState<FirewallApplyState | null>(null);
   const [logsExpanded, setLogsExpanded] = useState(true);
   const {
     getTriggerProps: getLogsTriggerProps,
@@ -182,6 +201,10 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
     isHostSession &&
     isCapabilitySupported(serverInfo?.capabilities, 'openFirewall') &&
     (hostOs === 'macos' || hostOs === 'windows');
+  const canApplyFirewallRule =
+    isHostSession &&
+    isCapabilitySupported(serverInfo?.capabilities, 'applyFirewallRule') &&
+    hostOs === 'windows';
 
   useEffect(() => {
     if (!isOpen || !isHostSession) return;
@@ -431,6 +454,81 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
       showToast?.(t('troubleshooter.firewallOpenFailed'), 'error');
     } finally {
       setIsOpeningFirewall(false);
+    }
+  };
+
+  const handleApplyFirewallRules = async () => {
+    if (isApplyingFirewall || !canApplyFirewallRule) return;
+    setIsApplyingFirewall(true);
+    try {
+      const res = await fetch(serverUrl('/api/diagnostics/apply-firewall-rule'), {
+        method: 'POST',
+        headers: getAuthHeaders(),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        supported?: boolean;
+        applied?: boolean;
+        verified?: boolean;
+        canceled?: boolean;
+        code?: string;
+        error?: string;
+        rules?: FirewallRuleStatus[];
+      } | null;
+
+      const parsedRules = Array.isArray(data?.rules) ? data.rules : [];
+
+      if (!res.ok) {
+        const isCanceled = Boolean(data?.canceled || data?.code === 'UAC_CANCELED');
+        const message = isCanceled
+          ? t('troubleshooter.firewallApplyCanceled')
+          : formatApiError({
+              status: res.status,
+              data,
+              fallback: t('troubleshooter.firewallApplyFailed'),
+              unavailableMessage: t('errors.featureUnavailable'),
+            });
+        setFirewallApplyState({
+          applied: false,
+          verified: false,
+          rules: parsedRules,
+          error: message,
+          canceled: isCanceled,
+        });
+        showToast?.(message, isCanceled ? 'warning' : 'error');
+        return;
+      }
+
+      if (data?.supported === false) {
+        showToast?.(t('troubleshooter.firewallApplyUnsupported'), 'info');
+        return;
+      }
+
+      const applied = Boolean(data?.applied);
+      const verified = Boolean(data?.verified);
+      setFirewallApplyState({
+        applied,
+        verified,
+        rules: parsedRules,
+      });
+
+      if (verified) {
+        showToast?.(t('troubleshooter.firewallAppliedVerified'), 'success');
+        setRunNonce((n) => n + 1);
+      } else {
+        showToast?.(t('troubleshooter.firewallAppliedPartial'), 'warning');
+      }
+    } catch {
+      const message = t('troubleshooter.firewallApplyFailed');
+      setFirewallApplyState({
+        applied: false,
+        verified: false,
+        rules: [],
+        error: message,
+      });
+      showToast?.(message, 'error');
+    } finally {
+      setIsApplyingFirewall(false);
     }
   };
 
@@ -798,6 +896,26 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
           </h3>
 
           <div className="flex flex-wrap items-center gap-2">
+            {canApplyFirewallRule && (
+              <button
+                type="button"
+                onClick={() => void handleApplyFirewallRules()}
+                disabled={isApplyingFirewall}
+                className="ab-btn ab-btn-primary h-7 px-2.5 text-[11px]"
+              >
+                {isApplyingFirewall ? (
+                  <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                ) : (
+                  <ShieldCheck className="w-3 h-3" aria-hidden="true" />
+                )}
+                <span>
+                  {isApplyingFirewall
+                    ? t('troubleshooter.applyingFirewall')
+                    : t('troubleshooter.applyFirewallRules')}
+                </span>
+              </button>
+            )}
+
             {canOpenFirewallSettings && (
               <button
                 type="button"
@@ -849,6 +967,61 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
             </div>
           </div>
         </div>
+
+        {firewallApplyState && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="ab-card-flush p-3 space-y-2"
+          >
+            {firewallApplyState.error && (
+              <div
+                className="flex items-start gap-2 text-[11px]"
+                style={{
+                  color: firewallApplyState.canceled
+                    ? 'var(--status-warning-text)'
+                    : 'var(--status-danger-text)',
+                }}
+              >
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{firewallApplyState.error}</span>
+              </div>
+            )}
+
+            {firewallApplyState.rules.length > 0 && (
+              <div className="space-y-1.5">
+                <div
+                  className="text-[11px] font-semibold"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  {t('troubleshooter.firewallVerificationTitle')}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {firewallApplyState.rules.map((rule) => (
+                    <span
+                      key={rule.key}
+                      className={`${
+                        rule.verified ? 'ab-badge-success' : 'ab-badge-warning'
+                      } inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold`}
+                    >
+                      {rule.verified ? (
+                        <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+                      ) : (
+                        <AlertTriangle className="w-3 h-3" aria-hidden="true" />
+                      )}
+                      <span>
+                        {rule.protocol} {rule.port} ·{' '}
+                        {rule.verified
+                          ? t('troubleshooter.firewallRuleVerified')
+                          : t('troubleshooter.firewallRuleUnverified')}
+                      </span>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         <m.div
           key={effectiveOs}
