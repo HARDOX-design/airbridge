@@ -1669,5 +1669,17 @@
   "ws.mediaErrorRateLimited": "बहुत अधिक मीडिया नियंत्रण अनुरोध। कृपया थोड़ी देर प्रतीक्षा करें।",
   "ws.mediaErrorUnavailable": "यह मीडिया या वॉल्यूम नियंत्रण होस्ट पर उपलब्ध नहीं है",
   "ws.mediaErrorInvalid": "अमान्य मीडिया या वॉल्यूम कमांड",
-  "ws.mediaErrorFailed": "होस्ट मीडिया या वॉल्यूम अपडेट करने में विफल"
+  "ws.mediaErrorFailed": "होस्ट मीडिया या वॉल्यूम अपडेट करने में विफल",
+  "app.iosShortcutSetupAction": "iOS शॉर्टकट",
+  "app.iosShortcutGuideTitle": "iOS शेयर शीट शॉर्टकट",
+  "app.iosShortcutGuideSubtitle": "रूम PIN साझा किए बिना शेयर शीट से फ़ोटो, फ़ाइलें, URL और टेक्स्ट भेजें।",
+  "app.iosShortcutUrlLabel": "अपलोड URL",
+  "app.iosShortcutTokenLabel": "शॉर्टकट टोकन",
+  "app.iosShortcutTokenLoading": "टोकन बनाया जा रहा है...",
+  "app.iosShortcutTokenError": "टोकन नहीं बन सका। पुनः प्रयास करें।",
+  "app.iosShortcutStep1": "Apple Shortcuts में नया शॉर्टकट बनाएं और Show in Share Sheet चालू करें।",
+  "app.iosShortcutStep2": "Get Contents of URL (POST) में X-AirBridge-Shortcut-Token हेडर के साथ Form (files) या JSON (text/url) भेजें।",
+  "app.iosShortcutStep3": "वैकल्पिक: JSON से deepLink पढ़ें और सर्वर URL + deepLink खोलें।",
+  "app.shortcutUploadedOne": "iOS शॉर्टकट से {count} फ़ाइल प्राप्त हुई",
+  "app.shortcutUploadedMany": "iOS शॉर्टकट से {count} फ़ाइलें प्राप्त हुईं"
 }

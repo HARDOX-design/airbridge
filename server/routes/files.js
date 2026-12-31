@@ -1793,6 +1793,251 @@ function createFilesRouter(options) {
     },
   );
 
+  function maybeShortcutMultipartUpload(req, res, next) {
+    const contentType = String(req.headers['content-type'] || '').toLowerCase();
+    if (!contentType.startsWith('multipart/form-data')) {
+      return next();
+    }
+    const multipartHandler = upload.fields([
+      { name: 'files', maxCount: 50 },
+      { name: 'file', maxCount: 50 },
+    ]);
+    return multipartHandler(req, res, next);
+  }
+
+  // iOS Shortcut quick-upload & text/URL deep-link handoff endpoint
+  router.post(
+    '/shortcut-share',
+    checkUploadAllowedMiddleware,
+    checkDiskQuotaMiddleware,
+    maybeShortcutMultipartUpload,
+    async (req, res) => {
+      const incomingFiles = [];
+      if (Array.isArray(req.files)) {
+        incomingFiles.push(...req.files);
+      } else if (req.files && typeof req.files === 'object') {
+        if (Array.isArray(req.files.files)) {
+          incomingFiles.push(...req.files.files);
+        }
+        if (Array.isArray(req.files.file)) {
+          incomingFiles.push(...req.files.file);
+        }
+      }
+
+      const rawTitle =
+        typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+      const rawText =
+        typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+      const rawUrl =
+        typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+      const hasTextPayload = Boolean(rawTitle || rawText || rawUrl);
+
+      if (incomingFiles.length === 0 && !hasTextPayload) {
+        return res
+          .status(400)
+          .json({ error: 'No files, text, or URL provided' });
+      }
+
+      if (incomingFiles.length === 0) {
+        const params = new URLSearchParams();
+        params.set('share_target', 'text');
+        if (rawTitle) params.set('share_title', rawTitle.slice(0, 500));
+        if (rawText) params.set('share_text', rawText.slice(0, 4000));
+        if (rawUrl) params.set('share_url', rawUrl.slice(0, 2000));
+        return res.json({
+          success: true,
+          kind: 'text',
+          title: rawTitle,
+          text: rawText,
+          url: rawUrl,
+          deepLink: `/?${params.toString()}`,
+        });
+      }
+
+      const metaMap = uploadCollisionMeta ? uploadCollisionMeta.get(req) : null;
+      const safeChunksDir = path.resolve(CHUNKS_TEMP_DIR);
+      const activeUploadsDir = path.resolve(resolveUploadsDir());
+      const releaseBatchPreflightReservations = () => {
+        if (!metaMap) return;
+        for (const f of incomingFiles) {
+          if (!f) continue;
+          const entry =
+            metaMap.get(f) ||
+            (f.path ? metaMap.get(path.resolve(f.path)) : null) ||
+            (f.filename ? metaMap.get(f.filename) : null);
+          if (entry && entry.preflightReservation) {
+            uploadPreflightManager.releaseApprovedUploadSlot(
+              entry.preflightReservation,
+            );
+          }
+        }
+      };
+
+      if (!(await hasSufficientDiskSpace())) {
+        releaseBatchPreflightReservations();
+        await cleanupBatchUploadFiles(incomingFiles, {
+          metaMap,
+          activeUploadsDir,
+          safeChunksDir,
+        });
+        return res
+          .status(507)
+          .json({ error: 'Insufficient disk space on host storage' });
+      }
+
+      const uploadedFiles = [];
+      const skippedFiles = [];
+      const inActiveVault = [];
+      const rootContextByPath =
+        (uploadVaultContexts && uploadVaultContexts.get(req)) || new Map();
+      const getRootContext = (rootDir) => {
+        const resolvedRoot = path.resolve(rootDir);
+        let ctx = rootContextByPath.get(resolvedRoot);
+        if (!ctx) {
+          ctx = { realRootPromise: null, verifiedDirs: new Set() };
+          rootContextByPath.set(resolvedRoot, ctx);
+        }
+        if (!ctx.realRootPromise) {
+          ctx.realRootPromise = resolveVaultRealRootAsync(resolvedRoot).catch(
+            () => null,
+          );
+        }
+        return ctx;
+      };
+
+      const processedFiles = await mapWithConcurrency(
+        incomingFiles,
+        BATCH_FS_CONCURRENCY,
+        async (file) => {
+          const resolvedFilePath = path.resolve(file.path);
+          const skipEntry = metaMap ? metaMap.get(file.filename) : null;
+          if (skipEntry && skipEntry.skipped) {
+            if (resolvedFilePath.startsWith(safeChunksDir + path.sep)) {
+              await fs.promises.unlink(resolvedFilePath).catch(() => {});
+            }
+            const existingRel = skipEntry.existingRelPath || file.originalname;
+            return {
+              skipped: true,
+              preflightReservation: skipEntry.preflightReservation || null,
+              record: {
+                name: skipEntry.existingFileName || path.basename(existingRel),
+                originalName: file.originalname,
+                relativePath: existingRel,
+                skipped: true,
+                collisionAction: 'skip',
+              },
+            };
+          }
+
+          const fileMeta = metaMap ? metaMap.get(resolvedFilePath) : null;
+          const fileUploadsRoot = path.resolve(
+            fileMeta?.uploadsRoot || activeUploadsDir,
+          );
+          const isActiveVault = fileUploadsRoot === activeUploadsDir;
+          const rootCtx = getRootContext(fileUploadsRoot);
+          const realRoot = await rootCtx.realRootPromise;
+          const canonical = await canonicalizeVaultPathAsync(
+            fileUploadsRoot,
+            resolvedFilePath,
+            {
+              realRoot,
+              verifiedDirs: rootCtx.verifiedDirs,
+              includeStat: true,
+            },
+          );
+          const relFromUploads =
+            canonical.ok && canonical.relFromUploads
+              ? canonical.relFromUploads
+              : path
+                  .relative(fileUploadsRoot, resolvedFilePath)
+                  .replace(/\\/g, '/');
+          const isInsideFolder = relFromUploads.includes('/');
+          const topFolder = isInsideFolder
+            ? relFromUploads.split('/')[0]
+            : null;
+
+          return {
+            skipped: false,
+            relFromUploads,
+            file,
+            fileMeta,
+            topFolder,
+            isActiveVault,
+          };
+        },
+      );
+
+      for (const item of processedFiles) {
+        if (item.skipped) {
+          if (item.preflightReservation) {
+            uploadPreflightManager.completeApprovedUploadSlot(
+              item.preflightReservation,
+              null,
+            );
+          }
+          skippedFiles.push(item.record);
+          continue;
+        }
+        const { file, fileMeta, relFromUploads, topFolder, isActiveVault } =
+          item;
+        if (fileMeta && fileMeta.preflightReservation) {
+          uploadPreflightManager.completeApprovedUploadSlot(
+            fileMeta.preflightReservation,
+            file.size,
+          );
+        }
+        const record = {
+          name: file.filename,
+          originalName: file.originalname,
+          relativePath: relFromUploads,
+          folder: topFolder,
+          size: file.size,
+          mimetype: file.mimetype,
+          path: `/api/files/${relFromUploads.split('/').map(encodeURIComponent).join('/')}`,
+          uploadedAt: Date.now(),
+          targeted: false,
+          collisionAction: fileMeta?.suffixed
+            ? 'auto_suffix'
+            : fileMeta?.policy || 'none',
+        };
+        uploadedFiles.push(record);
+        if (isActiveVault) {
+          inActiveVault.push(record);
+        }
+      }
+
+      if (inActiveVault.length > 0) {
+        invalidateCache(inActiveVault.map((f) => f.folder).filter(Boolean));
+        const senderDeviceId = getClientDeviceId(req);
+        broadcastFilesUploaded(
+          inActiveVault,
+          (typeof req.body?.sender === 'string' && req.body.sender.trim()) ||
+            'iOS Shortcut',
+          senderDeviceId,
+        );
+      }
+
+      const params = new URLSearchParams();
+      params.set('share_target', 'files');
+      params.set('shortcut_uploaded', String(uploadedFiles.length));
+      if (rawTitle) params.set('share_title', rawTitle.slice(0, 500));
+      if (rawText) params.set('share_text', rawText.slice(0, 4000));
+      if (rawUrl) params.set('share_url', rawUrl.slice(0, 2000));
+
+      return res.json({
+        success: true,
+        kind: 'files',
+        files: uploadedFiles,
+        uploadedCount: uploadedFiles.length,
+        ...(skippedFiles.length > 0 ? { skippedFiles } : {}),
+        ...(hasTextPayload
+          ? { title: rawTitle, text: rawText, url: rawUrl }
+          : {}),
+        deepLink: `/?${params.toString()}`,
+      });
+    },
+  );
+
   // Parallel Chunk Upload
   const maxActiveTransfersGlobal = resolvePositiveInt(
     options.maxActiveTransfersGlobal,

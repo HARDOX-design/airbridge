@@ -1669,5 +1669,17 @@
   "ws.mediaErrorRateLimited": "Demasiadas solicitudes de control multimedia. Espera un momento.",
   "ws.mediaErrorUnavailable": "Este control de multimedia o volumen no está disponible en el anfitrión",
   "ws.mediaErrorInvalid": "Comando de multimedia o volumen no válido",
-  "ws.mediaErrorFailed": "No se pudo actualizar la reproducción o el volumen del anfitrión"
+  "ws.mediaErrorFailed": "No se pudo actualizar la reproducción o el volumen del anfitrión",
+  "app.iosShortcutSetupAction": "Atajo iOS",
+  "app.iosShortcutGuideTitle": "Atajo de hoja para compartir de iOS",
+  "app.iosShortcutGuideSubtitle": "Envía fotos, archivos, URL y texto desde Compartir sin exponer el PIN.",
+  "app.iosShortcutUrlLabel": "URL de subida",
+  "app.iosShortcutTokenLabel": "Token del atajo",
+  "app.iosShortcutTokenLoading": "Generando token...",
+  "app.iosShortcutTokenError": "No se pudo generar el token. Toca Reintentar.",
+  "app.iosShortcutStep1": "En Atajos de Apple, crea un atajo con Mostrar en la hoja para compartir.",
+  "app.iosShortcutStep2": "Añade Obtener contenido de URL (POST) con cabecera X-AirBridge-Shortcut-Token y Formulario (files) o JSON (text/url).",
+  "app.iosShortcutStep3": "Opcional: lee deepLink de la respuesta JSON y abre URL del servidor + deepLink.",
+  "app.shortcutUploadedOne": "Se recibió {count} archivo desde el atajo de iOS",
+  "app.shortcutUploadedMany": "Se recibieron {count} archivos desde el atajo de iOS"
 }

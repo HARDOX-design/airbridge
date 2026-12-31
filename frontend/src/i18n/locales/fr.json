@@ -1669,5 +1669,17 @@
   "ws.mediaErrorRateLimited": "Trop de requêtes de contrôle média. Veuillez patienter.",
   "ws.mediaErrorUnavailable": "Ce contrôle média ou volume est indisponible sur l’hôte",
   "ws.mediaErrorInvalid": "Commande média ou volume invalide",
-  "ws.mediaErrorFailed": "Impossible de mettre à jour le média ou le volume de l’hôte"
+  "ws.mediaErrorFailed": "Impossible de mettre à jour le média ou le volume de l’hôte",
+  "app.iosShortcutSetupAction": "Raccourci iOS",
+  "app.iosShortcutGuideTitle": "Raccourci de partage iOS",
+  "app.iosShortcutGuideSubtitle": "Envoyez photos, fichiers, URL et texte depuis Partager sans exposer le PIN.",
+  "app.iosShortcutUrlLabel": "URL d’envoi",
+  "app.iosShortcutTokenLabel": "Jeton du raccourci",
+  "app.iosShortcutTokenLoading": "Génération du jeton...",
+  "app.iosShortcutTokenError": "Impossible de générer le jeton. Touchez Réessayer.",
+  "app.iosShortcutStep1": "Dans Raccourcis Apple, créez un raccourci avec Afficher dans la feuille de partage.",
+  "app.iosShortcutStep2": "Ajoutez Obtenir le contenu de l’URL (POST) avec l’en-tête X-AirBridge-Shortcut-Token et Formulaire (files) ou JSON (text/url).",
+  "app.iosShortcutStep3": "Optionnel : lisez deepLink dans la réponse JSON et ouvrez URL du serveur + deepLink.",
+  "app.shortcutUploadedOne": "{count} fichier reçu via le raccourci iOS",
+  "app.shortcutUploadedMany": "{count} fichiers reçus via le raccourci iOS"
 }

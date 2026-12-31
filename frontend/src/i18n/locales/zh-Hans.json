@@ -1669,5 +1669,17 @@
   "ws.mediaErrorRateLimited": "媒体控制请求过于频繁，请稍候再试。",
   "ws.mediaErrorUnavailable": "主机不支持此媒体或音量控制功能",
   "ws.mediaErrorInvalid": "无效的媒体或音量指令",
-  "ws.mediaErrorFailed": "更新主机媒体或音量失败"
+  "ws.mediaErrorFailed": "更新主机媒体或音量失败",
+  "app.iosShortcutSetupAction": "iOS 快捷指令",
+  "app.iosShortcutGuideTitle": "iOS 共享表单快捷指令",
+  "app.iosShortcutGuideSubtitle": "无需房间 PIN，直接从共享表单发送照片、文件、网址和文本。",
+  "app.iosShortcutUrlLabel": "上传地址",
+  "app.iosShortcutTokenLabel": "快捷指令令牌",
+  "app.iosShortcutTokenLoading": "正在生成令牌...",
+  "app.iosShortcutTokenError": "无法生成令牌，请点击重试。",
+  "app.iosShortcutStep1": "在 Apple 快捷指令中新建快捷指令并开启“在共享表单中显示”。",
+  "app.iosShortcutStep2": "添加“获取 URL 内容”(POST)，设置请求头 X-AirBridge-Shortcut-Token，发送表单 (files) 或 JSON (text/url)。",
+  "app.iosShortcutStep3": "可选：读取返回的 deepLink，用“打开 URL”打开服务器地址 + deepLink。",
+  "app.shortcutUploadedOne": "已通过 iOS 快捷指令收到 {count} 个文件",
+  "app.shortcutUploadedMany": "已通过 iOS 快捷指令收到 {count} 个文件"
 }
