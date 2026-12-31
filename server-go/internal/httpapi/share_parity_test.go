@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -875,8 +876,14 @@ func TestShareDownloadCompletedEventsAndEphemeralPurge(t *testing.T) {
 	if ev1["status"] != "download_started" || ev2["status"] != "download_completed" || ev3["status"] != "exhausted" {
 		t.Fatalf("expected download_started -> download_completed -> exhausted, got %v -> %v -> %v", ev1["status"], ev2["status"], ev3["status"])
 	}
-	if ev2["completedDownloads"] != float64(1) {
-		t.Fatalf("expected completedDownloads=1, got %v", ev2["completedDownloads"])
+	if ev1["mode"] != "send" || ev1["downloadCount"] != float64(1) || ev1["activeDownloads"] != float64(1) || ev1["maxDownloads"] != float64(1) || ev1["singleUse"] != true || ev1["ephemeral"] != true {
+		t.Fatalf("unexpected download_started payload: %#v", ev1)
+	}
+	if ev2["mode"] != "send" || ev2["completedDownloads"] != float64(1) || ev2["activeDownloads"] != float64(0) || ev2["maxDownloads"] != float64(1) || ev2["singleUse"] != true || ev2["ephemeral"] != true {
+		t.Fatalf("unexpected download_completed payload: %#v", ev2)
+	}
+	if ev3["mode"] != "send" || ev3["downloadCount"] != float64(1) || ev3["completedDownloads"] != float64(1) || ev3["activeDownloads"] != float64(0) || ev3["maxDownloads"] != float64(1) || ev3["singleUse"] != true || ev3["ephemeral"] != true {
+		t.Fatalf("unexpected exhausted payload: %#v", ev3)
 	}
 
 	if _, statErr := os.Stat(file1Path); !os.IsNotExist(statErr) {
@@ -922,5 +929,157 @@ func TestShareDownloadCompletedEventsAndEphemeralPurge(t *testing.T) {
 	}
 	if _, statErr := os.Stat(revPath); !os.IsNotExist(statErr) {
 		t.Fatalf("expected ephemeral file to be deleted on revoke, statErr=%v", statErr)
+	}
+}
+
+func TestShareDownloadPayloadAndSSEHelpers(t *testing.T) {
+	unlimitedLink := share.Link{
+		ID:                 "link-unlimited",
+		Path:               "report.pdf",
+		Mode:               "send",
+		DownloadCount:      2,
+		CompletedDownloads: 1,
+		ActiveDownloads:    1,
+		MaxDownloads:       0,
+		SingleUse:          false,
+		Ephemeral:          false,
+	}
+	limitedLink := share.Link{
+		ID:                 "link-limited",
+		Path:               "secret.txt",
+		Mode:               "receive",
+		DownloadCount:      3,
+		CompletedDownloads: 3,
+		ActiveDownloads:    0,
+		MaxDownloads:       3,
+		SingleUse:          true,
+		Ephemeral:          true,
+	}
+
+	gotBroadcastNil := shareDownloadBroadcastPayload("consumed", unlimitedLink)
+	wantBroadcastNil := map[string]any{
+		"type":               "share_links_updated",
+		"action":             "consumed",
+		"id":                 "link-unlimited",
+		"path":               "report.pdf",
+		"downloadCount":      2,
+		"completedDownloads": 1,
+		"activeDownloads":    1,
+		"maxDownloads":       nil,
+		"singleUse":          false,
+		"ephemeral":          false,
+	}
+	if !reflect.DeepEqual(gotBroadcastNil, wantBroadcastNil) {
+		t.Fatalf("shareDownloadBroadcastPayload(nil maxDownloads) mismatch:\ngot:  %#v\nwant: %#v", gotBroadcastNil, wantBroadcastNil)
+	}
+
+	gotBroadcastLimited := shareDownloadBroadcastPayload("download_completed", limitedLink)
+	wantBroadcastLimited := map[string]any{
+		"type":               "share_links_updated",
+		"action":             "download_completed",
+		"id":                 "link-limited",
+		"path":               "secret.txt",
+		"downloadCount":      3,
+		"completedDownloads": 3,
+		"activeDownloads":    0,
+		"maxDownloads":       3,
+		"singleUse":          true,
+		"ephemeral":          true,
+	}
+	if !reflect.DeepEqual(gotBroadcastLimited, wantBroadcastLimited) {
+		t.Fatalf("shareDownloadBroadcastPayload(non-zero maxDownloads) mismatch:\ngot:  %#v\nwant: %#v", gotBroadcastLimited, wantBroadcastLimited)
+	}
+
+	gotSSENil := shareReceiptSSEPayload("download_started", "send", unlimitedLink)
+	wantSSENil := map[string]any{
+		"status":             "download_started",
+		"mode":               "send",
+		"downloadCount":      2,
+		"completedDownloads": 1,
+		"activeDownloads":    1,
+		"maxDownloads":       nil,
+		"singleUse":          false,
+		"ephemeral":          false,
+	}
+	if !reflect.DeepEqual(gotSSENil, wantSSENil) {
+		t.Fatalf("shareReceiptSSEPayload(nil maxDownloads) mismatch:\ngot:  %#v\nwant: %#v", gotSSENil, wantSSENil)
+	}
+
+	gotSSELimited := shareReceiptSSEPayload("revoked", limitedLink.Mode, limitedLink)
+	wantSSELimited := map[string]any{
+		"status":             "revoked",
+		"mode":               "receive",
+		"downloadCount":      3,
+		"completedDownloads": 3,
+		"activeDownloads":    0,
+		"maxDownloads":       3,
+		"singleUse":          true,
+		"ephemeral":          true,
+	}
+	if !reflect.DeepEqual(gotSSELimited, wantSSELimited) {
+		t.Fatalf("shareReceiptSSEPayload(non-zero maxDownloads) mismatch:\ngot:  %#v\nwant: %#v", gotSSELimited, wantSSELimited)
+	}
+
+	rec := httptest.NewRecorder()
+	writeSSEHeaders(rec)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("writeSSEHeaders status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	for header, want := range map[string]string{
+		"Content-Type":      "text/event-stream",
+		"Cache-Control":     "no-store",
+		"Connection":        "keep-alive",
+		"X-Accel-Buffering": "no",
+	} {
+		if got := rec.Header().Get(header); got != want {
+			t.Fatalf("writeSSEHeaders header %q = %q, want %q", header, got, want)
+		}
+	}
+
+	// Verify inactive-link SSE payloads preserve link mode and SSE headers for receive links.
+	srv, _, _, sec := newPhase4TestServer(t)
+	hostTok := sec.HostSecret()
+
+	createRes := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"receive","label":"Dropzone"}`)
+	if createRes.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 creating receive link, got %d", createRes.StatusCode)
+	}
+	var created map[string]any
+	_ = json.NewDecoder(createRes.Body).Decode(&created)
+	createRes.Body.Close()
+	linkID, _ := created["id"].(string)
+	tok, _ := created["token"].(string)
+
+	revRes := doHostJSON(t, http.MethodPatch, srv.URL+"/api/share-links/"+linkID, hostTok, `{"revoked":true}`)
+	revRes.Body.Close()
+	if revRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 revoking receive link, got %d", revRes.StatusCode)
+	}
+
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/share/"+tok+"/events", nil)
+	req.Header.Set("Accept", "text/event-stream")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for inactive receive SSE, got %d", res.StatusCode)
+	}
+	if res.Header.Get("Content-Type") != "text/event-stream" || res.Header.Get("Cache-Control") != "no-store" || res.Header.Get("X-Accel-Buffering") != "no" {
+		t.Fatalf("unexpected SSE headers on inactive receive link: %v", res.Header)
+	}
+	body, _ := io.ReadAll(res.Body)
+	lines := strings.Split(strings.TrimSpace(string(body)), "\n")
+	if len(lines) < 2 || lines[0] != "event: status" || !strings.HasPrefix(lines[1], "data: ") {
+		t.Fatalf("unexpected inactive SSE frame: %q", string(body))
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(lines[1], "data: ")), &payload); err != nil {
+		t.Fatalf("invalid inactive SSE JSON: %v", err)
+	}
+	if payload["status"] != "revoked" || payload["mode"] != "receive" || payload["maxDownloads"] != nil || payload["downloadCount"] != float64(0) || payload["completedDownloads"] != float64(0) || payload["activeDownloads"] != float64(0) || payload["singleUse"] != false || payload["ephemeral"] != false {
+		t.Fatalf("unexpected inactive receive SSE payload: %#v", payload)
 	}
 }
