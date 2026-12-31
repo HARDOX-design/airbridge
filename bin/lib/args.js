@@ -115,6 +115,22 @@ const CLI_SPEC = Object.freeze({
       ]),
     }),
     Object.freeze({
+      name: 'wait',
+      aliases: Object.freeze([]),
+      group: 'Transfer',
+      description: 'Wait for a share link download receipt',
+      positionalType: 'string',
+      minPositionals: 1,
+      maxPositionals: 1,
+      usage: Object.freeze([
+        'airbridge wait [options] <share-link-id-or-token>',
+      ]),
+      examples: Object.freeze([
+        'airbridge wait <share-link-id> --wait-timeout 5m',
+        'airbridge wait <share-link-id> --ephemeral --wait-timeout 5m --json',
+      ]),
+    }),
+    Object.freeze({
       name: 'peers',
       aliases: Object.freeze(['devices']),
       group: 'Discovery & Hosts',
@@ -699,8 +715,8 @@ const CLI_SPEC = Object.freeze({
       valueHint: `<1-${MAX_QR_DOWNLOADS}>`,
       repeatable: false,
       group: 'Upload & QR Share',
-      commands: Object.freeze(['send']),
-      description: `Cap total downloads for the --qr share link (1-${MAX_QR_DOWNLOADS})`,
+      commands: Object.freeze(['send', 'wait']),
+      description: `Cap total downloads for the --qr share link or expected download count for "wait" (1-${MAX_QR_DOWNLOADS})`,
     }),
     Object.freeze({
       flags: Object.freeze(['--qr-single-use']),
@@ -724,17 +740,18 @@ const CLI_SPEC = Object.freeze({
       valueHint: '<duration>',
       repeatable: false,
       group: 'Upload & QR Share',
-      commands: Object.freeze(['send']),
-      description: 'Maximum wait duration for --wait (e.g., 30s, 5m, 1h)',
+      commands: Object.freeze(['send', 'wait']),
+      description:
+        'Maximum wait duration for --wait or "wait" (e.g., 30s, 5m, 1h)',
     }),
     Object.freeze({
       flags: Object.freeze(['--ephemeral']),
       valueType: 'boolean',
       repeatable: false,
       group: 'Upload & QR Share',
-      commands: Object.freeze(['send']),
+      commands: Object.freeze(['send', 'wait']),
       description:
-        'Auto-delete uploaded vault files after --qr link exhaustion, expiry, or revocation',
+        'Auto-delete uploaded vault files after --qr link exhaustion, expiry, timeout, or revocation',
     }),
     Object.freeze({
       flags: Object.freeze(['--no-progress']),
@@ -764,6 +781,7 @@ const CLI_SPEC = Object.freeze({
         'ls',
         'get',
         'watch',
+        'wait',
         'peers',
         'clipboard',
         'paste',
@@ -847,6 +865,7 @@ const CLI_SPEC = Object.freeze({
         'ls',
         'get',
         'watch',
+        'wait',
         'peers',
         'hosts',
         'clipboard',
@@ -870,6 +889,7 @@ const CLI_SPEC = Object.freeze({
         'ls',
         'get',
         'watch',
+        'wait',
         'peers',
         'hosts',
         'clipboard',
@@ -894,6 +914,7 @@ const CLI_SPEC = Object.freeze({
         'ls',
         'get',
         'watch',
+        'wait',
         'peers',
         'hosts',
         'clipboard',
@@ -916,6 +937,7 @@ const CLI_SPEC = Object.freeze({
         'ls',
         'get',
         'watch',
+        'wait',
         'peers',
         'discover',
         'hosts',
@@ -936,6 +958,7 @@ const CLI_SPEC = Object.freeze({
         'ls',
         'get',
         'watch',
+        'wait',
         'peers',
         'hosts',
         'clipboard',
@@ -958,6 +981,7 @@ const CLI_SPEC = Object.freeze({
         'ls',
         'get',
         'watch',
+        'wait',
         'peers',
         'hosts',
         'clipboard',
@@ -998,6 +1022,7 @@ const CLI_SPEC = Object.freeze({
         'ls',
         'get',
         'watch',
+        'wait',
         'peers',
         'hosts',
         'clipboard',
@@ -1036,6 +1061,7 @@ const CLI_SPEC = Object.freeze({
         'ls',
         'get',
         'watch',
+        'wait',
         'peers',
         'clipboard',
         'paste',
@@ -1061,6 +1087,7 @@ const CLI_SPEC = Object.freeze({
         'ls',
         'get',
         'watch',
+        'wait',
         'peers',
         'discover',
         'hosts',
@@ -1121,6 +1148,7 @@ const CLI_SPEC = Object.freeze({
         'ls',
         'get',
         'watch',
+        'wait',
         'peers',
         'hosts',
         'clipboard',
@@ -1136,6 +1164,7 @@ const CLI_SPEC = Object.freeze({
         'ls',
         'get',
         'watch',
+        'wait',
         'peers',
         'hosts',
         'clipboard',
@@ -1154,6 +1183,7 @@ const CLI_SPEC = Object.freeze({
         'ls',
         'get',
         'watch',
+        'wait',
         'peers',
         'hosts',
         'clipboard',
@@ -1174,6 +1204,7 @@ const CLI_SPEC = Object.freeze({
         'ls',
         'get',
         'watch',
+        'wait',
         'peers',
         'hosts',
         'clipboard',
@@ -1188,6 +1219,7 @@ const CLI_SPEC = Object.freeze({
         'ls',
         'get',
         'watch',
+        'wait',
         'peers',
         'clipboard',
         'paste',
@@ -1203,6 +1235,7 @@ const CLI_SPEC = Object.freeze({
         'ls',
         'get',
         'watch',
+        'wait',
         'peers',
         'hosts',
         'clipboard',
@@ -1219,6 +1252,7 @@ const CLI_SPEC = Object.freeze({
         'ls',
         'get',
         'watch',
+        'wait',
         'peers',
         'hosts',
         'clipboard',
@@ -1399,6 +1433,20 @@ function validateCommandPositionals(parsed, activeCommand) {
     return;
   }
 
+  if (activeCommand === 'wait') {
+    if (parsed.paths.length === 0 || !String(parsed.paths[0]).trim()) {
+      throw new Error(
+        'Missing share link ID or token for "wait". Usage: airbridge wait [options] <share-link-id-or-token>.',
+      );
+    }
+    if (parsed.paths.length > 1) {
+      throw new Error(
+        `Unexpected positional argument(s) for "wait": ${parsed.paths.slice(1).join(', ')}. Usage: airbridge wait [options] <share-link-id-or-token>.`,
+      );
+    }
+    return;
+  }
+
   const commandSpec = COMMAND_BY_NAME.get(activeCommand);
   if (
     commandSpec &&
@@ -1466,38 +1514,46 @@ function validateParsedCommand(parsed, { invokedCommand, explicitFlags }) {
     );
   }
 
-  if (
-    parsed.qrSingleUse &&
-    parsed.qrMaxDownloads !== null &&
-    parsed.qrMaxDownloads !== 1
-  ) {
-    throw new Error(
-      `Cannot combine --qr-single-use with --qr-max-downloads ${parsed.qrMaxDownloads} (use --qr-single-use alone or --qr-max-downloads 1).`,
-    );
-  }
+  if (parsed.command === 'send') {
+    if (
+      parsed.qrSingleUse &&
+      parsed.qrMaxDownloads !== null &&
+      parsed.qrMaxDownloads !== 1
+    ) {
+      throw new Error(
+        `Cannot combine --qr-single-use with --qr-max-downloads ${parsed.qrMaxDownloads} (use --qr-single-use alone or --qr-max-downloads 1).`,
+      );
+    }
 
-  if (parsed.wait && !parsed.qr) {
-    throw new Error('--wait requires --qr.');
-  }
+    if (parsed.wait && !parsed.qr) {
+      throw new Error('--wait requires --qr.');
+    }
 
-  if (parsed.waitTimeoutMs !== null && !parsed.qr) {
-    throw new Error('--wait-timeout requires --qr.');
-  }
+    if (parsed.wait && parsed.json) {
+      throw new Error(
+        'Cannot combine --wait with --json on "send" (JSON output cannot emit the share URL before waiting completes). Run "airbridge send --qr --json" to create the share link, then "airbridge wait <id> --json" to wait for download completion.',
+      );
+    }
 
-  if (parsed.waitTimeoutMs !== null && !parsed.wait) {
-    throw new Error('--wait-timeout requires --wait.');
-  }
+    if (parsed.waitTimeoutMs !== null && !parsed.qr) {
+      throw new Error('--wait-timeout requires --qr.');
+    }
 
-  if (parsed.ephemeral && !parsed.qr) {
-    throw new Error('--ephemeral requires --qr.');
-  }
+    if (parsed.waitTimeoutMs !== null && !parsed.wait) {
+      throw new Error('--wait-timeout requires --wait.');
+    }
 
-  if (
-    parsed.ephemeral &&
-    !parsed.qrSingleUse &&
-    parsed.qrMaxDownloads === null
-  ) {
-    parsed.qrSingleUse = true;
+    if (parsed.ephemeral && !parsed.qr) {
+      throw new Error('--ephemeral requires --qr.');
+    }
+
+    if (
+      parsed.ephemeral &&
+      !parsed.qrSingleUse &&
+      parsed.qrMaxDownloads === null
+    ) {
+      parsed.qrSingleUse = true;
+    }
   }
 
   if (parsed.decrypt && parsed.keepEncrypted) {
