@@ -172,12 +172,32 @@ describe('osInput validation, clamping, and capability probing', () => {
     assert.deepEqual(sent[1], { op: 'key', key: 'right', modifiers: [] });
 
     assert.equal(
-      formatXdotoolCommand({ op: 'delta', dx: 10, dy: -5, scrollX: 0, scrollY: 0 }),
+      formatXdotoolCommand({
+        op: 'delta',
+        dx: 10,
+        dy: -5,
+        scrollX: 0,
+        scrollY: 0,
+      }),
       'mousemove_relative -- 10 -5',
     );
     assert.equal(
       formatXdotoolCommand({ op: 'key', key: 'enter', modifiers: ['ctrl'] }),
       'key --clearmodifiers ctrl+Return',
+    );
+    assert.equal(
+      formatXdotoolCommand({ op: 'key', text: "it's a\\b\\'c\nd" }),
+      [
+        "type --delay 1 -- 'it'",
+        'type --delay 1 -- "\'"',
+        "type --delay 1 -- 's a\\b\\'",
+        'type --delay 1 -- "\'"',
+        "type --delay 1 -- 'c d'",
+      ].join('\n'),
+    );
+    assert.equal(
+      formatXdotoolCommand({ op: 'key', text: "'" }),
+      'type --delay 1 -- "\'"',
     );
 
     ctrl.shutdown();

@@ -144,6 +144,22 @@ func (b *xdotoolBackend) SendMouse(ev MouseEvent) error {
 	return b.writeLines(lines)
 }
 
+func formatXdotoolTextLines(text string) []string {
+	normalized := strings.ReplaceAll(text, "\r", " ")
+	normalized = strings.ReplaceAll(normalized, "\n", " ")
+	segments := strings.Split(normalized, "'")
+	lines := make([]string, 0, len(segments)*2-1)
+	for i, seg := range segments {
+		if seg != "" {
+			lines = append(lines, fmt.Sprintf("type --delay 1 -- '%s'", seg))
+		}
+		if i < len(segments)-1 {
+			lines = append(lines, `type --delay 1 -- "'"`)
+		}
+	}
+	return lines
+}
+
 func (b *xdotoolBackend) SendKey(ev KeyEvent) error {
 	var lines []string
 	if ev.Key != "" {
@@ -158,10 +174,7 @@ func (b *xdotoolBackend) SendKey(ev KeyEvent) error {
 			lines = append(lines, "key --clearmodifiers "+strings.Join(parts, "+"))
 		}
 	} else if ev.Text != "" {
-		safe := strings.ReplaceAll(ev.Text, "\r", " ")
-		safe = strings.ReplaceAll(safe, "\n", " ")
-		safe = strings.ReplaceAll(safe, "'", "\\'")
-		lines = append(lines, fmt.Sprintf("type --delay 1 -- '%s'", safe))
+		lines = append(lines, formatXdotoolTextLines(ev.Text)...)
 	}
 	return b.writeLines(lines)
 }

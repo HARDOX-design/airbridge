@@ -679,9 +679,18 @@ function formatXdotoolCommand(cmd) {
       parts.push(XDOTOOL_KEY_MAP[cmd.key]);
       lines.push(`key --clearmodifiers ${parts.join('+')}`);
     } else if (cmd.text) {
-      // Escape single quotes for xdotool stdin line parser
-      const safe = String(cmd.text).replace(/[\r\n]/g, ' ').replace(/'/g, "\\'");
-      lines.push(`type --delay 1 -- '${safe}'`);
+      // xdotool's stdin parser does not interpret backslash escapes inside quotes,
+      // so split on single quotes and emit each apostrophe inside double quotes.
+      const normalized = String(cmd.text).replace(/[\r\n]/g, ' ');
+      const segments = normalized.split("'");
+      for (let i = 0; i < segments.length; i++) {
+        if (segments[i]) {
+          lines.push(`type --delay 1 -- '${segments[i]}'`);
+        }
+        if (i < segments.length - 1) {
+          lines.push('type --delay 1 -- "\'"');
+        }
+      }
     }
     return lines.join('\n');
   }
