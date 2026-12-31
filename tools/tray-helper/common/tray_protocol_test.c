@@ -173,6 +173,7 @@ static void test_parse_command_end_to_end(void) {
 
   // Reference emit helpers to prevent -Wunused-function warnings under -Werror.
   (void)emit_json_raw;
+  (void)emit_ready;
   (void)emit_action;
 }
 

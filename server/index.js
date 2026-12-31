@@ -3199,7 +3199,7 @@ function getTrayStateSnapshot() {
       deviceType: typeof dev.deviceType === 'string' ? dev.deviceType : '',
     })),
     hostClipboardSync: {
-      paused: Boolean(hostClipboardSync?.paused),
+      paused: Boolean(hostClipboardSync?.paused === true),
       excludePasswords: hostClipboardSync?.excludePasswords !== false,
     },
     roomSettings: {

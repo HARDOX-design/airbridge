@@ -24,18 +24,34 @@ const (
 	defaultPollInterval     = 5 * time.Second
 	defaultFeedbackDuration = 6 * time.Second
 
+	// ProtocolVersion is the current NDJSON tray helper protocol version.
+	ProtocolVersion = 2
 	// MaxVisiblePeers bounds how many connected peers are rendered as flat rows
 	// in the tray menu before collapsing the remainder into an overflow entry.
 	MaxVisiblePeers = 3
+	// MaxVisibleSubmenuPeers bounds how many connected peers are rendered as
+	// expandable per-peer submenus when the helper advertises submenu support.
+	MaxVisibleSubmenuPeers = 12
+	// MaxSubmenuItems matches MAX_SUBMENU_ITEMS in tools/tray-helper/common/tray_protocol.h.
+	MaxSubmenuItems = 16
+	// MaxTotalSubmenuItems matches MAX_SUBMENU_TOTAL_ITEMS in tools/tray-helper/common/tray_protocol.h.
+	MaxTotalSubmenuItems = 128
 	// MaxActionIDBytes matches MAX_ID_LEN - 1 in tools/tray-helper/common/tray_protocol.h
 	// so every emitted action ID fits inside char id[64] including its NUL terminator.
 	MaxActionIDBytes = 63
 
 	PeerRingActionPrefix       = "peer:ring:"
+	PeerMenuActionPrefix       = "peer:menu:"
 	ActionSendClipboardToPeers = "send_clipboard_to_peers"
+	ActionClipboardSubmenu     = "clipboard_settings_submenu"
 )
 
-// Peer represents a connected device shown as a flat row in the tray menu.
+// Capabilities describes optional protocol features advertised by the native tray helper.
+type Capabilities struct {
+	Submenu bool `json:"submenu,omitempty"`
+}
+
+// Peer represents a connected device shown as a flat row or per-device submenu in the tray menu.
 type Peer struct {
 	ID         string
 	Name       string
@@ -45,11 +61,12 @@ type Peer struct {
 
 // MenuItem mirrors tools/tray-helper/common/tray_protocol.h.
 type MenuItem struct {
-	Type    string `json:"type"`
-	ID      string `json:"id,omitempty"`
-	Label   string `json:"label,omitempty"`
-	Enabled bool   `json:"enabled"`
-	Checked bool   `json:"checked,omitempty"`
+	Type    string     `json:"type"`
+	ID      string     `json:"id,omitempty"`
+	Label   string     `json:"label,omitempty"`
+	Enabled bool       `json:"enabled"`
+	Checked bool       `json:"checked,omitempty"`
+	Items   []MenuItem `json:"items,omitempty"`
 }
 
 // UpdateCommand is sent as a single NDJSON line to the native tray helper stdin.
@@ -60,9 +77,11 @@ type UpdateCommand struct {
 }
 
 type helperEvent struct {
-	Type   string `json:"type"`
-	ID     string `json:"id,omitempty"`
-	Reason string `json:"reason,omitempty"`
+	Type            string        `json:"type"`
+	ID              string        `json:"id,omitempty"`
+	Reason          string        `json:"reason,omitempty"`
+	ProtocolVersion int           `json:"protocolVersion,omitempty"`
+	Capabilities    *Capabilities `json:"capabilities,omitempty"`
 }
 
 // Snapshot carries the live state rendered in the OS menu bar / tray menu.
@@ -98,6 +117,7 @@ type Manager struct {
 	cmd           *exec.Cmd
 	stdin         io.WriteCloser
 	lastPayload   string
+	caps          Capabilities
 	feedback      string
 	feedbackTimer *time.Timer
 	feedbackGen   uint64
@@ -199,19 +219,40 @@ func IsMobileOS(osName string) bool {
 	}
 }
 
-// PeerRingActionID returns a deterministic action ID for ringing deviceID that
-// always fits within MaxActionIDBytes (63 bytes) for tools/tray-helper/common/tray_protocol.h.
-func PeerRingActionID(deviceID string) string {
+func buildBoundedPeerActionID(prefix, deviceID string) string {
 	id := strings.TrimSpace(deviceID)
 	if id == "" {
 		return ""
 	}
-	direct := PeerRingActionPrefix + id
+	direct := prefix + id
 	if len(direct) <= MaxActionIDBytes {
 		return direct
 	}
 	sum := sha256.Sum256([]byte(id))
-	return PeerRingActionPrefix + "sha:" + hex.EncodeToString(sum[:8])
+	return prefix + "sha:" + hex.EncodeToString(sum[:8])
+}
+
+// PeerRingActionID returns a deterministic action ID for ringing deviceID that
+// always fits within MaxActionIDBytes (63 bytes) for tools/tray-helper/common/tray_protocol.h.
+func PeerRingActionID(deviceID string) string {
+	return buildBoundedPeerActionID(PeerRingActionPrefix, deviceID)
+}
+
+// PeerMenuActionID returns a deterministic container ID for a per-peer submenu
+// that always fits within MaxActionIDBytes (63 bytes).
+func PeerMenuActionID(deviceID string) string {
+	return buildBoundedPeerActionID(PeerMenuActionPrefix, deviceID)
+}
+
+// ParseHelperCapabilities extracts negotiated protocol capabilities from a helper ready event.
+func ParseHelperCapabilities(protocolVersion int, caps *Capabilities) Capabilities {
+	if caps != nil {
+		return Capabilities{Submenu: caps.Submenu}
+	}
+	if protocolVersion >= ProtocolVersion {
+		return Capabilities{Submenu: true}
+	}
+	return Capabilities{Submenu: false}
 }
 
 // IsPeerRingAction reports whether actionID is a targeted peer ring action.
@@ -259,8 +300,13 @@ func redactPIN(s, pin string) string {
 	return out
 }
 
-// BuildMenu creates the NDJSON update payload consumed by airbridge-tray.
+// BuildMenu creates the backward-compatible flat NDJSON update payload consumed by legacy airbridge-tray helpers.
 func BuildMenu(s Snapshot) UpdateCommand {
+	return BuildMenuWithCapabilities(s, Capabilities{Submenu: false})
+}
+
+// BuildMenuWithCapabilities creates the NDJSON update payload tailored to the helper's negotiated capabilities.
+func BuildMenuWithCapabilities(s Snapshot, caps Capabilities) UpdateCommand {
 	totalPeers := s.ConnectedPeers
 	if len(s.Peers) > totalPeers {
 		totalPeers = len(s.Peers)
@@ -289,7 +335,7 @@ func BuildMenu(s Snapshot) UpdateCommand {
 
 	fb := redactPIN(strings.TrimSpace(s.Feedback), s.OfficePIN)
 
-	items := make([]MenuItem, 0, 24)
+	items := make([]MenuItem, 0, 32)
 	items = append(items,
 		MenuItem{Type: "item", ID: "status_header", Label: header, Enabled: false},
 	)
@@ -305,9 +351,13 @@ func BuildMenu(s Snapshot) UpdateCommand {
 		MenuItem{Type: "item", ID: "peers_info", Label: fmt.Sprintf("Connected Peers (%d)", totalPeers), Enabled: false},
 	)
 
+	maxVisible := MaxVisiblePeers
+	if caps.Submenu {
+		maxVisible = MaxVisibleSubmenuPeers
+	}
 	visiblePeers := s.Peers
-	if len(visiblePeers) > MaxVisiblePeers {
-		visiblePeers = visiblePeers[:MaxVisiblePeers]
+	if len(visiblePeers) > maxVisible {
+		visiblePeers = visiblePeers[:maxVisible]
 	}
 	for _, p := range visiblePeers {
 		displayName := sanitizeMenuLabel(p.Name, 48)
@@ -319,16 +369,45 @@ func BuildMenu(s Snapshot) UpdateCommand {
 		}
 		displayName = redactPIN(displayName, s.OfficePIN)
 
+		ringActionID := ""
 		if IsMobileOS(p.OS) {
-			if actionID := PeerRingActionID(p.ID); actionID != "" {
-				items = append(items, MenuItem{
+			ringActionID = PeerRingActionID(p.ID)
+		}
+
+		if caps.Submenu {
+			children := make([]MenuItem, 0, 2)
+			if ringActionID != "" {
+				children = append(children, MenuItem{
 					Type:    "item",
-					ID:      actionID,
-					Label:   "Ring " + displayName,
+					ID:      ringActionID,
+					Label:   "Ring Device",
 					Enabled: true,
 				})
-				continue
 			}
+			children = append(children, MenuItem{
+				Type:    "item",
+				ID:      "open_dashboard",
+				Label:   "Open in AirBridge",
+				Enabled: true,
+			})
+			items = append(items, MenuItem{
+				Type:    "submenu",
+				ID:      PeerMenuActionID(p.ID),
+				Label:   displayName,
+				Enabled: true,
+				Items:   children,
+			})
+			continue
+		}
+
+		if ringActionID != "" {
+			items = append(items, MenuItem{
+				Type:    "item",
+				ID:      ringActionID,
+				Label:   "Ring " + displayName,
+				Enabled: true,
+			})
+			continue
 		}
 		items = append(items, MenuItem{
 			Type:    "item",
@@ -337,7 +416,7 @@ func BuildMenu(s Snapshot) UpdateCommand {
 			Enabled: true,
 		})
 	}
-	if totalPeers > MaxVisiblePeers && len(visiblePeers) > 0 {
+	if totalPeers > maxVisible && len(visiblePeers) > 0 {
 		remaining := totalPeers - len(visiblePeers)
 		items = append(items, MenuItem{
 			Type:    "item",
@@ -356,36 +435,60 @@ func BuildMenu(s Snapshot) UpdateCommand {
 		items = append(items, MenuItem{Type: "item", ID: "copy_room_pin", Label: "Copy Room PIN", Enabled: true})
 	}
 
+	sendClipItem := MenuItem{
+		Type:    "item",
+		ID:      ActionSendClipboardToPeers,
+		Label:   "Send Clipboard to Peers",
+		Enabled: totalPeers > 0 && s.AllowClipboard,
+	}
+	syncHostClipItem := MenuItem{
+		Type:    "checkbox",
+		ID:      "toggle_host_clipboard_sync",
+		Label:   "Sync Host Clipboard",
+		Enabled: true,
+		Checked: !s.HostClipboardPaused,
+	}
+	excludePwdItem := MenuItem{
+		Type:    "checkbox",
+		ID:      "toggle_exclude_passwords",
+		Label:   "Exclude Passwords",
+		Enabled: true,
+		Checked: s.ExcludePasswords,
+	}
+	allowRoomClipItem := MenuItem{
+		Type:    "checkbox",
+		ID:      "toggle_room_clipboard",
+		Label:   "Allow Room Clipboard",
+		Enabled: true,
+		Checked: s.AllowClipboard,
+	}
+
+	items = append(items, MenuItem{Type: "separator"})
+	if caps.Submenu {
+		items = append(items, MenuItem{
+			Type:    "submenu",
+			ID:      ActionClipboardSubmenu,
+			Label:   "Clipboard Settings",
+			Enabled: true,
+			Items: []MenuItem{
+				sendClipItem,
+				{Type: "separator"},
+				syncHostClipItem,
+				excludePwdItem,
+				allowRoomClipItem,
+			},
+		})
+	} else {
+		items = append(items,
+			MenuItem{Type: "item", ID: "clipboard_header", Label: "Clipboard Settings", Enabled: false},
+			sendClipItem,
+			syncHostClipItem,
+			excludePwdItem,
+			allowRoomClipItem,
+		)
+	}
+
 	items = append(items,
-		MenuItem{Type: "separator"},
-		MenuItem{Type: "item", ID: "clipboard_header", Label: "Clipboard Settings", Enabled: false},
-		MenuItem{
-			Type:    "item",
-			ID:      ActionSendClipboardToPeers,
-			Label:   "Send Clipboard to Peers",
-			Enabled: totalPeers > 0 && s.AllowClipboard,
-		},
-		MenuItem{
-			Type:    "checkbox",
-			ID:      "toggle_host_clipboard_sync",
-			Label:   "Sync Host Clipboard",
-			Enabled: true,
-			Checked: !s.HostClipboardPaused,
-		},
-		MenuItem{
-			Type:    "checkbox",
-			ID:      "toggle_exclude_passwords",
-			Label:   "Exclude Passwords",
-			Enabled: true,
-			Checked: s.ExcludePasswords,
-		},
-		MenuItem{
-			Type:    "checkbox",
-			ID:      "toggle_room_clipboard",
-			Label:   "Allow Room Clipboard",
-			Enabled: true,
-			Checked: s.AllowClipboard,
-		},
 		MenuItem{Type: "separator"},
 		MenuItem{
 			Type:    "checkbox",
@@ -493,6 +596,7 @@ func (m *Manager) readLoop(stdout io.ReadCloser) {
 		switch evt.Type {
 		case "ready":
 			m.mu.Lock()
+			m.caps = ParseHelperCapabilities(evt.ProtocolVersion, evt.Capabilities)
 			m.lastPayload = ""
 			m.mu.Unlock()
 			m.Refresh()
@@ -578,18 +682,29 @@ func (m *Manager) Feedback() string {
 	return m.feedback
 }
 
+// Capabilities returns the currently negotiated helper capabilities.
+func (m *Manager) Capabilities() Capabilities {
+	if m == nil {
+		return Capabilities{}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.caps
+}
+
 // Refresh rebuilds the menu from Snapshot and writes an update if changed.
 func (m *Manager) Refresh() {
 	if m == nil || m.cfg.Snapshot == nil {
 		return
 	}
 	snap := m.cfg.Snapshot()
+	m.mu.Lock()
 	if strings.TrimSpace(snap.Feedback) == "" {
-		m.mu.Lock()
 		snap.Feedback = m.feedback
-		m.mu.Unlock()
 	}
-	update := BuildMenu(snap)
+	caps := m.caps
+	m.mu.Unlock()
+	update := BuildMenuWithCapabilities(snap, caps)
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)

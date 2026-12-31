@@ -11,14 +11,20 @@ const { PassThrough } = require('node:stream');
 const { spawn, spawnSync } = require('node:child_process');
 
 const {
+  TRAY_PROTOCOL_VERSION,
   MAX_VISIBLE_PEERS,
+  MAX_VISIBLE_PEERS_FLAT,
+  MAX_VISIBLE_PEERS_SUBMENU,
   MAX_ACTION_ID_BYTES,
   PEER_RING_ACTION_PREFIX,
   ACTION_SEND_CLIPBOARD_TO_PEERS,
+  ACTION_CLIPBOARD_SETTINGS_SUBMENU,
   isMobileOs,
   peerRingActionId,
+  peerMenuActionId,
   isPeerRingAction,
   sanitizeMenuLabel,
+  parseHelperCapabilities,
   parseServerCliFlags,
   shouldEnableTray,
   buildTrayMenuModel,
@@ -234,6 +240,227 @@ describe('buildTrayMenuModel', () => {
     const statusHeader = model.items.find((i) => i.id === 'status_header');
     assert.match(statusHeader.label, /Failed to copy Room PIN/);
     assert.equal(statusHeader.label.includes('991122'), false);
+  });
+
+  it('validates submenu and flat menu models against the shared tray contract schema', () => {
+    const schemaPath = path.resolve(
+      __dirname,
+      '../../tools/tray-helper/common/tray-contract.schema.json',
+    );
+    const contractSchema = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
+    const contract = contractSchema['x-airbridge-contract'];
+    const allowedTopTypes = new Set(contract.itemTypes);
+    const allowedLeafTypes = new Set(contract.leafItemTypes);
+    const secretPin = '592841';
+    const longId = `${'z'.repeat(70)}_phone`;
+
+    const info = {
+      port: 5050,
+      url: 'http://192.168.1.42:5050',
+      httpsUrl: 'https://192.168.1.42:5443',
+      connectedCount: 3,
+      peers: [
+        { id: 'dev_android', name: 'Pixel 9 (592841)', os: 'Android' },
+        { id: 'dev_mac', name: 'Studio Mac', os: 'macOS' },
+        { id: longId, name: 'iPhone 16 Pro', os: 'iOS' },
+      ],
+      officeSecurity: { enabled: true, pin: secretPin },
+      hostClipboardSync: { paused: false, excludePasswords: true },
+      roomSettings: { allowClipboard: true },
+    };
+
+    const submenuModel = buildTrayMenuModel({
+      info,
+      autostartEnabled: true,
+      restarting: false,
+      capabilities: { submenu: true },
+    });
+
+    assert.ok(submenuModel.items.length <= contract.limits.maxTopLevelItems);
+    assert.equal(
+      Buffer.byteLength(submenuModel.tooltip, 'utf8') <=
+        contract.limits.maxTextBytes,
+      true,
+    );
+    assert.equal(submenuModel.tooltip.includes(secretPin), false);
+
+    let totalSubmenuChildren = 0;
+    for (const item of submenuModel.items) {
+      assert.ok(allowedTopTypes.has(item.type));
+      if (item.id) {
+        assert.ok(
+          Buffer.byteLength(item.id, 'utf8') <=
+            contract.limits.maxActionIdBytes,
+        );
+      }
+      if (item.label) {
+        assert.equal(item.label.includes(secretPin), false);
+      }
+      if (item.type === 'submenu') {
+        assert.ok(Array.isArray(item.items));
+        assert.ok(item.items.length <= contract.limits.maxSubmenuItems);
+        totalSubmenuChildren += item.items.length;
+        for (const child of item.items) {
+          assert.ok(allowedLeafTypes.has(child.type));
+          assert.notEqual(child.type, 'submenu');
+          if (child.id) {
+            assert.ok(
+              Buffer.byteLength(child.id, 'utf8') <=
+                contract.limits.maxActionIdBytes,
+            );
+          }
+          if (child.label) {
+            assert.equal(child.label.includes(secretPin), false);
+          }
+        }
+      }
+    }
+    assert.ok(totalSubmenuChildren <= contract.limits.maxTotalSubmenuItems);
+
+    const androidSub = submenuModel.items.find(
+      (i) => i.type === 'submenu' && i.id === peerMenuActionId('dev_android'),
+    );
+    assert.ok(androidSub);
+    assert.equal(androidSub.label, 'Pixel 9 ([redacted])');
+    assert.deepEqual(
+      androidSub.items.map((c) => ({ id: c.id, label: c.label })),
+      [
+        {
+          id: peerRingActionId('dev_android'),
+          label: contract.submenuLabels.ringDevice,
+        },
+        {
+          id: contract.actionIds.openDashboard,
+          label: contract.submenuLabels.openInAirBridge,
+        },
+      ],
+    );
+
+    const macSub = submenuModel.items.find(
+      (i) => i.type === 'submenu' && i.id === peerMenuActionId('dev_mac'),
+    );
+    assert.ok(macSub);
+    assert.deepEqual(
+      macSub.items.map((c) => ({ id: c.id, label: c.label })),
+      [
+        {
+          id: contract.actionIds.openDashboard,
+          label: contract.submenuLabels.openInAirBridge,
+        },
+      ],
+    );
+
+    const longPhoneSub = submenuModel.items.find(
+      (i) => i.type === 'submenu' && i.id === peerMenuActionId(longId),
+    );
+    assert.ok(longPhoneSub);
+    assert.ok(
+      Buffer.byteLength(longPhoneSub.id, 'utf8') <= MAX_ACTION_ID_BYTES,
+    );
+    assert.equal(longPhoneSub.items[0].id, peerRingActionId(longId));
+    assert.equal(isPeerRingAction(longPhoneSub.items[0].id), true);
+
+    const clipSub = submenuModel.items.find(
+      (i) =>
+        i.type === 'submenu' &&
+        i.id === ACTION_CLIPBOARD_SETTINGS_SUBMENU &&
+        i.label === contract.submenuLabels.clipboardSettings,
+    );
+    assert.ok(clipSub);
+    const clipChildIds = clipSub.items.map((c) => c.id).filter(Boolean);
+    assert.deepEqual(clipChildIds, [
+      contract.actionIds.sendClipboardToPeers,
+      contract.actionIds.toggleHostClipboardSync,
+      contract.actionIds.toggleExcludePasswords,
+      contract.actionIds.toggleRoomClipboard,
+    ]);
+    assert.equal(
+      clipSub.items.find((c) => c.id === ACTION_SEND_CLIPBOARD_TO_PEERS)
+        .enabled,
+      true,
+    );
+    assert.equal(
+      clipSub.items.find((c) => c.id === 'toggle_host_clipboard_sync').checked,
+      true,
+    );
+    assert.equal(
+      clipSub.items.find((c) => c.id === 'toggle_exclude_passwords').checked,
+      true,
+    );
+    assert.equal(
+      clipSub.items.find((c) => c.id === 'toggle_room_clipboard').checked,
+      true,
+    );
+
+    // Legacy flat fallback: no submenu items, caps peers at MAX_VISIBLE_PEERS_FLAT.
+    const flatModel = buildTrayMenuModel({
+      info: {
+        ...info,
+        connectedCount: 5,
+        peers: [
+          ...info.peers,
+          { id: 'dev_4', name: 'Tablet 4', os: 'Android' },
+          { id: 'dev_5', name: 'Linux Box', os: 'Linux' },
+        ],
+      },
+      capabilities: { submenu: false },
+    });
+    assert.equal(
+      flatModel.items.some((i) => i.type === 'submenu'),
+      false,
+    );
+    assert.ok(
+      flatModel.items.some(
+        (i) =>
+          i.id === peerRingActionId('dev_android') &&
+          i.label === 'Ring Pixel 9 ([redacted])',
+      ),
+    );
+    assert.ok(
+      flatModel.items.some(
+        (i) =>
+          i.id === 'open_dashboard' && i.label === '+2 more in AirBridge...',
+      ),
+    );
+    assert.ok(
+      flatModel.items.some((i) => i.id === ACTION_SEND_CLIPBOARD_TO_PEERS),
+    );
+    assert.equal(MAX_VISIBLE_PEERS_FLAT, 3);
+    assert.equal(MAX_VISIBLE_PEERS_SUBMENU, 12);
+    assert.equal(TRAY_PROTOCOL_VERSION, 2);
+  });
+
+  it('negotiates helper capabilities from ready payloads safely', () => {
+    assert.deepEqual(
+      parseHelperCapabilities({ type: 'ready', backend: 'nsstatusbar' }),
+      { submenu: false },
+    );
+    assert.deepEqual(
+      parseHelperCapabilities({
+        type: 'ready',
+        backend: 'nsstatusbar',
+        protocolVersion: 2,
+        capabilities: { submenu: true },
+      }),
+      { submenu: true },
+    );
+    assert.deepEqual(
+      parseHelperCapabilities({
+        type: 'ready',
+        backend: 'appindicator',
+        protocolVersion: 2,
+        capabilities: { submenu: false },
+      }),
+      { submenu: false },
+    );
+    assert.deepEqual(
+      parseHelperCapabilities({
+        type: 'ready',
+        backend: 'shell_notify_icon',
+        protocolVersion: 2,
+      }),
+      { submenu: true },
+    );
   });
 });
 
@@ -841,6 +1068,121 @@ describe('native Linux tray helper build and headless smoke test', () => {
       assert.equal(parsed.type, 'unavailable');
     },
   );
+
+  it(
+    'parses one-level submenus, enforces depth and bounds, and emits v2 ready payload in tray_protocol.h',
+    { skip: process.platform !== 'linux' },
+    () => {
+      const repoRoot = path.resolve(__dirname, '../..');
+      const headerDir = path.join(repoRoot, 'tools', 'tray-helper', 'common');
+      const testSrc = path.join(TMP_ROOT, 'tray_protocol_test.c');
+      const testBin = path.join(TMP_ROOT, 'tray_protocol_test');
+
+      fs.writeFileSync(
+        testSrc,
+        `#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "tray_protocol.h"
+
+int main(void) {
+  TrayState st;
+  char cmd[32];
+
+  // 1. One-level submenu with items, checkboxes, separators, and a forbidden nested submenu.
+  const char *line =
+    "{\\"type\\":\\"update\\",\\"tooltip\\":\\"AirBridge (2 peers)\\",\\"items\\":["
+      "{\\"type\\":\\"item\\",\\"id\\":\\"status_header\\",\\"label\\":\\"AirBridge Running\\",\\"enabled\\":false},"
+      "{\\"type\\":\\"submenu\\",\\"id\\":\\"peer:menu:p1\\",\\"label\\":\\"Pixel 9\\",\\"enabled\\":true,\\"items\\":["
+        "{\\"type\\":\\"item\\",\\"id\\":\\"peer:ring:p1\\",\\"label\\":\\"Ring Device\\",\\"enabled\\":true},"
+        "{\\"type\\":\\"item\\",\\"id\\":\\"open_dashboard\\",\\"label\\":\\"Open in AirBridge\\",\\"enabled\\":true},"
+        "{\\"type\\":\\"submenu\\",\\"id\\":\\"nested_bad\\",\\"label\\":\\"Nested\\",\\"items\\":[{\\"type\\":\\"item\\",\\"id\\":\\"deep\\",\\"label\\":\\"Deep\\"}]}"
+      "]},"
+      "{\\"type\\":\\"separator\\"},"
+      "{\\"items\\":["
+        "{\\"type\\":\\"item\\",\\"id\\":\\"send_clipboard_to_peers\\",\\"label\\":\\"Send Clipboard to Peers\\",\\"enabled\\":true},"
+        "{\\"type\\":\\"separator\\"},"
+        "{\\"type\\":\\"checkbox\\",\\"id\\":\\"toggle_host_clipboard_sync\\",\\"label\\":\\"Sync Host Clipboard\\",\\"enabled\\":true,\\"checked\\":true}"
+      "],\\"type\\":\\"submenu\\",\\"id\\":\\"clipboard_settings_submenu\\",\\"label\\":\\"Clipboard Settings\\",\\"enabled\\":true}"
+    "]}";
+
+  assert(parse_command(line, &st, cmd, sizeof(cmd)) == 1);
+  assert(strcmp(cmd, "update") == 0);
+  assert(strcmp(st.tooltip, "AirBridge (2 peers)") == 0);
+  assert(st.item_count == 4);
+
+  assert(st.items[0].is_submenu == 0);
+  assert(strcmp(st.items[0].id, "status_header") == 0);
+  assert(st.items[0].enabled == 0);
+
+  assert(st.items[1].is_submenu == 1);
+  assert(strcmp(st.items[1].id, "peer:menu:p1") == 0);
+  assert(strcmp(st.items[1].label, "Pixel 9") == 0);
+  assert(st.items[1].child_count == 3);
+  assert(strcmp(st.submenu_items[st.items[1].child_offset + 0].id, "peer:ring:p1") == 0);
+  assert(strcmp(st.submenu_items[st.items[1].child_offset + 1].id, "open_dashboard") == 0);
+  // Nested submenu's inner "items" array was skipped cleanly without adding extra pool items.
+  assert(st.items[2].is_separator == 1);
+
+  // Key-order independent submenu ("items" before "type":"submenu")
+  assert(st.items[3].is_submenu == 1);
+  assert(strcmp(st.items[3].id, "clipboard_settings_submenu") == 0);
+  assert(st.items[3].child_count == 3);
+  assert(strcmp(st.submenu_items[st.items[3].child_offset + 0].id, "send_clipboard_to_peers") == 0);
+  assert(st.submenu_items[st.items[3].child_offset + 1].is_separator == 1);
+  assert(st.submenu_items[st.items[3].child_offset + 2].is_checkbox == 1);
+  assert(st.submenu_items[st.items[3].child_offset + 2].checked == 1);
+  assert(st.submenu_item_count == 6);
+
+  // 2. Verify emit_ready, emit_action, and emit_json_raw output JSON lines.
+  emit_ready("appindicator");
+  emit_action("peer:ring:p1");
+  emit_json_raw("{\\"type\\":\\"unavailable\\",\\"reason\\":\\"test\\"}");
+  return 0;
+}
+`,
+        'utf8',
+      );
+
+      const ccRes = spawnSync(
+        'gcc',
+        [
+          '-O2',
+          '-Wall',
+          '-Wextra',
+          '-Werror',
+          `-I${headerDir}`,
+          '-o',
+          testBin,
+          testSrc,
+        ],
+        { encoding: 'utf8' },
+      );
+      assert.equal(ccRes.status, 0, ccRes.stderr || ccRes.stdout);
+
+      const runRes = spawnSync(testBin, [], {
+        encoding: 'utf8',
+        timeout: 5000,
+      });
+      assert.equal(runRes.status, 0, runRes.stderr);
+      const lines = runRes.stdout.trim().split('\n');
+      assert.equal(lines.length, 3);
+      const readyEvt = JSON.parse(lines[0]);
+      assert.deepEqual(readyEvt, {
+        type: 'ready',
+        backend: 'appindicator',
+        protocolVersion: 2,
+        capabilities: { submenu: true },
+      });
+      const actionEvt = JSON.parse(lines[1]);
+      assert.deepEqual(actionEvt, { type: 'action', id: 'peer:ring:p1' });
+      const unavailableEvt = JSON.parse(lines[2]);
+      assert.deepEqual(unavailableEvt, {
+        type: 'unavailable',
+        reason: 'test',
+      });
+    },
+  );
 });
 
 describe('duplicate instance detection with --hidden', () => {
@@ -1280,6 +1622,148 @@ describe('createTrayController event-driven in-process updates and coalescing', 
     } finally {
       server.closeAllConnections?.();
       await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('switches from flat menu to nested submenus on v2 ready and handles peer ring and clipboard actions', async () => {
+    const fakeProc = createFakeTrayProcess();
+    const state = {
+      port: 5050,
+      url: 'http://192.168.1.42:5050',
+      connectedCount: 2,
+      peers: [
+        { id: 'phone_1', name: 'Pixel 9', os: 'Android' },
+        { id: 'mac_1', name: 'Studio Mac', os: 'macOS' },
+      ],
+      officeSecurity: { enabled: false },
+      hostClipboardSync: { paused: false, excludePasswords: true },
+      roomSettings: { allowClipboard: true },
+    };
+    const rungIds = [];
+    let pushedClipboardCount = 0;
+
+    const controller = createTrayController({
+      getPort: () => state.port,
+      platform: 'darwin',
+      env: {},
+      argv: [],
+      fallbackPollIntervalMs: 0,
+      refreshDebounceMs: 10,
+      helperPath: '/fake/airbridge-tray',
+      spawnImpl: () => fakeProc,
+      getStateSnapshot: () => ({
+        ...state,
+        peers: state.peers.map((p) => ({ ...p })),
+        hostClipboardSync: { ...state.hostClipboardSync },
+        roomSettings: { ...state.roomSettings },
+      }),
+      ringPeer: (actionId) => {
+        rungIds.push(actionId);
+        return { ok: true, feedback: 'Ringing Pixel 9...' };
+      },
+      sendClipboardToPeers: () => {
+        pushedClipboardCount += 1;
+        return { ok: true, feedback: 'Sent clipboard to peers' };
+      },
+      updateHostClipboardSync: (patch) => {
+        state.hostClipboardSync = { ...state.hostClipboardSync, ...patch };
+      },
+      updateRoomClipboard: (allowClipboard) => {
+        state.roomSettings = { ...state.roomSettings, allowClipboard };
+      },
+    });
+
+    try {
+      assert.equal(controller.start().started, true);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+
+      // Before ready: flat menu fallback for legacy compatibility.
+      assert.deepEqual(controller.getCapabilities(), { submenu: false });
+      const initialCmd =
+        fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
+      assert.equal(
+        initialCmd.items.some((i) => i.type === 'submenu'),
+        false,
+      );
+
+      // Legacy ready keeps flat menu.
+      fakeProc.emitEvent({ type: 'ready', backend: 'nsstatusbar' });
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      assert.deepEqual(controller.getCapabilities(), { submenu: false });
+      const legacyCmd =
+        fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
+      assert.equal(
+        legacyCmd.items.some((i) => i.type === 'submenu'),
+        false,
+      );
+
+      // v2 ready enables per-peer submenus and Clipboard Settings submenu.
+      fakeProc.emitEvent({
+        type: 'ready',
+        backend: 'nsstatusbar',
+        protocolVersion: 2,
+        capabilities: { submenu: true },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      assert.deepEqual(controller.getCapabilities(), { submenu: true });
+      let latest =
+        fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
+      assert.ok(
+        latest.items.some(
+          (i) => i.type === 'submenu' && i.id === peerMenuActionId('phone_1'),
+        ),
+      );
+      assert.ok(
+        latest.items.some(
+          (i) =>
+            i.type === 'submenu' && i.id === ACTION_CLIPBOARD_SETTINGS_SUBMENU,
+        ),
+      );
+
+      // Peer ring action sets confirmation feedback.
+      await controller.handleAction(peerRingActionId('phone_1'));
+      assert.deepEqual(rungIds, [peerRingActionId('phone_1')]);
+      latest = fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
+      assert.match(latest.tooltip, /Ringing Pixel 9/);
+
+      // Send clipboard to peers action sets confirmation feedback.
+      await controller.handleAction(ACTION_SEND_CLIPBOARD_TO_PEERS);
+      assert.equal(pushedClipboardCount, 1);
+      latest = fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
+      assert.match(latest.tooltip, /Sent clipboard to peers/);
+
+      // Toggle all 3 clipboard settings checkboxes and verify submenu updates.
+      await controller.handleAction('toggle_host_clipboard_sync');
+      await controller.handleAction('toggle_exclude_passwords');
+      await controller.handleAction('toggle_room_clipboard');
+      assert.equal(state.hostClipboardSync.paused, true);
+      assert.equal(state.hostClipboardSync.excludePasswords, false);
+      assert.equal(state.roomSettings.allowClipboard, false);
+
+      latest = fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
+      const clipSub = latest.items.find(
+        (i) => i.id === ACTION_CLIPBOARD_SETTINGS_SUBMENU,
+      );
+      assert.equal(
+        clipSub.items.find((c) => c.id === ACTION_SEND_CLIPBOARD_TO_PEERS)
+          .enabled,
+        false,
+      );
+      assert.equal(
+        clipSub.items.find((c) => c.id === 'toggle_host_clipboard_sync')
+          .checked,
+        false,
+      );
+      assert.equal(
+        clipSub.items.find((c) => c.id === 'toggle_exclude_passwords').checked,
+        false,
+      );
+      assert.equal(
+        clipSub.items.find((c) => c.id === 'toggle_room_clipboard').checked,
+        false,
+      );
+    } finally {
+      controller.stop();
     }
   });
 });
