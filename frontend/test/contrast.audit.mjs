@@ -1345,17 +1345,20 @@ async function setupAppRoutes(page, { isHost = true, officeEnabled = true, devic
     })
   );
 
+  const roomSettings = {
+    roomName: 'AirBridge Room',
+    maxParticipants: 0,
+    allowUploads: true,
+    allowChat: true,
+    allowClipboard: true,
+    allowRemoteMediaControl: true,
+  };
+
   await page.route('**/api/room-settings', (route) =>
     route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({
-        roomName: 'AirBridge Room',
-        maxParticipants: 0,
-        allowUploads: true,
-        allowChat: true,
-        allowClipboard: true,
-      }),
+      body: JSON.stringify(roomSettings),
     })
   );
 
@@ -1373,6 +1376,7 @@ async function setupAppRoutes(page, { isHost = true, officeEnabled = true, devic
       isHost,
       hostToken: isHost ? 'mock-host-token' : undefined,
       officeSecurity: serverInfo.officeSecurity,
+      roomSettings,
       devices,
       chatHistory: [
         {
@@ -1485,12 +1489,26 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await page.waitForSelector('text=airbridge.local/guide', { timeout: 5000 });
     await runContrastCheck(page, `${theme}: Chat tab`, failures);
 
-    // Switch to Tools tab
+    // Switch to Tools tab (defaults to Quick Utilities sub-view)
     await page.getByRole('button', { name: 'Tools' }).first().click();
+    await page.waitForSelector('[data-testid="tools-quick-utilities-panel"]', { timeout: 5000 });
     await page.waitForTimeout(200);
-    await runContrastCheck(page, `${theme}: Tools tab`, failures);
+    await runContrastCheck(page, `${theme}: Tools tab (Quick Utilities)`, failures);
+
+    // Switch to Host Controls sub-view inside Tools
+    await page.locator('[data-testid="tools-tab-host-controls"]').click();
+    await page.waitForSelector('[data-testid="host-permissions-bar"]', { timeout: 5000 });
+    await page.waitForSelector('[data-testid="remote-media-host-toggle"]', { timeout: 5000 });
+    await page.waitForTimeout(200);
+    await runContrastCheck(page, `${theme}: Tools tab (Host Controls)`, failures);
     for (const surfaceStyle of ['default', 'soft', 'crisp']) {
       await setSurfaceStyleAndFlush(page, surfaceStyle, '[data-testid="remote-media-host-toggle"]');
+      await runSwitchTrackContrastCheck(
+        page,
+        `${theme}/${surfaceStyle}: Host Controls permission switches contrast`,
+        failures,
+        { selector: '[data-testid="host-permissions-bar"] button[role="switch"]', minCount: 3 }
+      );
       await runSwitchTrackContrastCheck(
         page,
         `${theme}/${surfaceStyle}: RemoteMediaCard switch track contrast`,

@@ -16,7 +16,7 @@ import { AccessibleModal } from './AccessibleModal';
 import type { FocusTargetResolver } from '../utils/focusManagement';
 import { ConfirmModal } from './ConfirmModal';
 import { SlidingIndicator } from './SlidingIndicator';
-import { SecurityTabPanel } from './SecurityTabPanel';
+import { SecurityTabPanel, type RemoteHostControlKey } from './SecurityTabPanel';
 import { NetworkTabPanel, type ManualRedirectFallback } from './NetworkTabPanel';
 import { SystemAboutTabPanel } from './SystemAboutTabPanel';
 import { useTranslation } from '../i18n';
@@ -134,6 +134,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   const [isSavingDefaultFolder, setIsSavingDefaultFolder] = useState(false);
   const [isPickingDefaultFolder, setIsPickingDefaultFolder] = useState(false);
   const [defaultFolderError, setDefaultFolderError] = useState('');
+  const [updatingRemoteHostControlKey, setUpdatingRemoteHostControlKey] = useState<RemoteHostControlKey | null>(null);
   const [auditState, dispatchAudit] = useReducer(
     securityAuditReducer,
     Boolean(isOpen && serverInfo?.isHost),
@@ -1745,6 +1746,16 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               }
               isUpdatingHostClipboardPolicy={isUpdatingHostClipboardPolicy}
               onUpdateHostClipboardPolicy={onUpdateHostClipboardPolicy}
+              updatingRemoteHostControlKey={updatingRemoteHostControlKey}
+              onToggleRemoteHostControl={(key, nextValue) => {
+                if (!isHost || !onUpdateRoomSettings || !canUpdateRoomSettings || updatingRemoteHostControlKey !== null) {
+                  return;
+                }
+                setUpdatingRemoteHostControlKey(key);
+                void Promise.resolve(onUpdateRoomSettings({ [key]: nextValue })).finally(() => {
+                  setUpdatingRemoteHostControlKey(null);
+                });
+              }}
               onToggleProtection={() => void handleToggle()}
               onDefaultFolderInputChange={(value) => {
                 setDefaultFolderInput(value);
