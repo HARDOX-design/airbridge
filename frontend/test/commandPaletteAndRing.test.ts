@@ -25,6 +25,7 @@ import {
   shouldShowRingAllMobile,
 } from '../src/utils/commandPalette.ts';
 import type { PeerPreference } from '../src/utils/peerPreferences.ts';
+import { formatShortDeviceTag } from '../src/utils/verificationCode.ts';
 
 describe('ringDevice utilities & iOS/targetDeviceId matching', () => {
   it('classifies Android, iOS, macOS, and browser correctly', () => {
@@ -233,6 +234,27 @@ describe('Command Palette sub-action & navigation helpers', () => {
         { id: 'peer-a', displayName: 'Demo Android', rawName: 'Android Phone' },
       ]
     );
+  });
+
+  it('appends deterministic #XXXX collision tags in ring picker when mobile peers share a case-insensitive display name', () => {
+    const mobileDevices = [
+      { id: 'peer-pixel-a', name: 'Pixel 9', os: 'Android' },
+      { id: 'peer-pixel-b', name: 'pixel 9', os: 'Android' },
+      { id: 'peer-iphone-1', name: 'iPhone 16', os: 'iOS' },
+    ];
+
+    const resolved = buildRingPickerPeers(mobileDevices);
+    const byId = new Map(resolved.map((entry) => [entry.device.id, entry]));
+
+    const tagA = formatShortDeviceTag('peer-pixel-a');
+    const tagB = formatShortDeviceTag('peer-pixel-b');
+    assert.notEqual(tagA, tagB);
+    assert.equal(byId.get('peer-pixel-a')?.displayName, `Pixel 9 #${tagA}`);
+    assert.equal(byId.get('peer-pixel-a')?.collisionTag, tagA);
+    assert.equal(byId.get('peer-pixel-b')?.displayName, `pixel 9 #${tagB}`);
+    assert.equal(byId.get('peer-pixel-b')?.collisionTag, tagB);
+    assert.equal(byId.get('peer-iphone-1')?.displayName, 'iPhone 16');
+    assert.equal(byId.get('peer-iphone-1')?.collisionTag, '');
   });
 });
 
