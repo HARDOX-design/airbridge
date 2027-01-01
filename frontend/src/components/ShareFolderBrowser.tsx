@@ -533,20 +533,21 @@ export const ShareFolderBrowser: React.FC<ShareFolderBrowserProps> = ({
                     downloadingStageLabel={t('shareDownload.downloadingEncrypted')}
                     surfaceBackground={compact ? 'var(--surface)' : 'var(--surface-alt)'}
                     formClassName="mt-2.5 flex flex-col gap-2"
+                    onDismiss={onDismissEncrypt}
+                    dismissDisabled={decryptStage !== 'idle' || isRequestingAccess}
+                    dismissTestId={`share-folder-decrypt-cancel-${entry.path}`}
                     formActions={
                       <>
-                        <button
-                          type="button"
-                          disabled={
-                            !isThisEntryDecrypting &&
-                            (decryptStage !== 'idle' || isRequestingAccess)
-                          }
-                          onClick={isThisEntryDecrypting ? onCancelDecrypt : onDismissEncrypt}
-                          className="ab-btn ab-btn-ghost h-9 px-3 text-xs whitespace-nowrap shrink-0"
-                          data-testid={`share-folder-decrypt-cancel-${entry.path}`}
-                        >
-                          {t('common.cancel')}
-                        </button>
+                        {isThisEntryDecrypting && (
+                          <button
+                            type="button"
+                            onClick={onCancelDecrypt}
+                            className="ab-btn ab-btn-ghost h-9 px-3 text-xs whitespace-nowrap shrink-0"
+                            data-testid={`share-folder-decrypt-cancel-${entry.path}`}
+                          >
+                            {t('common.cancel')}
+                          </button>
+                        )}
                         <button
                           type="submit"
                           disabled={

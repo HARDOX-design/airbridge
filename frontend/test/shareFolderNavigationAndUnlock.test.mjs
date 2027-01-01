@@ -271,6 +271,7 @@ async function testRootFolderApprovalAndTokenReset(browser, baseUrl) {
     nextApprovalOutcome = 'approved';
     await page.getByTestId('share-folder-download-docs/nested/report.pdf').click();
     await page.getByTestId('share-pending-approval-status').waitFor({ state: 'visible' });
+    await page.getByTestId('share-pending-approval-status').waitFor({ state: 'hidden' });
     await page.getByTestId('share-folder-file-docs/nested/report.pdf').waitFor({ state: 'visible' });
     assert.equal(await page.getByTestId('share-folder-crumb-0').textContent(), 'docs');
     assert.equal(await page.getByTestId('share-folder-crumb-1').textContent(), 'nested');
@@ -283,6 +284,7 @@ async function testRootFolderApprovalAndTokenReset(browser, baseUrl) {
     await secretInput.fill('temporary-secret');
     await page.getByTestId('share-folder-unlock-submit-docs/nested/secret.txt.abenc').click();
     await page.getByTestId('share-pending-approval-status').waitFor({ state: 'visible' });
+    await page.getByTestId('share-pending-approval-status').waitFor({ state: 'hidden' });
     await page.getByTestId('share-folder-file-docs/nested/secret.txt.abenc').waitFor({ state: 'visible' });
     assert.equal(await page.getByTestId('share-folder-crumb-1').textContent(), 'nested');
     // Form collapsed and passphrase cleared on declined approval
@@ -414,6 +416,7 @@ async function testBundleFolderIndependentSubpathsAcrossApproval(browser, baseUr
 
     await page.getByTestId('share-folder-download-beta/b.txt').click();
     await page.getByTestId('share-pending-approval-status').waitFor({ state: 'visible' });
+    await page.getByTestId('share-pending-approval-status').waitFor({ state: 'hidden' });
 
     // After approval finishes, FolderB stays open at beta
     await page.getByTestId('share-folder-file-beta/b.txt').waitFor({ state: 'visible' });

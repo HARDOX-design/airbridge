@@ -43,6 +43,9 @@ export interface EncryptedDecryptPanelProps {
   fallbackActions?: React.ReactNode;
   formActions: React.ReactNode;
   formFooter?: React.ReactNode;
+  onDismiss?: () => void;
+  dismissDisabled?: boolean;
+  dismissTestId?: string;
 }
 
 export const EncryptedDecryptPanel: React.FC<EncryptedDecryptPanelProps> = ({
@@ -78,6 +81,9 @@ export const EncryptedDecryptPanel: React.FC<EncryptedDecryptPanelProps> = ({
   fallbackActions,
   formActions,
   formFooter,
+  onDismiss,
+  dismissDisabled = false,
+  dismissTestId,
 }) => {
   const { t } = useTranslation();
   const errorId = useId();
@@ -111,7 +117,7 @@ export const EncryptedDecryptPanel: React.FC<EncryptedDecryptPanelProps> = ({
     <PassphraseInput
       id={inputId}
       size={inputSize}
-      containerClassName={isCompact ? 'flex-1' : undefined}
+      containerClassName={isCompact ? 'flex-1 min-w-[160px]' : undefined}
       value={passphrase}
       onChange={(e) => onPassphraseChange(e.target.value)}
       placeholder={inputPlaceholder ?? t('shareDownload.passphrasePlaceholder')}
@@ -131,9 +137,22 @@ export const EncryptedDecryptPanel: React.FC<EncryptedDecryptPanelProps> = ({
   return (
     <form onSubmit={onSubmit} className={formClassName} data-testid={formTestId}>
       {isCompact ? (
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
           {passphraseInput}
-          {formActions}
+          <div className="flex items-center gap-2 shrink-0">
+            {!isDecrypting && onDismiss && (
+              <button
+                type="button"
+                onClick={onDismiss}
+                disabled={dismissDisabled}
+                className="ab-btn ab-btn-ghost h-9 px-3 text-xs whitespace-nowrap shrink-0"
+                data-testid={dismissTestId ?? `${testIdPrefix}-dismiss`}
+              >
+                {t('common.cancel')}
+              </button>
+            )}
+            {formActions}
+          </div>
         </div>
       ) : inputLabel ? (
         <div className="flex flex-col gap-1.5">
