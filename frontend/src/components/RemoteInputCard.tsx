@@ -20,6 +20,8 @@ import {
   type RemoteInputMode,
   type SpecialKey,
 } from '../utils/remoteInput';
+import { getAsyncActionControlState } from '../utils/aria';
+import { SwitchTrack } from './InteractiveSurface';
 import { useTranslation } from '../i18n';
 
 const Glyph: React.FC<{ d: string; className?: string; style?: React.CSSProperties }> = ({ d, className, style }) => (
@@ -78,7 +80,11 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
   onUpdateRoomSettings,
 }) => {
   const { t } = useTranslation();
-  const keyboardInputId = useId();
+  const baseId = useId();
+  const cardTitleId = `${baseId}-title`;
+  const cardDescId = `${baseId}-desc`;
+  const hostToggleStateId = `${baseId}-state`;
+  const keyboardInputId = `${baseId}-keyboard`;
   const [mode, setMode] = useState<RemoteInputMode>('touchpad');
   const [isExpanded, setIsExpanded] = useState(false);
   const [togglingSetting, setTogglingSetting] = useState(false);
@@ -158,8 +164,13 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
   const effectiveExpanded =
     isExpanded && allowRemoteInput && !permissionRequired && !noneAvailable;
 
+  const hostToggleControlState = getAsyncActionControlState(
+    !isHost || !canUpdateRoomSettings || !onUpdateRoomSettings,
+    togglingSetting
+  );
+
   const handleToggleHostOptIn = async () => {
-    if (!onUpdateRoomSettings || !canUpdateRoomSettings || togglingSetting) return;
+    if (!hostToggleControlState.isInteractive || !onUpdateRoomSettings) return;
     setTogglingSetting(true);
     try {
       await onUpdateRoomSettings({
@@ -645,12 +656,14 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
           />
           <div className="min-w-0">
             <p
+              id={cardTitleId}
               className="font-display text-sm font-semibold"
               style={{ color: 'var(--text-primary)' }}
             >
               {t('tools.inputTitle')}
             </p>
             <p
+              id={cardDescId}
               className="text-xs truncate"
               style={{ color: 'var(--text-tertiary)' }}
             >
@@ -690,27 +703,27 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
               type="button"
               role="switch"
               aria-checked={allowRemoteInput}
-              aria-label={t('tools.inputHostToggleAria')}
+              aria-labelledby={`${hostToggleStateId} ${cardTitleId}`}
+              aria-describedby={cardDescId}
               data-testid="remote-input-host-toggle"
-              disabled={togglingSetting}
-              onClick={() => void handleToggleHostOptIn()}
-              className="ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0 gap-2"
+              disabled={hostToggleControlState.disabled}
+              aria-disabled={hostToggleControlState['aria-disabled']}
+              aria-busy={hostToggleControlState['aria-busy']}
+              onClick={() => {
+                if (hostToggleControlState.isInteractive) {
+                  void handleToggleHostOptIn();
+                }
+              }}
+              className={`ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0 gap-2 ${
+                hostToggleControlState.isInteractive
+                  ? 'cursor-pointer'
+                  : 'opacity-50 cursor-not-allowed'
+              }`}
             >
-              <span>
+              <span id={hostToggleStateId}>
                 {allowRemoteInput ? t('common.enabled') : t('common.disabled')}
               </span>
-              <span
-                aria-hidden="true"
-                className={`w-7 h-4 rounded-full p-0.5 flex items-center transition-colors duration-150 ${
-                  allowRemoteInput ? 'bg-emerald-500' : 'bg-zinc-500/70'
-                }`}
-              >
-                <span
-                  className={`w-3 h-3 rounded-full bg-white shadow-sm transition-transform duration-150 ${
-                    allowRemoteInput ? 'translate-x-3' : 'translate-x-0'
-                  }`}
-                />
-              </span>
+              <SwitchTrack checked={allowRemoteInput} />
             </button>
           )}
         </div>

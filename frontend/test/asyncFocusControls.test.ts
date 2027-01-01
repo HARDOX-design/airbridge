@@ -185,4 +185,117 @@ describe('ARIA menu & aria-busy focus-preservation contracts', () => {
     assert.equal(src.includes('bg-emerald-500'), false, 'RemoteMediaCard must not hardcode bg-emerald-500');
     assert.equal(src.includes('bg-zinc-500/70'), false, 'RemoteMediaCard must not hardcode bg-zinc-500/70');
   });
+
+  it('RemoteInputCard host switch adopts SwitchTrack, getAsyncActionControlState, and aria-labelledby/describedby without hardcoded track colors', () => {
+    const src = readSrc('components/RemoteInputCard.tsx');
+    assert.match(src, /import\s*\{[^}]*SwitchTrack[^}]*\}\s*from\s*'\.\/(?:InteractiveSurface|AccessibleSwitch)'/);
+    assert.match(src, /getAsyncActionControlState\(\s*!isHost \|\| !canUpdateRoomSettings \|\| !onUpdateRoomSettings,\s*togglingSetting\s*\)/s);
+    assert.equal(
+      src.includes('disabled={togglingSetting}'),
+      false,
+      'RemoteInputCard host switch must not bind native disabled directly to togglingSetting'
+    );
+    assert.equal(
+      src.includes("aria-label={t('tools.inputHostToggleAria')}"),
+      false,
+      'RemoteInputCard host switch must not override visible state text with a mismatched aria-label'
+    );
+
+    const toggleMatch = src.match(/<button[\s\S]*?data-testid="remote-input-host-toggle"[\s\S]*?<\/button>/);
+    assert.ok(toggleMatch, 'Expected remote-input-host-toggle button in RemoteInputCard.tsx');
+    const toggleMarkup = toggleMatch[0];
+
+    assert.match(toggleMarkup, /aria-labelledby=\{`\$\{hostToggleStateId\} \$\{cardTitleId\}`\}/);
+    assert.match(toggleMarkup, /aria-describedby=\{cardDescId\}/);
+    assert.match(toggleMarkup, /disabled=\{hostToggleControlState\.disabled\}/);
+    assert.match(toggleMarkup, /aria-disabled=\{hostToggleControlState\['aria-disabled'\]\}/);
+    assert.match(toggleMarkup, /aria-busy=\{hostToggleControlState\['aria-busy'\]\}/);
+    assert.match(toggleMarkup, /if\s*\(hostToggleControlState\.isInteractive\)\s*\{\s*void handleToggleHostOptIn\(\);\s*\}/s);
+    assert.match(toggleMarkup, /<span id=\{hostToggleStateId\}>/);
+    assert.match(toggleMarkup, /<SwitchTrack checked=\{allowRemoteInput\} \/>/);
+    assert.equal(src.includes('bg-emerald-500'), false, 'RemoteInputCard must not hardcode bg-emerald-500');
+    assert.equal(src.includes('bg-zinc-500/70'), false, 'RemoteInputCard must not hardcode bg-zinc-500/70');
+  });
+
+  it('RemoteHostCommandsCard master and preset switches adopt SwitchTrack, getAsyncActionControlState, and aria-labelledby without hardcoded track colors', () => {
+    const src = readSrc('components/RemoteHostCommandsCard.tsx');
+    assert.match(src, /import\s*\{[^}]*SwitchTrack[^}]*\}\s*from\s*'\.\/(?:InteractiveSurface|AccessibleSwitch)'/);
+    assert.match(src, /getAsyncActionControlState\(\s*!isHost \|\| !canUpdateRoomSettings \|\| !onUpdateRoomSettings,\s*togglingSetting\s*\)/s);
+    assert.match(src, /getAsyncActionControlState\(\s*!supported \|\| !canUpdateRoomSettings \|\| !onUpdateRoomSettings,\s*togglingSetting\s*\)/s);
+    assert.equal(
+      src.includes('disabled={togglingSetting}'),
+      false,
+      'RemoteHostCommandsCard master switch must not bind native disabled directly to togglingSetting'
+    );
+    assert.equal(
+      src.includes("aria-label={t('tools.hostCmdHostToggleAria')}"),
+      false,
+      'RemoteHostCommandsCard master switch must not override visible state text with a mismatched aria-label'
+    );
+    assert.equal(
+      src.includes("aria-label={t('tools.hostCmdPresetToggleAria'"),
+      false,
+      'RemoteHostCommandsCard preset switches must not override visible label/state text with aria-label'
+    );
+
+    const masterToggleMatch = src.match(/<button[\s\S]*?data-testid="remote-host-commands-host-toggle"[\s\S]*?<\/button>/);
+    assert.ok(masterToggleMatch, 'Expected remote-host-commands-host-toggle button in RemoteHostCommandsCard.tsx');
+    const masterMarkup = masterToggleMatch[0];
+    assert.match(masterMarkup, /aria-labelledby=\{`\$\{hostToggleStateId\} \$\{cardTitleId\}`\}/);
+    assert.match(masterMarkup, /aria-describedby=\{cardDescId\}/);
+    assert.match(masterMarkup, /disabled=\{hostToggleControlState\.disabled\}/);
+    assert.match(masterMarkup, /aria-disabled=\{hostToggleControlState\['aria-disabled'\]\}/);
+    assert.match(masterMarkup, /aria-busy=\{hostToggleControlState\['aria-busy'\]\}/);
+    assert.match(masterMarkup, /if\s*\(hostToggleControlState\.isInteractive\)\s*\{\s*void handleToggleMaster\(\);\s*\}/s);
+    assert.match(masterMarkup, /<span id=\{hostToggleStateId\}>/);
+    assert.match(masterMarkup, /<SwitchTrack checked=\{allowRemoteHostCommands\} \/>/);
+
+    const presetToggleMatch = src.match(/<button[\s\S]*?data-testid=\{`remote-host-command-toggle-\$\{meta\.id\}`\}[\s\S]*?<\/button>/);
+    assert.ok(presetToggleMatch, 'Expected remote-host-command-toggle preset button in RemoteHostCommandsCard.tsx');
+    const presetMarkup = presetToggleMatch[0];
+    assert.match(presetMarkup, /aria-labelledby=\{`\$\{presetLabelId\} \$\{presetStateId\}`\}/);
+    assert.match(presetMarkup, /disabled=\{presetControlState\.disabled\}/);
+    assert.match(presetMarkup, /aria-disabled=\{presetControlState\['aria-disabled'\]\}/);
+    assert.match(presetMarkup, /aria-busy=\{presetControlState\['aria-busy'\]\}/);
+    assert.match(presetMarkup, /if\s*\(presetControlState\.isInteractive\)\s*\{\s*void handleTogglePreset\(meta\.settingKey\);\s*\}/s);
+    assert.match(presetMarkup, /id=\{presetLabelId\}/);
+    assert.match(presetMarkup, /id=\{presetStateId\}/);
+    assert.match(presetMarkup, /<SwitchTrack checked=\{supported && enabled\} \/>/);
+
+    assert.equal(src.includes('bg-emerald-500'), false, 'RemoteHostCommandsCard must not hardcode bg-emerald-500');
+    assert.equal(src.includes('bg-zinc-500/70'), false, 'RemoteHostCommandsCard must not hardcode bg-zinc-500/70');
+  });
+
+  it('NetworkTroubleshooterModal Windows Firewall action buttons use getAsyncActionControlState instead of native disabled during async POST requests', () => {
+    const src = readSrc('components/NetworkTroubleshooterModal.tsx');
+    assert.match(src, /import\s*\{[^}]*getAsyncActionControlState[^}]*\}\s*from\s*'\.\.\/utils\/aria'/);
+    assert.match(src, /getAsyncActionControlState\(\s*!canApplyFirewallRule,\s*isApplyingFirewall\s*\)/s);
+    assert.match(src, /getAsyncActionControlState\(\s*!canOpenFirewallSettings,\s*isOpeningFirewall\s*\)/s);
+    assert.equal(
+      src.includes('disabled={isApplyingFirewall}'),
+      false,
+      'Apply Firewall Rules button must not bind native disabled directly to isApplyingFirewall'
+    );
+    assert.equal(
+      src.includes('disabled={isOpeningFirewall}'),
+      false,
+      'Open Firewall Settings button must not bind native disabled directly to isOpeningFirewall'
+    );
+
+    const applyButtonMatch = src.match(/\{canApplyFirewallRule && \(\s*<button[\s\S]*?<\/button>\s*\)\}/);
+    assert.ok(applyButtonMatch, 'Expected canApplyFirewallRule button in NetworkTroubleshooterModal.tsx');
+    const applyMarkup = applyButtonMatch[0];
+    assert.match(applyMarkup, /disabled=\{applyFirewallControlState\.disabled\}/);
+    assert.match(applyMarkup, /aria-disabled=\{applyFirewallControlState\['aria-disabled'\]\}/);
+    assert.match(applyMarkup, /aria-busy=\{applyFirewallControlState\['aria-busy'\]\}/);
+    assert.match(applyMarkup, /if\s*\(applyFirewallControlState\.isInteractive\)\s*\{\s*void handleApplyFirewallRules\(\);\s*\}/s);
+
+    const openButtonMatch = src.match(/\{canOpenFirewallSettings && \(\s*<button[\s\S]*?<\/button>\s*\)\}/);
+    assert.ok(openButtonMatch, 'Expected canOpenFirewallSettings button in NetworkTroubleshooterModal.tsx');
+    const openMarkup = openButtonMatch[0];
+    assert.match(openMarkup, /disabled=\{openFirewallControlState\.disabled\}/);
+    assert.match(openMarkup, /aria-disabled=\{openFirewallControlState\['aria-disabled'\]\}/);
+    assert.match(openMarkup, /aria-busy=\{openFirewallControlState\['aria-busy'\]\}/);
+    assert.match(openMarkup, /if\s*\(openFirewallControlState\.isInteractive\)\s*\{\s*void handleOpenFirewallSettings\(\);\s*\}/s);
+  });
 });
