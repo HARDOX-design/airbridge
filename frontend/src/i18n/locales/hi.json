@@ -1744,6 +1744,7 @@
   "fileTransfer.moveModalHint": "वॉल्ट में गंतव्य फ़ोल्डर चुनें।",
   "fileTransfer.moveHere": "यहाँ स्थानांतरित करें",
   "fileTransfer.moveFailed": "आइटम स्थानांतरित करने में विफल",
+  "fileTransfer.movePartialError": "{count} आइटम स्थानांतरित किए गए, फिर विफल: {error}",
   "fileTransfer.movedOne": "\"{name}\" स्थानांतरित किया गया",
   "fileTransfer.movedMany": "{count} आइटम स्थानांतरित किए गए",
   "fileTransfer.breadcrumbsAria": "वॉल्ट फ़ोल्डर पथ",

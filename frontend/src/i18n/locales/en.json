@@ -1744,6 +1744,7 @@
   "fileTransfer.moveModalHint": "Choose a destination folder in the Vault.",
   "fileTransfer.moveHere": "Move here",
   "fileTransfer.moveFailed": "Failed to move item",
+  "fileTransfer.movePartialError": "Moved {count} item(s), then failed: {error}",
   "fileTransfer.movedOne": "Moved \"{name}\"",
   "fileTransfer.movedMany": "Moved {count} items",
   "fileTransfer.breadcrumbsAria": "Vault folder path",

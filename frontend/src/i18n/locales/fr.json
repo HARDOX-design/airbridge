@@ -1744,6 +1744,7 @@
   "fileTransfer.moveModalHint": "Choisissez un dossier de destination dans le coffre.",
   "fileTransfer.moveHere": "Déplacer ici",
   "fileTransfer.moveFailed": "Impossible de déplacer l’élément",
+  "fileTransfer.movePartialError": "{count} élément(s) déplacé(s), puis échec : {error}",
   "fileTransfer.movedOne": "« {name} » déplacé",
   "fileTransfer.movedMany": "{count} éléments déplacés",
   "fileTransfer.breadcrumbsAria": "Chemin du dossier dans le coffre",

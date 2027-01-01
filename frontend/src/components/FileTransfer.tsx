@@ -988,6 +988,26 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     [moveTargets, refreshActiveDir, showToast, t]
   );
 
+  const handleMoveModalPartial = useCallback(
+    (_targetDir: string, movedItems: VaultMoveTargetItem[]) => {
+      if (movedItems.length === 0) return;
+      const movedNames = new Set(movedItems.map((item) => item.name));
+      const movedRelPaths = new Set(movedItems.map((item) => item.relPath));
+      setSelectedFiles((prev) => {
+        const next = new Set(prev);
+        for (const name of movedNames) next.delete(name);
+        return next;
+      });
+      setMoveTargets((prev) => {
+        if (!prev) return prev;
+        const remaining = prev.filter((item) => !movedRelPaths.has(item.relPath));
+        return remaining.length > 0 ? remaining : null;
+      });
+      refreshActiveDir();
+    },
+    [refreshActiveDir]
+  );
+
   const executeDelete = async (target: { name: string; relPath: string }): Promise<boolean> => {
     const fallbackError = t('fileTransfer.deleteFileFailed');
     const deletePath = target.relPath || target.name;
@@ -2221,6 +2241,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             items={moveTargets}
             currentDir={currentDir}
             onMoved={handleMoveModalComplete}
+            onPartialMoved={handleMoveModalPartial}
             onClose={() => setMoveTargets(null)}
           />
         </Suspense>
