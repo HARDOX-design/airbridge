@@ -270,7 +270,7 @@ async function verifyFaqRoutingAndFallback(browser, url) {
       { query: 'How to run AirBridge in Docker?', expect: /--network host|ghcr\.io/i },
       { query: 'Can I script uploads from the CLI?', expect: /airbridge send|airbridge peers/i },
       { query: 'Does it work on Windows, Linux, and iPhone?', expect: /Windows|Linux|Safari/i },
-      { query: 'What is the max file size in GB?', expect: /10 GB\+/i },
+      { query: 'What is the max file size in GB?', expect: /1000GB|no fixed 10GB/i },
       { query: 'Is it safe on office Wi-Fi with E2EE?', expect: /AES-256-GCM|4-digit PIN/i },
       { query: 'Can I paste screenshots into clipboard?', expect: /screenshots|wl-clipboard/i },
       { query: 'How does it compare to LocalSend?', expect: /LocalSend/i },

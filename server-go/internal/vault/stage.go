@@ -3,6 +3,7 @@ package vault
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -95,6 +96,44 @@ func hasHiddenSegment(relPosix string) bool {
 	return false
 }
 
+func isSafePathBase(name string) bool {
+	return name != "" && name != "." && name != ".." && filepath.IsLocal(name) && !strings.ContainsAny(name, `/\`)
+}
+
+func openHostRoot(absPath string) (*os.Root, string, error) {
+	clean := filepath.Clean(absPath)
+	if !filepath.IsAbs(clean) || hasRawTraversalSegment(clean) {
+		return nil, "", ErrPathTraversal
+	}
+	base := filepath.Base(clean)
+	if !isSafePathBase(base) {
+		return nil, "", ErrInvalidName
+	}
+	root, err := os.OpenRoot(filepath.Dir(clean))
+	if err != nil {
+		return nil, "", err
+	}
+	return root, base, nil
+}
+
+func lstatHostPath(absPath string) (os.FileInfo, error) {
+	root, base, err := openHostRoot(absPath)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return root.Lstat(base)
+}
+
+func openHostPath(absPath string) (*os.File, error) {
+	root, base, err := openHostRoot(absPath)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return root.Open(base)
+}
+
 // StageLocalPaths validates and copies local host files and folders into the vault,
 // enforcing hidden-segment checks, symlink rejection, path traversal checks, vault
 // overlap checks, and staging limits matching server/routes/hostStage.js.
@@ -144,9 +183,9 @@ func (s *Store) StageLocalPaths(rawPaths []string, policy string) (StageResult, 
 	var candidates []stageCandidate
 	fileCount := 0
 
-	var walkDir func(dirPath, prefixPosix string) error
-	walkDir = func(dirPath, prefixPosix string) error {
-		entries, err := os.ReadDir(dirPath)
+	var walkDir func(dirRoot *os.Root, prefixPosix string) error
+	walkDir = func(dirRoot *os.Root, prefixPosix string) error {
+		entries, err := fs.ReadDir(dirRoot.FS(), ".")
 		if err != nil {
 			return err
 		}
@@ -155,6 +194,9 @@ func (s *Store) StageLocalPaths(rawPaths []string, policy string) (StageResult, 
 		})
 		for _, entry := range entries {
 			name := entry.Name()
+			if !isSafePathBase(name) {
+				return ErrPathTraversal
+			}
 			relPosix := prefixPosix + "/" + name
 			if strings.HasPrefix(name, ".") {
 				res.SkippedHidden = append(res.SkippedHidden, relPosix)
@@ -164,7 +206,7 @@ func (s *Store) StageLocalPaths(rawPaths []string, policy string) (StageResult, 
 				res.SkippedSymlinks = append(res.SkippedSymlinks, relPosix)
 				continue
 			}
-			fullPath := filepath.Join(dirPath, name)
+			fullPath := filepath.Join(dirRoot.Name(), name)
 			if entry.IsDir() {
 				realEntry, evalErr := filepath.EvalSymlinks(fullPath)
 				if evalErr != nil {
@@ -173,13 +215,19 @@ func (s *Store) StageLocalPaths(rawPaths []string, policy string) (StageResult, 
 				if isSameOrSubpath(realEntry, realVaultDir) || isSameOrSubpath(realVaultDir, realEntry) {
 					return ErrVaultOverlap
 				}
-				if err := walkDir(fullPath, relPosix); err != nil {
-					return err
+				childRoot, openErr := dirRoot.OpenRoot(name)
+				if openErr != nil {
+					return openErr
+				}
+				walkErr := walkDir(childRoot, relPosix)
+				_ = childRoot.Close()
+				if walkErr != nil {
+					return walkErr
 				}
 				continue
 			}
 			if entry.Type().IsRegular() {
-				st, lstatErr := os.Lstat(fullPath)
+				st, lstatErr := dirRoot.Lstat(name)
 				if lstatErr != nil {
 					return lstatErr
 				}
@@ -205,7 +253,7 @@ func (s *Store) StageLocalPaths(rawPaths []string, policy string) (StageResult, 
 	}
 
 	for _, in := range inputs {
-		st, err := os.Lstat(in.resolvedSource)
+		st, err := lstatHostPath(in.resolvedSource)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				return res, fmt.Errorf("%w: %s", ErrNotFound, in.baseName)
@@ -223,8 +271,19 @@ func (s *Store) StageLocalPaths(rawPaths []string, policy string) (StageResult, 
 			return res, ErrVaultOverlap
 		}
 		if st.IsDir() {
-			if err := walkDir(in.resolvedSource, in.baseName); err != nil {
-				return res, err
+			parentRoot, base, openErr := openHostRoot(in.resolvedSource)
+			if openErr != nil {
+				return res, openErr
+			}
+			dirRoot, openErr := parentRoot.OpenRoot(base)
+			_ = parentRoot.Close()
+			if openErr != nil {
+				return res, openErr
+			}
+			walkErr := walkDir(dirRoot, in.baseName)
+			_ = dirRoot.Close()
+			if walkErr != nil {
+				return res, walkErr
 			}
 			continue
 		}
@@ -252,7 +311,7 @@ func (s *Store) StageLocalPaths(rawPaths []string, policy string) (StageResult, 
 		if err != nil || hasHiddenSegment(normRel) {
 			return res, ErrForbidden
 		}
-		f, err := os.Open(c.sourcePath)
+		f, err := openHostPath(c.sourcePath)
 		if err != nil {
 			return res, err
 		}

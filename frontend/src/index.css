@@ -402,7 +402,7 @@ button, [role="button"], a {
     background-color: revert;
     background-image: none;
     border: revert;
-    border-radius: revert;
+    border-radius: var(--ab-radius-input);
     color: revert;
     font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif;
     font-size: 0.8125rem;
