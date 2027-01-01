@@ -32,6 +32,7 @@ test('discoverUnregisteredBrowserSuites selects the unwired suites and excludes 
     'test/hostClipboardPrivacyPill.test.mjs',
     'test/httpsSwitchModal.test.mjs',
     'test/saveFolderPicker.test.mjs',
+    'test/shareFolderNavigationAndUnlock.test.mjs',
     'test/sharedFocusLiveStatus.test.mjs',
     'test/systemAboutManualRestart.test.mjs',
   ]);
