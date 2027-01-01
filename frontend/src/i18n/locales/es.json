@@ -1758,6 +1758,7 @@
   "fileTransfer.moveModalHint": "Elige una carpeta de destino en la bóveda.",
   "fileTransfer.moveHere": "Mover aquí",
   "fileTransfer.moveFailed": "No se pudo mover el elemento",
+  "fileTransfer.movePartialError": "Se movieron {count} elemento(s), luego falló: {error}",
   "fileTransfer.movedOne": "Se movió \"{name}\"",
   "fileTransfer.movedMany": "Se movieron {count} elementos",
   "fileTransfer.breadcrumbsAria": "Ruta de carpetas de la bóveda",

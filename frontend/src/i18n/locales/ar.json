@@ -1758,6 +1758,7 @@
   "fileTransfer.moveModalHint": "اختر مجلد الوجهة في الخزنة.",
   "fileTransfer.moveHere": "النقل إلى هنا",
   "fileTransfer.moveFailed": "تعذر نقل العنصر",
+  "fileTransfer.movePartialError": "تم نقل {count} عنصر(عناصر)، ثم حدث فشل: {error}",
   "fileTransfer.movedOne": "تم نقل \"{name}\"",
   "fileTransfer.movedMany": "تم نقل {count} عناصر",
   "fileTransfer.breadcrumbsAria": "مسار مجلدات الخزنة",

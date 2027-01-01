@@ -1758,6 +1758,7 @@
   "fileTransfer.moveModalHint": "共有ボールト内の移動先フォルダを選択してください。",
   "fileTransfer.moveHere": "ここに移動",
   "fileTransfer.moveFailed": "アイテムの移動に失敗しました",
+  "fileTransfer.movePartialError": "{count}件を移動しましたが、その後失敗しました: {error}",
   "fileTransfer.movedOne": "「{name}」を移動しました",
   "fileTransfer.movedMany": "{count}件のアイテムを移動しました",
   "fileTransfer.breadcrumbsAria": "ボールトのフォルダパス",

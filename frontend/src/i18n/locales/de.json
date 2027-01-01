@@ -1758,6 +1758,7 @@
   "fileTransfer.moveModalHint": "Zielordner im Tresor auswählen.",
   "fileTransfer.moveHere": "Hierher verschieben",
   "fileTransfer.moveFailed": "Element konnte nicht verschoben werden",
+  "fileTransfer.movePartialError": "{count} Element(e) verschoben, dann Fehler: {error}",
   "fileTransfer.movedOne": "„{name}“ verschoben",
   "fileTransfer.movedMany": "{count} Elemente verschoben",
   "fileTransfer.breadcrumbsAria": "Tresor-Ordnerpfad",
