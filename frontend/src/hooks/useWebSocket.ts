@@ -23,7 +23,6 @@ import {
   getDeviceId,
   setDeviceId,
   getDeviceName,
-  setDeviceName as persistDeviceName,
   getHostToken,
   setHostToken,
   getOfficePin,
@@ -2728,96 +2727,95 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     };
   }, [connect, initialQueryAuth, refreshInfo, showToast, markDirectoryOffline]);
 
-  // Office PIN Verification
-  const verifyAndSetOfficePin = useCallback(
+  const runOfficeUnlock = useCallback(
     async (
-      pin: string,
+      mode: 'pin' | 'code',
+      credential: string,
       customDeviceName?: string
-    ): Promise<{ success: boolean; pendingApproval?: boolean; message?: string } | boolean> => {
-      const cleanPin = pin.trim();
-      const devId = myDeviceIdRef.current || getDeviceId();
-      let devName = deviceNameRef.current || getDeviceName();
-      if (customDeviceName !== undefined) {
-        devName = persistDeviceName(customDeviceName);
-        deviceNameRef.current = devName;
-        setDeviceName(devName);
-      }
-
-    try {
-      const res = await fetch(serverUrl('/api/office/verify-pin'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-airbridge-device-id': devId,
-        },
-        body: JSON.stringify({
-          pin: cleanPin,
-          deviceId: devId,
-          deviceName: devName,
-          name: devName,
-        }),
+    ): Promise<{
+      success: boolean;
+      pendingApproval?: boolean;
+      message?: string;
+      isFallback?: boolean;
+    }> => {
+      const { submitOfficeAuthRequest } = await import('../utils/officeAuthRequests');
+      const outcome = await submitOfficeAuthRequest({
+        mode,
+        credential,
+        deviceId: myDeviceIdRef.current || getDeviceId(),
+        deviceName: deviceNameRef.current || getDeviceName(),
+        customDeviceName,
       });
 
-      const data = await res.json().catch(() => ({}));
+      if (outcome.resolvedDeviceName !== undefined) {
+        deviceNameRef.current = outcome.resolvedDeviceName;
+        setDeviceName(outcome.resolvedDeviceName);
+      }
 
-      if (res.ok && data.success) {
+      if (!outcome.ok) {
+        showToast(
+          outcome.toastMessage,
+          outcome.severity,
+          outcome.lang ? { lang: outcome.lang } : undefined
+        );
+        return {
+          success: false,
+          message: outcome.returnMessage,
+          isFallback: outcome.isFallback,
+        };
+      }
+
+      const { data, assignedDeviceId, resolvedDeviceId, cleanPin } = outcome;
+      if (cleanPin !== undefined) {
         setOfficePin(cleanPin);
         officePinRef.current = cleanPin;
-        setOfficePinSession(cleanPin);
-        if (typeof data.deviceId === 'string' && data.deviceId.trim()) {
-          const assignedId = data.deviceId.trim();
-          setDeviceId(assignedId);
-          myDeviceIdRef.current = assignedId;
-          setMyDeviceId(assignedId);
-        }
-        if (data.deviceToken) {
-          setDeviceAuthToken(data.deviceToken);
-        }
-        if (data.token) {
-          setSessionAuthToken(data.token);
-        }
-        if (data.downloadToken) {
-          setDownloadToken(data.downloadToken, 120000);
-        }
-
-        if (data.pendingApproval) {
-          setIsOfficeLocked(true);
-          showToast(translate(getActiveLocale(), 'ws.approvalRequestSent'), 'info');
-          return { success: true, pendingApproval: true, message: data.message };
-        }
-
-        isOfficeLockedRef.current = false;
-        setIsOfficeLocked(false);
-        setIsAuthenticated(true);
-        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-          wsRef.current.send(JSON.stringify({
-            type: 'authenticate',
-            token: data.token,
-            pin: cleanPin,
-            deviceId: devId,
-          }));
-          if (hasLiveDevicesRef.current && devicesRef.current.length > 0) {
-            flushOutboxForDevices(devicesRef.current);
-          }
-        } else {
-          connect();
-        }
-        showToast(translate(getActiveLocale(), 'ws.officeWorkspaceUnlocked'), 'success');
-        return { success: true, pendingApproval: false };
+      }
+      if (assignedDeviceId) {
+        myDeviceIdRef.current = assignedDeviceId;
+        setMyDeviceId(assignedDeviceId);
       }
 
-      const toast = buildServerErrorToast({
-        data,
-        fallbackKey: 'ws.incorrectPinShort',
-        severity: 'warning',
-      });
-      showToast(toast.message, toast.type, toast.options);
-      return { success: false, message: data.error };
-    } catch {
-      showToast(translate(getActiveLocale(), 'ws.pinVerificationFailed'), 'error');
-      return { success: false, message: 'Connection error' };
-    }
-  }, [connect, flushOutboxForDevices, showToast]);
+      if (data.pendingApproval) {
+        setIsOfficeLocked(true);
+        showToast(translate(getActiveLocale(), 'ws.approvalRequestSent'), 'info');
+        return { success: true, pendingApproval: true, message: data.message };
+      }
+
+      isOfficeLockedRef.current = false;
+      setIsOfficeLocked(false);
+      setIsAuthenticated(true);
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        wsRef.current.send(
+          JSON.stringify({
+            type: 'authenticate',
+            token: data.token,
+            ...(cleanPin ? { pin: cleanPin } : {}),
+            deviceId: resolvedDeviceId,
+          })
+        );
+        if (hasLiveDevicesRef.current && devicesRef.current.length > 0) {
+          flushOutboxForDevices(devicesRef.current);
+        }
+      } else {
+        connect();
+      }
+      showToast(translate(getActiveLocale(), 'ws.officeWorkspaceUnlocked'), 'success');
+      return { success: true, pendingApproval: false };
+    },
+    [connect, flushOutboxForDevices, showToast]
+  );
+
+  // Office PIN Verification
+  const verifyAndSetOfficePin = useCallback(
+    (pin: string, customDeviceName?: string) => runOfficeUnlock('pin', pin, customDeviceName),
+    [runOfficeUnlock]
+  );
+
+  // Office 6-Digit Pairing Code Redemption
+  const redeemOfficePairingCode = useCallback(
+    (code: string, customDeviceName?: string) => runOfficeUnlock('code', code, customDeviceName),
+    [runOfficeUnlock]
+  );
 
   // Office Security Configuration (Enable/Disable/Change PIN & Toggle Device Approval)
   const configureOfficeSecurity = useCallback(async (enabled: boolean, newPin?: string, requireApproval?: boolean): Promise<boolean> => {
@@ -4097,6 +4095,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     isAuthenticated,
     officeSecurityEnabled,
     verifyAndSetOfficePin,
+    redeemOfficePairingCode,
     configureOfficeSecurity,
     clipboardItems,
     chatMessages,
