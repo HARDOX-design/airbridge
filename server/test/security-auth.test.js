@@ -1969,5 +1969,175 @@ describe('Security & Auth Unit Tests', () => {
         fs.rmSync(tmpDir, { recursive: true, force: true });
       }
     });
+
+    it('handles collision-skip files in POST /api/shortcut-share, cleans skipped temp files, and preserves default sender fallback', async () => {
+      const multer = require('multer');
+      const { createFilesRouter } = require('../routes/files');
+
+      const tmpDir = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'ab-shortcut-skip-'),
+      );
+      const uploadsDir = path.join(tmpDir, 'uploads');
+      const chunksDir = path.join(tmpDir, 'chunks');
+      fs.mkdirSync(uploadsDir, { recursive: true });
+      fs.mkdirSync(chunksDir, { recursive: true });
+
+      const existingPath = path.join(uploadsDir, 'existing.txt');
+      fs.writeFileSync(existingPath, 'keep-existing-content');
+
+      const uploadCollisionMeta = new WeakMap();
+      const broadcasted = [];
+      let skipCounter = 0;
+
+      const upload = multer({
+        storage: multer.diskStorage({
+          destination: (req, file, cb) => {
+            if (file.originalname === 'existing.txt') {
+              return cb(null, chunksDir);
+            }
+            return cb(null, uploadsDir);
+          },
+          filename: (req, file, cb) => {
+            let metaMap = uploadCollisionMeta.get(req);
+            if (!metaMap) {
+              metaMap = new Map();
+              uploadCollisionMeta.set(req, metaMap);
+            }
+            if (file.originalname === 'existing.txt') {
+              const tempName = `skip-tmp-${++skipCounter}.tmp`;
+              metaMap.set(tempName, {
+                skipped: true,
+                existingRelPath: 'existing.txt',
+                existingFileName: 'existing.txt',
+              });
+              return cb(null, tempName);
+            }
+            const resolvedDest = path.resolve(uploadsDir, file.originalname);
+            metaMap.set(resolvedDest, {
+              uploadsRoot: uploadsDir,
+              policy: 'skip',
+            });
+            return cb(null, file.originalname);
+          },
+        }),
+      });
+
+      const app = express();
+      app.use(express.json());
+      app.use(
+        '/api',
+        createFilesRouter({
+          UPLOADS_DIR: uploadsDir,
+          getUploadsDir: () => uploadsDir,
+          storageManager: { getUploadsDir: () => uploadsDir },
+          uploadCollisionMeta,
+          CHUNKS_TEMP_DIR: chunksDir,
+          upload,
+          stateStore: {
+            getState: () => ({
+              roomSettings: { allowUploads: true },
+              targetedFiles: {},
+            }),
+            save: async () => {},
+            caseInsensitive: false,
+          },
+          invalidateCache: () => {},
+          broadcastFilesUploaded: (files, sender) => {
+            broadcasted.push({ files, sender });
+          },
+          broadcast: () => {},
+        }),
+      );
+
+      const server = http.createServer(app);
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      try {
+        const base = `http://127.0.0.1:${server.address().port}`;
+
+        // Mixed batch: one colliding file (skipped) and one new file (uploaded), with whitespace-only sender
+        const mixedForm = new FormData();
+        mixedForm.append('sender', '   ');
+        mixedForm.append(
+          'files',
+          new Blob(['duplicate payload'], { type: 'text/plain' }),
+          'existing.txt',
+        );
+        mixedForm.append(
+          'files',
+          new Blob(['fresh payload'], { type: 'text/plain' }),
+          'fresh.txt',
+        );
+        const mixedRes = await fetch(`${base}/api/shortcut-share`, {
+          method: 'POST',
+          body: mixedForm,
+        });
+        assert.equal(mixedRes.status, 200);
+        const mixedBody = await mixedRes.json();
+        assert.equal(mixedBody.success, true);
+        assert.equal(mixedBody.kind, 'files');
+        assert.equal(mixedBody.uploadedCount, 1);
+        assert.equal(mixedBody.files.length, 1);
+        assert.equal(mixedBody.files[0].originalName, 'fresh.txt');
+        assert.equal(mixedBody.files[0].collisionAction, 'skip');
+        assert.deepEqual(mixedBody.skippedFiles, [
+          {
+            name: 'existing.txt',
+            originalName: 'existing.txt',
+            relativePath: 'existing.txt',
+            skipped: true,
+            collisionAction: 'skip',
+          },
+        ]);
+        assert.equal(
+          mixedBody.deepLink,
+          '/?share_target=files&shortcut_uploaded=1',
+        );
+        assert.equal(
+          fs.readFileSync(existingPath, 'utf8'),
+          'keep-existing-content',
+        );
+        assert.equal(
+          fs.readFileSync(path.join(uploadsDir, 'fresh.txt'), 'utf8'),
+          'fresh payload',
+        );
+        assert.deepEqual(fs.readdirSync(chunksDir), []);
+        assert.equal(broadcasted.length, 1);
+        assert.equal(broadcasted[0].sender, 'iOS Shortcut');
+        assert.deepEqual(
+          broadcasted[0].files.map((f) => f.originalName),
+          ['fresh.txt'],
+        );
+
+        // Skipped-only batch: no broadcast and uploadedCount === 0
+        broadcasted.length = 0;
+        const skipOnlyForm = new FormData();
+        skipOnlyForm.append(
+          'files',
+          new Blob(['duplicate again'], { type: 'text/plain' }),
+          'existing.txt',
+        );
+        const skipOnlyRes = await fetch(`${base}/api/shortcut-share`, {
+          method: 'POST',
+          body: skipOnlyForm,
+        });
+        assert.equal(skipOnlyRes.status, 200);
+        const skipOnlyBody = await skipOnlyRes.json();
+        assert.equal(skipOnlyBody.success, true);
+        assert.equal(skipOnlyBody.kind, 'files');
+        assert.equal(skipOnlyBody.uploadedCount, 0);
+        assert.deepEqual(skipOnlyBody.files, []);
+        assert.equal(skipOnlyBody.skippedFiles.length, 1);
+        assert.equal(
+          skipOnlyBody.deepLink,
+          '/?share_target=files&shortcut_uploaded=0',
+        );
+        assert.deepEqual(fs.readdirSync(chunksDir), []);
+        assert.equal(broadcasted.length, 0);
+      } finally {
+        server.closeAllConnections?.();
+        await new Promise((resolve) => server.close(resolve));
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
   });
 });

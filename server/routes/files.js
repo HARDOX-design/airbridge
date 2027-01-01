@@ -1377,6 +1377,240 @@ function createFilesRouter(options) {
     }
   });
 
+  function releaseBatchPreflightReservations(files, metaMap) {
+    if (!metaMap || !Array.isArray(files)) return;
+    for (const f of files) {
+      if (!f) continue;
+      const entry =
+        metaMap.get(f) ||
+        (f.path ? metaMap.get(path.resolve(f.path)) : null) ||
+        (f.filename ? metaMap.get(f.filename) : null);
+      if (entry && entry.preflightReservation) {
+        uploadPreflightManager.releaseApprovedUploadSlot(
+          entry.preflightReservation,
+        );
+      }
+    }
+  }
+
+  async function ensureBatchUploadDiskSpace(
+    files,
+    res,
+    { metaMap, activeUploadsDir, safeChunksDir },
+  ) {
+    if (await hasSufficientDiskSpace()) {
+      return true;
+    }
+    releaseBatchPreflightReservations(files, metaMap);
+    await cleanupBatchUploadFiles(files, {
+      metaMap,
+      activeUploadsDir,
+      safeChunksDir,
+    });
+    res.status(507).json({ error: 'Insufficient disk space on host storage' });
+    return false;
+  }
+
+  async function finalizeBatchUpload(
+    req,
+    files,
+    {
+      metaMap,
+      activeUploadsDir,
+      safeChunksDir,
+      uploadedMtimes = null,
+      verifiedSha256ByPath = null,
+      targetedMeta = null,
+      defaultSender = 'Unknown Device',
+      trimSender = false,
+    },
+  ) {
+    const uploadedFiles = [];
+    const skippedFiles = [];
+    const rootContextByPath =
+      (uploadVaultContexts && uploadVaultContexts.get(req)) || new Map();
+    const getRootContext = (rootDir) => {
+      const resolvedRoot = path.resolve(rootDir);
+      let ctx = rootContextByPath.get(resolvedRoot);
+      if (!ctx) {
+        ctx = {
+          realRootPromise: null,
+          verifiedDirs: new Set(),
+        };
+        rootContextByPath.set(resolvedRoot, ctx);
+      }
+      if (!ctx.realRootPromise) {
+        ctx.realRootPromise = resolveVaultRealRootAsync(resolvedRoot).catch(
+          () => null,
+        );
+      }
+      return ctx;
+    };
+
+    const processedFiles = await mapWithConcurrency(
+      files,
+      BATCH_FS_CONCURRENCY,
+      async (file, fileIndex) => {
+        const resolvedFilePath = path.resolve(file.path);
+        const skipEntry = metaMap ? metaMap.get(file.filename) : null;
+        if (skipEntry && skipEntry.skipped) {
+          if (resolvedFilePath.startsWith(safeChunksDir + path.sep)) {
+            await fs.promises.unlink(resolvedFilePath).catch(() => {});
+          }
+          const existingRel = skipEntry.existingRelPath || file.originalname;
+          return {
+            skipped: true,
+            preflightReservation: skipEntry.preflightReservation || null,
+            record: {
+              name: skipEntry.existingFileName || path.basename(existingRel),
+              originalName: file.originalname,
+              relativePath: existingRel,
+              skipped: true,
+              collisionAction: 'skip',
+            },
+          };
+        }
+
+        const fileMeta = metaMap ? metaMap.get(resolvedFilePath) : null;
+        const fileUploadsRoot = path.resolve(
+          fileMeta?.uploadsRoot || activeUploadsDir,
+        );
+        const requestedMtimeMs =
+          uploadedMtimes && fileIndex < uploadedMtimes.length
+            ? uploadedMtimes[fileIndex]
+            : null;
+        if (
+          requestedMtimeMs !== null &&
+          resolvedFilePath.startsWith(fileUploadsRoot + path.sep)
+        ) {
+          await applyFileMtimeBestEffort(resolvedFilePath, requestedMtimeMs);
+        }
+        const isActiveVault = fileUploadsRoot === activeUploadsDir;
+        const rootCtx = getRootContext(fileUploadsRoot);
+        const realRoot = await rootCtx.realRootPromise;
+        const canonical = await canonicalizeVaultPathAsync(
+          fileUploadsRoot,
+          resolvedFilePath,
+          {
+            realRoot,
+            verifiedDirs: rootCtx.verifiedDirs,
+            includeStat: true,
+          },
+        );
+        const relFromUploads =
+          canonical.ok && canonical.relFromUploads
+            ? canonical.relFromUploads
+            : path
+                .relative(fileUploadsRoot, resolvedFilePath)
+                .replace(/\\/g, '/');
+        const isInsideFolder = relFromUploads.includes('/');
+        const topFolder = isInsideFolder ? relFromUploads.split('/')[0] : null;
+
+        if (verifiedSha256ByPath) {
+          const uploadedDigest =
+            verifiedSha256ByPath.get(resolvedFilePath) ||
+            (typeof file.sha256 === 'string' &&
+            /^[a-f0-9]{64}$/i.test(file.sha256)
+              ? file.sha256.toLowerCase()
+              : null);
+          if (
+            uploadedDigest &&
+            fileUploadsRoot === path.resolve(resolveUploadsDir()) &&
+            canonical.ok &&
+            canonical.stat &&
+            canonical.stat.isFile()
+          ) {
+            seedFileSha256Cache(relFromUploads, canonical.stat, uploadedDigest);
+          }
+        }
+
+        return {
+          skipped: false,
+          relFromUploads,
+          file,
+          fileMeta,
+          topFolder,
+          isActiveVault,
+        };
+      },
+    );
+
+    const targetedRelPaths = [];
+    const inActiveVault = [];
+    for (const item of processedFiles) {
+      if (item.skipped) {
+        if (item.preflightReservation) {
+          uploadPreflightManager.completeApprovedUploadSlot(
+            item.preflightReservation,
+            null,
+          );
+        }
+        skippedFiles.push(item.record);
+        continue;
+      }
+
+      const { file, fileMeta, relFromUploads, topFolder, isActiveVault } = item;
+      if (fileMeta && fileMeta.preflightReservation) {
+        uploadPreflightManager.completeApprovedUploadSlot(
+          fileMeta.preflightReservation,
+          file.size,
+        );
+      }
+      if (targetedMeta && stateStore.setTargetedFile) {
+        const senderDeviceId = getClientDeviceId(req);
+        const clonedMeta = {
+          recipientIds: [...targetedMeta.recipientIds],
+          ...(senderDeviceId ? { senderId: senderDeviceId } : {}),
+          maxDownloads: targetedMeta.maxDownloads,
+          downloadCount: 0,
+          expiresAt: targetedMeta.expiresAt,
+        };
+        stateStore.setTargetedFile(relFromUploads, clonedMeta);
+        targetedRelPaths.push(relFromUploads);
+      }
+
+      const record = {
+        name: file.filename,
+        originalName: file.originalname,
+        relativePath: relFromUploads,
+        folder: topFolder,
+        size: file.size,
+        mimetype: file.mimetype,
+        path: `/api/files/${relFromUploads.split('/').map(encodeURIComponent).join('/')}`,
+        uploadedAt: Date.now(),
+        targeted: Boolean(targetedMeta && targetedMeta.recipientIds.length > 0),
+        collisionAction: fileMeta?.suffixed
+          ? 'auto_suffix'
+          : fileMeta?.policy || 'none',
+      };
+      uploadedFiles.push(record);
+      if (isActiveVault) {
+        inActiveVault.push(record);
+      }
+    }
+
+    if (targetedRelPaths.length > 0) {
+      invalidateShareLinksForPaths(targetedRelPaths, {
+        caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive),
+      });
+    }
+
+    if (targetedMeta && uploadedFiles.length > 0) {
+      stateStore.save();
+    }
+    if (inActiveVault.length > 0) {
+      invalidateCache(inActiveVault.map((f) => f.folder).filter(Boolean));
+      const senderDeviceId = getClientDeviceId(req);
+      const resolvedSender = trimSender
+        ? (typeof req.body?.sender === 'string' && req.body.sender.trim()) ||
+          defaultSender
+        : req.body?.sender || defaultSender;
+      broadcastFilesUploaded(inActiveVault, resolvedSender, senderDeviceId);
+    }
+
+    return { uploadedFiles, skippedFiles };
+  }
+
   // Upload endpoint (supports targeted recipient list, ephemeral limits, and collisionPolicy)
   router.post(
     '/upload',
@@ -1391,44 +1625,14 @@ function createFilesRouter(options) {
       const metaMap = uploadCollisionMeta ? uploadCollisionMeta.get(req) : null;
       const safeChunksDir = path.resolve(CHUNKS_TEMP_DIR);
       const activeUploadsDir = path.resolve(resolveUploadsDir());
-      const releaseBatchPreflightReservations = () => {
-        if (!metaMap) return;
-        for (const f of req.files) {
-          if (!f) continue;
-          const entry =
-            metaMap.get(f) ||
-            (f.path ? metaMap.get(path.resolve(f.path)) : null) ||
-            (f.filename ? metaMap.get(f.filename) : null);
-          if (entry && entry.preflightReservation) {
-            uploadPreflightManager.releaseApprovedUploadSlot(
-              entry.preflightReservation,
-            );
-          }
-        }
-      };
-
-      if (!(await hasSufficientDiskSpace())) {
-        releaseBatchPreflightReservations();
-        await Promise.all(
-          req.files.map(async (f) => {
-            if (!f || !f.path) return;
-            const resolvedPath = path.resolve(f.path);
-            const rel = path.relative(activeUploadsDir, resolvedPath);
-            if (
-              rel &&
-              !rel.startsWith('..') &&
-              !path.isAbsolute(rel) &&
-              resolvedPath.startsWith(activeUploadsDir + path.sep)
-            ) {
-              await fs.promises.unlink(resolvedPath).catch(() => {});
-            } else if (resolvedPath.startsWith(safeChunksDir + path.sep)) {
-              await fs.promises.unlink(resolvedPath).catch(() => {});
-            }
-          }),
-        );
-        return res
-          .status(507)
-          .json({ error: 'Insufficient disk space on host storage' });
+      if (
+        !(await ensureBatchUploadDiskSpace(req.files, res, {
+          metaMap,
+          activeUploadsDir,
+          safeChunksDir,
+        }))
+      ) {
+        return;
       }
 
       let expectedSha256s = null;
@@ -1447,7 +1651,7 @@ function createFilesRouter(options) {
           parsedSha256s = null;
         }
         if (!Array.isArray(parsedSha256s)) {
-          releaseBatchPreflightReservations();
+          releaseBatchPreflightReservations(req.files, metaMap);
           await cleanupBatchUploadFiles(req.files, {
             metaMap,
             activeUploadsDir,
@@ -1530,7 +1734,7 @@ function createFilesRouter(options) {
         }
 
         if (checksumFailed) {
-          releaseBatchPreflightReservations();
+          releaseBatchPreflightReservations(req.files, metaMap);
           await cleanupBatchUploadFiles(req.files, {
             metaMap,
             activeUploadsDir,
@@ -1544,191 +1748,19 @@ function createFilesRouter(options) {
 
       const uploadedMtimes = parseUploadedMtimesList(req.body);
       const targetedMeta = parseTargetedOptions(req.body);
-      const uploadedFiles = [];
-      const skippedFiles = [];
-      const rootContextByPath =
-        (uploadVaultContexts && uploadVaultContexts.get(req)) || new Map();
-      const getRootContext = (rootDir) => {
-        const resolvedRoot = path.resolve(rootDir);
-        let ctx = rootContextByPath.get(resolvedRoot);
-        if (!ctx) {
-          ctx = {
-            realRootPromise: null,
-            verifiedDirs: new Set(),
-          };
-          rootContextByPath.set(resolvedRoot, ctx);
-        }
-        if (!ctx.realRootPromise) {
-          ctx.realRootPromise = resolveVaultRealRootAsync(resolvedRoot).catch(
-            () => null,
-          );
-        }
-        return ctx;
-      };
-
-      const processedFiles = await mapWithConcurrency(
+      const { uploadedFiles, skippedFiles } = await finalizeBatchUpload(
+        req,
         req.files,
-        BATCH_FS_CONCURRENCY,
-        async (file, fileIndex) => {
-          const resolvedFilePath = path.resolve(file.path);
-          const skipEntry = metaMap ? metaMap.get(file.filename) : null;
-          if (skipEntry && skipEntry.skipped) {
-            if (resolvedFilePath.startsWith(safeChunksDir + path.sep)) {
-              await fs.promises.unlink(resolvedFilePath).catch(() => {});
-            }
-            const existingRel = skipEntry.existingRelPath || file.originalname;
-            return {
-              skipped: true,
-              preflightReservation: skipEntry.preflightReservation || null,
-              record: {
-                name: skipEntry.existingFileName || path.basename(existingRel),
-                originalName: file.originalname,
-                relativePath: existingRel,
-                skipped: true,
-                collisionAction: 'skip',
-              },
-            };
-          }
-
-          const fileMeta = metaMap ? metaMap.get(resolvedFilePath) : null;
-          const fileUploadsRoot = path.resolve(
-            fileMeta?.uploadsRoot || activeUploadsDir,
-          );
-          const requestedMtimeMs =
-            uploadedMtimes && fileIndex < uploadedMtimes.length
-              ? uploadedMtimes[fileIndex]
-              : null;
-          if (
-            requestedMtimeMs !== null &&
-            resolvedFilePath.startsWith(fileUploadsRoot + path.sep)
-          ) {
-            await applyFileMtimeBestEffort(resolvedFilePath, requestedMtimeMs);
-          }
-          const isActiveVault = fileUploadsRoot === activeUploadsDir;
-          const rootCtx = getRootContext(fileUploadsRoot);
-          const realRoot = await rootCtx.realRootPromise;
-          const canonical = await canonicalizeVaultPathAsync(
-            fileUploadsRoot,
-            resolvedFilePath,
-            {
-              realRoot,
-              verifiedDirs: rootCtx.verifiedDirs,
-              includeStat: true,
-            },
-          );
-          const relFromUploads =
-            canonical.ok && canonical.relFromUploads
-              ? canonical.relFromUploads
-              : path
-                  .relative(fileUploadsRoot, resolvedFilePath)
-                  .replace(/\\/g, '/');
-          const isInsideFolder = relFromUploads.includes('/');
-          const topFolder = isInsideFolder
-            ? relFromUploads.split('/')[0]
-            : null;
-
-          const uploadedDigest =
-            verifiedSha256ByPath.get(resolvedFilePath) ||
-            (typeof file.sha256 === 'string' &&
-            /^[a-f0-9]{64}$/i.test(file.sha256)
-              ? file.sha256.toLowerCase()
-              : null);
-          if (
-            uploadedDigest &&
-            fileUploadsRoot === path.resolve(resolveUploadsDir()) &&
-            canonical.ok &&
-            canonical.stat &&
-            canonical.stat.isFile()
-          ) {
-            seedFileSha256Cache(relFromUploads, canonical.stat, uploadedDigest);
-          }
-
-          return {
-            skipped: false,
-            relFromUploads,
-            file,
-            fileMeta,
-            topFolder,
-            isActiveVault,
-          };
+        {
+          metaMap,
+          activeUploadsDir,
+          safeChunksDir,
+          uploadedMtimes,
+          verifiedSha256ByPath,
+          targetedMeta,
+          defaultSender: 'Unknown Device',
         },
       );
-
-      const targetedRelPaths = [];
-      const inActiveVault = [];
-      for (const item of processedFiles) {
-        if (item.skipped) {
-          if (item.preflightReservation) {
-            uploadPreflightManager.completeApprovedUploadSlot(
-              item.preflightReservation,
-              null,
-            );
-          }
-          skippedFiles.push(item.record);
-          continue;
-        }
-
-        const { file, fileMeta, relFromUploads, topFolder, isActiveVault } =
-          item;
-        if (fileMeta && fileMeta.preflightReservation) {
-          uploadPreflightManager.completeApprovedUploadSlot(
-            fileMeta.preflightReservation,
-            file.size,
-          );
-        }
-        if (targetedMeta && stateStore.setTargetedFile) {
-          const senderDeviceId = getClientDeviceId(req);
-          const clonedMeta = {
-            recipientIds: [...targetedMeta.recipientIds],
-            ...(senderDeviceId ? { senderId: senderDeviceId } : {}),
-            maxDownloads: targetedMeta.maxDownloads,
-            downloadCount: 0,
-            expiresAt: targetedMeta.expiresAt,
-          };
-          stateStore.setTargetedFile(relFromUploads, clonedMeta);
-          targetedRelPaths.push(relFromUploads);
-        }
-
-        const record = {
-          name: file.filename,
-          originalName: file.originalname,
-          relativePath: relFromUploads,
-          folder: topFolder,
-          size: file.size,
-          mimetype: file.mimetype,
-          path: `/api/files/${relFromUploads.split('/').map(encodeURIComponent).join('/')}`,
-          uploadedAt: Date.now(),
-          targeted: Boolean(
-            targetedMeta && targetedMeta.recipientIds.length > 0,
-          ),
-          collisionAction: fileMeta?.suffixed
-            ? 'auto_suffix'
-            : fileMeta?.policy || 'none',
-        };
-        uploadedFiles.push(record);
-        if (isActiveVault) {
-          inActiveVault.push(record);
-        }
-      }
-
-      if (targetedRelPaths.length > 0) {
-        invalidateShareLinksForPaths(targetedRelPaths, {
-          caseInsensitive: Boolean(stateStore && stateStore.caseInsensitive),
-        });
-      }
-
-      if (targetedMeta && uploadedFiles.length > 0) {
-        stateStore.save();
-      }
-      if (inActiveVault.length > 0) {
-        invalidateCache(inActiveVault.map((f) => f.folder).filter(Boolean));
-        const senderDeviceId = getClientDeviceId(req);
-        broadcastFilesUploaded(
-          inActiveVault,
-          req.body.sender || 'Unknown Device',
-          senderDeviceId,
-        );
-      }
 
       res.json({
         success: true,
@@ -1802,165 +1834,27 @@ function createFilesRouter(options) {
       const metaMap = uploadCollisionMeta ? uploadCollisionMeta.get(req) : null;
       const safeChunksDir = path.resolve(CHUNKS_TEMP_DIR);
       const activeUploadsDir = path.resolve(resolveUploadsDir());
-      const releaseBatchPreflightReservations = () => {
-        if (!metaMap) return;
-        for (const f of incomingFiles) {
-          if (!f) continue;
-          const entry =
-            metaMap.get(f) ||
-            (f.path ? metaMap.get(path.resolve(f.path)) : null) ||
-            (f.filename ? metaMap.get(f.filename) : null);
-          if (entry && entry.preflightReservation) {
-            uploadPreflightManager.releaseApprovedUploadSlot(
-              entry.preflightReservation,
-            );
-          }
-        }
-      };
-
-      if (!(await hasSufficientDiskSpace())) {
-        releaseBatchPreflightReservations();
-        await cleanupBatchUploadFiles(incomingFiles, {
+      if (
+        !(await ensureBatchUploadDiskSpace(incomingFiles, res, {
           metaMap,
           activeUploadsDir,
           safeChunksDir,
-        });
-        return res
-          .status(507)
-          .json({ error: 'Insufficient disk space on host storage' });
+        }))
+      ) {
+        return;
       }
 
-      const uploadedFiles = [];
-      const skippedFiles = [];
-      const inActiveVault = [];
-      const rootContextByPath =
-        (uploadVaultContexts && uploadVaultContexts.get(req)) || new Map();
-      const getRootContext = (rootDir) => {
-        const resolvedRoot = path.resolve(rootDir);
-        let ctx = rootContextByPath.get(resolvedRoot);
-        if (!ctx) {
-          ctx = { realRootPromise: null, verifiedDirs: new Set() };
-          rootContextByPath.set(resolvedRoot, ctx);
-        }
-        if (!ctx.realRootPromise) {
-          ctx.realRootPromise = resolveVaultRealRootAsync(resolvedRoot).catch(
-            () => null,
-          );
-        }
-        return ctx;
-      };
-
-      const processedFiles = await mapWithConcurrency(
+      const { uploadedFiles, skippedFiles } = await finalizeBatchUpload(
+        req,
         incomingFiles,
-        BATCH_FS_CONCURRENCY,
-        async (file) => {
-          const resolvedFilePath = path.resolve(file.path);
-          const skipEntry = metaMap ? metaMap.get(file.filename) : null;
-          if (skipEntry && skipEntry.skipped) {
-            if (resolvedFilePath.startsWith(safeChunksDir + path.sep)) {
-              await fs.promises.unlink(resolvedFilePath).catch(() => {});
-            }
-            const existingRel = skipEntry.existingRelPath || file.originalname;
-            return {
-              skipped: true,
-              preflightReservation: skipEntry.preflightReservation || null,
-              record: {
-                name: skipEntry.existingFileName || path.basename(existingRel),
-                originalName: file.originalname,
-                relativePath: existingRel,
-                skipped: true,
-                collisionAction: 'skip',
-              },
-            };
-          }
-
-          const fileMeta = metaMap ? metaMap.get(resolvedFilePath) : null;
-          const fileUploadsRoot = path.resolve(
-            fileMeta?.uploadsRoot || activeUploadsDir,
-          );
-          const isActiveVault = fileUploadsRoot === activeUploadsDir;
-          const rootCtx = getRootContext(fileUploadsRoot);
-          const realRoot = await rootCtx.realRootPromise;
-          const canonical = await canonicalizeVaultPathAsync(
-            fileUploadsRoot,
-            resolvedFilePath,
-            {
-              realRoot,
-              verifiedDirs: rootCtx.verifiedDirs,
-              includeStat: true,
-            },
-          );
-          const relFromUploads =
-            canonical.ok && canonical.relFromUploads
-              ? canonical.relFromUploads
-              : path
-                  .relative(fileUploadsRoot, resolvedFilePath)
-                  .replace(/\\/g, '/');
-          const isInsideFolder = relFromUploads.includes('/');
-          const topFolder = isInsideFolder
-            ? relFromUploads.split('/')[0]
-            : null;
-
-          return {
-            skipped: false,
-            relFromUploads,
-            file,
-            fileMeta,
-            topFolder,
-            isActiveVault,
-          };
+        {
+          metaMap,
+          activeUploadsDir,
+          safeChunksDir,
+          defaultSender: 'iOS Shortcut',
+          trimSender: true,
         },
       );
-
-      for (const item of processedFiles) {
-        if (item.skipped) {
-          if (item.preflightReservation) {
-            uploadPreflightManager.completeApprovedUploadSlot(
-              item.preflightReservation,
-              null,
-            );
-          }
-          skippedFiles.push(item.record);
-          continue;
-        }
-        const { file, fileMeta, relFromUploads, topFolder, isActiveVault } =
-          item;
-        if (fileMeta && fileMeta.preflightReservation) {
-          uploadPreflightManager.completeApprovedUploadSlot(
-            fileMeta.preflightReservation,
-            file.size,
-          );
-        }
-        const record = {
-          name: file.filename,
-          originalName: file.originalname,
-          relativePath: relFromUploads,
-          folder: topFolder,
-          size: file.size,
-          mimetype: file.mimetype,
-          path: `/api/files/${relFromUploads.split('/').map(encodeURIComponent).join('/')}`,
-          uploadedAt: Date.now(),
-          targeted: false,
-          collisionAction: fileMeta?.suffixed
-            ? 'auto_suffix'
-            : fileMeta?.policy || 'none',
-        };
-        uploadedFiles.push(record);
-        if (isActiveVault) {
-          inActiveVault.push(record);
-        }
-      }
-
-      if (inActiveVault.length > 0) {
-        invalidateCache(inActiveVault.map((f) => f.folder).filter(Boolean));
-        const senderDeviceId = getClientDeviceId(req);
-        broadcastFilesUploaded(
-          inActiveVault,
-          (typeof req.body?.sender === 'string' && req.body.sender.trim()) ||
-            'iOS Shortcut',
-          senderDeviceId,
-        );
-      }
 
       const params = new URLSearchParams();
       params.set('share_target', 'files');
