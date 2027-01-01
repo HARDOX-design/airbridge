@@ -1853,5 +1853,18 @@
   "app.iosShortcutUrlCopied": "Upload URL copied to clipboard",
   "app.iosShortcutCopyToken": "Copy Token",
   "app.iosShortcutTokenCopied": "Shortcut token copied to clipboard",
-  "app.iosShortcutTokenReady": "Shortcut token ready"
+  "app.iosShortcutTokenReady": "Shortcut token ready",
+  "incomingTransfer.quickActions": "Quick actions",
+  "incomingTransfer.quickActionsTabsAria": "Batch rename mode",
+  "incomingTransfer.batchModeCounter": "Counter",
+  "incomingTransfer.batchModeRandom": "Random",
+  "incomingTransfer.counterPrefix": "Prefix (optional)",
+  "incomingTransfer.counterPrefixPlaceholder": "e.g. photo_",
+  "incomingTransfer.counterPrefixInvalid": "Prefix cannot start with a dot or contain path or invalid characters.",
+  "incomingTransfer.counterZeroPad": "Zero-pad numbers",
+  "incomingTransfer.counterSortAlphabetically": "Sort alphabetically",
+  "incomingTransfer.randomRenameDescription": "Assigns a unique random name to each file while keeping folders and extensions.",
+  "incomingTransfer.applyBatchRename": "Apply rename",
+  "incomingTransfer.resetAllRenames": "Reset all",
+  "incomingTransfer.applyToAllConflicts": "Apply to all conflicts"
 }

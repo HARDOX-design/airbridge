@@ -1853,5 +1853,18 @@
   "app.iosShortcutUrlCopied": "تم نسخ رابط الرفع إلى الحافظة",
   "app.iosShortcutCopyToken": "نسخ الرمز",
   "app.iosShortcutTokenCopied": "تم نسخ رمز الاختصار إلى الحافظة",
-  "app.iosShortcutTokenReady": "رمز الاختصار جاهز"
+  "app.iosShortcutTokenReady": "رمز الاختصار جاهز",
+  "incomingTransfer.quickActions": "إجراءات سريعة",
+  "incomingTransfer.quickActionsTabsAria": "وضع إعادة التسمية الجماعية",
+  "incomingTransfer.batchModeCounter": "عدّاد",
+  "incomingTransfer.batchModeRandom": "عشوائي",
+  "incomingTransfer.counterPrefix": "بادئة (اختياري)",
+  "incomingTransfer.counterPrefixPlaceholder": "مثال: photo_",
+  "incomingTransfer.counterPrefixInvalid": "لا يمكن أن تبدأ البادئة بنقطة أو تحتوي على فواصل مسار أو أحرف غير صالحة.",
+  "incomingTransfer.counterZeroPad": "تعبئة الأرقام بالأصفار",
+  "incomingTransfer.counterSortAlphabetically": "ترتيب أبجدي",
+  "incomingTransfer.randomRenameDescription": "يُعيّن اسماً عشوائياً فريداً لكل ملف مع الحفاظ على المجلدات والامتدادات.",
+  "incomingTransfer.applyBatchRename": "تطبيق إعادة التسمية",
+  "incomingTransfer.resetAllRenames": "إعادة تعيين الكل",
+  "incomingTransfer.applyToAllConflicts": "تطبيق على جميع التعارضات"
 }

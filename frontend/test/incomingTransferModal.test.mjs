@@ -347,7 +347,9 @@ async function run() {
       assert.equal(await page.getByText('Conflict', { exact: true }).count(), 2);
 
       // Focused Skip buttons preserve Enter behavior and skipping all files disables Accept (0)
-      const skipButtons = page.getByRole('button', { name: 'Skip' });
+      const skipButtons = page
+        .getByRole('region', { name: 'Incoming transfer files' })
+        .getByRole('button', { name: 'Skip' });
       assert.equal(await skipButtons.count(), 2);
       await skipButtons.nth(0).focus();
       await page.keyboard.press('Enter');
@@ -444,6 +446,123 @@ async function run() {
       await declineFocusPage.close();
 
       console.log('PASS: IncomingTransferModal Enter accept, Escape decline, and focused Decline preservation');
+    }
+
+    // 4. Verify batch Quick Actions (Counter, Random, invalid prefix, Reset all) and bulk conflict controls
+    {
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await page.goto(`${baseUrl}/__incoming_modal_harness?mode=incoming&queueCount=2`, { waitUntil: 'networkidle' });
+
+      const filesRegion = page.getByRole('region', { name: 'Incoming transfer files' });
+      const quickActionsBtn = page.getByRole('button', { name: 'Quick actions' });
+      const resetAllBtn = page.getByRole('button', { name: 'Reset all' });
+
+      assert.equal(await resetAllBtn.count(), 0, 'Reset all button should be hidden before any renames');
+
+      // Start an inline edit and ensure opening Quick actions cancels it cleanly without committing
+      await page.getByRole('button', { name: 'Rename Q4_Roadmap.pdf' }).click();
+      const inlineInput = page.getByLabel('Edit filename for Q4_Roadmap.pdf');
+      await inlineInput.waitFor({ state: 'visible' });
+      await inlineInput.fill('stale-draft.pdf');
+
+      await quickActionsBtn.click();
+      await inlineInput.waitFor({ state: 'detached' });
+      assert.equal(await page.getByText('stale-draft.pdf').count(), 0, 'Stale inline draft must not commit');
+
+      const popover = page.getByRole('dialog', { name: 'Quick actions' });
+      await popover.waitFor({ state: 'visible' });
+
+      // Invalid prefix disables Apply rename and shows alert
+      const prefixInput = popover.getByLabel('Prefix (optional)');
+      const applyRenameBtn = popover.getByRole('button', { name: 'Apply rename' });
+      await prefixInput.fill('bad/prefix');
+      assert.equal(await applyRenameBtn.isDisabled(), true, 'Apply must be disabled for path separator in prefix');
+      await prefixInput.fill('.hidden');
+      assert.equal(await applyRenameBtn.isDisabled(), true, 'Apply must be disabled for leading dot in prefix');
+
+      // Valid Counter rename with prefix, zero-pad, and alphabetical sort
+      await prefixInput.fill('shot_');
+      assert.equal(await applyRenameBtn.isDisabled(), false, 'Apply must re-enable for valid prefix');
+      await popover.getByLabel('Sort alphabetically').check();
+
+      if (captureScreenshots) {
+        await page.screenshot({ path: '/tmp/receive-modal-quick-actions-popover.png' });
+      }
+
+      await applyRenameBtn.click();
+      await popover.waitFor({ state: 'hidden' });
+
+      // Collision clears immediately via runCollisionPreview and Reset all appears
+      await page.getByText('Conflict', { exact: true }).waitFor({ state: 'hidden' });
+      assert.equal(await filesRegion.getByText('Design_Assets/shot_01.png', { exact: true }).count(), 1);
+      assert.equal(await filesRegion.getByText('shot_02.pdf', { exact: true }).count(), 1);
+      assert.equal(await resetAllBtn.count(), 1);
+
+      const previewsAfterCounter = JSON.parse(await page.getByTestId('previews-json').textContent());
+      assert.deepEqual(previewsAfterCounter.at(-1).payload.renames, {
+        'Design_Assets/hero.png': 'Design_Assets/shot_01.png',
+        'Q4_Roadmap.pdf': 'shot_02.pdf',
+      });
+
+      // Reset all clears renames and refreshes collision preview
+      await resetAllBtn.click();
+      await page.getByText('Conflict', { exact: true }).waitFor({ state: 'visible' });
+      assert.equal(await filesRegion.getByText('Design_Assets/hero.png', { exact: true }).count(), 1);
+      assert.equal(await filesRegion.getByText('Q4_Roadmap.pdf', { exact: true }).count(), 1);
+      assert.equal(await resetAllBtn.count(), 0);
+
+      const previewsAfterReset = JSON.parse(await page.getByTestId('previews-json').textContent());
+      assert.deepEqual(previewsAfterReset.at(-1).payload.renames, {});
+
+      // Random rename preserves folder and extensions and clears collision
+      await quickActionsBtn.click();
+      await popover.waitFor({ state: 'visible' });
+      await popover.getByRole('tab', { name: 'Random' }).click();
+      await popover.getByRole('button', { name: 'Apply rename' }).click();
+      await popover.waitFor({ state: 'hidden' });
+      await page.getByText('Conflict', { exact: true }).waitFor({ state: 'hidden' });
+
+      const previewsAfterRandom = JSON.parse(await page.getByTestId('previews-json').textContent());
+      const randomRenames = previewsAfterRandom.at(-1).payload.renames;
+      assert.match(randomRenames['Design_Assets/hero.png'], /^Design_Assets\/[a-zA-Z0-9_-]+\.png$/);
+      assert.match(randomRenames['Q4_Roadmap.pdf'], /^[a-zA-Z0-9_-]+\.pdf$/);
+
+      // Reset and trigger /all-conflicts to verify bulk conflict controls
+      await resetAllBtn.click();
+      await page.getByRole('button', { name: 'Override folder' }).click();
+      await page.getByLabel('Session destination folder override').fill('/all-conflicts');
+      await page.keyboard.press('Enter');
+      await page.getByText('2 file name conflict(s) detected').waitFor({ state: 'visible' });
+
+      const bulkGroup = page.getByRole('group', { name: 'Apply to all conflicts' });
+      await bulkGroup.waitFor({ state: 'visible' });
+
+      if (captureScreenshots) {
+        await page.screenshot({ path: '/tmp/receive-modal-bulk-conflicts.png' });
+      }
+
+      // Bulk Skip disables Accept (0) and marks all row Skip buttons pressed
+      await bulkGroup.getByRole('button', { name: 'Skip' }).click();
+      assert.equal(await page.getByRole('button', { name: 'Accept (0)', exact: true }).isDisabled(), true);
+      const rowSkipButtons = filesRegion.getByRole('button', { name: 'Skip' });
+      assert.equal(await rowSkipButtons.nth(0).getAttribute('aria-pressed'), 'true');
+      assert.equal(await rowSkipButtons.nth(1).getAttribute('aria-pressed'), 'true');
+
+      // Bulk Replace re-enables Accept (2) and marks all row Replace buttons pressed
+      await bulkGroup.getByRole('button', { name: 'Replace' }).click();
+      assert.equal(await page.getByRole('button', { name: 'Accept (2)', exact: true }).isDisabled(), false);
+      const rowReplaceButtons = filesRegion.getByRole('button', { name: 'Replace' });
+      assert.equal(await rowReplaceButtons.nth(0).getAttribute('aria-pressed'), 'true');
+      assert.equal(await rowReplaceButtons.nth(1).getAttribute('aria-pressed'), 'true');
+
+      // Bulk Keep Both marks all row Keep Both buttons pressed
+      await bulkGroup.getByRole('button', { name: 'Keep Both' }).click();
+      const rowKeepBothButtons = filesRegion.getByRole('button', { name: 'Keep Both' });
+      assert.equal(await rowKeepBothButtons.nth(0).getAttribute('aria-pressed'), 'true');
+      assert.equal(await rowKeepBothButtons.nth(1).getAttribute('aria-pressed'), 'true');
+
+      await page.close();
+      console.log('PASS: IncomingTransferModal batch Quick Actions, Reset all, and bulk conflict controls');
     }
   } finally {
     await browser.close();

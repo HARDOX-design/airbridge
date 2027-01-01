@@ -1853,5 +1853,18 @@
   "app.iosShortcutUrlCopied": "已复制上传地址到剪贴板",
   "app.iosShortcutCopyToken": "复制令牌",
   "app.iosShortcutTokenCopied": "已复制快捷指令令牌到剪贴板",
-  "app.iosShortcutTokenReady": "快捷指令令牌已就绪"
+  "app.iosShortcutTokenReady": "快捷指令令牌已就绪",
+  "incomingTransfer.quickActions": "快捷操作",
+  "incomingTransfer.quickActionsTabsAria": "批量重命名模式",
+  "incomingTransfer.batchModeCounter": "序号",
+  "incomingTransfer.batchModeRandom": "随机",
+  "incomingTransfer.counterPrefix": "前缀（可选）",
+  "incomingTransfer.counterPrefixPlaceholder": "例如 photo_",
+  "incomingTransfer.counterPrefixInvalid": "前缀不能以点开头，也不能包含路径分隔符或无效字符。",
+  "incomingTransfer.counterZeroPad": "数字补零",
+  "incomingTransfer.counterSortAlphabetically": "按字母顺序排序",
+  "incomingTransfer.randomRenameDescription": "为每个文件分配唯一的随机名称，同时保留文件夹路径和扩展名。",
+  "incomingTransfer.applyBatchRename": "应用重命名",
+  "incomingTransfer.resetAllRenames": "全部重置",
+  "incomingTransfer.applyToAllConflicts": "应用到所有冲突"
 }

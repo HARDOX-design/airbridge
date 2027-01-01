@@ -1901,4 +1901,38 @@ describe('i18n core locale resolution & typed catalogs', () => {
       'TransferTray.tsx must not hardcode " (offline)" announcement text'
     );
   });
+
+  it('localizes IncomingTransferModal batch quick actions and bulk conflict controls across all 8 locales', async () => {
+    await Promise.all(SUPPORTED_LOCALES.map((locale) => loadLocaleCatalog(locale)));
+
+    const batchActionKeys: readonly TranslationKey[] = [
+      'incomingTransfer.quickActions',
+      'incomingTransfer.quickActionsTabsAria',
+      'incomingTransfer.batchModeCounter',
+      'incomingTransfer.batchModeRandom',
+      'incomingTransfer.counterPrefix',
+      'incomingTransfer.counterPrefixPlaceholder',
+      'incomingTransfer.counterPrefixInvalid',
+      'incomingTransfer.counterZeroPad',
+      'incomingTransfer.counterSortAlphabetically',
+      'incomingTransfer.randomRenameDescription',
+      'incomingTransfer.applyBatchRename',
+      'incomingTransfer.resetAllRenames',
+      'incomingTransfer.applyToAllConflicts',
+    ];
+
+    for (const locale of SUPPORTED_LOCALES) {
+      for (const key of batchActionKeys) {
+        const value = translate(locale, key);
+        assert.ok(value.trim().length > 0, `${locale}.${key} must be non-empty`);
+        assert.notEqual(value, key, `${locale}.${key} must resolve to localized copy`);
+      }
+    }
+
+    assert.equal(translate('es', 'incomingTransfer.quickActions'), 'Acciones rápidas');
+    assert.equal(translate('fr', 'incomingTransfer.resetAllRenames'), 'Tout réinitialiser');
+    assert.equal(translate('de', 'incomingTransfer.batchModeCounter'), 'Zähler');
+    assert.equal(translate('ja', 'incomingTransfer.batchModeRandom'), 'ランダム');
+    assert.equal(translate('ar', 'incomingTransfer.applyToAllConflicts'), 'تطبيق على جميع التعارضات');
+  });
 });

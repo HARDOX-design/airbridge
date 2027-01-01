@@ -1853,5 +1853,18 @@
   "app.iosShortcutUrlCopied": "अपलोड URL क्लिपबोर्ड पर कॉपी हो गया",
   "app.iosShortcutCopyToken": "टोकन कॉपी करें",
   "app.iosShortcutTokenCopied": "शॉर्टकट टोकन क्लिपबोर्ड पर कॉपी हो गया",
-  "app.iosShortcutTokenReady": "शॉर्टकट टोकन तैयार है"
+  "app.iosShortcutTokenReady": "शॉर्टकट टोकन तैयार है",
+  "incomingTransfer.quickActions": "त्वरित क्रियाएँ",
+  "incomingTransfer.quickActionsTabsAria": "बैच नाम बदलने का मोड",
+  "incomingTransfer.batchModeCounter": "काउंटर",
+  "incomingTransfer.batchModeRandom": "रैंडम",
+  "incomingTransfer.counterPrefix": "उपसर्ग (वैकल्पिक)",
+  "incomingTransfer.counterPrefixPlaceholder": "जैसे photo_",
+  "incomingTransfer.counterPrefixInvalid": "उपसर्ग डॉट से शुरू नहीं हो सकता और इसमें पथ या अमान्य वर्ण नहीं हो सकते।",
+  "incomingTransfer.counterZeroPad": "संख्याओं में आगे शून्य जोड़ें",
+  "incomingTransfer.counterSortAlphabetically": "वर्णमाला क्रम में क्रमबद्ध करें",
+  "incomingTransfer.randomRenameDescription": "फ़ोल्डर और एक्सटेंशन को सुरक्षित रखते हुए प्रत्येक फ़ाइल को एक अद्वितीय रैंडम नाम देता है।",
+  "incomingTransfer.applyBatchRename": "नाम बदलना लागू करें",
+  "incomingTransfer.resetAllRenames": "सभी रीसेट करें",
+  "incomingTransfer.applyToAllConflicts": "सभी टकरावों पर लागू करें"
 }

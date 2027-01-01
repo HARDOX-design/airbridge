@@ -1,12 +1,30 @@
 import React, { useState, useId, useRef, useEffect } from 'react';
-import { X, Folder, FolderOpen, Image as ImageIcon, FileText, Pencil, Check, AlertTriangle } from 'lucide-react';
+import {
+  X,
+  Folder,
+  FolderOpen,
+  Image as ImageIcon,
+  FileText,
+  Pencil,
+  Check,
+  AlertTriangle,
+  Sparkles,
+  RotateCcw,
+} from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { ScrollableRegion } from './ScrollableRegion';
 import { ShortcutKeyBadge } from './ShortcutKeyBadge';
+import { useTabList } from '../hooks/useTabList';
 import { useTranslation } from '../i18n';
 import { getAsyncActionControlState } from '../utils/aria';
 import { formatByteCount } from '../utils/formatDuration';
+import {
+  buildCounterRenames,
+  buildRandomRenames,
+  validateCounterPrefix,
+  type BatchRenameMode,
+} from '../utils/incomingTransferBatchActions';
 import {
   isEditableTarget,
   isLinkTarget,
@@ -42,6 +60,8 @@ function isImagePath(filePath: string): boolean {
   return /\.(png|jpe?g|gif|webp|avif|bmp|heic|svg)$/i.test(filePath);
 }
 
+const BATCH_RENAME_MODES: readonly BatchRenameMode[] = ['counter', 'random'];
+
 export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
   session,
   queueCount = 1,
@@ -53,6 +73,9 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
   const { t, translatePreflightError } = useTranslation();
   const titleId = useId();
   const browseFolderDescId = useId();
+  const quickActionsPopoverId = useId();
+  const counterPrefixInputId = useId();
+  const counterPrefixErrorId = useId();
   const conflictOptions: Array<{ value: PreflightConflictAction; label: string }> = [
     { value: 'keep_both', label: t('incomingTransfer.keepBoth') },
     { value: 'replace', label: t('incomingTransfer.replace') },
@@ -83,6 +106,23 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
   const restoreRenameFocusPathRef = useRef<string | null>(null);
   const skipRenameCommitOnBlurRef = useRef(false);
 
+  const [isQuickActionsOpen, setIsQuickActionsOpen] = useState(false);
+  const [batchMode, setBatchMode] = useState<BatchRenameMode>('counter');
+  const [counterPrefix, setCounterPrefix] = useState('');
+  const [counterZeroPad, setCounterZeroPad] = useState(true);
+  const [counterSortAlphabetically, setCounterSortAlphabetically] = useState(false);
+  const quickActionsButtonRef = useRef<HTMLButtonElement | null>(null);
+  const quickActionsPopoverRef = useRef<HTMLDivElement | null>(null);
+  const restoreQuickActionsFocusRef = useRef(false);
+
+  const { getTabListProps, getTabProps, getTabPanelProps } = useTabList<BatchRenameMode>({
+    tabs: BATCH_RENAME_MODES,
+    activeTab: batchMode,
+    onChange: setBatchMode,
+    labelKey: 'incomingTransfer.quickActionsTabsAria',
+    panelMode: 'per-tab',
+  });
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -108,6 +148,22 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
   const acceptedCount = files.filter(
     (f) => !(f.hasCollision && conflictActions[f.relativePath] === 'skip')
   ).length;
+  const activeRenameCount = Object.keys(renames).length;
+  const prefixValidation = validateCounterPrefix(counterPrefix);
+  const isCounterApplyDisabled = isSubmitting || files.length === 0 || !prefixValidation.valid;
+  const isRandomApplyDisabled = isSubmitting || files.length === 0;
+  const collidingFiles = files.filter((f) => f.hasCollision);
+  const activeBulkConflictAction: PreflightConflictAction | null =
+    collidingFiles.length > 0
+      ? (() => {
+          const first = conflictActions[collidingFiles[0].relativePath] || 'keep_both';
+          return collidingFiles.every(
+            (f) => (conflictActions[f.relativePath] || 'keep_both') === first
+          )
+            ? first
+            : null;
+        })()
+      : null;
 
   const runCollisionPreview = async (
     nextOverride: string | null,
@@ -169,6 +225,33 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
     }
   }, [editingPath]);
 
+  useEffect(() => {
+    if (!isQuickActionsOpen && restoreQuickActionsFocusRef.current) {
+      restoreQuickActionsFocusRef.current = false;
+      quickActionsButtonRef.current?.focus();
+    }
+  }, [isQuickActionsOpen]);
+
+  useEffect(() => {
+    if (!isQuickActionsOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (
+        quickActionsPopoverRef.current?.contains(target) ||
+        quickActionsButtonRef.current?.contains(target)
+      ) {
+        return;
+      }
+      restoreQuickActionsFocusRef.current = false;
+      setIsQuickActionsOpen(false);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+    };
+  }, [isQuickActionsOpen]);
+
   const startEditingName = (relativePath: string) => {
     const currentDisplay = renames[relativePath] || relativePath;
     renameActionHandledRef.current = false;
@@ -224,6 +307,69 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
     restoreRenameFocusPathRef.current = relativePath ?? null;
     setEditingPath(null);
     setEditDraft('');
+  };
+
+  const closeQuickActions = (restoreFocus: boolean) => {
+    restoreQuickActionsFocusRef.current = restoreFocus;
+    setIsQuickActionsOpen(false);
+  };
+
+  const handleToggleQuickActions = () => {
+    if (editingPath !== null) {
+      cancelInlineRename();
+    }
+    if (isQuickActionsOpen) {
+      closeQuickActions(false);
+    } else {
+      restoreQuickActionsFocusRef.current = false;
+      setIsQuickActionsOpen(true);
+    }
+  };
+
+  const handleApplyBatchRename = () => {
+    if (isSubmitting || files.length === 0) return;
+    if (batchMode === 'counter' && !prefixValidation.valid) return;
+    if (editingPath !== null) {
+      cancelInlineRename();
+    }
+    const nextRenames =
+      batchMode === 'counter'
+        ? buildCounterRenames(files, {
+            prefix: counterPrefix,
+            zeroPad: counterZeroPad,
+            sortAlphabetically: counterSortAlphabetically,
+          })
+        : buildRandomRenames(files);
+    setRenames(nextRenames);
+    closeQuickActions(true);
+    void runCollisionPreview(appliedFolderOverride, nextRenames);
+  };
+
+  const handleResetAllRenames = () => {
+    if (isSubmitting) return;
+    if (editingPath !== null) {
+      cancelInlineRename();
+    }
+    if (isQuickActionsOpen) {
+      closeQuickActions(false);
+    }
+    if (Object.keys(renames).length === 0) return;
+    const cleared: Record<string, string> = {};
+    setRenames(cleared);
+    void runCollisionPreview(appliedFolderOverride, cleared);
+  };
+
+  const handleBulkConflictAction = (nextAction: PreflightConflictAction) => {
+    if (isSubmitting) return;
+    setConflictActions((prev) => {
+      const next: Record<string, PreflightConflictAction> = { ...prev };
+      for (const file of files) {
+        if (file.hasCollision) {
+          next[file.relativePath] = nextAction;
+        }
+      }
+      return next;
+    });
   };
 
   const handleApplyFolderOverride = () => {
@@ -336,7 +482,19 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (shouldIgnoreModalShortcutEvent(e)) return;
-      if (isSubmitting || isEditingFolder || editingPath !== null) return;
+      if (isSubmitting) return;
+
+      if (isQuickActionsOpen) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          restoreQuickActionsFocusRef.current = true;
+          setIsQuickActionsOpen(false);
+        }
+        return;
+      }
+
+      if (isEditingFolder || editingPath !== null) return;
       if (isEditableTarget(e.target)) return;
 
       if (e.key === 'Escape') {
@@ -362,7 +520,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
     return () => {
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [acceptedCount, editingPath, isEditingFolder, isSubmitting]);
+  }, [acceptedCount, editingPath, isEditingFolder, isQuickActionsOpen, isSubmitting]);
 
   return (
     <AccessibleModal
@@ -524,6 +682,208 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
             )}
           </div>
         </div>
+      </div>
+
+      {/* Batch Quick Actions & Bulk Conflict Toolbar */}
+      <div className="border-b border-black/[0.08] dark:border-[#242428] bg-black/[0.01] dark:bg-white/[0.01] px-6 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <button
+              ref={quickActionsButtonRef}
+              type="button"
+              disabled={isSubmitting || files.length === 0}
+              aria-expanded={isQuickActionsOpen}
+              aria-haspopup="dialog"
+              aria-controls={quickActionsPopoverId}
+              onMouseDown={() => {
+                if (editingPath !== null) {
+                  skipRenameCommitOnBlurRef.current = true;
+                }
+              }}
+              onClick={handleToggleQuickActions}
+              className={`inline-flex min-h-[28px] items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-50 cursor-pointer ${
+                isQuickActionsOpen
+                  ? 'border-[#0071E3]/40 bg-[#0071E3]/10 text-[#0055B3] dark:border-blue-400/40 dark:bg-blue-500/15 dark:text-blue-300'
+                  : 'border-black/10 dark:border-[#242428] bg-transparent text-[#334155] dark:text-zinc-300 hover:border-black/20 dark:hover:border-zinc-700 hover:bg-black/[0.04] dark:hover:bg-zinc-800/60 hover:text-[#0F1115] dark:hover:text-white'
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{t('incomingTransfer.quickActions')}</span>
+            </button>
+
+            {activeRenameCount > 0 && (
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onMouseDown={() => {
+                  if (editingPath !== null) {
+                    skipRenameCommitOnBlurRef.current = true;
+                  }
+                }}
+                onClick={handleResetAllRenames}
+                className="inline-flex min-h-[28px] items-center gap-1.5 rounded-lg border border-black/10 dark:border-[#242428] bg-transparent px-2.5 py-1 text-xs font-medium text-[#334155] dark:text-zinc-300 hover:border-black/20 dark:hover:border-zinc-700 hover:bg-black/[0.04] dark:hover:bg-zinc-800/60 hover:text-[#0F1115] dark:hover:text-white transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                <RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{t('incomingTransfer.resetAllRenames')}</span>
+              </button>
+            )}
+          </div>
+
+          {collisionCount > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-medium text-[#475569] dark:text-zinc-400">
+                {t('incomingTransfer.applyToAllConflicts')}
+              </span>
+              <div
+                className="inline-flex items-center rounded-lg bg-[#F1F5F9] dark:bg-[#0B0B0C] border border-black/10 dark:border-[#242428] p-0.5"
+                role="group"
+                aria-label={t('incomingTransfer.applyToAllConflicts')}
+              >
+                {conflictOptions.map((opt) => {
+                  const active = activeBulkConflictAction === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      disabled={isSubmitting}
+                      aria-pressed={active}
+                      onClick={() => handleBulkConflictAction(opt.value)}
+                      className={`min-h-[24px] rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors disabled:opacity-50 cursor-pointer ${
+                        active
+                          ? 'bg-white dark:bg-[#1C1C20] text-[#0F1115] dark:text-white shadow-sm'
+                          : 'text-[#475569] dark:text-zinc-400 hover:text-[#0F1115] dark:hover:text-zinc-200'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {isQuickActionsOpen && (
+          <div
+            id={quickActionsPopoverId}
+            ref={quickActionsPopoverRef}
+            role="dialog"
+            aria-label={t('incomingTransfer.quickActions')}
+            className="mt-2.5 rounded-xl border border-black/10 dark:border-[#242428] bg-white dark:bg-[#141418] p-3.5 shadow-lg"
+          >
+            <div
+              {...getTabListProps()}
+              className="inline-flex items-center rounded-lg bg-[#F1F5F9] dark:bg-[#0B0B0C] border border-black/10 dark:border-[#242428] p-0.5"
+            >
+              <button
+                {...getTabProps('counter')}
+                className={`min-h-[28px] rounded-md px-3 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                  batchMode === 'counter'
+                    ? 'bg-white dark:bg-[#1C1C20] text-[#0F1115] dark:text-white shadow-sm'
+                    : 'text-[#475569] dark:text-zinc-400 hover:text-[#0F1115] dark:hover:text-zinc-200'
+                }`}
+              >
+                {t('incomingTransfer.batchModeCounter')}
+              </button>
+              <button
+                {...getTabProps('random')}
+                className={`min-h-[28px] rounded-md px-3 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                  batchMode === 'random'
+                    ? 'bg-white dark:bg-[#1C1C20] text-[#0F1115] dark:text-white shadow-sm'
+                    : 'text-[#475569] dark:text-zinc-400 hover:text-[#0F1115] dark:hover:text-zinc-200'
+                }`}
+              >
+                {t('incomingTransfer.batchModeRandom')}
+              </button>
+            </div>
+
+            {batchMode === 'counter' ? (
+              <div {...getTabPanelProps('counter')} className="mt-3 space-y-3">
+                <div>
+                  <label
+                    htmlFor={counterPrefixInputId}
+                    className="block text-xs font-medium text-[#334155] dark:text-zinc-300"
+                  >
+                    {t('incomingTransfer.counterPrefix')}
+                  </label>
+                  <input
+                    id={counterPrefixInputId}
+                    type="text"
+                    value={counterPrefix}
+                    onChange={(e) => setCounterPrefix(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !isCounterApplyDisabled) {
+                        e.preventDefault();
+                        handleApplyBatchRename();
+                      }
+                    }}
+                    placeholder={t('incomingTransfer.counterPrefixPlaceholder')}
+                    aria-invalid={!prefixValidation.valid}
+                    aria-describedby={!prefixValidation.valid ? counterPrefixErrorId : undefined}
+                    className="ab-input mt-1 h-8 w-full px-2.5 py-1 rounded-md font-mono text-xs"
+                  />
+                  {!prefixValidation.valid && (
+                    <p
+                      id={counterPrefixErrorId}
+                      role="alert"
+                      className="mt-1 text-[11px] font-medium text-red-700 dark:text-red-300"
+                    >
+                      {t('incomingTransfer.counterPrefixInvalid')}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-4">
+                  <label className="inline-flex min-h-[24px] items-center gap-2 text-xs text-[#334155] dark:text-zinc-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={counterZeroPad}
+                      onChange={(e) => setCounterZeroPad(e.target.checked)}
+                      className="h-4 w-4 rounded border-black/20 dark:border-zinc-700 accent-[#0071E3] cursor-pointer"
+                    />
+                    <span>{t('incomingTransfer.counterZeroPad')}</span>
+                  </label>
+                  <label className="inline-flex min-h-[24px] items-center gap-2 text-xs text-[#334155] dark:text-zinc-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={counterSortAlphabetically}
+                      onChange={(e) => setCounterSortAlphabetically(e.target.checked)}
+                      className="h-4 w-4 rounded border-black/20 dark:border-zinc-700 accent-[#0071E3] cursor-pointer"
+                    />
+                    <span>{t('incomingTransfer.counterSortAlphabetically')}</span>
+                  </label>
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={isCounterApplyDisabled}
+                    onClick={handleApplyBatchRename}
+                    className="inline-flex min-h-[28px] items-center rounded-lg bg-[#0F1115] dark:bg-white px-3 py-1.5 text-xs font-semibold text-white dark:text-[#0B0B0C] hover:bg-[#1E293B] dark:hover:bg-zinc-200 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    {t('incomingTransfer.applyBatchRename')}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div {...getTabPanelProps('random')} className="mt-3 space-y-3">
+                <p className="text-xs text-[#475569] dark:text-zinc-400">
+                  {t('incomingTransfer.randomRenameDescription')}
+                </p>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={isRandomApplyDisabled}
+                    onClick={handleApplyBatchRename}
+                    className="inline-flex min-h-[28px] items-center rounded-lg bg-[#0F1115] dark:bg-white px-3 py-1.5 text-xs font-semibold text-white dark:text-[#0B0B0C] hover:bg-[#1E293B] dark:hover:bg-zinc-200 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    {t('incomingTransfer.applyBatchRename')}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Incoming Files List */}
