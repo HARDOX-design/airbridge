@@ -4,10 +4,14 @@ import {
   directDropReducer,
   INITIAL_DIRECT_DROP_STATE,
   isActiveTransferPhase,
+  isAlreadyReceivingPipeFromPeer,
   resolveDirectPipeDone,
+  resolveIncomingPipeAcceptMode,
   resolveLiveRelayFinalSpeed,
+  resolveVerifiedResumeOffset,
 } from '../src/utils/directDropMachine.ts';
 import type { DirectDropState, DirectPipeOffer } from '../src/utils/directDropMachine.ts';
+import { DirectDropStagingStore } from '../src/utils/directDropStaging.ts';
 import { DirectDropTransportRegistry } from '../src/utils/directDropTransport.ts';
 
 function startSend(transferId = 'tx_1', sessionId = 'dd_1'): DirectDropState {
@@ -586,5 +590,174 @@ describe('directDropReducer', () => {
     });
     assert.equal(resumedPipe.phase, 'transferring_pipe');
     assert.equal(resumedPipe.startOffset, 524288);
+  });
+
+  it('recognizes transferring_pipe in alreadyReceivingFromPeer on RECEIVE_PIPE_OFFER for matching active transfer without re-prompting untrusted peers', () => {
+    // 1. Untrusted peer sends initial Direct Pipe offer -> user accepts
+    const initialOffer = makePipeOffer('dp_initial');
+    const incoming = directDropReducer(INITIAL_DIRECT_DROP_STATE, {
+      type: 'RECEIVE_PIPE_OFFER',
+      transferId: 'tx_pipe_resume',
+      offer: initialOffer,
+      downloadToken: 'tok_initial',
+      autoAccept: false,
+      trusted: false,
+    });
+    assert.equal(incoming.phase, 'incoming');
+
+    const receiving = directDropReducer(incoming, {
+      type: 'ACCEPT_INCOMING',
+      transferId: 'tx_pipe_resume',
+      autoAccepted: false,
+    });
+    assert.equal(receiving.phase, 'transferring_pipe');
+
+    // 2. Receiver pauses and resumes -> transitions back to transferring_pipe awaiting sender's new offer
+    const paused = directDropReducer(receiving, {
+      type: 'PAUSE',
+      transferId: 'tx_pipe_resume',
+      reason: 'user',
+      resumeOffset: 0,
+    });
+    assert.equal(paused.phase, 'paused');
+
+    const resumed = directDropReducer(paused, {
+      type: 'RESUME',
+      transferId: 'tx_pipe_resume',
+      resumeOffset: 0,
+    });
+    assert.equal(resumed.phase, 'transferring_pipe');
+
+    // 3. Sender issues new Direct Pipe offer for the same file -> must auto-accept without re-prompting
+    const resumedOffer: DirectPipeOffer = { ...makePipeOffer('dp_resumed'), startOffset: 0 };
+    assert.equal(isAlreadyReceivingPipeFromPeer(resumed, resumedOffer), true);
+
+    const next = directDropReducer(resumed, {
+      type: 'RECEIVE_PIPE_OFFER',
+      transferId: 'tx_should_not_replace',
+      offer: resumedOffer,
+      downloadToken: 'tok_resumed',
+      autoAccept: false,
+      trusted: false,
+    });
+    assert.equal(next.phase, 'transferring_pipe');
+    assert.equal(next.transferId, 'tx_pipe_resume');
+    assert.equal(next.sessionId, receiving.sessionId);
+    assert.equal(next.pipeId, 'dp_resumed');
+    assert.equal(next.startOffset, 0);
+
+    // 4. Unrelated offer from the same untrusted peer must NOT auto-accept during transferring_pipe or paused
+    const unrelatedOffer: DirectPipeOffer = {
+      ...makePipeOffer('dp_unrelated'),
+      filename: 'surprise.exe',
+      size: 9999,
+    };
+    assert.equal(isAlreadyReceivingPipeFromPeer(resumed, unrelatedOffer), false);
+    assert.equal(isAlreadyReceivingPipeFromPeer(paused, unrelatedOffer), false);
+
+    const prompted = directDropReducer(resumed, {
+      type: 'RECEIVE_PIPE_OFFER',
+      transferId: 'tx_unrelated',
+      offer: unrelatedOffer,
+      downloadToken: 'tok_unrelated',
+      autoAccept: false,
+      trusted: false,
+    });
+    assert.equal(prompted.phase, 'incoming');
+    assert.equal(prompted.transferId, 'tx_unrelated');
+  });
+
+  it('enforces verified resume offsets with zero fallback when staging has no checkpoint', async () => {
+    const store = new DirectDropStagingStore({
+      storage: null,
+      indexedDBFactory: null,
+    });
+
+    // Unstaged native Direct Pipe receive has no checkpoint -> must report 0
+    assert.equal(store.getCheckpoint('sess_native'), null);
+    assert.equal(
+      resolveVerifiedResumeOffset({
+        role: 'receiving',
+        transport: 'pipe',
+        expectedSize: 1024,
+        stagedCheckpoint: store.getCheckpoint('sess_native'),
+        structuredSaverPartialBytes: 0,
+        peerOffset: 512,
+        verifiedCheckpointOffset: 512,
+      }),
+      0
+    );
+
+    // Once chunks are staged in DirectDropStagingStore, receiver reports verified receivedBytes
+    await store.begin({
+      key: 'sess_staged',
+      name: 'clip.mp4',
+      size: 1024,
+      mime: 'video/mp4',
+    });
+    await store.appendChunk('sess_staged', new Uint8Array(256));
+    assert.equal(
+      resolveVerifiedResumeOffset({
+        role: 'receiving',
+        transport: 'pipe',
+        expectedSize: 1024,
+        stagedCheckpoint: store.getCheckpoint('sess_staged'),
+        structuredSaverPartialBytes: 0,
+      }),
+      256
+    );
+
+    // Active structured-saver partial state is also recognized as verified local bytes
+    assert.equal(
+      resolveVerifiedResumeOffset({
+        role: 'receiving',
+        transport: 'pipe',
+        expectedSize: 4096,
+        stagedCheckpoint: null,
+        structuredSaverPartialBytes: 1024,
+      }),
+      1024
+    );
+
+    // Sender honors explicit peerOffset: 0 instead of falling back to local upload progress
+    assert.equal(
+      resolveVerifiedResumeOffset({
+        role: 'sending',
+        transport: 'pipe',
+        expectedSize: 4096,
+        peerOffset: 0,
+        verifiedCheckpointOffset: 1024,
+        fallbackP2pOffset: 1024,
+      }),
+      0
+    );
+
+    // Sender pausing unstaged Direct Pipe locally without a receiver checkpoint falls back to 0
+    assert.equal(
+      resolveVerifiedResumeOffset({
+        role: 'sending',
+        transport: 'pipe',
+        expectedSize: 4096,
+        fallbackP2pOffset: 2048,
+      }),
+      0
+    );
+
+    // handleAcceptIncoming guard never routes startOffset > 0 to native download
+    const zeroOffer = { ...makePipeOffer('dp_zero'), size: 1024, startOffset: 0 };
+    assert.equal(resolveIncomingPipeAcceptMode(zeroOffer, null), 'native');
+
+    const slicedOffer = { ...makePipeOffer('dp_sliced'), size: 1024, startOffset: 256 };
+    assert.equal(resolveIncomingPipeAcceptMode(slicedOffer, null), 'reject_unverified_offset');
+    assert.equal(
+      resolveIncomingPipeAcceptMode(slicedOffer, store.getCheckpoint('sess_staged')),
+      'staged'
+    );
+
+    const mismatchedOffer = { ...makePipeOffer('dp_mismatch'), size: 1024, startOffset: 512 };
+    assert.equal(
+      resolveIncomingPipeAcceptMode(mismatchedOffer, store.getCheckpoint('sess_staged')),
+      'reject_unverified_offset'
+    );
   });
 });
