@@ -2,7 +2,7 @@
 
 const { spawn, execFileSync } = require('child_process');
 const fs = require('fs');
-const path = require('path');
+const { whichSync: defaultWhichSync } = require('./whichSync');
 
 const MAX_POINTER_DELTA = 120;
 const MAX_SCROLL_DELTA = 40;
@@ -168,28 +168,6 @@ function normalizePresenterAction(rawAction) {
   if (typeof rawAction !== 'string') return null;
   const cleaned = rawAction.trim().toLowerCase();
   return VALID_PRESENTER_ACTIONS.has(cleaned) ? cleaned : null;
-}
-
-function defaultWhichSync(binary) {
-  if (!binary || typeof binary !== 'string') return null;
-  const pathEnv = process.env.PATH || '';
-  const dirs = pathEnv.split(path.delimiter).filter(Boolean);
-  const exts =
-    process.platform === 'win32'
-      ? (process.env.PATHEXT || '.EXE;.CMD;.BAT').split(';').filter(Boolean)
-      : [''];
-  for (const dir of dirs) {
-    for (const ext of exts) {
-      const candidate = path.join(dir, binary + ext);
-      try {
-        fs.accessSync(candidate, fs.constants.X_OK);
-        return candidate;
-      } catch {
-        // continue searching PATH
-      }
-    }
-  }
-  return null;
 }
 
 function defaultCheckUinputAccess() {

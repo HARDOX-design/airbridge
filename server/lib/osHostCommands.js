@@ -1,8 +1,7 @@
 'use strict';
 
 const { execFile } = require('child_process');
-const fs = require('fs');
-const path = require('path');
+const { whichSync: defaultWhichSync } = require('./whichSync');
 
 const VALID_HOST_COMMAND_PRESETS = Object.freeze([
   'lock',
@@ -79,36 +78,6 @@ function isPresetAllowedBySettings(roomSettings, preset) {
   );
   const key = PRESET_TO_SETTING_KEY[normalizedPreset];
   return Boolean(key && presets[key] === true);
-}
-
-function defaultWhichSync(binary, { platform = process.platform } = {}) {
-  if (!binary || typeof binary !== 'string') return null;
-  if (path.isAbsolute(binary)) {
-    try {
-      fs.accessSync(binary, fs.constants.X_OK);
-      return binary;
-    } catch {
-      return null;
-    }
-  }
-  const pathEnv = process.env.PATH || '';
-  const dirs = pathEnv.split(path.delimiter).filter(Boolean);
-  const exts =
-    platform === 'win32'
-      ? (process.env.PATHEXT || '.EXE;.CMD;.BAT').split(';').filter(Boolean)
-      : [''];
-  for (const dir of dirs) {
-    for (const ext of exts) {
-      const candidate = path.join(dir, binary + ext);
-      try {
-        fs.accessSync(candidate, fs.constants.X_OK);
-        return candidate;
-      } catch {
-        // continue searching PATH
-      }
-    }
-  }
-  return null;
 }
 
 function resolveCommandSpecForPreset(
