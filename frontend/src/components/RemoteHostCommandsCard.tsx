@@ -246,7 +246,6 @@ export const RemoteHostCommandsCard: React.FC<RemoteHostCommandsCardProps> = ({
             onToggle={handleToggleMaster}
             titleId={cardTitleId}
             descriptionId={cardDescId}
-            disabled={!isHost || !canUpdateRoomSettings || !onUpdateRoomSettings}
             busy={togglingSetting}
             data-testid="remote-host-commands-host-toggle"
           />

@@ -696,7 +696,6 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
               onToggle={handleToggleHostOptIn}
               titleId={cardTitleId}
               descriptionId={cardDescId}
-              disabled={!isHost || !canUpdateRoomSettings || !onUpdateRoomSettings}
               busy={togglingSetting}
               data-testid="remote-input-host-toggle"
             />

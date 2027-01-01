@@ -19,6 +19,7 @@ describe('RemoteToolPermissionRow and AsyncActionButton primitives', () => {
       root: frontendRoot,
       logLevel: 'silent',
       server: { middlewareMode: true, hmr: false },
+      optimizeDeps: { noDiscovery: true },
       appType: 'custom',
     });
     const { loadLocaleCatalog } = await vite.ssrLoadModule('/src/i18n/locale.ts');

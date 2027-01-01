@@ -313,7 +313,6 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
             onToggle={handleToggleHostOptIn}
             titleId={cardTitleId}
             descriptionId={cardDescId}
-            disabled={!isHost || !canUpdateRoomSettings || !onUpdateRoomSettings}
             busy={togglingSetting}
             data-testid="remote-media-host-toggle"
           />
