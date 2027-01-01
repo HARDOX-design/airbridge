@@ -122,6 +122,34 @@ function deriveShareTargets(uploadedFiles) {
   return targets;
 }
 
+function buildQrRenderOptions(options) {
+  const qrRenderOpts = {};
+  if (Object.hasOwn(options, 'qrModule')) {
+    qrRenderOpts.qrModule = options.qrModule;
+  }
+  if (options.requireFn) qrRenderOpts.requireFn = options.requireFn;
+  if (options.qrModulePath) qrRenderOpts.qrModulePath = options.qrModulePath;
+  return qrRenderOpts;
+}
+
+function resolveShareLinkLimits(payload, qrMaxDownloads, qrSingleUse) {
+  const resolvedMaxDownloads =
+    typeof payload.maxDownloads === 'number'
+      ? payload.maxDownloads
+      : payload.maxDownloads === null
+        ? null
+        : typeof qrMaxDownloads === 'number'
+          ? qrMaxDownloads
+          : qrSingleUse
+            ? 1
+            : null;
+  const resolvedSingleUse =
+    typeof payload.singleUse === 'boolean'
+      ? payload.singleUse
+      : Boolean(qrSingleUse || resolvedMaxDownloads === 1);
+  return { resolvedMaxDownloads, resolvedSingleUse };
+}
+
 async function createShareLinkForUpload(options = {}) {
   const {
     baseUrl,
@@ -133,9 +161,6 @@ async function createShareLinkForUpload(options = {}) {
     qrSingleUse = false,
     ephemeral = false,
     fetchImpl = fetch,
-    qrModule,
-    requireFn,
-    qrModulePath,
   } = options;
 
   const paths = deriveShareTargets(uploadedFiles);
@@ -162,7 +187,8 @@ async function createShareLinkForUpload(options = {}) {
     body.ephemeral = true;
   }
 
-  const response = await fetchImpl(`${baseUrl}/api/share-links`, {
+  const normalizedBaseUrl = String(baseUrl || '').replace(/\/+$/, '');
+  const response = await fetchImpl(`${normalizedBaseUrl}/api/share-links`, {
     method: 'POST',
     headers: buildAuthHeaders(pin, {
       'Content-Type': 'application/json',
@@ -189,29 +215,12 @@ async function createShareLinkForUpload(options = {}) {
   const lanOrigin = await resolveLanOrigin({ baseUrl, pin, fetchImpl });
   const shareUrl = `${lanOrigin}${sharePath.startsWith('/') ? sharePath : `/${sharePath}`}`;
 
-  const qrRenderOpts = {};
-  if (Object.hasOwn(options, 'qrModule')) {
-    qrRenderOpts.qrModule = qrModule;
-  }
-  if (requireFn) qrRenderOpts.requireFn = requireFn;
-  if (qrModulePath) qrRenderOpts.qrModulePath = qrModulePath;
-
-  const qrText = renderQrString(shareUrl, qrRenderOpts);
-
-  const resolvedMaxDownloads =
-    typeof payload.maxDownloads === 'number'
-      ? payload.maxDownloads
-      : payload.maxDownloads === null
-        ? null
-        : typeof qrMaxDownloads === 'number'
-          ? qrMaxDownloads
-          : qrSingleUse
-            ? 1
-            : null;
-  const resolvedSingleUse =
-    typeof payload.singleUse === 'boolean'
-      ? payload.singleUse
-      : Boolean(qrSingleUse || resolvedMaxDownloads === 1);
+  const qrText = renderQrString(shareUrl, buildQrRenderOptions(options));
+  const { resolvedMaxDownloads, resolvedSingleUse } = resolveShareLinkLimits(
+    payload,
+    qrMaxDownloads,
+    qrSingleUse,
+  );
 
   return {
     id: payload.id || null,
@@ -220,7 +229,7 @@ async function createShareLinkForUpload(options = {}) {
     shareUrl,
     expiresIn: payload.expiresIn || qrExpire || '1h',
     expiresAt: payload.expiresAt || null,
-    requirePin: Boolean(payload.requirePin),
+    requirePin: Boolean(payload.requirePin || payload.requiresPin),
     pin: payload.pin || null,
     maxDownloads: resolvedMaxDownloads,
     singleUse: resolvedSingleUse,
@@ -232,6 +241,105 @@ async function createShareLinkForUpload(options = {}) {
   };
 }
 
+async function createReceiveShareLink(options = {}) {
+  const {
+    baseUrl,
+    name = null,
+    pin = null,
+    qrPin = null,
+    qrExpire = '1h',
+    qrMaxDownloads = null,
+    qrSingleUse = false,
+    fetchImpl = fetch,
+  } = options;
+
+  const trimmedName =
+    typeof name === 'string' && name.trim() ? name.trim() : null;
+
+  const body = {
+    mode: 'receive',
+    expiresIn: qrExpire || '1h',
+    requirePin: Boolean(qrPin),
+  };
+  if (trimmedName) {
+    body.name = trimmedName;
+  }
+  if (qrPin) {
+    body.pin = qrPin;
+  }
+  if (qrMaxDownloads !== null && qrMaxDownloads !== undefined) {
+    body.maxDownloads = qrMaxDownloads;
+  }
+  if (qrSingleUse) {
+    body.singleUse = true;
+  }
+
+  const normalizedBaseUrl = String(baseUrl || '').replace(/\/+$/, '');
+  const response = await fetchImpl(`${normalizedBaseUrl}/api/share-links`, {
+    method: 'POST',
+    headers: buildAuthHeaders(pin, {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    }),
+    body: JSON.stringify(body),
+  });
+
+  const payload = await parseJsonResponse(
+    response,
+    'Failed to create dropbox share link',
+  );
+
+  const sharePath =
+    payload && typeof payload.sharePath === 'string'
+      ? payload.sharePath
+      : payload && typeof payload.token === 'string'
+        ? `/s/${payload.token}`
+        : null;
+  if (!sharePath) {
+    throw new Error('Server response did not include a sharePath.');
+  }
+
+  const lanOrigin = await resolveLanOrigin({ baseUrl, pin, fetchImpl });
+  const shareUrl = `${lanOrigin}${sharePath.startsWith('/') ? sharePath : `/${sharePath}`}`;
+
+  const qrText = renderQrString(shareUrl, buildQrRenderOptions(options));
+  const { resolvedMaxDownloads, resolvedSingleUse } = resolveShareLinkLimits(
+    payload,
+    qrMaxDownloads,
+    qrSingleUse,
+  );
+
+  const resolvedDropFolder =
+    payload &&
+    typeof payload.dropFolder === 'string' &&
+    payload.dropFolder.trim()
+      ? payload.dropFolder.trim()
+      : null;
+  const resolvedName =
+    payload && typeof payload.name === 'string' && payload.name.trim()
+      ? payload.name.trim()
+      : trimmedName || 'Guest Dropbox';
+
+  return {
+    id: payload.id || null,
+    token: payload.token || null,
+    mode: payload.mode || 'receive',
+    name: resolvedName,
+    dropFolder: resolvedDropFolder,
+    sharePath,
+    shareUrl,
+    expiresIn: payload.expiresIn || qrExpire || '1h',
+    expiresAt: payload.expiresAt || null,
+    requirePin: Boolean(payload.requirePin || payload.requiresPin),
+    pin: payload.pin || null,
+    maxDownloads: resolvedMaxDownloads,
+    singleUse: resolvedSingleUse,
+    autoAccept:
+      typeof payload.autoAccept === 'boolean' ? payload.autoAccept : null,
+    qrText,
+  };
+}
+
 module.exports = {
   DEFAULT_SERVER_QR_PATH,
   resolveQrCodeTerminal,
@@ -239,4 +347,5 @@ module.exports = {
   resolveLanOrigin,
   deriveShareTargets,
   createShareLinkForUpload,
+  createReceiveShareLink,
 };

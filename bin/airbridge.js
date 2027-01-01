@@ -2003,6 +2003,114 @@ async function runCli(argv, io = {}) {
       return exitCode;
     }
 
+    if (parsed.command === 'dropbox') {
+      const { createReceiveShareLink } = require('./lib/qr');
+      const { target, serverState, effectiveFetchImpl } =
+        await connectCommandTarget(parsed, profileOptions, {
+          projectRoot,
+          env,
+          io,
+          stdin,
+          stderr,
+          configureTlsClient,
+        });
+
+      const qrOptions = {
+        baseUrl: target.baseUrl,
+        name: parsed.name,
+        pin: target.pin,
+        qrPin: parsed.qrPin,
+        qrExpire: parsed.qrExpire,
+        qrMaxDownloads: parsed.qrMaxDownloads,
+        qrSingleUse: parsed.qrSingleUse,
+        fetchImpl: effectiveFetchImpl,
+      };
+      if (parsed.json) {
+        qrOptions.qrModule = null;
+      } else if (Object.hasOwn(io, 'qrModule')) {
+        qrOptions.qrModule = io.qrModule;
+      }
+
+      const shareLink = await createReceiveShareLink(qrOptions);
+      const rememberedHost = maybeRememberTarget(
+        parsed,
+        target,
+        serverState,
+        profileOptions,
+      );
+
+      if (parsed.json) {
+        stdout.write(
+          `${JSON.stringify(
+            {
+              id: shareLink.id,
+              token: shareLink.token,
+              mode: shareLink.mode,
+              name: shareLink.name,
+              url: shareLink.shareUrl,
+              sharePath: shareLink.sharePath,
+              dropFolder: shareLink.dropFolder,
+              expiresIn: shareLink.expiresIn,
+              expiresAt: shareLink.expiresAt,
+              requirePin: shareLink.requirePin,
+              pin: shareLink.pin,
+              maxDownloads: shareLink.maxDownloads,
+              singleUse: shareLink.singleUse,
+              ...(shareLink.autoAccept !== null
+                ? { autoAccept: shareLink.autoAccept }
+                : {}),
+              serverStarted: serverState.started,
+              ...(rememberedHost ? { rememberedHost } : {}),
+            },
+            null,
+            2,
+          )}\n`,
+        );
+        return 0;
+      }
+
+      if (serverState.started) {
+        stdout.write(`Started local AirBridge server at ${target.baseUrl}\n`);
+      }
+      stdout.write(`Dropbox link: ${shareLink.shareUrl}\n`);
+      if (shareLink.name) {
+        stdout.write(`Name:         ${shareLink.name}\n`);
+      }
+      if (shareLink.dropFolder) {
+        stdout.write(`Drop folder:  ${shareLink.dropFolder}\n`);
+      }
+      if (shareLink.expiresIn) {
+        stdout.write(`Expires in:   ${shareLink.expiresIn}\n`);
+      }
+      if (shareLink.singleUse || shareLink.maxDownloads === 1) {
+        stdout.write('Uploads:      1 (single-use)\n');
+      } else if (typeof shareLink.maxDownloads === 'number') {
+        stdout.write(`Uploads:      max ${shareLink.maxDownloads}\n`);
+      }
+      if (shareLink.requirePin && shareLink.pin) {
+        stdout.write(`Share PIN:    ${shareLink.pin}\n`);
+      }
+      if (shareLink.qrText) {
+        stdout.write(`\n${shareLink.qrText}\n`);
+      }
+      const dropFolderArg =
+        shareLink.dropFolder && /\s/.test(shareLink.dropFolder)
+          ? `'${shareLink.dropFolder}'`
+          : shareLink.dropFolder;
+      const getCommand = dropFolderArg
+        ? `airbridge get ${dropFolderArg}`
+        : 'airbridge get';
+      stdout.write(
+        `Retrieve uploads later with "${getCommand}" or "airbridge watch".\n`,
+      );
+      if (rememberedHost) {
+        stdout.write(
+          `Saved host profile "${rememberedHost.alias}" (${rememberedHost.baseUrl}).\n`,
+        );
+      }
+      return 0;
+    }
+
     if (parsed.command === 'peers') {
       const { fetchPeers } = require('./lib/wsPeers');
       const { target, serverState, wsTlsOptions } = await connectCommandTarget(

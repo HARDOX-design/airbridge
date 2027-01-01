@@ -131,6 +131,22 @@ const CLI_SPEC = Object.freeze({
       ]),
     }),
     Object.freeze({
+      name: 'dropbox',
+      aliases: Object.freeze([]),
+      group: 'Transfer',
+      description:
+        'Create a Guest Dropbox receive link and print a LAN QR code',
+      positionalType: 'none',
+      minPositionals: 0,
+      maxPositionals: 0,
+      usage: Object.freeze(['airbridge dropbox [options]']),
+      examples: Object.freeze([
+        'airbridge dropbox',
+        'airbridge dropbox --name "Phone Uploads" --qr-pin 4821 --qr-expire 15m --qr-single-use',
+        'airbridge dropbox --qr-pin 1234 --qr-expire 15m --qr-single-use --json',
+      ]),
+    }),
+    Object.freeze({
       name: 'peers',
       aliases: Object.freeze(['devices']),
       group: 'Discovery & Hosts',
@@ -644,8 +660,9 @@ const CLI_SPEC = Object.freeze({
       valueHint: '<filename>',
       repeatable: false,
       group: 'Upload & QR Share',
-      commands: Object.freeze(['send']),
-      description: 'Filename for piped stdin uploads (use "-" or pipe stdin)',
+      commands: Object.freeze(['send', 'dropbox']),
+      description:
+        'Filename for piped stdin uploads or optional label for "dropbox"',
     }),
     Object.freeze({
       flags: Object.freeze(['--exclude']),
@@ -696,8 +713,9 @@ const CLI_SPEC = Object.freeze({
       valueHint: '<4-digit-pin>',
       repeatable: false,
       group: 'Upload & QR Share',
-      commands: Object.freeze(['send']),
-      description: 'Protect the --qr share link with a 4-digit PIN',
+      commands: Object.freeze(['send', 'dropbox']),
+      description:
+        'Protect the --qr or "dropbox" share link with a 4-digit PIN',
     }),
     Object.freeze({
       flags: Object.freeze(['--qr-expire']),
@@ -706,8 +724,9 @@ const CLI_SPEC = Object.freeze({
       values: QR_EXPIRE_PRESETS,
       repeatable: false,
       group: 'Upload & QR Share',
-      commands: Object.freeze(['send']),
-      description: 'Expiry preset for --qr share link (default: 1h)',
+      commands: Object.freeze(['send', 'dropbox']),
+      description:
+        'Expiry preset for --qr or "dropbox" share link (default: 1h)',
     }),
     Object.freeze({
       flags: Object.freeze(['--qr-max-downloads']),
@@ -715,16 +734,16 @@ const CLI_SPEC = Object.freeze({
       valueHint: `<1-${MAX_QR_DOWNLOADS}>`,
       repeatable: false,
       group: 'Upload & QR Share',
-      commands: Object.freeze(['send', 'wait']),
-      description: `Cap total downloads for the --qr share link or expected download count for "wait" (1-${MAX_QR_DOWNLOADS})`,
+      commands: Object.freeze(['send', 'wait', 'dropbox']),
+      description: `Cap total downloads/uploads for --qr/"dropbox" or expected download count for "wait" (1-${MAX_QR_DOWNLOADS})`,
     }),
     Object.freeze({
       flags: Object.freeze(['--qr-single-use']),
       valueType: 'boolean',
       repeatable: false,
       group: 'Upload & QR Share',
-      commands: Object.freeze(['send']),
-      description: 'Limit the --qr share link to a single download',
+      commands: Object.freeze(['send', 'dropbox']),
+      description: 'Limit the --qr or "dropbox" share link to a single use',
     }),
     Object.freeze({
       flags: Object.freeze(['--wait']),
@@ -791,6 +810,7 @@ const CLI_SPEC = Object.freeze({
         'get',
         'watch',
         'wait',
+        'dropbox',
         'peers',
         'clipboard',
         'paste',
@@ -811,6 +831,7 @@ const CLI_SPEC = Object.freeze({
         'ls',
         'get',
         'watch',
+        'dropbox',
         'peers',
         'discover',
         'clipboard',
@@ -830,6 +851,7 @@ const CLI_SPEC = Object.freeze({
         'ls',
         'get',
         'watch',
+        'dropbox',
         'peers',
         'discover',
         'clipboard',
@@ -875,6 +897,7 @@ const CLI_SPEC = Object.freeze({
         'get',
         'watch',
         'wait',
+        'dropbox',
         'peers',
         'hosts',
         'clipboard',
@@ -899,6 +922,7 @@ const CLI_SPEC = Object.freeze({
         'get',
         'watch',
         'wait',
+        'dropbox',
         'peers',
         'hosts',
         'clipboard',
@@ -924,6 +948,7 @@ const CLI_SPEC = Object.freeze({
         'get',
         'watch',
         'wait',
+        'dropbox',
         'peers',
         'hosts',
         'clipboard',
@@ -947,6 +972,7 @@ const CLI_SPEC = Object.freeze({
         'get',
         'watch',
         'wait',
+        'dropbox',
         'peers',
         'discover',
         'hosts',
@@ -968,6 +994,7 @@ const CLI_SPEC = Object.freeze({
         'get',
         'watch',
         'wait',
+        'dropbox',
         'peers',
         'hosts',
         'clipboard',
@@ -991,6 +1018,7 @@ const CLI_SPEC = Object.freeze({
         'get',
         'watch',
         'wait',
+        'dropbox',
         'peers',
         'hosts',
         'clipboard',
@@ -1032,6 +1060,7 @@ const CLI_SPEC = Object.freeze({
         'get',
         'watch',
         'wait',
+        'dropbox',
         'peers',
         'hosts',
         'clipboard',
@@ -1071,6 +1100,7 @@ const CLI_SPEC = Object.freeze({
         'get',
         'watch',
         'wait',
+        'dropbox',
         'peers',
         'clipboard',
         'paste',
@@ -1097,6 +1127,7 @@ const CLI_SPEC = Object.freeze({
         'get',
         'watch',
         'wait',
+        'dropbox',
         'peers',
         'discover',
         'hosts',
@@ -1158,6 +1189,7 @@ const CLI_SPEC = Object.freeze({
         'get',
         'watch',
         'wait',
+        'dropbox',
         'peers',
         'hosts',
         'clipboard',
@@ -1174,6 +1206,7 @@ const CLI_SPEC = Object.freeze({
         'get',
         'watch',
         'wait',
+        'dropbox',
         'peers',
         'hosts',
         'clipboard',
@@ -1193,6 +1226,7 @@ const CLI_SPEC = Object.freeze({
         'get',
         'watch',
         'wait',
+        'dropbox',
         'peers',
         'hosts',
         'clipboard',
@@ -1214,6 +1248,7 @@ const CLI_SPEC = Object.freeze({
         'get',
         'watch',
         'wait',
+        'dropbox',
         'peers',
         'hosts',
         'clipboard',
@@ -1229,6 +1264,7 @@ const CLI_SPEC = Object.freeze({
         'get',
         'watch',
         'wait',
+        'dropbox',
         'peers',
         'clipboard',
         'paste',
@@ -1245,6 +1281,7 @@ const CLI_SPEC = Object.freeze({
         'get',
         'watch',
         'wait',
+        'dropbox',
         'peers',
         'hosts',
         'clipboard',
@@ -1262,6 +1299,7 @@ const CLI_SPEC = Object.freeze({
         'get',
         'watch',
         'wait',
+        'dropbox',
         'peers',
         'hosts',
         'clipboard',
@@ -1320,6 +1358,9 @@ function formatUnexpectedPositionalsError(commandName, extras) {
   }
   if (commandName === 'watch') {
     return `Unexpected positional argument(s) for "watch": ${joined}. Use --out <dir> to set the download directory.`;
+  }
+  if (commandName === 'dropbox') {
+    return `Unexpected positional argument(s) for "dropbox": ${joined}. "dropbox" does not accept positional arguments (use --name <label> to set an optional dropbox label).`;
   }
   if (commandName === 'ls') {
     return `Unexpected positional argument(s) for "ls": ${joined}. "ls" lists the root shared vault and does not accept path arguments.`;
@@ -1523,7 +1564,7 @@ function validateParsedCommand(parsed, { invokedCommand, explicitFlags }) {
     );
   }
 
-  if (parsed.command === 'send') {
+  if (parsed.command === 'send' || parsed.command === 'dropbox') {
     if (
       parsed.qrSingleUse &&
       parsed.qrMaxDownloads !== null &&
@@ -1533,7 +1574,9 @@ function validateParsedCommand(parsed, { invokedCommand, explicitFlags }) {
         `Cannot combine --qr-single-use with --qr-max-downloads ${parsed.qrMaxDownloads} (use --qr-single-use alone or --qr-max-downloads 1).`,
       );
     }
+  }
 
+  if (parsed.command === 'send') {
     if (parsed.wait && !parsed.qr) {
       throw new Error('--wait requires --qr.');
     }
