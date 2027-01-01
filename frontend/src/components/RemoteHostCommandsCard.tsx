@@ -44,7 +44,11 @@ import {
 } from '../utils/remoteHostCommands';
 import { getAsyncActionControlState } from '../utils/aria';
 import { ConfirmModal } from './ConfirmModal';
-import { SwitchTrack } from './InteractiveSurface';
+import {
+  INTERACTIVE_FOCUS_RING_CLASS,
+  SwitchTrack,
+} from './InteractiveSurface';
+import { RemoteToolPermissionRow } from './RemoteToolPermissionRow';
 import { useTranslation } from '../i18n';
 
 interface RemoteHostCommandsCardProps {
@@ -78,7 +82,6 @@ export const RemoteHostCommandsCard: React.FC<RemoteHostCommandsCardProps> = ({
   const baseId = useId();
   const cardTitleId = `${baseId}-title`;
   const cardDescId = `${baseId}-desc`;
-  const hostToggleStateId = `${baseId}-state`;
   const [togglingSetting, setTogglingSetting] = useState(false);
   const [confirmPreset, setConfirmPreset] =
     useState<RemoteHostCommandPresetId | null>(null);
@@ -93,13 +96,8 @@ export const RemoteHostCommandsCard: React.FC<RemoteHostCommandsCardProps> = ({
     normalizedSupported
   );
 
-  const hostToggleControlState = getAsyncActionControlState(
-    !isHost || !canUpdateRoomSettings || !onUpdateRoomSettings,
-    togglingSetting
-  );
-
   const handleToggleMaster = async () => {
-    if (!hostToggleControlState.isInteractive || !onUpdateRoomSettings) return;
+    if (!onUpdateRoomSettings || !canUpdateRoomSettings || togglingSetting) return;
     setTogglingSetting(true);
     try {
       await onUpdateRoomSettings({
@@ -243,34 +241,14 @@ export const RemoteHostCommandsCard: React.FC<RemoteHostCommandsCardProps> = ({
         </div>
 
         {isHost && canUpdateRoomSettings && onUpdateRoomSettings && (
-          <button
-            type="button"
-            role="switch"
-            aria-checked={allowRemoteHostCommands}
-            aria-labelledby={`${hostToggleStateId} ${cardTitleId}`}
-            aria-describedby={cardDescId}
+          <RemoteToolPermissionRow
+            checked={allowRemoteHostCommands}
+            onToggle={handleToggleMaster}
+            titleId={cardTitleId}
+            descriptionId={cardDescId}
+            busy={togglingSetting}
             data-testid="remote-host-commands-host-toggle"
-            disabled={hostToggleControlState.disabled}
-            aria-disabled={hostToggleControlState['aria-disabled']}
-            aria-busy={hostToggleControlState['aria-busy']}
-            onClick={() => {
-              if (hostToggleControlState.isInteractive) {
-                void handleToggleMaster();
-              }
-            }}
-            className={`ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0 gap-2 ${
-              hostToggleControlState.isInteractive
-                ? 'cursor-pointer'
-                : 'opacity-50 cursor-not-allowed'
-            }`}
-          >
-            <span id={hostToggleStateId}>
-              {allowRemoteHostCommands
-                ? t('common.enabled')
-                : t('common.disabled')}
-            </span>
-            <SwitchTrack checked={allowRemoteHostCommands} />
-          </button>
+          />
         )}
       </div>
 
@@ -302,7 +280,7 @@ export const RemoteHostCommandsCard: React.FC<RemoteHostCommandsCardProps> = ({
               const supported = supportedSet.has(meta.id);
               const enabled = normalizedFlags[meta.settingKey];
               const presetLabelId = `${baseId}-preset-${meta.id}-label`;
-              const presetStateId = `${baseId}-preset-${meta.id}-state`;
+              const presetStatusId = `${baseId}-preset-${meta.id}-status`;
               const presetControlState = getAsyncActionControlState(
                 !supported || !canUpdateRoomSettings || !onUpdateRoomSettings,
                 togglingSetting
@@ -313,7 +291,7 @@ export const RemoteHostCommandsCard: React.FC<RemoteHostCommandsCardProps> = ({
                   type="button"
                   role="switch"
                   aria-checked={supported && enabled}
-                  aria-labelledby={`${presetLabelId} ${presetStateId}`}
+                  aria-labelledby={`${presetLabelId} ${presetStatusId}`}
                   data-testid={`remote-host-command-toggle-${meta.id}`}
                   disabled={presetControlState.disabled}
                   aria-disabled={presetControlState['aria-disabled']}
@@ -323,7 +301,7 @@ export const RemoteHostCommandsCard: React.FC<RemoteHostCommandsCardProps> = ({
                       void handleTogglePreset(meta.settingKey);
                     }
                   }}
-                  className={`rounded-xl px-3 py-2.5 border text-start transition-colors flex items-center justify-between gap-2 ${
+                  className={`rounded-xl px-3 py-2.5 border text-start transition-colors flex items-center justify-between gap-2 ${INTERACTIVE_FOCUS_RING_CLASS} ${
                     presetControlState.isInteractive
                       ? 'cursor-pointer'
                       : 'opacity-50 cursor-not-allowed'
@@ -350,7 +328,7 @@ export const RemoteHostCommandsCard: React.FC<RemoteHostCommandsCardProps> = ({
                         {getPresetLabel(meta.id)}
                       </span>
                       <span
-                        id={presetStateId}
+                        id={presetStatusId}
                         className="text-[11px] block truncate"
                         style={{ color: 'var(--text-tertiary)' }}
                       >

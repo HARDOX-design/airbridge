@@ -20,6 +20,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
+import { AsyncActionButton } from './AsyncActionButton';
 import type { FocusTargetResolver } from '../utils/focusManagement';
 import { CompactButton } from './CompactButton';
 import { useDisclosure } from '../hooks/useDisclosure';
@@ -43,7 +44,6 @@ import {
   type ServerDiagnosticsPayload,
 } from '../utils/networkDiagnostics';
 import type { SecurityAuditEvent } from '../utils/securityAuditHelpers';
-import { getAsyncActionControlState } from '../utils/aria';
 import { getAuthHeaders, getHostToken, getOfficePin, getSessionAuthToken } from '../utils/device';
 import { serverUrl } from '../utils/serverUrl';
 import { copyToClipboard } from '../utils/clipboard';
@@ -422,17 +422,8 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
     await handleCopy('connection_logs', formatted, t('troubleshooter.logsLabel'));
   };
 
-  const applyFirewallControlState = getAsyncActionControlState(
-    !canApplyFirewallRule,
-    isApplyingFirewall
-  );
-  const openFirewallControlState = getAsyncActionControlState(
-    !canOpenFirewallSettings,
-    isOpeningFirewall
-  );
-
   const handleOpenFirewallSettings = async () => {
-    if (!openFirewallControlState.isInteractive) return;
+    if (isOpeningFirewall || !canOpenFirewallSettings) return;
     setIsOpeningFirewall(true);
     try {
       const res = await fetch(serverUrl('/api/diagnostics/open-firewall'), {
@@ -471,7 +462,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
   };
 
   const handleApplyFirewallRules = async () => {
-    if (!applyFirewallControlState.isInteractive) return;
+    if (isApplyingFirewall || !canApplyFirewallRule) return;
     setIsApplyingFirewall(true);
     try {
       const res = await fetch(serverUrl('/api/diagnostics/apply-firewall-rule'), {
@@ -911,63 +902,25 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
 
           <div className="flex flex-wrap items-center gap-2">
             {canApplyFirewallRule && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (applyFirewallControlState.isInteractive) {
-                    void handleApplyFirewallRules();
-                  }
-                }}
-                disabled={applyFirewallControlState.disabled}
-                aria-disabled={applyFirewallControlState['aria-disabled']}
-                aria-busy={applyFirewallControlState['aria-busy']}
-                className={`ab-btn ab-btn-primary h-7 px-2.5 text-[11px] ${
-                  applyFirewallControlState.isInteractive
-                    ? 'cursor-pointer'
-                    : 'opacity-50 cursor-not-allowed'
-                }`}
-              >
-                {isApplyingFirewall ? (
-                  <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
-                ) : (
-                  <ShieldCheck className="w-3 h-3" aria-hidden="true" />
-                )}
-                <span>
-                  {isApplyingFirewall
-                    ? t('troubleshooter.applyingFirewall')
-                    : t('troubleshooter.applyFirewallRules')}
-                </span>
-              </button>
+              <AsyncActionButton
+                busy={isApplyingFirewall}
+                busyLabel={t('troubleshooter.applyingFirewall')}
+                idleLabel={t('troubleshooter.applyFirewallRules')}
+                icon={<ShieldCheck className="w-3 h-3" aria-hidden="true" />}
+                onClick={handleApplyFirewallRules}
+                className="ab-btn ab-btn-primary h-7 px-2.5 text-[11px]"
+              />
             )}
 
             {canOpenFirewallSettings && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (openFirewallControlState.isInteractive) {
-                    void handleOpenFirewallSettings();
-                  }
-                }}
-                disabled={openFirewallControlState.disabled}
-                aria-disabled={openFirewallControlState['aria-disabled']}
-                aria-busy={openFirewallControlState['aria-busy']}
-                className={`ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] ${
-                  openFirewallControlState.isInteractive
-                    ? 'cursor-pointer'
-                    : 'opacity-50 cursor-not-allowed'
-                }`}
-              >
-                {isOpeningFirewall ? (
-                  <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
-                ) : (
-                  <ExternalLink className="w-3 h-3" aria-hidden="true" />
-                )}
-                <span>
-                  {isOpeningFirewall
-                    ? t('troubleshooter.openingFirewall')
-                    : t('troubleshooter.openFirewallSettings')}
-                </span>
-              </button>
+              <AsyncActionButton
+                busy={isOpeningFirewall}
+                busyLabel={t('troubleshooter.openingFirewall')}
+                idleLabel={t('troubleshooter.openFirewallSettings')}
+                icon={<ExternalLink className="w-3 h-3" aria-hidden="true" />}
+                onClick={handleOpenFirewallSettings}
+                className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px]"
+              />
             )}
 
             <div

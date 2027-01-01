@@ -155,147 +155,126 @@ describe('ARIA menu & aria-busy focus-preservation contracts', () => {
     );
   });
 
-  it('RemoteMediaCard host switch adopts SwitchTrack, getAsyncActionControlState, and aria-labelledby/describedby without hardcoded track colors', () => {
-    const src = readSrc('components/RemoteMediaCard.tsx');
-    assert.match(src, /import\s*\{\s*SwitchTrack\s*\}\s*from\s*'\.\/AccessibleSwitch'/);
-    assert.match(src, /getAsyncActionControlState\(\s*!isHost \|\| !canUpdateRoomSettings \|\| !onUpdateRoomSettings,\s*togglingSetting\s*\)/s);
-    assert.equal(
-      src.includes('disabled={togglingSetting}'),
-      false,
-      'RemoteMediaCard host switch must not bind native disabled directly to togglingSetting'
-    );
-    assert.equal(
-      src.includes("aria-label={t('tools.mediaHostToggleAria')}"),
-      false,
-      'RemoteMediaCard host switch must not override visible state text with a mismatched aria-label'
-    );
-
-    const toggleMatch = src.match(/<button[\s\S]*?data-testid="remote-media-host-toggle"[\s\S]*?<\/button>/);
-    assert.ok(toggleMatch, 'Expected remote-media-host-toggle button in RemoteMediaCard.tsx');
-    const toggleMarkup = toggleMatch[0];
-
-    assert.match(toggleMarkup, /aria-labelledby=\{`\$\{hostToggleStateId\} \$\{cardTitleId\}`\}/);
-    assert.match(toggleMarkup, /aria-describedby=\{cardDescId\}/);
-    assert.match(toggleMarkup, /disabled=\{hostToggleControlState\.disabled\}/);
-    assert.match(toggleMarkup, /aria-disabled=\{hostToggleControlState\['aria-disabled'\]\}/);
-    assert.match(toggleMarkup, /aria-busy=\{hostToggleControlState\['aria-busy'\]\}/);
-    assert.match(toggleMarkup, /if\s*\(hostToggleControlState\.isInteractive\)\s*\{\s*void handleToggleHostOptIn\(\);\s*\}/s);
-    assert.match(toggleMarkup, /<span id=\{hostToggleStateId\}>/);
-    assert.match(toggleMarkup, /<SwitchTrack checked=\{allowRemoteMediaControl\} \/>/);
-    assert.equal(src.includes('bg-emerald-500'), false, 'RemoteMediaCard must not hardcode bg-emerald-500');
-    assert.equal(src.includes('bg-zinc-500/70'), false, 'RemoteMediaCard must not hardcode bg-zinc-500/70');
+  it('RemoteToolPermissionRow encapsulates SwitchTrack, visible state aria-labelledby, and getAsyncActionControlState', () => {
+    const src = readSrc('components/RemoteToolPermissionRow.tsx');
+    assert.match(src, /import\s*\{[^}]*SwitchTrack[^}]*\}\s*from\s*'\.\/InteractiveSurface'/);
+    assert.match(src, /INTERACTIVE_FOCUS_RING_CLASS/);
+    assert.match(src, /getAsyncActionControlState\(disabled,\s*busy\)/);
+    assert.match(src, /role="switch"/);
+    assert.match(src, /aria-labelledby=\{`\$\{stateId\} \$\{titleId\}`\}/);
+    assert.match(src, /aria-describedby=\{descriptionId\}/);
+    assert.match(src, /disabled=\{controlState\.disabled\}/);
+    assert.match(src, /aria-disabled=\{controlState\['aria-disabled'\]\}/);
+    assert.match(src, /aria-busy=\{controlState\['aria-busy'\]\}/);
+    assert.match(src, /if\s*\(controlState\.isInteractive\)\s*\{\s*void onToggle\(\);\s*\}/s);
+    assert.match(src, /<span id=\{stateId\}>/);
+    assert.match(src, /<SwitchTrack checked=\{checked\} tone=\{tone\} \/>/);
+    assert.equal(src.includes('aria-label='), false, 'RemoteToolPermissionRow must not override visible text with aria-label');
+    assert.equal(src.includes('bg-emerald-500'), false, 'RemoteToolPermissionRow must not hardcode bg-emerald-500');
+    assert.equal(src.includes('bg-zinc-500/70'), false, 'RemoteToolPermissionRow must not hardcode bg-zinc-500/70');
   });
 
-  it('RemoteInputCard host switch adopts SwitchTrack, getAsyncActionControlState, and aria-labelledby/describedby without hardcoded track colors', () => {
-    const src = readSrc('components/RemoteInputCard.tsx');
-    assert.match(src, /import\s*\{[^}]*SwitchTrack[^}]*\}\s*from\s*'\.\/(?:InteractiveSurface|AccessibleSwitch)'/);
-    assert.match(src, /getAsyncActionControlState\(\s*!isHost \|\| !canUpdateRoomSettings \|\| !onUpdateRoomSettings,\s*togglingSetting\s*\)/s);
-    assert.equal(
-      src.includes('disabled={togglingSetting}'),
-      false,
-      'RemoteInputCard host switch must not bind native disabled directly to togglingSetting'
-    );
-    assert.equal(
-      src.includes("aria-label={t('tools.inputHostToggleAria')}"),
-      false,
-      'RemoteInputCard host switch must not override visible state text with a mismatched aria-label'
-    );
-
-    const toggleMatch = src.match(/<button[\s\S]*?data-testid="remote-input-host-toggle"[\s\S]*?<\/button>/);
-    assert.ok(toggleMatch, 'Expected remote-input-host-toggle button in RemoteInputCard.tsx');
-    const toggleMarkup = toggleMatch[0];
-
-    assert.match(toggleMarkup, /aria-labelledby=\{`\$\{hostToggleStateId\} \$\{cardTitleId\}`\}/);
-    assert.match(toggleMarkup, /aria-describedby=\{cardDescId\}/);
-    assert.match(toggleMarkup, /disabled=\{hostToggleControlState\.disabled\}/);
-    assert.match(toggleMarkup, /aria-disabled=\{hostToggleControlState\['aria-disabled'\]\}/);
-    assert.match(toggleMarkup, /aria-busy=\{hostToggleControlState\['aria-busy'\]\}/);
-    assert.match(toggleMarkup, /if\s*\(hostToggleControlState\.isInteractive\)\s*\{\s*void handleToggleHostOptIn\(\);\s*\}/s);
-    assert.match(toggleMarkup, /<span id=\{hostToggleStateId\}>/);
-    assert.match(toggleMarkup, /<SwitchTrack checked=\{allowRemoteInput\} \/>/);
-    assert.equal(src.includes('bg-emerald-500'), false, 'RemoteInputCard must not hardcode bg-emerald-500');
-    assert.equal(src.includes('bg-zinc-500/70'), false, 'RemoteInputCard must not hardcode bg-zinc-500/70');
+  it('AsyncActionButton uses getAsyncActionControlState with aria-disabled/aria-busy and gates onClick on isInteractive', () => {
+    const src = readSrc('components/AsyncActionButton.tsx');
+    assert.match(src, /INTERACTIVE_FOCUS_RING_CLASS/);
+    assert.match(src, /getAsyncActionControlState\(disabled,\s*busy\)/);
+    assert.match(src, /disabled=\{controlState\.disabled\}/);
+    assert.match(src, /aria-disabled=\{controlState\['aria-disabled'\]\}/);
+    assert.match(src, /aria-busy=\{controlState\['aria-busy'\]\}/);
+    assert.match(src, /if\s*\(controlState\.isInteractive\)\s*\{\s*void onClick\(\);\s*\}/s);
   });
 
-  it('RemoteHostCommandsCard master and preset switches adopt SwitchTrack, getAsyncActionControlState, and aria-labelledby without hardcoded track colors', () => {
-    const src = readSrc('components/RemoteHostCommandsCard.tsx');
-    assert.match(src, /import\s*\{[^}]*SwitchTrack[^}]*\}\s*from\s*'\.\/(?:InteractiveSurface|AccessibleSwitch)'/);
-    assert.match(src, /getAsyncActionControlState\(\s*!isHost \|\| !canUpdateRoomSettings \|\| !onUpdateRoomSettings,\s*togglingSetting\s*\)/s);
-    assert.match(src, /getAsyncActionControlState\(\s*!supported \|\| !canUpdateRoomSettings \|\| !onUpdateRoomSettings,\s*togglingSetting\s*\)/s);
-    assert.equal(
-      src.includes('disabled={togglingSetting}'),
-      false,
-      'RemoteHostCommandsCard master switch must not bind native disabled directly to togglingSetting'
-    );
-    assert.equal(
-      src.includes("aria-label={t('tools.hostCmdHostToggleAria')}"),
-      false,
-      'RemoteHostCommandsCard master switch must not override visible state text with a mismatched aria-label'
-    );
-    assert.equal(
-      src.includes("aria-label={t('tools.hostCmdPresetToggleAria'"),
-      false,
-      'RemoteHostCommandsCard preset switches must not override visible label/state text with aria-label'
-    );
+  it('RemoteMediaCard, RemoteInputCard, and RemoteHostCommandsCard adopt RemoteToolPermissionRow and compliant preset switches', () => {
+    const remoteCardSpecs = [
+      {
+        file: 'components/RemoteMediaCard.tsx',
+        testId: 'remote-media-host-toggle',
+      },
+      {
+        file: 'components/RemoteInputCard.tsx',
+        testId: 'remote-input-host-toggle',
+      },
+      {
+        file: 'components/RemoteHostCommandsCard.tsx',
+        testId: 'remote-host-commands-host-toggle',
+      },
+    ];
 
-    const masterToggleMatch = src.match(/<button[\s\S]*?data-testid="remote-host-commands-host-toggle"[\s\S]*?<\/button>/);
-    assert.ok(masterToggleMatch, 'Expected remote-host-commands-host-toggle button in RemoteHostCommandsCard.tsx');
-    const masterMarkup = masterToggleMatch[0];
-    assert.match(masterMarkup, /aria-labelledby=\{`\$\{hostToggleStateId\} \$\{cardTitleId\}`\}/);
-    assert.match(masterMarkup, /aria-describedby=\{cardDescId\}/);
-    assert.match(masterMarkup, /disabled=\{hostToggleControlState\.disabled\}/);
-    assert.match(masterMarkup, /aria-disabled=\{hostToggleControlState\['aria-disabled'\]\}/);
-    assert.match(masterMarkup, /aria-busy=\{hostToggleControlState\['aria-busy'\]\}/);
-    assert.match(masterMarkup, /if\s*\(hostToggleControlState\.isInteractive\)\s*\{\s*void handleToggleMaster\(\);\s*\}/s);
-    assert.match(masterMarkup, /<span id=\{hostToggleStateId\}>/);
-    assert.match(masterMarkup, /<SwitchTrack checked=\{allowRemoteHostCommands\} \/>/);
+    for (const { file, testId } of remoteCardSpecs) {
+      const src = readSrc(file);
+      assert.match(
+        src,
+        /import\s*\{\s*RemoteToolPermissionRow\s*\}\s*from\s*'\.\/RemoteToolPermissionRow'/,
+        `${file} must import RemoteToolPermissionRow`
+      );
+      const rowMatch = src.match(
+        new RegExp(`<RemoteToolPermissionRow[\\s\\S]*?data-testid="${testId}"[\\s\\S]*?/>`)
+      );
+      assert.ok(rowMatch, `${file} must render RemoteToolPermissionRow with data-testid="${testId}"`);
+      assert.match(rowMatch[0], /titleId=\{cardTitleId\}/, `${file} must pass titleId={cardTitleId}`);
+      assert.match(rowMatch[0], /descriptionId=\{cardDescId\}/, `${file} must pass descriptionId={cardDescId}`);
+      assert.match(rowMatch[0], /busy=\{togglingSetting\}/, `${file} must pass busy={togglingSetting}`);
 
-    const presetToggleMatch = src.match(/<button[\s\S]*?data-testid=\{`remote-host-command-toggle-\$\{meta\.id\}`\}[\s\S]*?<\/button>/);
-    assert.ok(presetToggleMatch, 'Expected remote-host-command-toggle preset button in RemoteHostCommandsCard.tsx');
+      assert.equal(src.includes('bg-emerald-500'), false, `${file} must not hardcode bg-emerald-500`);
+      assert.equal(src.includes('bg-zinc-500/70'), false, `${file} must not hardcode bg-zinc-500/70`);
+      assert.equal(
+        /disabled=\{[^}]*\btogglingSetting\b[^}]*\}/.test(src),
+        false,
+        `${file} must not bind togglingSetting to native disabled`
+      );
+
+      const inlineSwitches = src.match(/<button[\s\S]*?role="switch"[\s\S]*?>/g) || [];
+      for (const sw of inlineSwitches) {
+        assert.equal(
+          /\baria-label=/.test(sw),
+          false,
+          `${file} role="switch" must not override visible text with aria-label`
+        );
+      }
+    }
+
+    const hostCmdSrc = readSrc('components/RemoteHostCommandsCard.tsx');
+    assert.match(hostCmdSrc, /import\s*\{[^}]*SwitchTrack[^}]*\}\s*from\s*'\.\/InteractiveSurface'/);
+    assert.match(
+      hostCmdSrc,
+      /getAsyncActionControlState\(\s*!supported \|\| !canUpdateRoomSettings \|\| !onUpdateRoomSettings,\s*togglingSetting\s*\)/s
+    );
+    const presetToggleMatch = hostCmdSrc.match(
+      /<button[\s\S]*?data-testid=\{`remote-host-command-toggle-\$\{meta\.id\}`\}[\s\S]*?<\/button>/
+    );
+    assert.ok(presetToggleMatch, 'Expected preset switch markup in RemoteHostCommandsCard.tsx');
     const presetMarkup = presetToggleMatch[0];
-    assert.match(presetMarkup, /aria-labelledby=\{`\$\{presetLabelId\} \$\{presetStateId\}`\}/);
+    assert.match(presetMarkup, /aria-labelledby=\{`\$\{presetLabelId\} \$\{presetStatusId\}`\}/);
     assert.match(presetMarkup, /disabled=\{presetControlState\.disabled\}/);
     assert.match(presetMarkup, /aria-disabled=\{presetControlState\['aria-disabled'\]\}/);
     assert.match(presetMarkup, /aria-busy=\{presetControlState\['aria-busy'\]\}/);
-    assert.match(presetMarkup, /if\s*\(presetControlState\.isInteractive\)\s*\{\s*void handleTogglePreset\(meta\.settingKey\);\s*\}/s);
-    assert.match(presetMarkup, /id=\{presetLabelId\}/);
-    assert.match(presetMarkup, /id=\{presetStateId\}/);
+    assert.match(presetMarkup, /if\s*\(presetControlState\.isInteractive\)/);
     assert.match(presetMarkup, /<SwitchTrack checked=\{supported && enabled\} \/>/);
-
-    assert.equal(src.includes('bg-emerald-500'), false, 'RemoteHostCommandsCard must not hardcode bg-emerald-500');
-    assert.equal(src.includes('bg-zinc-500/70'), false, 'RemoteHostCommandsCard must not hardcode bg-zinc-500/70');
   });
 
-  it('NetworkTroubleshooterModal Windows Firewall action buttons use getAsyncActionControlState instead of native disabled during async POST requests', () => {
+  it('NetworkTroubleshooterModal renders Windows Firewall action buttons via AsyncActionButton without native busy disabled', () => {
     const src = readSrc('components/NetworkTroubleshooterModal.tsx');
-    assert.match(src, /import\s*\{[^}]*getAsyncActionControlState[^}]*\}\s*from\s*'\.\.\/utils\/aria'/);
-    assert.match(src, /getAsyncActionControlState\(\s*!canApplyFirewallRule,\s*isApplyingFirewall\s*\)/s);
-    assert.match(src, /getAsyncActionControlState\(\s*!canOpenFirewallSettings,\s*isOpeningFirewall\s*\)/s);
+    assert.match(src, /import\s*\{\s*AsyncActionButton\s*\}\s*from\s*'\.\/AsyncActionButton'/);
     assert.equal(
       src.includes('disabled={isApplyingFirewall}'),
       false,
-      'Apply Firewall Rules button must not bind native disabled directly to isApplyingFirewall'
+      'NetworkTroubleshooterModal must not bind isApplyingFirewall to native disabled'
     );
     assert.equal(
       src.includes('disabled={isOpeningFirewall}'),
       false,
-      'Open Firewall Settings button must not bind native disabled directly to isOpeningFirewall'
+      'NetworkTroubleshooterModal must not bind isOpeningFirewall to native disabled'
     );
 
-    const applyButtonMatch = src.match(/\{canApplyFirewallRule && \(\s*<button[\s\S]*?<\/button>\s*\)\}/);
-    assert.ok(applyButtonMatch, 'Expected canApplyFirewallRule button in NetworkTroubleshooterModal.tsx');
-    const applyMarkup = applyButtonMatch[0];
-    assert.match(applyMarkup, /disabled=\{applyFirewallControlState\.disabled\}/);
-    assert.match(applyMarkup, /aria-disabled=\{applyFirewallControlState\['aria-disabled'\]\}/);
-    assert.match(applyMarkup, /aria-busy=\{applyFirewallControlState\['aria-busy'\]\}/);
-    assert.match(applyMarkup, /if\s*\(applyFirewallControlState\.isInteractive\)\s*\{\s*void handleApplyFirewallRules\(\);\s*\}/s);
-
-    const openButtonMatch = src.match(/\{canOpenFirewallSettings && \(\s*<button[\s\S]*?<\/button>\s*\)\}/);
-    assert.ok(openButtonMatch, 'Expected canOpenFirewallSettings button in NetworkTroubleshooterModal.tsx');
-    const openMarkup = openButtonMatch[0];
-    assert.match(openMarkup, /disabled=\{openFirewallControlState\.disabled\}/);
-    assert.match(openMarkup, /aria-disabled=\{openFirewallControlState\['aria-disabled'\]\}/);
-    assert.match(openMarkup, /aria-busy=\{openFirewallControlState\['aria-busy'\]\}/);
-    assert.match(openMarkup, /if\s*\(openFirewallControlState\.isInteractive\)\s*\{\s*void handleOpenFirewallSettings\(\);\s*\}/s);
+    const asyncButtons = src.match(/<AsyncActionButton[\s\S]*?\n\s*\/>/g) || [];
+    assert.equal(asyncButtons.length, 2, 'Expected 2 AsyncActionButton instances for Windows Firewall actions');
+    assert.ok(
+      asyncButtons.some((btn) => btn.includes('busy={isApplyingFirewall}') && btn.includes('onClick={handleApplyFirewallRules}')),
+      'Expected Apply Firewall Rules AsyncActionButton'
+    );
+    assert.ok(
+      asyncButtons.some((btn) => btn.includes('busy={isOpeningFirewall}') && btn.includes('onClick={handleOpenFirewallSettings}')),
+      'Expected Open Firewall Settings AsyncActionButton'
+    );
   });
 });

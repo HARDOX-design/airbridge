@@ -20,9 +20,8 @@ import {
   type RemoteInputMode,
   type SpecialKey,
 } from '../utils/remoteInput';
-import { getAsyncActionControlState } from '../utils/aria';
-import { SwitchTrack } from './InteractiveSurface';
 import { useTranslation } from '../i18n';
+import { RemoteToolPermissionRow } from './RemoteToolPermissionRow';
 
 const Glyph: React.FC<{ d: string; className?: string; style?: React.CSSProperties }> = ({ d, className, style }) => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className={className} style={style} aria-hidden="true">
@@ -80,11 +79,9 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
   onUpdateRoomSettings,
 }) => {
   const { t } = useTranslation();
-  const baseId = useId();
-  const cardTitleId = `${baseId}-title`;
-  const cardDescId = `${baseId}-desc`;
-  const hostToggleStateId = `${baseId}-state`;
-  const keyboardInputId = `${baseId}-keyboard`;
+  const keyboardInputId = useId();
+  const cardTitleId = useId();
+  const cardDescId = useId();
   const [mode, setMode] = useState<RemoteInputMode>('touchpad');
   const [isExpanded, setIsExpanded] = useState(false);
   const [togglingSetting, setTogglingSetting] = useState(false);
@@ -172,13 +169,8 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
   const effectiveExpanded =
     isExpanded && allowRemoteInput && !permissionRequired && !noneAvailable;
 
-  const hostToggleControlState = getAsyncActionControlState(
-    !isHost || !canUpdateRoomSettings || !onUpdateRoomSettings,
-    togglingSetting
-  );
-
   const handleToggleHostOptIn = async () => {
-    if (!hostToggleControlState.isInteractive || !onUpdateRoomSettings) return;
+    if (!onUpdateRoomSettings || !canUpdateRoomSettings || togglingSetting) return;
     setTogglingSetting(true);
     try {
       await onUpdateRoomSettings({
@@ -731,32 +723,14 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
           )}
 
           {isHost && canUpdateRoomSettings && onUpdateRoomSettings && (
-            <button
-              type="button"
-              role="switch"
-              aria-checked={allowRemoteInput}
-              aria-labelledby={`${hostToggleStateId} ${cardTitleId}`}
-              aria-describedby={cardDescId}
+            <RemoteToolPermissionRow
+              checked={allowRemoteInput}
+              onToggle={handleToggleHostOptIn}
+              titleId={cardTitleId}
+              descriptionId={cardDescId}
+              busy={togglingSetting}
               data-testid="remote-input-host-toggle"
-              disabled={hostToggleControlState.disabled}
-              aria-disabled={hostToggleControlState['aria-disabled']}
-              aria-busy={hostToggleControlState['aria-busy']}
-              onClick={() => {
-                if (hostToggleControlState.isInteractive) {
-                  void handleToggleHostOptIn();
-                }
-              }}
-              className={`ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0 gap-2 ${
-                hostToggleControlState.isInteractive
-                  ? 'cursor-pointer'
-                  : 'opacity-50 cursor-not-allowed'
-              }`}
-            >
-              <span id={hostToggleStateId}>
-                {allowRemoteInput ? t('common.enabled') : t('common.disabled')}
-              </span>
-              <SwitchTrack checked={allowRemoteInput} />
-            </button>
+            />
           )}
         </div>
       </div>

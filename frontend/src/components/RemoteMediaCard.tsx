@@ -25,10 +25,9 @@ import {
   getRemoteMediaStatusAnnouncement,
   type RemoteMediaAnnouncementSnapshot,
 } from '../utils/remoteMediaAnnouncements';
-import { getAsyncActionControlState } from '../utils/aria';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { useTranslation } from '../i18n';
-import { SwitchTrack } from './AccessibleSwitch';
+import { RemoteToolPermissionRow } from './RemoteToolPermissionRow';
 
 interface RemoteMediaCardProps {
   isConnected: boolean;
@@ -68,7 +67,6 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
   const baseId = useId();
   const cardTitleId = `${baseId}-title`;
   const cardDescId = `${baseId}-desc`;
-  const hostToggleStateId = `${baseId}-state`;
   const volumeSliderId = `${baseId}-vol`;
   const seekSliderId = `${baseId}-seek`;
   const playerSelectId = `${baseId}-player`;
@@ -161,11 +159,6 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
     }, VOLUME_DEBOUNCE_MS);
   };
 
-  const hostToggleControlState = getAsyncActionControlState(
-    !isHost || !canUpdateRoomSettings || !onUpdateRoomSettings,
-    togglingSetting
-  );
-
   const flushPendingSeek = () => {
     if (seekDebounceTimerRef.current !== null) {
       window.clearTimeout(seekDebounceTimerRef.current);
@@ -201,7 +194,7 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
   };
 
   const handleToggleHostOptIn = async () => {
-    if (!hostToggleControlState.isInteractive || !onUpdateRoomSettings) return;
+    if (!isHost || !canUpdateRoomSettings || !onUpdateRoomSettings || togglingSetting) return;
     setTogglingSetting(true);
     try {
       await onUpdateRoomSettings({
@@ -315,34 +308,14 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
         </div>
 
         {isHost && canUpdateRoomSettings && onUpdateRoomSettings && (
-          <button
-            type="button"
-            role="switch"
-            aria-checked={allowRemoteMediaControl}
-            aria-labelledby={`${hostToggleStateId} ${cardTitleId}`}
-            aria-describedby={cardDescId}
+          <RemoteToolPermissionRow
+            checked={allowRemoteMediaControl}
+            onToggle={handleToggleHostOptIn}
+            titleId={cardTitleId}
+            descriptionId={cardDescId}
+            busy={togglingSetting}
             data-testid="remote-media-host-toggle"
-            disabled={hostToggleControlState.disabled}
-            aria-disabled={hostToggleControlState['aria-disabled']}
-            aria-busy={hostToggleControlState['aria-busy']}
-            onClick={() => {
-              if (hostToggleControlState.isInteractive) {
-                void handleToggleHostOptIn();
-              }
-            }}
-            className={`ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0 gap-2 ${
-              hostToggleControlState.isInteractive
-                ? 'cursor-pointer'
-                : 'opacity-50 cursor-not-allowed'
-            }`}
-          >
-            <span id={hostToggleStateId}>
-              {allowRemoteMediaControl
-                ? t('common.enabled')
-                : t('common.disabled')}
-            </span>
-            <SwitchTrack checked={allowRemoteMediaControl} />
-          </button>
+          />
         )}
       </div>
 
