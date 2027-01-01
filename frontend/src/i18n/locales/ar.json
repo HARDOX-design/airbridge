@@ -1848,5 +1848,10 @@
   "app.iosShortcutAdvancedTitle": "متقدم: فتح AirBridge تلقائياً بعد المشاركة (اختياري)",
   "app.iosShortcutAdvancedDesc": "اختياري: أضف إحضار قيمة القاموس لـ deepLink من النتيجة ثم شغّل فتح الروابط على عنوان الخادم متبوعاً بـ deepLink.",
   "tools.iosShortcutSetupToggle": "إعداد",
-  "tools.iosShortcutHideToggle": "إخفاء"
+  "tools.iosShortcutHideToggle": "إخفاء",
+  "app.iosShortcutCopyUrl": "نسخ الرابط",
+  "app.iosShortcutUrlCopied": "تم نسخ رابط الرفع إلى الحافظة",
+  "app.iosShortcutCopyToken": "نسخ الرمز",
+  "app.iosShortcutTokenCopied": "تم نسخ رمز الاختصار إلى الحافظة",
+  "app.iosShortcutTokenReady": "رمز الاختصار جاهز"
 }

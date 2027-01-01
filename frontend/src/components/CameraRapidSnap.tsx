@@ -326,7 +326,7 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
             <button
               type="button"
               onClick={handleRetake}
-              className="apple-press w-24 h-24 rounded-2xl bg-[#F1F5F9] dark:bg-[#181C26] hover:bg-[#E2E8F0] dark:hover:bg-[#1F2430] border border-[#E2E8F0] dark:border-white/[0.1] flex flex-col items-center justify-center gap-2 text-[#10B981] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
+              className="apple-press w-24 h-24 rounded-2xl bg-[var(--surface-alt)] hover:bg-[var(--surface-hover)] border border-[var(--input-border)] flex flex-col items-center justify-center gap-2 text-[var(--status-success-text)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
             >
               <M3CameraIcon className="w-8 h-8" />
               <span className="text-[11px] font-semibold">{t('camera.capture')}</span>

@@ -1848,5 +1848,10 @@
   "app.iosShortcutAdvancedTitle": "Advanced: Open AirBridge after sharing (optional)",
   "app.iosShortcutAdvancedDesc": "Optional: add Get Dictionary Value for deepLink from the result, then run Open URLs on your AirBridge server address followed by deepLink.",
   "tools.iosShortcutSetupToggle": "Set up",
-  "tools.iosShortcutHideToggle": "Hide"
+  "tools.iosShortcutHideToggle": "Hide",
+  "app.iosShortcutCopyUrl": "Copy URL",
+  "app.iosShortcutUrlCopied": "Upload URL copied to clipboard",
+  "app.iosShortcutCopyToken": "Copy Token",
+  "app.iosShortcutTokenCopied": "Shortcut token copied to clipboard",
+  "app.iosShortcutTokenReady": "Shortcut token ready"
 }

@@ -1848,5 +1848,10 @@
   "app.iosShortcutAdvancedTitle": "高级：共享后自动打开 AirBridge（可选）",
   "app.iosShortcutAdvancedDesc": "可选：从返回结果中通过“获取词典值”读取 deepLink，再用“打开 URL”打开服务器地址加 deepLink。",
   "tools.iosShortcutSetupToggle": "设置",
-  "tools.iosShortcutHideToggle": "隐藏"
+  "tools.iosShortcutHideToggle": "隐藏",
+  "app.iosShortcutCopyUrl": "复制地址",
+  "app.iosShortcutUrlCopied": "已复制上传地址到剪贴板",
+  "app.iosShortcutCopyToken": "复制令牌",
+  "app.iosShortcutTokenCopied": "已复制快捷指令令牌到剪贴板",
+  "app.iosShortcutTokenReady": "快捷指令令牌已就绪"
 }

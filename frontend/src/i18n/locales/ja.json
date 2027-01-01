@@ -1848,5 +1848,10 @@
   "app.iosShortcutAdvancedTitle": "詳細設定：共有後に AirBridge を開く（任意）",
   "app.iosShortcutAdvancedDesc": "任意：結果から「辞書の値を取得」で deepLink を取得し、「URLを開く」でサーバーアドレス + deepLink を開きます。",
   "tools.iosShortcutSetupToggle": "設定",
-  "tools.iosShortcutHideToggle": "閉じる"
+  "tools.iosShortcutHideToggle": "閉じる",
+  "app.iosShortcutCopyUrl": "URLをコピー",
+  "app.iosShortcutUrlCopied": "アップロードURLをクリップボードにコピーしました",
+  "app.iosShortcutCopyToken": "トークンをコピー",
+  "app.iosShortcutTokenCopied": "ショートカットトークンをクリップボードにコピーしました",
+  "app.iosShortcutTokenReady": "ショートカットトークンの準備ができました"
 }

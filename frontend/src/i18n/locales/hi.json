@@ -1848,5 +1848,10 @@
   "app.iosShortcutAdvancedTitle": "उन्नत: शेयर करने के बाद AirBridge खोलें (वैकल्पिक)",
   "app.iosShortcutAdvancedDesc": "वैकल्पिक: परिणाम से deepLink के लिए Get Dictionary Value जोड़ें, फिर सर्वर पता + deepLink पर Open URLs चलाएं।",
   "tools.iosShortcutSetupToggle": "सेटअप",
-  "tools.iosShortcutHideToggle": "छिपाएं"
+  "tools.iosShortcutHideToggle": "छिपाएं",
+  "app.iosShortcutCopyUrl": "URL कॉपी करें",
+  "app.iosShortcutUrlCopied": "अपलोड URL क्लिपबोर्ड पर कॉपी हो गया",
+  "app.iosShortcutCopyToken": "टोकन कॉपी करें",
+  "app.iosShortcutTokenCopied": "शॉर्टकट टोकन क्लिपबोर्ड पर कॉपी हो गया",
+  "app.iosShortcutTokenReady": "शॉर्टकट टोकन तैयार है"
 }
