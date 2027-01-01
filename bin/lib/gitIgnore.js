@@ -3,7 +3,6 @@
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
-const { compileGitignoreLayer } = require('../../server/lib/excludePatterns');
 const { createAbortError, isAbortError } = require('./transferHelpers');
 
 const DEFAULT_GIT_CHECK_IGNORE_BATCH_SIZE = 256;
@@ -12,14 +11,6 @@ const CHILD_KILL_WAIT_MS = 2000;
 
 function toPosixPath(relPath) {
   return String(relPath || '').replace(/\\/g, '/');
-}
-
-function isPathWithinRoot(targetPath, rootPath) {
-  const rel = path.relative(rootPath, targetPath);
-  return (
-    rel === '' ||
-    (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
-  );
 }
 
 function killChildProcess(child) {
@@ -350,148 +341,8 @@ function createGitIgnoreEvaluator(options = {}) {
   };
 }
 
-async function readFileIfExists(filePath, runLimited) {
-  const reader = () => fs.promises.readFile(filePath, 'utf8');
-  try {
-    return await (typeof runLimited === 'function'
-      ? runLimited(reader)
-      : reader());
-  } catch (err) {
-    if (
-      err &&
-      (err.code === 'ENOENT' ||
-        err.code === 'EISDIR' ||
-        err.code === 'ENOTDIR' ||
-        err.code === 'EACCES')
-    ) {
-      return null;
-    }
-    throw err;
-  }
-}
-
-async function pathExists(targetPath, runLimited) {
-  const checker = () => fs.promises.lstat(targetPath);
-  try {
-    return await (typeof runLimited === 'function'
-      ? runLimited(checker)
-      : checker());
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Native pure-JS ancestor `.gitignore` loader used when `git` is unavailable,
- * returns an environment error, or the target is outside a Git repository.
- *
- * Walks upward from the target to locate a `.git` root (or falls back to `cwd`
- * if the target is within `cwd`, otherwise the target's own directory) and
- * compiles `.git/info/exclude` plus all ancestor `.gitignore` files in order.
- */
-async function loadNativeAncestorGitignore(
-  targetPath,
-  isDir,
-  cwd,
-  runLimited = null,
-  options = {},
-) {
-  const { includeTargetDir = !isDir } = options || {};
-  const resolvedTarget = path.resolve(targetPath);
-  const resolvedCwd = path.resolve(cwd || process.cwd());
-  const startDir = isDir ? resolvedTarget : path.dirname(resolvedTarget);
-
-  let gitAnchor = null;
-  let gitEntryStat = null;
-  let cursor = startDir;
-  while (true) {
-    const gitMarker = path.join(cursor, '.git');
-    const stat = await pathExists(gitMarker, runLimited);
-    if (stat) {
-      gitAnchor = cursor;
-      gitEntryStat = stat;
-      break;
-    }
-    const parent = path.dirname(cursor);
-    if (parent === cursor) {
-      break;
-    }
-    cursor = parent;
-  }
-
-  let anchorRoot;
-  if (gitAnchor) {
-    anchorRoot = gitAnchor;
-  } else if (isPathWithinRoot(resolvedTarget, resolvedCwd)) {
-    anchorRoot = resolvedCwd;
-  } else {
-    anchorRoot = startDir;
-  }
-
-  const layers = [];
-
-  // Load .git/info/exclude if a .git directory exists at anchorRoot
-  if (gitAnchor && gitEntryStat && gitEntryStat.isDirectory()) {
-    const infoExcludePath = path.join(gitAnchor, '.git', 'info', 'exclude');
-    const infoExcludeContent = await readFileIfExists(
-      infoExcludePath,
-      runLimited,
-    );
-    if (
-      typeof infoExcludeContent === 'string' &&
-      infoExcludeContent.length > 0
-    ) {
-      const layer = compileGitignoreLayer(infoExcludeContent, '');
-      if (layer.rules.length > 0) {
-        layers.push(layer);
-      }
-    }
-  }
-
-  // Build ordered directory chain from anchorRoot down to startDir
-  const relStart = path.relative(anchorRoot, startDir);
-  const segments =
-    relStart && relStart !== '.'
-      ? relStart.split(path.sep).filter(Boolean)
-      : [];
-  const dirChain = [anchorRoot];
-  let current = anchorRoot;
-  for (const seg of segments) {
-    current = path.join(current, seg);
-    dirChain.push(current);
-  }
-
-  const limit = includeTargetDir ? dirChain.length : dirChain.length - 1;
-  for (let i = 0; i < limit; i += 1) {
-    const dir = dirChain[i];
-    const gitignorePath = path.join(dir, '.gitignore');
-    const content = await readFileIfExists(gitignorePath, runLimited);
-    if (typeof content === 'string' && content.length > 0) {
-      const baseRel = toPosixPath(path.relative(anchorRoot, dir));
-      const layer = compileGitignoreLayer(
-        content,
-        baseRel === '.' ? '' : baseRel,
-      );
-      if (layer.rules.length > 0) {
-        layers.push(layer);
-      }
-    }
-  }
-
-  const rawTargetRel = path.relative(anchorRoot, resolvedTarget);
-  const targetRelPosix =
-    rawTargetRel && rawTargetRel !== '.' ? toPosixPath(rawTargetRel) : '';
-
-  return {
-    anchorRoot,
-    targetRelPosix,
-    layers,
-  };
-}
-
 module.exports = {
   DEFAULT_GIT_CHECK_IGNORE_BATCH_SIZE,
   toPosixPath,
   createGitIgnoreEvaluator,
-  loadNativeAncestorGitignore,
 };

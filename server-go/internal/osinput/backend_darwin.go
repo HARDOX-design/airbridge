@@ -17,7 +17,13 @@ ObjC.import('Foundation');
 var KEY_CODES = {
   enter: 36, backspace: 51, tab: 48, escape: 53, space: 49, delete: 117,
   left: 123, right: 124, down: 125, up: 126,
-  home: 115, end: 119, pageup: 116, pagedown: 121, f5: 96, b: 11
+  home: 115, end: 119, pageup: 116, pagedown: 121, f5: 96,
+  a: 0, s: 1, d: 2, f: 3, h: 4, g: 5, z: 6, x: 7, c: 8, v: 9, b: 11,
+  q: 12, w: 13, e: 14, r: 15, y: 16, t: 17,
+  '1': 18, '2': 19, '3': 20, '4': 21, '6': 22, '5': 23, '=': 24,
+  '9': 25, '7': 26, '-': 27, '8': 28, '0': 29, ']': 30,
+  o: 31, u: 32, '[': 33, i: 34, p: 35, l: 37, j: 38, "'": 39, k: 40,
+  ';': 41, '\\': 42, ',': 43, '/': 44, n: 45, m: 46, '.': 47, '\x60': 50
 };
 function currentLoc() {
   var ev = $.CGEventCreate(null);
@@ -72,6 +78,8 @@ function handle(cmd) {
       if (flags) $.CGEventSetFlags(ku, flags);
       $.CGEventPost($.kCGHIDEventTap, ku); $.CFRelease(ku);
     } else if (cmd.text) {
+      var shortcutMask = $.kCGEventFlagMaskControl | $.kCGEventFlagMaskAlternate | $.kCGEventFlagMaskCommand;
+      if (flags & shortcutMask) return;
       var s = String(cmd.text);
       for (var j = 0; j < s.length; j++) {
         var ch = s.charCodeAt(j);
@@ -179,6 +187,17 @@ func (b *darwinPipeBackend) SendMouse(ev MouseEvent) error {
 }
 
 func (b *darwinPipeBackend) SendKey(ev KeyEvent) error {
+	if ev.Key == "" && ev.Text != "" && len(ev.Modifiers) > 0 {
+		chordKey, chordMods, isChord, cmdErr := ResolveModifiedTextChord(ev.Text, ev.Modifiers)
+		if cmdErr != nil {
+			return cmdErr
+		}
+		if isChord {
+			ev.Key = chordKey
+			ev.Modifiers = chordMods
+			ev.Text = ""
+		}
+	}
 	return b.sendJSON(map[string]any{
 		"op":        "key",
 		"text":      ev.Text,

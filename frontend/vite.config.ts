@@ -36,11 +36,6 @@ export default defineConfig({
               test: /src\/utils\/(uploadPreflight|uploadMetadata)\.ts$/,
               includeDependenciesRecursively: false,
             },
-            {
-              name: 'RoomDirectoryCard',
-              test: /src\/components\/RoomDirectoryCard\.tsx$/,
-              includeDependenciesRecursively: false,
-            },
           ],
         },
       },

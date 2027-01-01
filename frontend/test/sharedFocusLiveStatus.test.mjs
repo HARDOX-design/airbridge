@@ -464,7 +464,12 @@ async function testDynamicIslandModalsAndPwaBanner(browser, baseUrl, captureScre
     await dismissBtn.focus();
     await page.keyboard.press('Enter');
     await dismissBtn.waitFor({ state: 'hidden' });
-    await page.waitForTimeout(100);
+    await page.waitForFunction(
+      () =>
+        document.activeElement?.tagName === 'MAIN' &&
+        document.activeElement?.id === 'main-content',
+      { timeout: 5000 }
+    );
     const activeAfterDismiss = await page.evaluate(() => ({
       tag: document.activeElement?.tagName,
       id: document.activeElement?.id,

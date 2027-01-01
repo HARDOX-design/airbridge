@@ -297,6 +297,7 @@ func TestInfoCapabilitiesAndUnmatchedAPI(t *testing.T) {
 		"openUrl":            true,
 		"remoteMediaControl": true,
 		"remoteHostCommands": true,
+		"iosShortcutShare":   true,
 	}
 	if len(info.Capabilities) != len(expectedFlags)+2 {
 		t.Fatalf("expected %d capability entries, got %d: %#v", len(expectedFlags)+2, len(info.Capabilities), info.Capabilities)
