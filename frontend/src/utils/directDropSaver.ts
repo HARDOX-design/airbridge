@@ -161,6 +161,39 @@ function toArrayBufferBytes(chunk: ArrayBuffer | Uint8Array): Uint8Array<ArrayBu
   return new Uint8Array(chunk);
 }
 
+async function readStreamChunks(
+  stream: ReadableStream<Uint8Array>,
+  onChunk: (chunk: Uint8Array, transferred: number) => Promise<void> | void,
+  signal?: AbortSignal
+): Promise<number> {
+  const reader = stream.getReader();
+  let transferred = 0;
+  try {
+    while (true) {
+      if (signal?.aborted) {
+        throw createAbortError('Direct transfer aborted');
+      }
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        const nextTransferred = transferred + value.byteLength;
+        await onChunk(value, nextTransferred);
+        transferred = nextTransferred;
+      }
+    }
+    return transferred;
+  } catch (err) {
+    try {
+      await reader.cancel();
+    } catch {
+      // ignore reader cancel error
+    }
+    throw err;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export class DirectDropBatchSaver {
   private mode: BatchSaveMode;
   private readonly rootDir: DirectoryHandleLike | null;
@@ -214,10 +247,9 @@ export class DirectDropBatchSaver {
     }
   }
 
-  private async writeToDirectory(
-    cleanPath: string,
-    writeSource: (writeChunk: (chunk: ArrayBuffer | Uint8Array) => Promise<void>) => Promise<number>
-  ): Promise<{ savedPath: string; bytes: number }> {
+  private async resolveDirectoryTarget(
+    cleanPath: string
+  ): Promise<{ handle: FileHandleLike; savedPath: string }> {
     const rootDir = this.rootDir;
     if (!rootDir) {
       throw new Error('Directory root handle is not configured');
@@ -235,6 +267,17 @@ export class DirectDropBatchSaver {
       fileName,
       this.claimedLowerPaths
     );
+    return {
+      handle,
+      savedPath: dirKey ? `${dirKey}/${finalName}` : finalName,
+    };
+  }
+
+  private async writeToDirectory(
+    cleanPath: string,
+    writeSource: (writeChunk: (chunk: ArrayBuffer | Uint8Array) => Promise<void>) => Promise<number>
+  ): Promise<{ savedPath: string; bytes: number }> {
+    const { handle, savedPath } = await this.resolveDirectoryTarget(cleanPath);
     const writable = await handle.createWritable();
     let writtenBytes = 0;
     try {
@@ -254,7 +297,7 @@ export class DirectDropBatchSaver {
     }
     this.savedCount += 1;
     return {
-      savedPath: dirKey ? `${dirKey}/${finalName}` : finalName,
+      savedPath,
       bytes: writtenBytes,
     };
   }
@@ -291,17 +334,7 @@ export class DirectDropBatchSaver {
 
     // Direct single-file download fallback
     const baseName = cleanPath.split('/').pop() || 'download.bin';
-    const parts: BlobPart[] = chunks.map((c) => {
-      if (c instanceof Uint8Array) {
-        if (c.buffer instanceof ArrayBuffer) {
-          return new Uint8Array(c.buffer, c.byteOffset, c.byteLength);
-        }
-        const copy = new Uint8Array(c.byteLength);
-        copy.set(c);
-        return copy;
-      }
-      return c;
-    });
+    const parts: BlobPart[] = chunks.map(toArrayBufferBytes);
     this.triggerDownload(new Blob(parts, { type: mime }), baseName);
     this.savedCount += 1;
     return { savedPath: baseName, bytes: totalBytes };
@@ -322,26 +355,10 @@ export class DirectDropBatchSaver {
   ): Promise<PartialDirectoryFile> {
     const existing = this.partialDirFiles.get(cleanPath);
     if (existing) return existing;
-    const rootDir = this.rootDir;
-    if (!rootDir) {
-      throw new Error('Directory root handle is not configured');
-    }
-    const segments = cleanPath.split('/').filter(Boolean);
-    const fileName = segments.pop() || 'download.bin';
-    const parentDir =
-      segments.length > 0
-        ? ((await getOrCreateSubdir(rootDir, segments, this.dirCache)) as DirectoryHandleLike)
-        : rootDir;
-    const dirKey = segments.join('/');
-    const { handle, finalName } = await resolveUniqueFileHandle(
-      parentDir,
-      dirKey,
-      fileName,
-      this.claimedLowerPaths
-    );
+    const { handle, savedPath } = await this.resolveDirectoryTarget(cleanPath);
     const writable = await handle.createWritable({ keepExistingData: true });
     const entry: PartialDirectoryFile = {
-      savedPath: dirKey ? `${dirKey}/${finalName}` : finalName,
+      savedPath,
       writable,
       writtenBytes: 0,
       mime,
@@ -386,29 +403,14 @@ export class DirectDropBatchSaver {
   ): Promise<{ savedPath: string; bytes: number }> {
     const cleanPath = sanitizeRelativeDisplayPath(relativePath, 'download.bin');
     const { mime = 'application/octet-stream', signal, onProgress } = options;
-    const reader = stream.getReader();
-    try {
-      while (true) {
-        if (signal?.aborted) {
-          throw createAbortError('Direct transfer aborted');
-        }
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value && value.byteLength > 0) {
-          const total = await this.appendPartialChunk(cleanPath, value, mime);
-          onProgress?.(total);
-        }
-      }
-    } catch (err) {
-      try {
-        await reader.cancel();
-      } catch {
-        // ignore reader cancel error
-      }
-      throw err;
-    } finally {
-      reader.releaseLock();
-    }
+    await readStreamChunks(
+      stream,
+      async (chunk) => {
+        const total = await this.appendPartialChunk(cleanPath, chunk, mime);
+        onProgress?.(total);
+      },
+      signal
+    );
     return this.commitPartialFile(cleanPath, options.expectedSize);
   }
 
@@ -468,63 +470,28 @@ export class DirectDropBatchSaver {
     const { mime = 'application/octet-stream', signal, onProgress } = options;
 
     if (this.mode === 'directory' && this.rootDir) {
-      return this.writeToDirectory(cleanPath, async (writeChunk) => {
-        const reader = stream.getReader();
-        let transferred = 0;
-        try {
-          while (true) {
-            if (signal?.aborted) {
-              throw createAbortError('Direct transfer aborted');
-            }
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (value && value.byteLength > 0) {
-              await writeChunk(value);
-              transferred += value.byteLength;
-              onProgress?.(transferred);
-            }
-          }
-          return transferred;
-        } catch (err) {
-          try {
-            await reader.cancel();
-          } catch {
-            // ignore reader cancel error
-          }
-          throw err;
-        } finally {
-          reader.releaseLock();
-        }
-      });
+      return this.writeToDirectory(cleanPath, (writeChunk) =>
+        readStreamChunks(
+          stream,
+          async (chunk, transferred) => {
+            await writeChunk(chunk);
+            onProgress?.(transferred);
+          },
+          signal
+        )
+      );
     }
 
     // Collect stream chunks for ZIP or direct fallback
-    const reader = stream.getReader();
     const chunks: Uint8Array[] = [];
-    let transferred = 0;
-    try {
-      while (true) {
-        if (signal?.aborted) {
-          throw createAbortError('Direct transfer aborted');
-        }
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value && value.byteLength > 0) {
-          chunks.push(value);
-          transferred += value.byteLength;
-          onProgress?.(transferred);
-        }
-      }
-    } catch (err) {
-      try {
-        await reader.cancel();
-      } catch {
-        // ignore reader cancel error
-      }
-      throw err;
-    } finally {
-      reader.releaseLock();
-    }
+    await readStreamChunks(
+      stream,
+      (chunk, transferred) => {
+        chunks.push(chunk);
+        onProgress?.(transferred);
+      },
+      signal
+    );
 
     return this.saveChunks(cleanPath, chunks, mime);
   }
