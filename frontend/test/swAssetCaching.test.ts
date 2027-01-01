@@ -23,10 +23,17 @@ interface MockRequest {
   mode: string;
 }
 
-interface FetchEventLike {
+interface CacheMatchOptions {
+  ignoreSearch?: boolean;
+}
+
+interface ExtendableEventLike {
+  waitUntil(promise: Promise<unknown>): void;
+}
+
+interface FetchEventLike extends ExtendableEventLike {
   request: MockRequest;
   respondWith(responsePromise: Promise<MockResponse | undefined> | MockResponse): void;
-  waitUntil(promise: Promise<unknown>): void;
 }
 
 function makeMockResponse(
@@ -56,31 +63,93 @@ function createSwHarness(options: {
   networkHandler?: (req: MockRequest) => Promise<MockResponse>;
 } = {}) {
   const origin = options.origin ?? 'http://127.0.0.1:5050';
-  const listeners = new Map<string, Array<(event: FetchEventLike) => void>>();
+  const listeners = new Map<string, Array<(event: unknown) => void>>();
   const cacheStore = new Map<string, MockResponse>();
   const fetchCalls: string[] = [];
   const cachePutCalls: string[] = [];
   const cacheMatchCalls: string[] = [];
+  const openedCaches: string[] = [];
+  let skipWaitingCalls = 0;
+
+  const normalizeUrl = (request: MockRequest | string): string => {
+    const raw = typeof request === 'string' ? request : request.url;
+    return new URL(raw, origin).toString();
+  };
+
+  const matchInStore = (
+    request: MockRequest | string,
+    matchOptions?: CacheMatchOptions,
+  ): MockResponse | undefined => {
+    const targetUrl = new URL(normalizeUrl(request), origin);
+    if (!matchOptions?.ignoreSearch) {
+      return cacheStore.get(targetUrl.toString());
+    }
+    for (const [storedKey, storedResponse] of cacheStore.entries()) {
+      const storedUrl = new URL(storedKey, origin);
+      if (
+        storedUrl.origin === targetUrl.origin &&
+        storedUrl.pathname === targetUrl.pathname
+      ) {
+        return storedResponse;
+      }
+    }
+    return undefined;
+  };
+
+  const fetchMock = async (request: MockRequest | string): Promise<MockResponse> => {
+    const req: MockRequest =
+      typeof request === 'string'
+        ? { url: normalizeUrl(request), method: 'GET', mode: 'cors' }
+        : { ...request, url: normalizeUrl(request) };
+    fetchCalls.push(req.url);
+    if (options.networkHandler) {
+      return options.networkHandler(req);
+    }
+    return makeMockResponse(`network:${req.url}`, { status: 200, type: 'basic' });
+  };
 
   const cacheObj = {
     async put(request: MockRequest | string, response: MockResponse) {
-      const key = typeof request === 'string' ? request : request.url;
+      const key = normalizeUrl(request);
       cachePutCalls.push(key);
       cacheStore.set(key, response);
     },
-    async match(request: MockRequest | string) {
-      const key = typeof request === 'string' ? request : request.url;
-      return cacheStore.get(key);
+    async add(request: MockRequest | string) {
+      const key = normalizeUrl(request);
+      const response = await fetchMock(key);
+      if (!response || response.status < 200 || response.status >= 300) {
+        throw new TypeError(`Request failed with status ${response?.status ?? 'unknown'}`);
+      }
+      await cacheObj.put(key, response);
+    },
+    async addAll(requests: Array<MockRequest | string>) {
+      const entries = await Promise.all(
+        requests.map(async (request) => {
+          const key = normalizeUrl(request);
+          const response = await fetchMock(key);
+          if (!response || response.status < 200 || response.status >= 300) {
+            throw new TypeError(`Request failed with status ${response?.status ?? 'unknown'}`);
+          }
+          return [key, response] as const;
+        }),
+      );
+      for (const [key, response] of entries) {
+        await cacheObj.put(key, response);
+      }
+    },
+    async match(request: MockRequest | string, matchOptions?: CacheMatchOptions) {
+      return matchInStore(request, matchOptions);
     },
   };
 
   const cachesMock = {
-    async match(request: MockRequest | string) {
-      const key = typeof request === 'string' ? request : request.url;
+    async match(request: MockRequest | string, matchOptions?: CacheMatchOptions) {
+      const key = normalizeUrl(request);
       cacheMatchCalls.push(key);
-      return cacheStore.get(key);
+      return matchInStore(request, matchOptions);
     },
-    async open(_name: string) {
+    async open(name: string) {
+      openedCaches.push(name);
       return cacheObj;
     },
     async keys() {
@@ -91,23 +160,14 @@ function createSwHarness(options: {
     },
   };
 
-  const fetchMock = async (request: MockRequest | string): Promise<MockResponse> => {
-    const req: MockRequest =
-      typeof request === 'string'
-        ? { url: request, method: 'GET', mode: 'cors' }
-        : request;
-    fetchCalls.push(req.url);
-    if (options.networkHandler) {
-      return options.networkHandler(req);
-    }
-    return makeMockResponse(`network:${req.url}`, { status: 200, type: 'basic' });
-  };
-
   const selfMock: Record<string, unknown> = {
     location: { origin },
-    skipWaiting: () => Promise.resolve(),
+    skipWaiting: () => {
+      skipWaitingCalls += 1;
+      return Promise.resolve();
+    },
     clients: { claim: () => Promise.resolve() },
-    addEventListener(type: string, fn: (event: FetchEventLike) => void) {
+    addEventListener(type: string, fn: (event: unknown) => void) {
       const list = listeners.get(type) ?? [];
       list.push(fn);
       listeners.set(type, list);
@@ -165,12 +225,29 @@ function createSwHarness(options: {
     return { intercepted, response };
   }
 
+  async function dispatchInstall(): Promise<void> {
+    const waitUntilPromises: Array<Promise<unknown>> = [];
+    const event: ExtendableEventLike = {
+      waitUntil(promise) {
+        waitUntilPromises.push(promise);
+      },
+    };
+    const handlers = listeners.get('install') ?? [];
+    for (const handler of handlers) {
+      handler(event);
+    }
+    await Promise.all(waitUntilPromises);
+  }
+
   return {
     origin,
     cacheStore,
     fetchCalls,
     cachePutCalls,
     cacheMatchCalls,
+    openedCaches,
+    getSkipWaitingCalls: () => skipWaitingCalls,
+    dispatchInstall,
     dispatchFetch,
   };
 }
@@ -316,5 +393,93 @@ describe('Service Worker hashed asset caching strategy', () => {
     });
     assert.equal(postRes.intercepted, false);
     assert.equal(sw.fetchCalls.length, 0);
+  });
+
+  it('precaches / into CACHE_NAME during install and calls skipWaiting', async () => {
+    const sw = createSwHarness({
+      networkHandler: async (req) => makeMockResponse(`shell:${req.url}`, { status: 200, type: 'basic' }),
+    });
+
+    await sw.dispatchInstall();
+
+    assert.deepEqual(sw.openedCaches, ['airbridge-cache-v5']);
+    assert.deepEqual(sw.fetchCalls, [`${sw.origin}/`]);
+    assert.equal(sw.cacheStore.get(`${sw.origin}/`)?.body, `shell:${sw.origin}/`);
+    assert.equal(sw.getSkipWaitingCalls(), 1);
+  });
+
+  it('rejects install cleanly without calling skipWaiting when precaching / fails', async () => {
+    const sw = createSwHarness({
+      networkHandler: async () => {
+        throw new Error('offline during update');
+      },
+    });
+
+    await assert.rejects(() => sw.dispatchInstall(), /offline during update/);
+    assert.equal(sw.cacheStore.has(`${sw.origin}/`), false);
+    assert.equal(sw.getSkipWaitingCalls(), 0);
+  });
+
+  it('falls back to the precached / app shell for offline share-target navigations', async () => {
+    let offline = false;
+    const sw = createSwHarness({
+      networkHandler: async (req) => {
+        if (offline) {
+          throw new Error('offline');
+        }
+        return makeMockResponse(`precached-shell:${req.url}`, { status: 200, type: 'basic' });
+      },
+    });
+
+    await sw.dispatchInstall();
+    offline = true;
+
+    const shareRedirectPaths = [
+      '/?share_target=files',
+      '/?share_target=text',
+      '/?share_error=storage_failed',
+    ];
+
+    for (const sharePath of shareRedirectPaths) {
+      const { intercepted, response } = await sw.dispatchFetch({
+        url: `${sw.origin}${sharePath}`,
+        mode: 'navigate',
+      });
+      assert.equal(intercepted, true, `expected ${sharePath} navigation to be intercepted`);
+      assert.equal(response?.status, 200, `expected 200 cached shell for ${sharePath}`);
+      assert.equal(
+        response?.body,
+        `precached-shell:${sw.origin}/`,
+        `expected cached / shell for ${sharePath}`,
+      );
+    }
+  });
+
+  it('prefers an exact cached navigation response over the / fallback when offline', async () => {
+    const sw = createSwHarness({
+      networkHandler: async () => {
+        throw new Error('offline');
+      },
+    });
+
+    sw.cacheStore.set(`${sw.origin}/`, makeMockResponse('root-shell', { status: 200, type: 'basic' }));
+    sw.cacheStore.set(
+      `${sw.origin}/?share_target=files`,
+      makeMockResponse('exact-share-files', { status: 200, type: 'basic' }),
+    );
+
+    const exactRes = await sw.dispatchFetch({
+      url: `${sw.origin}/?share_target=files`,
+      mode: 'navigate',
+    });
+    assert.equal(exactRes.intercepted, true);
+    assert.equal(exactRes.response?.body, 'exact-share-files');
+
+    const fallbackRes = await sw.dispatchFetch({
+      url: `${sw.origin}/?share_target=text`,
+      mode: 'navigate',
+    });
+    assert.equal(fallbackRes.intercepted, true);
+    assert.equal(fallbackRes.response?.body, 'root-shell');
   });
 });
