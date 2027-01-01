@@ -75,6 +75,7 @@ import {
   LazyActiveLinksDrawer,
   LazyConfirmModal,
   LazyFilePreviewModal,
+  LazyHttpsSwitchModal,
   LazyShareLinkModal,
   LazyTextSnippetModal,
   LazyVaultBulkActionBar,
@@ -90,6 +91,7 @@ import {
 
 const ConfirmModal = LazyConfirmModal.Component;
 const FilePreviewModal = LazyFilePreviewModal.Component;
+const HttpsSwitchModal = LazyHttpsSwitchModal.Component;
 const ShareLinkModal = LazyShareLinkModal.Component;
 const ActiveLinksDrawer = LazyActiveLinksDrawer.Component;
 const TextSnippetModal = LazyTextSnippetModal.Component;
@@ -2333,13 +2335,11 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             />
           }
         >
-          <ConfirmModal
+          <HttpsSwitchModal
             isOpen
-            title={t('fileTransfer.switchToHttpsConfirmTitle')}
-            message={t('fileTransfer.switchToHttpsConfirmMessage')}
-            confirmLabel={t('shareDownload.switchToHttps')}
-            isDestructive={false}
-            onConfirm={() => {
+            httpsSwitchUrl={idleHttpsSwitchUrl as string}
+            serverInfo={serverInfo}
+            onConfirmSwitch={() => {
               if (!idleHttpsSwitchUrl || getActiveTransferCount() > 0) return false;
               window.location.assign(idleHttpsSwitchUrl);
               return true;
