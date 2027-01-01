@@ -84,10 +84,10 @@ function rotateSessions() {
 }
 
 /**
- * Generates a cryptographically secure 4-digit Room PIN (1000-9999).
+ * Generates a cryptographically secure 6-digit Room PIN (100000-999999).
  */
 function generateRoomPin() {
-  return String(crypto.randomInt(1000, 10000));
+  return String(crypto.randomInt(100000, 1000000));
 }
 
 /**
@@ -281,13 +281,13 @@ function extractVerifiedDeviceToken(req) {
 }
 
 /**
- * Sets the signed HttpOnly, SameSite=Lax device identity cookie on an Express response.
+ * Sets the signed HttpOnly, SameSite=Strict device identity cookie on an Express response.
  */
 function setDeviceIdentityCookie(res, token) {
   if (!res || typeof res.cookie !== 'function' || !token) return;
   res.cookie(DEVICE_TOKEN_COOKIE, token, {
     httpOnly: true,
-    sameSite: 'lax',
+    sameSite: 'strict',
     path: '/',
     maxAge: DEVICE_TOKEN_TTL_MS,
   });

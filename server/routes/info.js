@@ -3,6 +3,7 @@ const os = require('os');
 const { execFile, spawn } = require('child_process');
 const {
   isHostRequest,
+  setHostTokenCookie,
   isHostAddress,
   isAllowedRequestHost,
   isAllowedBrowserOrigin,
@@ -449,8 +450,7 @@ function createServerInfoBuilder(options) {
         requireApproval:
           isSecEnabled && Boolean(safeState.officeSecurity?.requireApproval),
         isPendingApproval: Boolean(isPendingApproval),
-        pin:
-          isAuthed && isSecEnabled ? safeState.officeSecurity?.pin : undefined,
+        pin: isHost && isSecEnabled ? safeState.officeSecurity?.pin : undefined,
       },
       approvedDevices:
         isHost && isSecEnabled ? safeState.approvedDevices || [] : undefined,
@@ -543,6 +543,10 @@ function createInfoRouter(options) {
       } catch {
         diskSpace = null;
       }
+    }
+
+    if (isHost) {
+      setHostTokenCookie(res, BOOT_HOST_SECRET);
     }
 
     res.json(
@@ -828,12 +832,12 @@ function createInfoRouter(options) {
     });
   });
 
-  router.get('/battery', async (req, res) => {
+  router.get('/battery', requireOfficeAuth, async (req, res) => {
     const battery = await getHostBattery();
     res.json({ battery });
   });
 
-  router.get('/update/status', (_req, res) => {
+  router.get('/update/status', requireOfficeAuth, (_req, res) => {
     const status =
       typeof getUpdateStatus === 'function'
         ? getUpdateStatus()

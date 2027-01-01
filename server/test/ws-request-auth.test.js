@@ -73,13 +73,23 @@ describe('resolveWsRequestAuth', () => {
 
     const tokenHost = resolveWsRequestAuth(
       makeReq({
-        url: `/ws?hostToken=${encodeURIComponent(BOOT_HOST_SECRET)}&id=host_1`,
+        url: '/ws?id=host_1',
         remoteAddress: '192.0.2.50',
+        headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
       }),
       state,
     );
     assert.equal(tokenHost.isHost, true);
     assert.equal(tokenHost.isSimulatedPeer, false);
+
+    const queryTokenHost = resolveWsRequestAuth(
+      makeReq({
+        url: `/ws?hostToken=${encodeURIComponent(BOOT_HOST_SECRET)}&id=host_query`,
+        remoteAddress: '192.0.2.50',
+      }),
+      state,
+    );
+    assert.equal(queryTokenHost.isHost, false);
 
     const loopbackHost = resolveWsRequestAuth(
       makeReq({ url: '/ws?id=host_2', remoteAddress: '127.0.0.1' }),
@@ -187,7 +197,8 @@ describe('resolveWsRequestAuth', () => {
 
     const hostPeer = resolveWsRequestAuth(
       makeReq({
-        url: `/ws?id=${boundId}&hostToken=${encodeURIComponent(BOOT_HOST_SECRET)}`,
+        url: `/ws?id=${boundId}`,
+        headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
         remoteAddress: '192.0.2.51',
       }),
       state,

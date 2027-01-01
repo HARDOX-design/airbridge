@@ -1802,8 +1802,42 @@ func isLoopbackRequest(r *http.Request) bool {
 	if r.URL != nil && r.URL.Query().Get("simulatePeer") == "1" {
 		return false
 	}
+	if r.Header.Get("X-Forwarded-For") != "" ||
+		r.Header.Get("X-Forwarded-Host") != "" ||
+		r.Header.Get("X-Real-Ip") != "" ||
+		r.Header.Get("Forwarded") != "" {
+		return false
+	}
 	ip := net.ParseIP(clientIP(r))
-	return ip != nil && ip.IsLoopback()
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() {
+		return true
+	}
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return false
+	}
+	for _, iface := range ifaces {
+		addrs, addrErr := iface.Addrs()
+		if addrErr != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			var candidate net.IP
+			switch v := addr.(type) {
+			case *net.IPNet:
+				candidate = v.IP
+			case *net.IPAddr:
+				candidate = v.IP
+			}
+			if candidate != nil && candidate.Equal(ip) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *Server) isHostAuthorized(r *http.Request) bool {

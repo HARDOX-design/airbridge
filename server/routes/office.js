@@ -1160,13 +1160,9 @@ function createOfficeRouter(options) {
     if (regenerate || !state.officeSecurity.pin) {
       state.officeSecurity.pin = generateRoomPin();
     } else if (pin && typeof pin === 'string') {
-      const raw = pin
-        .trim()
-        .replace(/[^0-9]/g, '')
-        .slice(0, 8);
-      const num = parseInt(raw, 10);
-      if (!isNaN(num) && num >= 1000) {
-        state.officeSecurity.pin = String(num);
+      const raw = pin.trim().replace(/[^0-9]/g, '');
+      if (/^\d{4,8}$/.test(raw)) {
+        state.officeSecurity.pin = raw;
       }
     }
 

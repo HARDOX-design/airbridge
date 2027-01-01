@@ -6,14 +6,14 @@
 
 ### High-Speed Offline Local Wi-Fi File Transfer, Folder Beaming & Live Clipboard Sync for Windows, macOS, Android, iOS, and Linux
 
-*Open-source AirDrop, LocalSend, and PairDrop alternative • Zero client app installs • 10GB+ folder beaming • Text & image clipboard sync • AES-256-GCM E2EE • 8 languages (incl. RTL)*
+*Open-source AirDrop, LocalSend, and PairDrop alternative • Zero client app installs • 10GB+ folder beaming • Text & image clipboard sync • Optional AES-256-GCM E2EE over HTTPS • 8 languages (incl. RTL)*
 
 [![CI](https://github.com/ursishant/airbridge/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ursishant/airbridge/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/ursishant/airbridge?label=Release)](https://github.com/ursishant/airbridge/releases/latest)
 [![Go Beta](https://img.shields.io/badge/Go_Beta-v2.0.0--beta.2_(3.1--4.5_MB)-00ADD8.svg?logo=go&logoColor=white)](https://github.com/ursishant/airbridge/releases/tag/go-beta-2)
 [![Standalone](https://img.shields.io/badge/Standalone-%3C30_MB_(No_Node.js)-0A84FF.svg)](downloads/README.md)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A520-339933.svg?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A522-339933.svg?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Go](https://img.shields.io/badge/Go-1.25-00ADD8.svg?logo=go&logoColor=white)](server-go/README.md)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Android%20%7C%20iOS%20%7C%20Linux-black.svg)](#getting-started)
 [![TypeScript](https://img.shields.io/badge/TypeScript-7-3178C6.svg?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
@@ -58,7 +58,7 @@ AirBridge solves this friction. It runs a native host daemon on Windows, macOS, 
 - **Cross-Platform Mesh**: Seamlessly transfer files and text between Windows PCs, MacBooks, Android smartphones, iPhones, and Linux systems.
 - **Zero Client App Installation**: Any smartphone, tablet, or desktop connects instantly by scanning a QR code or visiting the local LAN address.
 - **High-Speed Local LAN Transfer**: Files stream directly over local gigabit Wi-Fi or Ethernet at wire speed (50 to 100+ MB/s), completely bypassing cloud quotas and external bandwidth caps.
-- **Office Room PIN Security**: In shared office Wi-Fi networks where multiple computers and guests share the same subnet, an optional 4-digit Room PIN ensures only authorized team members can access the shared vault.
+- **Office Room PIN Security**: Office Room Protection is enabled by default. On shared office Wi-Fi, a 6-digit Room PIN ensures only authorized team members can access the shared vault.
 - **Full Recursive Folder Beaming**: Drag and drop nested directories (1,000+ files) with full folder hierarchies preserved on disk.
 - **Native File Manager Integration**: Reveal beamed files directly in Windows File Explorer (`explorer.exe /select,`), macOS Finder (`open -R`), or Linux file managers.
 - **100% Private & Direct**: All traffic remains strictly within your local network. Zero cloud relays, zero third-party telemetry.
@@ -82,7 +82,7 @@ AirBridge solves this friction. It runs a native host daemon on Windows, macOS, 
 
 ### 3. Office Wi-Fi Security, Room PIN & Host Approval Whitelist
 - **Subnet Privacy**: Protects your shared files and clipboard from unauthorized devices on shared office or co-working Wi-Fi networks.
-- **4-Digit Room PIN & HMAC Sessions**: Constant-time PIN verification (`crypto.timingSafeEqual`) with cryptographic HMAC-signed session cookies (`httpOnly`, `sameSite=strict`) and per-boot host secret validation.
+- **6-Digit Room PIN & HMAC Sessions**: Constant-time PIN verification (`crypto.timingSafeEqual`) with cryptographic HMAC-signed session cookies (`httpOnly`, `sameSite=strict`) and per-boot host secret validation.
 - **Host Approval Whitelist & Targeted Peer Sharing**: Restrict access to manually approved colleagues, isolate individual file transfers to selected peers with download quotas/expiry, and prevent device-ID spoofing across LAN IPs.
 - **Progressive Brute-Force Rate Limiting**: Exponential lockout on PIN and WebSocket upgrade endpoints mitigates automated subnet probing.
 
@@ -128,7 +128,7 @@ Run AirBridge on your host computer without installing Node.js or cloning the re
 | Windows (64-bit) | [AirBridge-v1.2.0-windows-x64.zip](https://github.com/ursishant/airbridge/releases/download/v1.2.0/AirBridge-v1.2.0-windows-x64.zip) | 26.2 MB |
 | SHA-256 Checksums | [SHA256SUMS.txt](https://github.com/ursishant/airbridge/releases/download/v1.2.0/SHA256SUMS.txt) | < 1 KB |
 
-- **Default LAN IP URL**: Opens `http://<LAN-IP>:5050` on launch so phones and laptops on the same Wi-Fi connect immediately.
+- **Default LAN URL**: Opens `https://<LAN-IP>:5443` when HTTPS is enabled so phones and laptops can use secure-context APIs. HTTP on port 5050 remains available as a fallback.
 - **Built-in SHA-256 Auto-Updater**: Checks `releases/latest` in the background 3 seconds after startup, verifies the archive against `SHA256SUMS.txt` over HTTPS, and installs new version tags automatically (set `AIRBRIDGE_DISABLE_AUTO_UPDATE=1` to disable).
 - **Release Note**: Auto-updates trigger on published version tags. UI commits on `main` after `v1.2.0` are included in the next release tag.
 - **ARM64 Linux (Raspberry Pi / ARM servers)**: Native `linux-arm64` standalone binaries are included starting with `v1.2.0`; you can also run the prebuilt multi-arch Docker image in [Option 3: Docker Compose](#option-3-docker-compose-self-hosted-linux--nas--homelab).
@@ -140,7 +140,7 @@ Standalone binaries are currently unsigned, so macOS Gatekeeper may block the fi
 
 1. **Automatic stable installer (recommended):** Verifies `SHA256SUMS.txt`, installs `v1.2.0` to `~/.local/bin/airbridge-server`, clears `com.apple.quarantine`, applies an ad-hoc signature, and leaves login autostart disabled:
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash
+   curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/v1.2.0/install.sh | bash
    ```
 2. **Without Terminal:** Open AirBridge once and click **Done**, then go to **System Settings -> Privacy & Security**, scroll to **Security**, and click **Open Anyway**.
 3. **Terminal (direct download):**
@@ -166,7 +166,7 @@ Try the preview rewrite of the AirBridge backend written in pure Go (`server-go/
 
 - **Opt-in Go beta installer (macOS / Linux):** Pass `--channel go-beta --tag go-beta-2` explicitly (installs to `~/.local/bin/airbridge-server`; add `--autostart` only if you want a login background service):
   ```bash
-  curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh | bash -s -- --channel go-beta --tag go-beta-2
+  curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/go-beta-2/install.sh | bash -s -- --channel go-beta --tag go-beta-2
   ```
 - **Run side-by-side without replacing `v1.2.0`**:
   ```bash
@@ -300,7 +300,7 @@ Docker bridge networking isolates multicast UDP traffic (`5353/udp`) and display
 
 #### Optional: Reverse Proxy
 
-If you run AirBridge behind Nginx, Caddy, or Traefik, set `AIRBRIDGE_PUBLIC_URL` to your external HTTPS origin alongside `AIRBRIDGE_TRUST_PROXY=1` (and `DISABLE_HTTPS=1` if your proxy terminates TLS) in `docker-compose.yml`. You can also set `AIRBRIDGE_ALLOWED_ORIGINS` if you expose additional exact origins:
+If you run AirBridge behind Nginx, Caddy, or Traefik, set `AIRBRIDGE_PUBLIC_URL` to your external HTTPS origin alongside `AIRBRIDGE_TRUST_PROXY=1` (and `DISABLE_HTTPS=1` if your proxy terminates TLS) in `docker-compose.yml`. Manage host-only settings from `http://localhost:5050` on the host machine; proxied public URLs are treated as remote clients and do not receive host privileges. You can also set `AIRBRIDGE_ALLOWED_ORIGINS` if you expose additional exact origins:
 
 ```yaml
 environment:
@@ -318,7 +318,7 @@ environment:
 1. On your host computer, open `http://localhost:5050` and view the pairing QR code.
 2. Scan the QR code with any mobile camera (Android Camera, Google Lens, or iOS Camera).
 3. For other office laptops or desktop PCs, enter the host computer's displayed LAN IP (e.g., `http://192.168.1.X:5050`) in any modern web browser.
-4. If Office Room PIN protection is active, peers enter the 4-digit PIN (or join automatically via the camera QR scan).
+4. Office Room PIN protection is on by default. Peers enter the 6-digit PIN shown on the host (or join automatically via the camera QR scan).
 
 ### Command-Line Interface (CLI)
 
@@ -510,7 +510,7 @@ If you ever wish to stop or completely remove AirBridge from your system:
 | **Client App Required** | None (browser & QR code; optional standalone host & CLI) | Built-in (Apple only) | Native app on every device | None (browser) | App or login required |
 | **Works Offline (No Internet)** | Yes (100% local Wi-Fi / LAN) | Yes (peer-to-peer) | Yes (local LAN) | Requires self-hosting for offline | No (requires internet upload) |
 | **Folder Hierarchy Preservation** | Yes (1,000+ nested files, streaming ZIP) | Flattened or zipped | Yes | Limited by browser | Yes (after cloud sync) |
-| **Shared Office Wi-Fi PIN & Approval** | Yes (4-digit PIN + Host Approval) | Contacts / Everyone only | Optional PIN | Pair rooms | Account-based |
+| **Shared Office Wi-Fi PIN & Approval** | Yes (6-digit PIN + Host Approval) | Contacts / Everyone only | Optional PIN | Pair rooms | Account-based |
 | **Live Text & Image Clipboard Sync** | Yes (real-time WebSocket + search) | Universal Clipboard (Apple only) | Text only | No | No |
 | **Peer Chat (Broadcast & 1:1 DM)** | Yes | No | No | No | No |
 | **Guest Share Links & Upload Dropbox** | Yes (PIN, quota, expiry) | No | Link share mode | No | Yes |
@@ -536,7 +536,7 @@ Yes. AirBridge syncs both UTF-8 text and clipboard images (PNG, JPEG, WebP, GIF)
 AirBridge uses a resumable parallel chunked streaming pipeline supporting individual files and nested directories up to 10GB+ without browser memory crashes.
 
 ### Is AirBridge safe to use on shared office or co-working Wi-Fi?
-Yes. Enable **Office Room Protection** from the Dynamic Island header to require a 4-digit Room PIN and optional **Host Approval** before any peer on the same Wi-Fi subnet can access files, chat, or clipboard history. For sensitive transfers, enable optional browser-side `AES-256-GCM` encryption (`PBKDF2-SHA256`, 310,000 iterations).
+Yes. **Office Room Protection** is enabled by default and requires the 6-digit Room PIN shown on the host, plus optional **Host Approval**, before any peer on the same Wi-Fi subnet can access files, chat, or clipboard history. For sensitive transfers, open the HTTPS URL and enable optional browser-side `AES-256-GCM` encryption (`PBKDF2-SHA256`, 310,000 iterations).
 
 ---
 

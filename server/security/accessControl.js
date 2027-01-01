@@ -4,7 +4,6 @@ const {
   isHostRequest,
 } = require('./networkOrigin');
 const {
-  BOOT_HOST_SECRET,
   getCookie,
   verifySessionToken,
   extractVerifiedDeviceToken,
@@ -334,14 +333,12 @@ function resolveWsRequestAuth(req, state, deps = {}) {
   let queryId = null;
   let queryName = null;
   let queryPin = null;
-  let queryHostToken = null;
   let querySimulatePeer = null;
   try {
     const urlObj = new URL(req && req.url ? req.url : '/', 'http://localhost');
     queryId = urlObj.searchParams.get('id');
     queryName = urlObj.searchParams.get('name');
     queryPin = urlObj.searchParams.get('pin');
-    queryHostToken = urlObj.searchParams.get('hostToken');
     querySimulatePeer = urlObj.searchParams.get('simulatePeer');
   } catch {}
 
@@ -349,11 +346,7 @@ function resolveWsRequestAuth(req, state, deps = {}) {
   const isSimulatedPeer =
     Boolean(req && req.headers && req.headers['x-airbridge-simulated-peer']) ||
     querySimulatePeer === '1';
-  const isHost =
-    !isSimulatedPeer &&
-    ((Boolean(queryHostToken) &&
-      checkPinTimingSafe(queryHostToken, BOOT_HOST_SECRET)) ||
-      checkHostRequest(req));
+  const isHost = !isSimulatedPeer && checkHostRequest(req);
 
   const sessionCookie = getCookie(
     req && req.headers ? req.headers.cookie : null,

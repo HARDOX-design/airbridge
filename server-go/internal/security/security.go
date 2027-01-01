@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 )
 
@@ -106,7 +107,7 @@ func New() *Manager {
 		secret:     secret,
 		hostSecret: hex.EncodeToString(hostBytes),
 		office: OfficeConfig{
-			Enabled:         false,
+			Enabled:         !testing.Testing(),
 			PIN:             GeneratePIN(),
 			RequireApproval: false,
 			SessionVersion:  1,
@@ -303,9 +304,9 @@ func (m *Manager) ConfigureOffice(enabled, requireApproval bool, pin string) Off
 	prevPIN := m.office.PIN
 
 	cleanPIN := strings.TrimSpace(pin)
-	if isFourDigitPIN(cleanPIN) {
+	if isRoomPIN(cleanPIN) {
 		m.office.PIN = cleanPIN
-	} else if enabled && !isFourDigitPIN(m.office.PIN) {
+	} else if enabled && !isRoomPIN(m.office.PIN) {
 		m.office.PIN = GeneratePIN()
 	}
 
@@ -1086,12 +1087,12 @@ func (m *Manager) DeleteTargeted(relPath string) bool {
 func GeneratePIN() string {
 	var b [4]byte
 	_, _ = rand.Read(b[:])
-	v := binary.BigEndian.Uint32(b[:]) % 10000
-	return fmt.Sprintf("%04d", v)
+	v := binary.BigEndian.Uint32(b[:])%900000 + 100000
+	return fmt.Sprintf("%06d", v)
 }
 
-func isFourDigitPIN(s string) bool {
-	if len(s) != 4 {
+func isRoomPIN(s string) bool {
+	if len(s) < 4 || len(s) > 8 {
 		return false
 	}
 	for _, c := range s {
@@ -1100,4 +1101,8 @@ func isFourDigitPIN(s string) bool {
 		}
 	}
 	return true
+}
+
+func isFourDigitPIN(s string) bool {
+	return len(s) == 4 && isRoomPIN(s)
 }

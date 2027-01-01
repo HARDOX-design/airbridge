@@ -1,8 +1,11 @@
 const crypto = require('crypto');
+const fs = require('fs');
 const net = require('net');
 const os = require('os');
-const { BOOT_HOST_SECRET } = require('./session');
+const { BOOT_HOST_SECRET, getCookie } = require('./session');
 const { sanitizeMdnsLabel } = require('../lib/mdnsResponder');
+
+const HOST_TOKEN_COOKIE = 'airbridge_host';
 
 function normalizeIpAddress(ip) {
   if (!ip) return '';
@@ -68,7 +71,122 @@ function isHostAddress(ip) {
   if (isLoopbackAddress(ip)) return true;
   const clean = ip.toLowerCase().replace(/^::ffff:/, '');
   const hostIps = getHostAddresses();
-  return hostIps.has(clean);
+  if (hostIps.has(clean)) return true;
+  return isDockerGatewayAddress(clean);
+}
+
+function isRunningInDocker() {
+  try {
+    fs.accessSync('/.dockerenv');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isDockerGatewayAddress(ip) {
+  if (!isRunningInDocker() || !ip) return false;
+  try {
+    const interfaces = os.networkInterfaces();
+    for (const name of Object.keys(interfaces)) {
+      for (const iface of interfaces[name] || []) {
+        if (!iface || iface.internal || !iface.address || !iface.netmask) {
+          continue;
+        }
+        if (iface.family !== 'IPv4' && iface.family !== 4) continue;
+        const addr = iface.address.split('.').map(Number);
+        const mask = iface.netmask.split('.').map(Number);
+        const peer = ip.split('.').map(Number);
+        if (addr.length !== 4 || mask.length !== 4 || peer.length !== 4) {
+          continue;
+        }
+        const sameSubnet = addr.every(
+          (octet, idx) => (octet & mask[idx]) === (peer[idx] & mask[idx]),
+        );
+        if (!sameSubnet) continue;
+        const gateway = addr.map((octet, idx) =>
+          idx === 3 ? (octet & mask[idx]) + 1 : octet & mask[idx],
+        );
+        if (gateway.join('.') === ip) return true;
+      }
+    }
+  } catch {}
+  return false;
+}
+
+function tokensMatch(candidate, expected) {
+  if (typeof candidate !== 'string' || typeof expected !== 'string') {
+    return false;
+  }
+  const tokenBuf = Buffer.from(candidate, 'utf8');
+  const secretBuf = Buffer.from(expected, 'utf8');
+  return (
+    tokenBuf.length === secretBuf.length &&
+    crypto.timingSafeEqual(tokenBuf, secretBuf)
+  );
+}
+
+function requestPathname(req) {
+  const raw = (req && (req.originalUrl || req.url)) || '';
+  const pathOnly = String(raw).split('?')[0];
+  return pathOnly;
+}
+
+function allowsQueryHostToken(req) {
+  const pathname = requestPathname(req);
+  return (
+    pathname === '/api/office/pairing-events' ||
+    pathname.endsWith('/pairing-events')
+  );
+}
+
+function extractHostToken(req) {
+  if (!req) return '';
+  const headerToken =
+    req.headers && typeof req.headers['x-airbridge-host-token'] === 'string'
+      ? req.headers['x-airbridge-host-token']
+      : '';
+  if (headerToken) return headerToken;
+  const cookieToken = getCookie(
+    req.headers && req.headers.cookie,
+    HOST_TOKEN_COOKIE,
+  );
+  if (cookieToken) return cookieToken;
+  if (
+    allowsQueryHostToken(req) &&
+    req.query &&
+    typeof req.query.hostToken === 'string'
+  ) {
+    return req.query.hostToken;
+  }
+  return '';
+}
+
+function hasForwardedClientHeaders(req) {
+  const headers = (req && req.headers) || {};
+  return Boolean(
+    headers['x-forwarded-for'] ||
+    headers['x-forwarded-host'] ||
+    headers['x-real-ip'] ||
+    headers.forwarded,
+  );
+}
+
+function requestHostHeaderIsLocal(req) {
+  const rawHost = req && req.headers ? req.headers.host : '';
+  if (!rawHost) return true;
+  const parsed = parseRequestHostHeader(rawHost);
+  if (!parsed) return false;
+  return isAllowedLocalHostname(parsed.host, parsed.isIpv6);
+}
+
+function setHostTokenCookie(res, token) {
+  if (!res || typeof res.cookie !== 'function' || !token) return;
+  res.cookie(HOST_TOKEN_COOKIE, token, {
+    httpOnly: true,
+    sameSite: 'strict',
+    path: '/',
+  });
 }
 
 /**
@@ -82,22 +200,19 @@ function isHostRequest(req, requireToken = false) {
     return false;
   }
 
-  const token =
-    (req.headers && req.headers['x-airbridge-host-token']) ||
-    (req.query && req.query.hostToken);
-
-  if (typeof token === 'string') {
-    const tokenBuf = Buffer.from(token, 'utf8');
-    const secretBuf = Buffer.from(BOOT_HOST_SECRET, 'utf8');
-    if (
-      tokenBuf.length === secretBuf.length &&
-      crypto.timingSafeEqual(tokenBuf, secretBuf)
-    ) {
-      return true;
-    }
+  const token = extractHostToken(req);
+  if (tokensMatch(token, BOOT_HOST_SECRET)) {
+    return true;
   }
 
   if (requireToken) {
+    return false;
+  }
+
+  if (hasForwardedClientHeaders(req)) {
+    return false;
+  }
+  if (!requestHostHeaderIsLocal(req)) {
     return false;
   }
 
@@ -567,6 +682,8 @@ module.exports = {
   isLoopbackAddress,
   isHostAddress,
   isHostRequest,
+  HOST_TOKEN_COOKIE,
+  setHostTokenCookie,
   getHostAddresses,
   parseConfiguredOrigin,
   configureOriginSettings,

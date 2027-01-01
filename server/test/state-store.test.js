@@ -488,7 +488,7 @@ describe('State Persistence & Atomic Concurrency', () => {
     }
   });
 
-  it('generates initial 4-digit Room PINs independently of Math.random()', () => {
+  it('generates initial 6-digit Room PINs independently of Math.random()', () => {
     const originalRandom = Math.random;
     Math.random = () => 0.1372; // Would deterministically produce '2234' with Math.random
     const tempDirs = [];
@@ -501,9 +501,9 @@ describe('State Persistence & Atomic Concurrency', () => {
         tempDirs.push(tempDir);
         const store = new StateStore({ appDataDir: tempDir });
         const pin = store.getState().officeSecurity.pin;
-        assert.match(pin, /^[1-9]\d{3}$/);
+        assert.match(pin, /^[1-9]\d{5}$/);
         const numericPin = Number(pin);
-        assert.ok(numericPin >= 1000 && numericPin <= 9999);
+        assert.ok(numericPin >= 100000 && numericPin <= 999999);
         pins.push(pin);
       }
 

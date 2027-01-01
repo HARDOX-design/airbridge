@@ -438,8 +438,7 @@ function buildProbeWsUrl(resolveUrl: (path: string) => string): string {
   const hostToken = getHostToken();
   const pin = getOfficePin();
   const pinPart = !sessionToken && !hostToken && pin ? `&pin=${encodeURIComponent(pin)}` : '';
-  const hostTokenPart = hostToken ? `&hostToken=${encodeURIComponent(hostToken)}` : '';
-  return `${endpoint}?id=${encodeURIComponent(getDeviceId())}&name=${encodeURIComponent(getDeviceName())}${pinPart}${hostTokenPart}`;
+  return `${endpoint}?id=${encodeURIComponent(getDeviceId())}&name=${encodeURIComponent(getDeviceName())}${pinPart}`;
 }
 
 function probeWebSocketHandshake(

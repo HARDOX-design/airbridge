@@ -232,7 +232,7 @@ Accepts `?id=`, `?deviceId=`, or `X-Device-Id` for persistent device IDs and `?n
 - **Transport & auth**: Self-signed ECDSA P-256 TLS 1.2+ (`<dataDir>/tls/`, `key.pem` mode `0600`), constant-time PIN/host-token comparisons, HMAC-SHA256 cookies, versioned session rotation on PIN change, and per-IP rate limits.
 - **Updates**: Auto-updater only allows HTTPS requests and redirects to `api.github.com`, `github.com`, `objects.githubusercontent.com`, and `release-assets.githubusercontent.com`, caps metadata/download sizes, enforces a `60s` download timeout, verifies `SHA256SUMS.txt` before extracting, and swaps binaries atomically.
 - **Static assets**: Blocks dot-prefixed segments inside `publicDir` / embedded FS while allowing dot-prefixed parent directories such as `~/.cache/airbridge/...` on Linux.
-- **Loopback host detection**: Requests carrying `X-Airbridge-Simulated-Peer` are treated as non-host peers for testing.
+- **Host detection**: Loopback and the host machine's own interface addresses are treated as host. Requests carrying `X-Airbridge-Simulated-Peer` or forwarded-client headers are treated as non-host peers.
 
 ## Not Ported Yet (Contributions Welcome)
 

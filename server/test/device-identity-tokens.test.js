@@ -183,7 +183,7 @@ describe('Cryptographic Device Identity Tokens for Targeted Access', () => {
       const altLoopback = await canBindAltLoopback(port1);
       const peerBIp = altLoopback ? '127.0.0.2' : '127.0.0.1';
 
-      // 1. Peer A connects to /api/info and receives a signed HttpOnly, SameSite=Lax device cookie
+      // 1. Peer A connects to /api/info and receives a signed HttpOnly, SameSite=Strict device cookie
       const infoRes = await httpRequest({
         port: port1,
         localAddress: '127.0.0.1',
@@ -197,7 +197,7 @@ describe('Cryptographic Device Identity Tokens for Targeted Access', () => {
       );
       assert.ok(rawDeviceCookie, 'Expected airbridge_device Set-Cookie header');
       assert.match(rawDeviceCookie, /HttpOnly/i);
-      assert.match(rawDeviceCookie, /SameSite=Lax/i);
+      assert.match(rawDeviceCookie, /SameSite=Strict/i);
       assert.ok(infoData.deviceId && infoData.deviceId.startsWith('dev_'));
       assert.ok(infoData.deviceToken);
 

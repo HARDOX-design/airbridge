@@ -643,7 +643,7 @@ describe('Security & Auth Unit Tests', () => {
   });
 
   describe('CSPRNG Room PIN Generation', () => {
-    it('generateRoomPin returns 4-digit strings in 1000-9999 independently of Math.random()', () => {
+    it('generateRoomPin returns 6-digit strings in 100000-999999 independently of Math.random()', () => {
       const originalRandom = Math.random;
       Math.random = () => 0.1372; // Would deterministically produce '2234' with Math.random
       try {
@@ -651,9 +651,9 @@ describe('Security & Auth Unit Tests', () => {
         for (let i = 0; i < 50; i++) {
           const pin = generateRoomPin();
           assert.equal(typeof pin, 'string');
-          assert.match(pin, /^[1-9]\d{3}$/);
+          assert.match(pin, /^[1-9]\d{5}$/);
           const numericPin = Number(pin);
-          assert.ok(numericPin >= 1000 && numericPin <= 9999);
+          assert.ok(numericPin >= 100000 && numericPin <= 999999);
           pins.push(pin);
         }
         assert.ok(
@@ -669,7 +669,7 @@ describe('Security & Auth Unit Tests', () => {
       }
     });
 
-    it('POST /api/office/configure regenerates 4-digit PINs independently of Math.random()', async () => {
+    it('POST /api/office/configure regenerates 6-digit PINs independently of Math.random()', async () => {
       const state = {
         officeSecurity: { enabled: true, pin: '1234', requireApproval: false },
         approvedDevices: [],
@@ -714,9 +714,9 @@ describe('Security & Auth Unit Tests', () => {
           const data = await res.json();
           const pin = data.officeSecurity.pin;
           assert.equal(typeof pin, 'string');
-          assert.match(pin, /^[1-9]\d{3}$/);
+          assert.match(pin, /^[1-9]\d{5}$/);
           const numericPin = Number(pin);
-          assert.ok(numericPin >= 1000 && numericPin <= 9999);
+          assert.ok(numericPin >= 100000 && numericPin <= 999999);
           pins.push(pin);
         }
 
