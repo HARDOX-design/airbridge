@@ -67,9 +67,13 @@ func TestStoreBundleReceiveFilterAndPersistence(t *testing.T) {
 		t.Fatalf("expected 1 path-matched link, got %+v", got)
 	}
 
-	// 5. ConsumeDownload and ConsumeUpload + exhaustion.
-	if _, err := st.ConsumeDownload(bundle.Token); err != nil {
+	// 5. ConsumeDownloadWithRange/FinishDownloadWithLease and ConsumeUpload + exhaustion.
+	_, lease, err := st.ConsumeDownloadWithRange(bundle.Token, "192.168.1.50", nil)
+	if err != nil {
 		t.Fatalf("consume download failed: %v", err)
+	}
+	if res, ok := st.FinishDownloadWithLease(lease, true, true); !ok || !res.DownloadCompleted {
+		t.Fatalf("finish download failed: ok=%v res=%+v", ok, res)
 	}
 	if _, err := st.ConsumeUpload(recv.Token); err != nil {
 		t.Fatalf("consume upload failed: %v", err)
@@ -111,7 +115,7 @@ func TestApprovalFlowAndSSECleanup(t *testing.T) {
 	}
 
 	idx1 := 1
-	guestReq, _, err := st.CreateAccessRequestWithPolicy(link.Token, "192.168.1.50", "iPhone", "download", &idx1, "f2.txt (5 B)", nil, false)
+	guestReq, _, err := st.CreateAccessRequestWithPolicyAndPath(link.Token, "192.168.1.50", "iPhone", "download", &idx1, "", "f2.txt (5 B)", nil, false)
 	if err != nil || guestReq.Status != "pending" || guestReq.ApprovalToken != "" {
 		t.Fatalf("expected pending request, got %+v err=%v", guestReq, err)
 	}
@@ -127,17 +131,17 @@ func TestApprovalFlowAndSSECleanup(t *testing.T) {
 	}
 
 	// Token valid for matching IP + action + itemIndex=1, rejected for mismatched values.
-	if !st.VerifyApprovalToken(polled.ApprovalToken, link.ID, "192.168.1.50", "download", &idx1) {
+	if !st.VerifyApprovalTokenWithPath(polled.ApprovalToken, link.ID, "192.168.1.50", "download", &idx1, "") {
 		t.Fatal("expected approval token to verify for matching scope")
 	}
 	idx0 := 0
-	if st.VerifyApprovalToken(polled.ApprovalToken, link.ID, "192.168.1.50", "download", &idx0) {
+	if st.VerifyApprovalTokenWithPath(polled.ApprovalToken, link.ID, "192.168.1.50", "download", &idx0, "") {
 		t.Fatal("expected approval token to reject wrong itemIndex")
 	}
-	if st.VerifyApprovalToken(polled.ApprovalToken, link.ID, "192.168.1.99", "download", &idx1) {
+	if st.VerifyApprovalTokenWithPath(polled.ApprovalToken, link.ID, "192.168.1.99", "download", &idx1, "") {
 		t.Fatal("expected approval token to reject wrong IP")
 	}
-	if st.VerifyApprovalToken(polled.ApprovalToken, link.ID, "192.168.1.50", "upload", &idx1) {
+	if st.VerifyApprovalTokenWithPath(polled.ApprovalToken, link.ID, "192.168.1.50", "upload", &idx1, "") {
 		t.Fatal("expected approval token to reject wrong action")
 	}
 

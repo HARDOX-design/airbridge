@@ -23,7 +23,7 @@ All beta archives include the latest embedded React UI (all 8 languages) plus `a
 ### Prerequisites
 
 - **Go**: `1.25` or newer (tested with `go1.27.4` on macOS arm64).
-- **Node.js `>= 20`**: Only needed if you want to rebuild the React frontend (`frontend/`).
+- **Node.js `>= 22`**: Only needed if you want to rebuild the React frontend (`frontend/`).
 
 ### Run Side-by-Side (Does Not Touch Port `5050`)
 

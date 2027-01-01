@@ -26,6 +26,7 @@ const ALL_CAPABILITY_KEYS: ServerCapabilityKey[] = [
   'openInFinder',
   'folderPicker',
   'openUrl',
+  'iosShortcutShare',
 ];
 
 describe('serverCapabilities defaults and lookup', () => {

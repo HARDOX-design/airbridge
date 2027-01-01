@@ -3369,6 +3369,11 @@ const sharedInfoOptions = {
     formatHostClipboardStatus(probeOsClipboardCapabilities()),
   getHostClipboardSyncPolicy,
   getRemoteInputCapabilities: () => getOsInputController().getCapabilities(),
+  getGlobalRevokeHotkeyActive: () =>
+    Boolean(
+      trayController?.isReady() &&
+      trayController.getCapabilities()?.globalRevokeHotkey === true,
+    ),
 };
 
 const buildServerInfo = createServerInfoBuilder(sharedInfoOptions);
@@ -3407,6 +3412,7 @@ function getTrayStateSnapshot() {
     },
     roomSettings: {
       allowClipboard,
+      allowRemoteInput: state.roomSettings?.allowRemoteInput === true,
     },
     officeSecurity: {
       enabled: isSecEnabled,
@@ -3459,6 +3465,40 @@ async function updateRoomClipboardSetting(allowClipboard) {
   return state.roomSettings.allowClipboard;
 }
 
+async function revokeRemoteInputSetting() {
+  const state = stateStore.getState();
+  if (!state.roomSettings || typeof state.roomSettings !== 'object') {
+    state.roomSettings = {
+      roomName: 'AirBridge Room',
+      maxParticipants: 0,
+      allowUploads: true,
+      allowChat: true,
+      allowClipboard: true,
+      collisionPolicy: 'auto_suffix',
+      requireReceiveReview: false,
+      allowRemoteMediaControl: false,
+      allowRemoteInput: false,
+    };
+  }
+  const wasEnabled = state.roomSettings.allowRemoteInput === true;
+  state.roomSettings.allowRemoteInput = false;
+  getOsInputController().shutdown();
+  notifyHostRemoteInputActivity({
+    active: false,
+    kind: 'disabled_by_host',
+    force: true,
+  });
+  if (wasEnabled) {
+    await stateStore.save();
+    broadcast({
+      type: 'room_settings_updated',
+      roomSettings: state.roomSettings,
+    });
+  }
+  trayController.scheduleRefresh();
+  return false;
+}
+
 const trayController = createTrayController({
   getPort: () => activeHttpPort,
   appDataDir: stateStore.appDataDir,
@@ -3472,6 +3512,7 @@ const trayController = createTrayController({
   shareClipboardText: shareHostClipboardText,
   updateHostClipboardSync: updateHostClipboardSyncPolicy,
   updateRoomClipboard: updateRoomClipboardSetting,
+  revokeRemoteInput: revokeRemoteInputSetting,
 });
 
 const serverLifecycle = createServerLifecycleManager({

@@ -407,4 +407,109 @@ describe('DirectDropBatchSaver', () => {
     await saver.abortPartialFile('temp.bin');
     assert.equal(saver.getPartialOffset('temp.bin'), 0);
   });
+
+  it('handles abort, reader.cancel error suppression, empty chunks, and lock release in appendPartialStream', async () => {
+    const saver = new DirectDropBatchSaver({
+      mode: 'direct',
+      triggerDownload: () => {},
+    });
+
+    const initialOffset = await saver.appendPartialChunk('resume.bin', new Uint8Array([1, 2, 3]));
+    assert.equal(initialOffset, 3);
+
+    let streamCanceled = false;
+    const abortController = new AbortController();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(0));
+        controller.enqueue(new Uint8Array([4, 5]));
+        controller.enqueue(new Uint8Array([6, 7]));
+        controller.close();
+      },
+      cancel() {
+        streamCanceled = true;
+        return Promise.reject(new Error('cancel failed'));
+      },
+    });
+
+    const progress: number[] = [];
+    await assert.rejects(
+      () =>
+        saver.appendPartialStream('resume.bin', stream, {
+          signal: abortController.signal,
+          onProgress: (n) => {
+            progress.push(n);
+            abortController.abort();
+          },
+        }),
+      (err: unknown) => err instanceof Error && err.name === 'AbortError'
+    );
+
+    assert.deepEqual(progress, [5]);
+    assert.equal(streamCanceled, true);
+    assert.equal(stream.locked, false);
+    assert.equal(saver.savedFileCount, 0);
+    assert.equal(saver.getPartialOffset('resume.bin'), 5);
+  });
+
+  it('handles empty chunks, abort, reader.cancel error suppression, and lock release in saveStream fallback branch', async () => {
+    const downloads: { filename: string; size: number }[] = [];
+    const saver = new DirectDropBatchSaver({
+      mode: 'zip',
+      folderName: 'bundle',
+      triggerDownload: (blob, filename) => downloads.push({ filename, size: blob.size }),
+    });
+
+    const progress: number[] = [];
+    const normalStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(0));
+        controller.enqueue(new TextEncoder().encode('abc'));
+        controller.enqueue(new Uint8Array(0));
+        controller.enqueue(new TextEncoder().encode('defg'));
+        controller.close();
+      },
+    });
+
+    const saved = await saver.saveStream('bundle/note.txt', normalStream, {
+      onProgress: (n) => progress.push(n),
+    });
+    assert.equal(saved.bytes, 7);
+    assert.deepEqual(progress, [3, 7]);
+    assert.equal(normalStream.locked, false);
+    assert.equal(saver.savedFileCount, 1);
+
+    let streamCanceled = false;
+    const abortController = new AbortController();
+    const abortingStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2]));
+        controller.enqueue(new Uint8Array([3, 4]));
+        controller.close();
+      },
+      cancel() {
+        streamCanceled = true;
+        return Promise.reject(new Error('cancel failed'));
+      },
+    });
+
+    const abortProgress: number[] = [];
+    await assert.rejects(
+      () =>
+        saver.saveStream('bundle/aborted.bin', abortingStream, {
+          signal: abortController.signal,
+          onProgress: (n) => {
+            abortProgress.push(n);
+            abortController.abort();
+          },
+        }),
+      (err: unknown) => err instanceof Error && err.name === 'AbortError'
+    );
+
+    assert.deepEqual(abortProgress, [2]);
+    assert.equal(streamCanceled, true);
+    assert.equal(abortingStream.locked, false);
+    assert.equal(saver.savedFileCount, 1);
+    assert.equal(downloads.length, 0);
+  });
 });

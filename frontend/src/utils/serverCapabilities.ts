@@ -28,6 +28,7 @@ export interface ServerCapabilities {
   remoteHostCommands?: boolean;
   remoteHostCommandPresets?: RemoteHostCommandPresetId[];
   remoteInputControl?: boolean | RemoteInputCapability;
+  iosShortcutShare?: boolean;
 }
 
 export type ServerCapabilityKey = Exclude<

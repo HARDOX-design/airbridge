@@ -223,12 +223,13 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const [unlockedFilename, setUnlockedFilename] = useState('');
   const [expandedEncryptItemIndex, setExpandedEncryptItemIndex] = useState<number | null>(null);
   const [expandedBundleFolderIndex, setExpandedBundleFolderIndex] = useState<number | null>(null);
+  const [folderPathsByScope, setFolderPathsByScope] = useState<Record<string, string>>({});
+  const [expandedFolderEncryptTarget, setExpandedFolderEncryptTarget] = useState<{
+    itemIndex: number | null;
+    path: string;
+  } | null>(null);
   const [unlockedBundleItems, setUnlockedBundleItems] = useState<Record<number, string>>({});
   const [unlockedFolderEntries, setUnlockedFolderEntries] = useState<Record<string, string>>({});
-  const [lastUnlockedFolderEntry, setLastUnlockedFolderEntry] = useState<{
-    key: string;
-    seq: number;
-  } | null>(null);
   const [isPreflighting, setIsPreflighting] = useState(false);
   const [downloadError, setDownloadError] = useState('');
 
@@ -260,6 +261,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     pendingDecryptPassphraseRef.current = '';
     setPendingApproval(null);
     setApprovedDecrypt(null);
+    setExpandedFolderEncryptTarget(null);
     setVerified(false);
     setPinError(message);
     setPinErrorIsFallback(false);
@@ -282,7 +284,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       if (subPath) {
         const unlockKey = `${itemIndex ?? 'root'}:${subPath}`;
         setUnlockedFolderEntries((prev) => ({ ...prev, [unlockKey]: decryptedName }));
-        setLastUnlockedFolderEntry((prev) => ({ key: unlockKey, seq: (prev?.seq ?? 0) + 1 }));
+        setExpandedFolderEncryptTarget((prev) =>
+          prev && prev.itemIndex === itemIndex && prev.path === subPath ? null : prev
+        );
       } else if (itemIndex !== null) {
         setUnlockedBundleItems((prev) => ({ ...prev, [itemIndex]: decryptedName }));
         setExpandedEncryptItemIndex((prev) => (prev === itemIndex ? null : prev));
@@ -399,9 +403,10 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     setUnlockedFilename('');
     setExpandedEncryptItemIndex(null);
     setExpandedBundleFolderIndex(null);
+    setFolderPathsByScope({});
+    setExpandedFolderEncryptTarget(null);
     setUnlockedBundleItems({});
     setUnlockedFolderEntries({});
-    setLastUnlockedFolderEntry(null);
     setDownloadError('');
     setPinError('');
     setPinErrorIsFallback(false);
@@ -620,6 +625,8 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       setPassphrase('');
       setPreviewTarget(null);
       setExpandedBundleFolderIndex(null);
+      setFolderPathsByScope({});
+      setExpandedFolderEncryptTarget(null);
       setMeta(null);
       setErrorState(nextError);
     },
@@ -746,6 +753,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
             setApprovedDecrypt(null);
             setPreviewTarget(null);
             setExpandedBundleFolderIndex(null);
+            setExpandedFolderEncryptTarget(null);
             setVerified(false);
             setAccessToken('');
             setPinInput('');
@@ -1279,6 +1287,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         pendingDecryptPassphraseRef.current = '';
         setPendingApproval(null);
         setApprovedDecrypt(null);
+        setExpandedFolderEncryptTarget(null);
         setPassphrase('');
         setApprovalFeedback(t('shareDownload.approvalDeclined'));
         setApprovalFeedbackIsFallback(false);
@@ -1289,6 +1298,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         pendingDecryptPassphraseRef.current = '';
         setPendingApproval(null);
         setApprovedDecrypt(null);
+        setExpandedFolderEncryptTarget(null);
         setPassphrase('');
         setApprovalFeedback(t('shareDownload.approvalTimedOut'));
         setApprovalFeedbackIsFallback(false);
@@ -1543,12 +1553,53 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     });
   };
 
+  const handleNavigateFolderPath = useCallback(
+    (itemIndex: number | null, nextPath: string) => {
+      const scopeKey = itemIndex === null ? 'root' : String(itemIndex);
+      setFolderPathsByScope((prev) =>
+        (prev[scopeKey] ?? '') === nextPath ? prev : { ...prev, [scopeKey]: nextPath }
+      );
+      if (expandedFolderEncryptTarget && expandedFolderEncryptTarget.itemIndex === itemIndex) {
+        setExpandedFolderEncryptTarget(null);
+        setPassphrase('');
+      }
+      setDecryptError('');
+    },
+    [expandedFolderEncryptTarget, setDecryptError, setPassphrase]
+  );
+
+  const handleExpandFolderEncrypt = useCallback(
+    (itemIndex: number | null, entryPath: string) => {
+      const isSwitchingTarget =
+        expandedEncryptItemIndex !== null ||
+        (expandedFolderEncryptTarget !== null &&
+          (expandedFolderEncryptTarget.itemIndex !== itemIndex ||
+            expandedFolderEncryptTarget.path !== entryPath));
+      if (isSwitchingTarget) {
+        setPassphrase('');
+      }
+      setExpandedEncryptItemIndex(null);
+      setExpandedFolderEncryptTarget({ itemIndex, path: entryPath });
+      setDecryptError('');
+      setApprovalFeedback('');
+      setApprovalFeedbackIsFallback(false);
+    },
+    [expandedEncryptItemIndex, expandedFolderEncryptTarget, setDecryptError, setPassphrase]
+  );
+
+  const handleDismissFolderEncrypt = useCallback(() => {
+    setExpandedFolderEncryptTarget(null);
+    setDecryptError('');
+    setPassphrase('');
+  }, [setDecryptError, setPassphrase]);
+
   const handleFolderUnauthorized = useCallback(() => {
     pendingDecryptPassphraseRef.current = '';
     setPendingApproval(null);
     setApprovedDecrypt(null);
     setPreviewTarget(null);
     setExpandedBundleFolderIndex(null);
+    setExpandedFolderEncryptTarget(null);
     setMeta((prev) => (prev ? { ...prev, requirePin: true } : prev));
     setVerified(false);
     setAccessToken('');
@@ -1567,6 +1618,8 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       );
       setPreviewTarget(null);
       setExpandedBundleFolderIndex(null);
+      setFolderPathsByScope({});
+      setExpandedFolderEncryptTarget(null);
       setMeta(null);
       setErrorState({
         status:
@@ -1724,7 +1777,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const handleCancelPendingApproval = useCallback(() => {
     pendingDecryptPassphraseRef.current = '';
     setPendingApproval(null);
-  }, []);
+    setExpandedFolderEncryptTarget(null);
+    setPassphrase('');
+  }, [setPassphrase]);
   const pendingApprovalAnnouncement = pendingApproval
     ? `${t('shareDownload.waitingApproval')}. ${
         pendingApproval.action === 'upload'
@@ -2917,6 +2972,15 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                       mode={meta.mode}
                       verified={verified}
                       accessToken={accessToken}
+                      currentPath={folderPathsByScope.root ?? ''}
+                      onNavigatePath={(nextPath) => handleNavigateFolderPath(null, nextPath)}
+                      expandedEncryptPath={
+                        expandedFolderEncryptTarget?.itemIndex === null
+                          ? expandedFolderEncryptTarget.path
+                          : null
+                      }
+                      onExpandEncryptPath={(entryPath) => handleExpandFolderEncrypt(null, entryPath)}
+                      onDismissEncrypt={handleDismissFolderEncrypt}
                       autoAccept={meta.autoAccept}
                       singleUse={meta.singleUse}
                       maxDownloads={meta.maxDownloads}
@@ -2935,7 +2999,6 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                       decryptingItemIndex={decryptingItemIndex}
                       decryptingSubPath={decryptingSubPath}
                       unlockedEntries={unlockedFolderEntries}
-                      lastUnlockedEntry={lastUnlockedFolderEntry}
                       onCancelDecrypt={cancelDecrypt}
                       onPreviewEntry={(entry) =>
                         openPreviewTarget({
@@ -3083,11 +3146,16 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                                     type="button"
                                     aria-expanded={isFolderExpanded}
                                     aria-label={t('shareDownload.browseFolderAria', { name: item.name })}
-                                    onClick={() =>
-                                      setExpandedBundleFolderIndex((prev) =>
-                                        prev === item.index ? null : item.index
-                                      )
-                                    }
+                                    onClick={() => {
+                                      if (expandedBundleFolderIndex === item.index) {
+                                        if (expandedFolderEncryptTarget?.itemIndex === item.index) {
+                                          handleDismissFolderEncrypt();
+                                        }
+                                        setExpandedBundleFolderIndex(null);
+                                      } else {
+                                        setExpandedBundleFolderIndex(item.index);
+                                      }
+                                    }}
                                     className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] shrink-0"
                                     data-testid={`share-bundle-browse-${item.index}`}
                                   >
@@ -3128,7 +3196,11 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                                         isSingleUseCompleted
                                       }
                                       onClick={() => {
+                                        if (expandedFolderEncryptTarget !== null) {
+                                          setPassphrase('');
+                                        }
                                         setExpandedEncryptItemIndex(item.index);
+                                        setExpandedFolderEncryptTarget(null);
                                         setDecryptError('');
                                         setApprovalFeedback('');
                                       }}
@@ -3168,6 +3240,19 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                                 mode={meta.mode}
                                 verified={verified}
                                 accessToken={accessToken}
+                                currentPath={folderPathsByScope[String(item.index)] ?? ''}
+                                onNavigatePath={(nextPath) =>
+                                  handleNavigateFolderPath(item.index, nextPath)
+                                }
+                                expandedEncryptPath={
+                                  expandedFolderEncryptTarget?.itemIndex === item.index
+                                    ? expandedFolderEncryptTarget.path
+                                    : null
+                                }
+                                onExpandEncryptPath={(entryPath) =>
+                                  handleExpandFolderEncrypt(item.index, entryPath)
+                                }
+                                onDismissEncrypt={handleDismissFolderEncrypt}
                                 autoAccept={meta.autoAccept}
                                 singleUse={meta.singleUse}
                                 maxDownloads={meta.maxDownloads}
@@ -3186,7 +3271,6 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                                 decryptingItemIndex={decryptingItemIndex}
                                 decryptingSubPath={decryptingSubPath}
                                 unlockedEntries={unlockedFolderEntries}
-                                lastUnlockedEntry={lastUnlockedFolderEntry}
                                 onCancelDecrypt={cancelDecrypt}
                                 onPreviewEntry={(entry) =>
                                   openPreviewTarget({

@@ -47,6 +47,11 @@ export interface ShareFolderBrowserProps {
   mode: ShareLinkMode;
   verified: boolean;
   accessToken: string;
+  currentPath: string;
+  onNavigatePath: (nextPath: string) => void;
+  expandedEncryptPath: string | null;
+  onExpandEncryptPath: (entryPath: string) => void;
+  onDismissEncrypt: () => void;
   autoAccept: boolean;
   singleUse: boolean;
   maxDownloads: number | null | undefined;
@@ -65,7 +70,6 @@ export interface ShareFolderBrowserProps {
   decryptingItemIndex: number | null;
   decryptingSubPath: string | null;
   unlockedEntries: Record<string, string>;
-  lastUnlockedEntry?: { key: string; seq: number } | null;
   onCancelDecrypt: () => void;
   onPreviewEntry: (entry: ShareFolderEntry) => void;
   onDownloadEntry: (entry: ShareFolderEntry) => void;
@@ -97,6 +101,11 @@ export const ShareFolderBrowser: React.FC<ShareFolderBrowserProps> = ({
   mode,
   verified,
   accessToken,
+  currentPath,
+  onNavigatePath,
+  expandedEncryptPath,
+  onExpandEncryptPath,
+  onDismissEncrypt,
   autoAccept,
   singleUse,
   maxDownloads,
@@ -115,7 +124,6 @@ export const ShareFolderBrowser: React.FC<ShareFolderBrowserProps> = ({
   decryptingItemIndex,
   decryptingSubPath,
   unlockedEntries,
-  lastUnlockedEntry = null,
   onCancelDecrypt,
   onPreviewEntry,
   onDownloadEntry,
@@ -125,9 +133,7 @@ export const ShareFolderBrowser: React.FC<ShareFolderBrowserProps> = ({
   t,
   compact = false,
 }) => {
-  const [currentPath, setCurrentPath] = useState('');
   const [reloadNonce, setReloadNonce] = useState(0);
-  const [expandedEncryptPath, setExpandedEncryptPath] = useState<string | null>(null);
   const [fetchResult, setFetchResult] = useState<{
     key: string;
     entries: ShareFolderEntry[];
@@ -138,22 +144,7 @@ export const ShareFolderBrowser: React.FC<ShareFolderBrowserProps> = ({
   const [prevScopeKey, setPrevScopeKey] = useState(scopeKey);
   if (scopeKey !== prevScopeKey) {
     setPrevScopeKey(scopeKey);
-    setCurrentPath('');
-    setExpandedEncryptPath(null);
     setFetchResult(null);
-  }
-
-  const lastUnlockedSeq = lastUnlockedEntry?.seq ?? 0;
-  const [prevLastUnlockedSeq, setPrevLastUnlockedSeq] = useState(lastUnlockedSeq);
-  if (lastUnlockedSeq !== prevLastUnlockedSeq) {
-    setPrevLastUnlockedSeq(lastUnlockedSeq);
-    if (
-      lastUnlockedEntry &&
-      expandedEncryptPath !== null &&
-      lastUnlockedEntry.key === `${itemIndex ?? 'root'}:${expandedEncryptPath}`
-    ) {
-      setExpandedEncryptPath(null);
-    }
   }
 
   const requestKey = `${scopeKey}:${currentPath}:${accessToken}:${reloadNonce}`;
@@ -229,9 +220,7 @@ export const ShareFolderBrowser: React.FC<ShareFolderBrowserProps> = ({
   );
 
   const navigateToPath = (nextPath: string) => {
-    setCurrentPath(nextPath);
-    setExpandedEncryptPath(null);
-    onClearDecryptError();
+    onNavigatePath(nextPath);
   };
 
   const testIdSuffix = itemIndex !== null ? `item-${itemIndex}` : 'root';
@@ -488,8 +477,7 @@ export const ShareFolderBrowser: React.FC<ShareFolderBrowserProps> = ({
                             isSingleUseCompleted
                           }
                           onClick={() => {
-                            setExpandedEncryptPath(entry.path);
-                            onClearDecryptError();
+                            onExpandEncryptPath(entry.path);
                           }}
                           className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] shrink-0"
                           aria-label={t('shareDownload.unlockItemAria', { name: displayName })}
@@ -545,11 +533,8 @@ export const ShareFolderBrowser: React.FC<ShareFolderBrowserProps> = ({
                     downloadingStageLabel={t('shareDownload.downloadingEncrypted')}
                     surfaceBackground={compact ? 'var(--surface)' : 'var(--surface-alt)'}
                     formClassName="mt-2.5 flex flex-col gap-2"
-                    onDismiss={() => {
-                      setExpandedEncryptPath(null);
-                      onClearDecryptError();
-                    }}
-                    dismissDisabled={isRequestingAccess}
+                    onDismiss={onDismissEncrypt}
+                    dismissDisabled={decryptStage !== 'idle' || isRequestingAccess}
                     dismissTestId={`share-folder-decrypt-cancel-${entry.path}`}
                     formActions={
                       <>

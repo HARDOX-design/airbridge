@@ -34,7 +34,6 @@ import { loadLocaleCatalog } from '/src/i18n/locale.ts';
 import { NetworkTroubleshooterModal } from '/src/components/NetworkTroubleshooterModal.tsx';
 import { ShareDownloadPage } from '/src/components/ShareDownloadPage.tsx';
 import { ShareLinkModal } from '/src/components/ShareLinkModal.tsx';
-import { FolderBrowser } from '/src/components/FolderBrowser.tsx';
 import { FileTransfer } from '/src/components/FileTransfer.tsx';
 import { OfficeSecuritySettingsModal } from '/src/components/OfficeSecuritySettingsModal.tsx';
 import { StagingQueueCard } from '/src/components/StagingQueueCard.tsx';
@@ -724,33 +723,6 @@ function ColocatedLiveRegionsHarness() {
           },
         })
       )
-    );
-  }
-
-  if (flow === 'folder-browser') {
-    return React.createElement(
-      'main',
-      { className: 'min-h-screen p-6 max-w-2xl mx-auto', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
-      React.createElement('h1', { className: 'sr-only' }, 'Folder Browser'),
-      React.createElement(FolderBrowser, {
-        folder: {
-          name: 'ProjectDocs',
-          archivePath: '/api/download-folder/ProjectDocs',
-          totalBytes: 512000,
-          files: [
-            { name: 'report.pdf', size: 200000, path: '/uploads/ProjectDocs/report.pdf', isDirectory: false },
-            { name: 'budget.xlsx', size: 150000, path: '/uploads/ProjectDocs/budget.xlsx', isDirectory: false },
-            { name: 'notes.txt', size: 162000, path: '/uploads/ProjectDocs/notes.txt', isDirectory: false },
-          ],
-        },
-        getActiveDownload: () => undefined,
-        localDownloadTimings: {},
-        onBack: () => {},
-        onUpdateFolder: () => {},
-        onDownload: () => {},
-        onPreviewFile: () => {},
-        onDecryptFile: () => {},
-      })
     );
   }
 
@@ -2519,56 +2491,6 @@ async function testFileTransferSaveFolderError(browser, baseUrl) {
   }
 }
 
-async function testFolderBrowser(browser, baseUrl) {
-  console.log('Testing FolderBrowser (standalone)...');
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
-  try {
-    const page = await context.newPage();
-    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=folder-browser`);
-
-    assert.equal(await page.locator('[data-testid="live-announcer-polite"]').count(), 0);
-
-    const searchInput = page.getByLabel('Search files in ProjectDocs');
-    await searchInput.waitFor({ state: 'visible' });
-
-    // Pre-mounted sr-only role="status" element exists near the search bar
-    const searchStatusSelector = '[data-testid="folder-search-status"][role="status"][aria-live="polite"][aria-atomic="true"].sr-only';
-    assert.equal(await page.locator(searchStatusSelector).count(), 1);
-
-    // Metadata paragraph must NOT have aria-live
-    const metadataHasAriaLive = await page.evaluate(() => {
-      const paragraphs = Array.from(document.querySelectorAll('p'));
-      return paragraphs.some((p) => p.textContent?.includes('3 files') && p.hasAttribute('aria-live'));
-    });
-    assert.equal(metadataHasAriaLive, false, 'Metadata paragraph must not have aria-live');
-
-    // No announcement on initial render
-    await page.waitForTimeout(350);
-    assert.equal((await page.locator(searchStatusSelector).textContent()) || '', '');
-
-    await searchInput.fill('report');
-    // Debounced: should still be empty at 100ms
-    await page.waitForTimeout(100);
-    assert.equal((await page.locator(searchStatusSelector).textContent()) || '', '');
-
-    const matchText = await waitForStatusText(page, searchStatusSelector, '1 matching file');
-    assert.match(matchText, /1 matching file in ProjectDocs/);
-
-    await searchInput.fill('nonexistent');
-    const emptyText = await waitForStatusText(page, searchStatusSelector, 'No matching files');
-    assert.match(emptyText, /No matching files in ProjectDocs for "nonexistent"/);
-    await runAxeAudit(page, 'FolderBrowser (no matches)');
-
-    await page.getByRole('button', { name: 'Clear folder search' }).click();
-    const clearedText = await waitForStatusText(page, searchStatusSelector, 'Search cleared');
-    assert.match(clearedText, /Search cleared\. Showing all 3 files in ProjectDocs/);
-
-    console.log('  [PASS] FolderBrowser');
-  } finally {
-    await context.close();
-  }
-}
-
 async function testOfficeSecuritySettingsModal(browser, baseUrl) {
   console.log('Testing OfficeSecuritySettingsModal (standalone)...');
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
@@ -4006,7 +3928,6 @@ async function main() {
     await testShareLinkModalCustomCapAndErrors(browser, baseUrl);
     await testShareDownloadReceiveExhausted(browser, baseUrl);
     await testFileTransferSaveFolderError(browser, baseUrl);
-    await testFolderBrowser(browser, baseUrl);
     await testOfficeSecuritySettingsModal(browser, baseUrl);
     await testOfficeSecurityNetworkSettingsStates(browser, baseUrl);
     await testStagingQueueCard(browser, baseUrl);
@@ -4024,7 +3945,7 @@ async function main() {
     await server.close();
   }
 
-  console.log('\nAll 22 colocated live region and LiveAnnouncerProvider flows passed.');
+  console.log('\nAll 21 colocated live region and LiveAnnouncerProvider flows passed.');
 }
 
 main().catch((err) => {

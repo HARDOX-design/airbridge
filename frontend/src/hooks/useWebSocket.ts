@@ -318,6 +318,7 @@ export interface ServerInfo {
   isMac?: boolean;
   isLinux?: boolean;
   isHost?: boolean;
+  globalRevokeHotkeyActive?: boolean;
   directDropSupported?: boolean;
   skipClientUploadHash?: boolean;
   roomSettings?: RoomSettings;
@@ -2036,9 +2037,16 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               const now = Date.now();
               if (now - lastInputErrorToastAtRef.current >= 1500) {
                 lastInputErrorToastAtRef.current = now;
-                const code = data.code;
+                const errorPayload = {
+                  code: typeof data.code === 'string' ? data.code : undefined,
+                  reason: typeof data.reason === 'string' ? data.reason : undefined,
+                  message: typeof data.message === 'string' ? data.message : undefined,
+                };
                 void import('../utils/remoteInput').then(({ resolveInputErrorTranslationKey }) => {
-                  showToast(translate(getActiveLocale(), resolveInputErrorTranslationKey(code)), 'error');
+                  showToast(
+                    translate(getActiveLocale(), resolveInputErrorTranslationKey(errorPayload)),
+                    'error'
+                  );
                 });
               }
               break;

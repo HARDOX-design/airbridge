@@ -93,6 +93,7 @@ import { useWebSocket, deduplicateDevices, type ChatAttachment } from './hooks/u
 import type { ChatAttachmentUploadOptions } from './utils/chatAttachments';
 import { serverUrl } from './utils/serverUrl';
 import { getAuthHeaders } from './utils/device';
+import { getPairingApprovalCode } from './utils/verificationCode';
 import { usePeerPreferences } from './hooks/usePeerPreferences';
 import { getOfflineFavorites, resolvePeerLabel } from './utils/peerPreferences';
 import { ROOM_BROADCAST_CHANNEL, getMessageChannelId, getOfflineDmActivityIds } from './utils/chatChannels';
@@ -108,8 +109,11 @@ import { ShareLinksProvider } from './contexts/ShareLinksContext';
 import { useShareLinksContext } from './hooks/useShareLinksContext';
 import { useAutoSaveDrops } from './hooks/useAutoSaveDrops';
 import { useStagingQueue } from './hooks/useStagingQueue';
-import { evaluateStagingCapacity, summarizeStagedItems } from './utils/stagingQueue';
-import { formatByteCount } from './utils/formatDuration';
+import { evaluateStagingCapacity, formatRecipientSummary, summarizeStagedItems } from './utils/stagingQueue';
+import {
+  formatUploadValidationError,
+  validatePreUpload,
+} from './utils/uploadValidation';
 import { useTheme } from './hooks/useTheme';
 import { useAnnouncer } from './hooks/useAnnouncer';
 import { useStatusAnnouncement } from './hooks/useStatusAnnouncement';
@@ -142,7 +146,7 @@ import { createDirectDropEventGate, DIRECT_DROP_EVENT_NAME } from './utils/direc
 import { TransferManagerProvider } from './contexts/TransferManagerContext';
 import { useTransferManager } from './hooks/useTransferManager';
 import type { TransferEncryptedSource } from './utils/transferManager';
-import { isWebCryptoAvailable } from './utils/e2ee';
+import { buildHttpsSwitchUrl } from './utils/e2ee';
 import type {
   LaunchQueueLike,
   ShareQueryState,
@@ -1045,12 +1049,14 @@ const RoomDashboardContent: React.FC = () => {
   ) => {
     if (!items || (items as any).length === 0) return;
 
-    if (isOfficeLocked) {
-      showToast(t('app.roomLockedStage'), 'error');
-      return;
-    }
-    if (!serverInfo?.isHost && roomSettings.allowUploads === false) {
-      showToast(t('app.uploadsDisabledByHost'), 'error');
+    const precheck = validatePreUpload({
+      isOfficeLocked,
+      isHost: Boolean(serverInfo?.isHost),
+      allowUploads: roomSettings.allowUploads,
+      lockAction: 'stage',
+    });
+    if (!precheck.ok) {
+      showToast(formatUploadValidationError(precheck, t), 'error');
       return;
     }
 
@@ -1294,12 +1300,19 @@ const RoomDashboardContent: React.FC = () => {
     for (const req of pending) {
       if (!announcedApprovalIdsRef.current.has(req.id)) {
         announcedApprovalIdsRef.current.add(req.id);
+        const matchCode = getPairingApprovalCode(req.id, serverInfo?.tlsFingerprint);
+        const baseAnnouncement = t('app.connectionRequestAnnouncement', {
+          name: req.name,
+          ip: req.ip,
+        });
         announceAssertive(
-          t('app.connectionRequestAnnouncement', { name: req.name, ip: req.ip })
+          matchCode
+            ? `${baseAnnouncement} ${t('pairing.verifyCodeLabel')}: ${matchCode}.`
+            : baseAnnouncement
         );
       }
     }
-  }, [serverInfo?.isHost, serverInfo?.pendingApprovalRequests, announceAssertive, t]);
+  }, [serverInfo?.isHost, serverInfo?.pendingApprovalRequests, serverInfo?.tlsFingerprint, announceAssertive, t]);
 
   useEffect(() => {
     const currentIds = new Set(visiblePendingShareRequests.map((entry) => entry.request.id));
@@ -1475,18 +1488,30 @@ const RoomDashboardContent: React.FC = () => {
     };
   }, []);
 
-  const executeUpload = async (files: TraversedFile[], explicitTargetIds?: string[]): Promise<boolean> => {
+  const executeUpload = async (
+    files: TraversedFile[],
+    explicitTargetIds?: string[],
+    options?: { silent?: boolean },
+  ): Promise<boolean> => {
     if (!files || files.length === 0) return false;
 
-    if (encryptEnabled) {
-      if (!isWebCryptoAvailable()) {
-        showToast(t('app.encryptionRequiresHttps'), 'error');
-        return false;
+    const totalBytes = files.reduce((sum, item) => sum + (item.file.size || 0), 0);
+    const precheck = validatePreUpload({
+      isOfficeLocked,
+      isHost: Boolean(serverInfo?.isHost),
+      allowUploads: roomSettings.allowUploads,
+      lockAction: 'send',
+      totalBytes,
+      availableUploadBytes: serverInfo?.availableUploadBytes,
+      checkEncryption: true,
+      encryptEnabled,
+      encryptPassphrase,
+    });
+    if (!precheck.ok) {
+      if (!options?.silent) {
+        showToast(formatUploadValidationError(precheck, t), 'error');
       }
-      if (!encryptPassphrase) {
-        showToast(t('app.encryptionPassphraseRequired'), 'error');
-        return false;
-      }
+      return false;
     }
 
     const targetIds = explicitTargetIds && explicitTargetIds.length > 0 ? explicitTargetIds : selectedTargetIds;
@@ -1494,24 +1519,44 @@ const RoomDashboardContent: React.FC = () => {
     return true;
   };
 
+  const handleSendCameraSnap = async (files: TraversedFile[]) => {
+    const { executeGuardedCameraSnapSubmission } = await import('./utils/cameraSnap');
+    return executeGuardedCameraSnapSubmission({
+      files,
+      isOfficeLocked,
+      isHost: Boolean(serverInfo?.isHost),
+      allowUploads: roomSettings.allowUploads,
+      availableUploadBytes: serverInfo?.availableUploadBytes,
+      currentVaultDir,
+      selectedTargetIds,
+      instantSend,
+      stagedItemCount: stagedItems.length,
+      stagedTotalBytes: summarizeStagedItems(stagedItems).totalBytes,
+      encryptEnabled,
+      encryptPassphrase,
+      t,
+      executeUpload,
+      stageUpload: handleGlobalUpload,
+    });
+  };
+
   const handleSendStaged = async () => {
     if (isSendingStaged || stagedItems.length === 0) return;
-    if (isOfficeLocked) {
-      showToast(t('app.roomLockedSend'), 'error');
-      return;
-    }
-    if (!serverInfo?.isHost && roomSettings.allowUploads === false) {
-      showToast(t('app.uploadsDisabledByHost'), 'error');
-      return;
-    }
 
     const { totalBytes } = summarizeStagedItems(stagedItems);
-    const capacity = evaluateStagingCapacity(totalBytes, serverInfo?.availableUploadBytes);
-    if (capacity.isOverCapacity) {
-      showToast(
-        t('app.hostDiskSpaceShortfall', { size: formatByteCount(capacity.shortfallBytes) }),
-        'error',
-      );
+    const precheck = validatePreUpload({
+      isOfficeLocked,
+      isHost: Boolean(serverInfo?.isHost),
+      allowUploads: roomSettings.allowUploads,
+      lockAction: 'send',
+      totalBytes,
+      availableUploadBytes: serverInfo?.availableUploadBytes,
+      checkEncryption: true,
+      encryptEnabled,
+      encryptPassphrase,
+    });
+    if (!precheck.ok) {
+      showToast(formatUploadValidationError(precheck, t), 'error');
       return;
     }
 
@@ -2225,11 +2270,15 @@ const RoomDashboardContent: React.FC = () => {
           serverInfo?.isHost && serverInfo.pendingApprovalRequests && serverInfo.pendingApprovalRequests.length > 0
             ? (() => {
                 const firstReq = serverInfo.pendingApprovalRequests[0];
+                const matchCode = getPairingApprovalCode(firstReq.id, serverInfo?.tlsFingerprint);
                 return {
                   key: 'host-approval-banner',
                   ariaLabel: t('app.hostApprovalRequestAria'),
                   icon: <Users className="w-4 h-4" aria-hidden="true" />,
                   title: t('app.connectionRequestTitle', { count: serverInfo.pendingApprovalRequests.length }),
+                  matchCode,
+                  matchCodeLabel: t('pairing.verifyCodeLabel'),
+                  matchCodeHint: t('pairing.verifyCodeHint'),
                   actor: firstReq.name,
                   detail: t('app.connectionRequestVerifiedPin', { ip: firstReq.ip }),
                   approveRef: deviceApproveButtonRef,
@@ -2252,6 +2301,9 @@ const RoomDashboardContent: React.FC = () => {
                   ariaLabel: t('app.shareApprovalRequestAria'),
                   icon: <Link2 className="w-4 h-4" aria-hidden="true" />,
                   title: t('app.shareRequestTitle', { count: visiblePendingShareRequests.length }),
+                  matchCode: '',
+                  matchCodeLabel: '',
+                  matchCodeHint: '',
                   actor: firstEntry.request.deviceLabel,
                   detail: formatShareRequestActionText(firstEntry, t),
                   approveRef: shareAcceptButtonRef,
@@ -2280,21 +2332,42 @@ const RoomDashboardContent: React.FC = () => {
                 className="ab-card p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4"
                 style={{ borderColor: 'var(--accent)' }}
               >
-                <div className="flex items-center gap-3 min-w-0">
+                <div className="flex items-start gap-3 min-w-0">
                   <div
-                    className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
+                    className="w-9 h-9 mt-0.5 rounded-lg flex items-center justify-center shrink-0"
                     style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
                   >
                     {banner.icon}
                   </div>
                   <div className="min-w-0">
-                    <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                      {banner.title}
-                    </h2>
-                    <p className="text-xs truncate" style={{ color: 'var(--text-secondary)' }}>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                        {banner.title}
+                      </h2>
+                      {banner.matchCode && (
+                        <span
+                          data-testid="host-approval-banner-sas"
+                          title={banner.matchCodeHint}
+                          className="inline-flex items-center px-2 py-0.5 rounded-md font-mono text-xs font-bold tracking-wider tabular-nums shrink-0"
+                          style={{
+                            background: 'var(--accent-soft)',
+                            color: 'var(--accent)',
+                            border: '1px solid color-mix(in srgb, var(--accent) 30%, transparent)',
+                          }}
+                        >
+                          {banner.matchCodeLabel}: {banner.matchCode}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs break-words mt-0.5" style={{ color: 'var(--text-secondary)' }}>
                       <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>{banner.actor}</span>{' '}
                       {banner.detail}
                     </p>
+                    {banner.matchCode && banner.matchCodeHint && (
+                      <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                        {banner.matchCodeHint}
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -2330,6 +2403,7 @@ const RoomDashboardContent: React.FC = () => {
             <PwaInstallBanner
               mode={pwaInstallMode}
               isMobile={isAndroid || isMobileDevice()}
+              capabilities={serverInfo?.capabilities}
               onInstall={handleInstallPwa}
               onDismiss={handleDismissPwaBanner}
             />
@@ -2985,7 +3059,23 @@ const RoomDashboardContent: React.FC = () => {
           <CameraRapidSnap
             isOpen={isCameraSnapOpen}
             onClose={() => setIsCameraSnapOpen(false)}
-            onSendSnap={dispatchUpload}
+            onSendSnap={handleSendCameraSnap}
+            recipientSummary={formatRecipientSummary(
+              selectedTargetIds,
+              cleanDevices
+                .filter((d) => d.id !== myDeviceId)
+                .map((d) => ({ id: d.id, name: resolvePeerLabel(d, peerPreferences[d.id]).displayName })),
+            )}
+            currentVaultDir={currentVaultDir}
+            instantSend={instantSend}
+            stagedItemCount={stagedItems.length}
+            encryptEnabled={encryptEnabled}
+            encryptPassphrase={encryptPassphrase}
+            httpsSwitchUrl={buildHttpsSwitchUrl(serverInfo?.httpsPort)}
+            onToggleEncrypt={() => setEncryptEnabled((prev) => !prev)}
+            onChangeEncryptPassphrase={setEncryptPassphrase}
+            isOfficeLocked={isOfficeLocked}
+            uploadsDisabled={!serverInfo?.isHost && roomSettings.allowUploads === false}
           />
         </Suspense>
       )}
@@ -3117,6 +3207,8 @@ const RoomDashboardContent: React.FC = () => {
           <RemoteInputHostBanner
             activity={remoteInputActivity}
             onUpdateRoomSettings={updateRoomSettings}
+            globalRevokeHotkeyActive={Boolean(serverInfo.globalRevokeHotkeyActive)}
+            isMac={Boolean(serverInfo.isMac)}
           />
         </Suspense>
       )}

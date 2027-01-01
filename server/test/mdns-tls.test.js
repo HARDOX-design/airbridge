@@ -29,7 +29,8 @@ const {
   buildMobileConfigProfile,
   ensureSelfSignedCert,
   ensureSelfSignedCertAsync,
-  generateSelfSignedCertInProcessAsync,
+  generateLeafCertInProcessAsync,
+  generateRootCaInProcessAsync,
   getLocalCertInfo,
   getTlsStatus,
 } = require('../security/tlsCert');
@@ -1077,14 +1078,20 @@ describe('Async TLS certificate pipeline (ensureSelfSignedCertAsync)', () => {
       assert.equal(res.fingerprint256, results[0].fingerprint256);
     }
 
-    // Direct smoke check for generateSelfSignedCertInProcessAsync export
-    const direct = await generateSelfSignedCertInProcessAsync([
-      'IP:127.0.0.1',
-      'DNS:localhost',
-    ]);
-    assert.ok(direct && direct.keyPem && direct.certPem);
-    const directX509 = new crypto.X509Certificate(direct.certPem);
-    assert.equal(directX509.verify(directX509.publicKey), true);
+    // Direct smoke check for active async Root CA and leaf generator exports
+    const directCa = await generateRootCaInProcessAsync();
+    assert.ok(directCa && directCa.keyPem && directCa.certPem);
+    const directCaX509 = new crypto.X509Certificate(directCa.certPem);
+    assert.equal(directCaX509.verify(directCaX509.publicKey), true);
+
+    const directLeaf = await generateLeafCertInProcessAsync(
+      directCa.certPem,
+      directCa.keyPem,
+      ['IP:127.0.0.1', 'DNS:localhost'],
+    );
+    assert.ok(directLeaf && directLeaf.keyPem && directLeaf.certPem);
+    const directLeafX509 = new crypto.X509Certificate(directLeaf.certPem);
+    assert.equal(directLeafX509.verify(directCaX509.publicKey), true);
   });
 });
 

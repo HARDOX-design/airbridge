@@ -2,7 +2,7 @@
 
 const { spawn, execFileSync } = require('child_process');
 const fs = require('fs');
-const path = require('path');
+const { whichSync: defaultWhichSync } = require('./whichSync');
 
 const MAX_POINTER_DELTA = 120;
 const MAX_SCROLL_DELTA = 40;
@@ -164,32 +164,110 @@ function sanitizeKeyboardText(rawText) {
   return out;
 }
 
+const SHIFTED_SHORTCUT_BASE_KEYS = {
+  '!': '1',
+  '@': '2',
+  '#': '3',
+  $: '4',
+  '%': '5',
+  '^': '6',
+  '&': '7',
+  '*': '8',
+  '(': '9',
+  ')': '0',
+  _: '-',
+  '+': '=',
+  '{': '[',
+  '}': ']',
+  '|': '\\',
+  ':': ';',
+  '"': "'",
+  '~': '`',
+  '<': ',',
+  '>': '.',
+  '?': '/',
+};
+
+const UNSHIFTED_PUNCTUATION_KEYS = new Set([
+  '-',
+  '=',
+  '[',
+  ']',
+  '\\',
+  ';',
+  "'",
+  '`',
+  ',',
+  '.',
+  '/',
+]);
+
+function hasShortcutModifier(mods) {
+  if (!Array.isArray(mods)) return false;
+  return mods.some((m) => m === 'ctrl' || m === 'alt' || m === 'meta');
+}
+
+function resolveShortcutTextKey(text) {
+  if (typeof text !== 'string' || text.length !== 1) {
+    return null;
+  }
+  const code = text.charCodeAt(0);
+  if (code === 0x20) {
+    return { key: 'space', impliedShift: false };
+  }
+  if (code >= 0x61 && code <= 0x7a) {
+    return { key: text, impliedShift: false };
+  }
+  if (code >= 0x41 && code <= 0x5a) {
+    return { key: text.toLowerCase(), impliedShift: false };
+  }
+  if (code >= 0x30 && code <= 0x39) {
+    return { key: text, impliedShift: false };
+  }
+  if (UNSHIFTED_PUNCTUATION_KEYS.has(text)) {
+    return { key: text, impliedShift: false };
+  }
+  if (Object.prototype.hasOwnProperty.call(SHIFTED_SHORTCUT_BASE_KEYS, text)) {
+    return { key: SHIFTED_SHORTCUT_BASE_KEYS[text], impliedShift: true };
+  }
+  return null;
+}
+
+function resolveModifiedTextChord(text, mods) {
+  if (!Array.isArray(mods) || mods.length === 0) {
+    return { isChord: false, modifiers: [] };
+  }
+  const resolved = resolveShortcutTextKey(text);
+  if (resolved) {
+    const effectiveMods =
+      resolved.impliedShift && !mods.includes('shift')
+        ? [...mods, 'shift']
+        : mods;
+    return {
+      isChord: true,
+      key: resolved.key,
+      modifiers: effectiveMods,
+    };
+  }
+  if (hasShortcutModifier(mods)) {
+    return {
+      isChord: false,
+      error: {
+        ok: false,
+        code: 'INVALID_ARGUMENT',
+        reason: 'invalid_modified_text',
+        message:
+          'Modifiers ctrl, alt, and meta require a single printable ASCII character or special key',
+      },
+    };
+  }
+  return { isChord: false, modifiers: mods };
+}
+
 function normalizePresenterAction(rawAction) {
   if (typeof rawAction !== 'string') return null;
   const cleaned = rawAction.trim().toLowerCase();
   return VALID_PRESENTER_ACTIONS.has(cleaned) ? cleaned : null;
-}
-
-function defaultWhichSync(binary) {
-  if (!binary || typeof binary !== 'string') return null;
-  const pathEnv = process.env.PATH || '';
-  const dirs = pathEnv.split(path.delimiter).filter(Boolean);
-  const exts =
-    process.platform === 'win32'
-      ? (process.env.PATHEXT || '.EXE;.CMD;.BAT').split(';').filter(Boolean)
-      : [''];
-  for (const dir of dirs) {
-    for (const ext of exts) {
-      const candidate = path.join(dir, binary + ext);
-      try {
-        fs.accessSync(candidate, fs.constants.X_OK);
-        return candidate;
-      } catch {
-        // continue searching PATH
-      }
-    }
-  }
-  return null;
 }
 
 function defaultCheckUinputAccess() {
@@ -356,7 +434,13 @@ var KEY_CODES = {
   enter: 36, backspace: 51, tab: 48, escape: 53, space: 49, delete: 117,
   left: 123, right: 124, down: 125, up: 126,
   home: 115, end: 119, pageup: 116, pagedown: 121,
-  f5: 96, b: 11
+  f5: 96,
+  a: 0, s: 1, d: 2, f: 3, h: 4, g: 5, z: 6, x: 7, c: 8, v: 9, b: 11,
+  q: 12, w: 13, e: 14, r: 15, y: 16, t: 17,
+  '1': 18, '2': 19, '3': 20, '4': 21, '6': 22, '5': 23, '=': 24,
+  '9': 25, '7': 26, '-': 27, '8': 28, '0': 29, ']': 30,
+  o: 31, u: 32, '[': 33, i: 34, p: 35, l: 37, j: 38, "'": 39, k: 40,
+  ';': 41, '\\\\': 42, ',': 43, '/': 44, n: 45, m: 46, '.': 47, '\\x60': 50
 };
 
 function currentMouseLoc() {
@@ -429,6 +513,8 @@ function handleCommand(cmd) {
       $.CGEventPost($.kCGHIDEventTap, ku);
       $.CFRelease(ku);
     } else if (cmd.text) {
+      var shortcutMask = $.kCGEventFlagMaskControl | $.kCGEventFlagMaskAlternate | $.kCGEventFlagMaskCommand;
+      if (flags & shortcutMask) return;
       var str = String(cmd.text);
       for (var j = 0; j < str.length; j++) {
         var ch = str.charCodeAt(j);
@@ -541,17 +627,24 @@ public class AbInput {
     }
   }
   public static void SendVk(ushort vk, ushort[] mods) {
-    foreach (var m in mods) {
-      var d = new INPUT[1]; d[0].type = INPUT_KEYBOARD; d[0].u.ki = new KEYBDINPUT { wVk = m };
-      SendInput(1, d, Marshal.SizeOf(typeof(INPUT)));
-    }
-    var kd = new INPUT[1]; kd[0].type = INPUT_KEYBOARD; kd[0].u.ki = new KEYBDINPUT { wVk = vk };
-    var ku = new INPUT[1]; ku[0].type = INPUT_KEYBOARD; ku[0].u.ki = new KEYBDINPUT { wVk = vk, dwFlags = KEYEVENTF_KEYUP };
-    SendInput(1, kd, Marshal.SizeOf(typeof(INPUT)));
-    SendInput(1, ku, Marshal.SizeOf(typeof(INPUT)));
-    for (int i = mods.Length - 1; i >= 0; i--) {
-      var u = new INPUT[1]; u[0].type = INPUT_KEYBOARD; u[0].u.ki = new KEYBDINPUT { wVk = mods[i], dwFlags = KEYEVENTF_KEYUP };
-      SendInput(1, u, Marshal.SizeOf(typeof(INPUT)));
+    int pressed = 0;
+    try {
+      for (int i = 0; i < mods.Length; i++) {
+        var d = new INPUT[1]; d[0].type = INPUT_KEYBOARD; d[0].u.ki = new KEYBDINPUT { wVk = mods[i] };
+        if (SendInput(1, d, Marshal.SizeOf(typeof(INPUT))) == 0) break;
+        pressed++;
+      }
+      if (pressed == mods.Length) {
+        var kd = new INPUT[1]; kd[0].type = INPUT_KEYBOARD; kd[0].u.ki = new KEYBDINPUT { wVk = vk };
+        var ku = new INPUT[1]; ku[0].type = INPUT_KEYBOARD; ku[0].u.ki = new KEYBDINPUT { wVk = vk, dwFlags = KEYEVENTF_KEYUP };
+        SendInput(1, kd, Marshal.SizeOf(typeof(INPUT)));
+        SendInput(1, ku, Marshal.SizeOf(typeof(INPUT)));
+      }
+    } finally {
+      for (int i = pressed - 1; i >= 0; i--) {
+        var u = new INPUT[1]; u[0].type = INPUT_KEYBOARD; u[0].u.ki = new KEYBDINPUT { wVk = mods[i], dwFlags = KEYEVENTF_KEYUP };
+        SendInput(1, u, Marshal.SizeOf(typeof(INPUT)));
+      }
     }
   }
   public static void SendText(string text) {
@@ -569,7 +662,14 @@ public class AbInput {
 $vkMap = @{
   enter = 0x0D; backspace = 0x08; tab = 0x09; escape = 0x1B; space = 0x20; delete = 0x2E;
   left = 0x25; up = 0x26; right = 0x27; down = 0x28;
-  home = 0x24; end = 0x23; pageup = 0x21; pagedown = 0x22; f5 = 0x74; b = 0x42
+  home = 0x24; end = 0x23; pageup = 0x21; pagedown = 0x22; f5 = 0x74;
+  '0' = 0x30; '1' = 0x31; '2' = 0x32; '3' = 0x33; '4' = 0x34;
+  '5' = 0x35; '6' = 0x36; '7' = 0x37; '8' = 0x38; '9' = 0x39;
+  a = 0x41; b = 0x42; c = 0x43; d = 0x44; e = 0x45; f = 0x46; g = 0x47; h = 0x48; i = 0x49;
+  j = 0x4A; k = 0x4B; l = 0x4C; m = 0x4D; n = 0x4E; o = 0x4F; p = 0x50; q = 0x51; r = 0x52;
+  s = 0x53; t = 0x54; u = 0x55; v = 0x56; w = 0x57; x = 0x58; y = 0x59; z = 0x5A;
+  ';' = 0xBA; '=' = 0xBB; ',' = 0xBC; '-' = 0xBD; '.' = 0xBE; '/' = 0xBF;
+  '\`' = 0xC0; '[' = 0xDB; '\\' = 0xDC; ']' = 0xDD; '''' = 0xDE
 }
 $modMap = @{ ctrl = 0x11; alt = 0x12; shift = 0x10; meta = 0x5B }
 while ($null -ne ($line = [Console]::In.ReadLine())) {
@@ -588,7 +688,11 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         if ($cmd.modifiers) { foreach ($m in $cmd.modifiers) { if ($modMap.ContainsKey([string]$m)) { $mods += [uint16]$modMap[[string]$m] } } }
         [AbInput]::SendVk([uint16]$vkMap[[string]$cmd.key], [uint16[]]$mods)
       } elseif ($cmd.text) {
-        [AbInput]::SendText([string]$cmd.text)
+        $hasShortcutMod = $false
+        if ($cmd.modifiers) { foreach ($m in $cmd.modifiers) { if ($m -eq 'ctrl' -or $m -eq 'alt' -or $m -eq 'meta') { $hasShortcutMod = $true } } }
+        if (-not $hasShortcutMod) {
+          [AbInput]::SendText([string]$cmd.text)
+        }
       }
     }
   } catch {}
@@ -611,7 +715,53 @@ const XDOTOOL_KEY_MAP = {
   pageup: 'Prior',
   pagedown: 'Next',
   f5: 'F5',
+  0: '0',
+  1: '1',
+  2: '2',
+  3: '3',
+  4: '4',
+  5: '5',
+  6: '6',
+  7: '7',
+  8: '8',
+  9: '9',
+  a: 'a',
   b: 'b',
+  c: 'c',
+  d: 'd',
+  e: 'e',
+  f: 'f',
+  g: 'g',
+  h: 'h',
+  i: 'i',
+  j: 'j',
+  k: 'k',
+  l: 'l',
+  m: 'm',
+  n: 'n',
+  o: 'o',
+  p: 'p',
+  q: 'q',
+  r: 'r',
+  s: 's',
+  t: 't',
+  u: 'u',
+  v: 'v',
+  w: 'w',
+  x: 'x',
+  y: 'y',
+  z: 'z',
+  '-': 'minus',
+  '=': 'equal',
+  '[': 'bracketleft',
+  ']': 'bracketright',
+  '\\': 'backslash',
+  ';': 'semicolon',
+  "'": 'apostrophe',
+  '`': 'grave',
+  ',': 'comma',
+  '.': 'period',
+  '/': 'slash',
 };
 
 const XDOTOOL_MOD_MAP = {
@@ -671,17 +821,31 @@ function formatXdotoolCommand(cmd) {
     return lines.join('\n');
   }
   if (cmd.op === 'key') {
-    if (cmd.key && XDOTOOL_KEY_MAP[cmd.key]) {
+    let keyName = cmd.key;
+    let keyMods = cmd.modifiers || [];
+    let textValue = cmd.text;
+    if (!keyName && textValue && keyMods.length > 0) {
+      const chord = resolveModifiedTextChord(String(textValue), keyMods);
+      if (chord.error) {
+        return '';
+      }
+      if (chord.isChord) {
+        keyName = chord.key;
+        keyMods = chord.modifiers;
+        textValue = '';
+      }
+    }
+    if (keyName && XDOTOOL_KEY_MAP[keyName]) {
       const parts = [];
-      for (const m of cmd.modifiers || []) {
+      for (const m of keyMods) {
         if (XDOTOOL_MOD_MAP[m]) parts.push(XDOTOOL_MOD_MAP[m]);
       }
-      parts.push(XDOTOOL_KEY_MAP[cmd.key]);
+      parts.push(XDOTOOL_KEY_MAP[keyName]);
       lines.push(`key --clearmodifiers ${parts.join('+')}`);
-    } else if (cmd.text) {
+    } else if (textValue) {
       // xdotool's stdin parser does not interpret backslash escapes inside quotes,
       // so split on single quotes and emit each apostrophe inside double quotes.
-      const normalized = String(cmd.text).replace(/[\r\n]/g, ' ');
+      const normalized = String(textValue).replace(/[\r\n]/g, ' ');
       const segments = normalized.split("'");
       for (let i = 0; i < segments.length; i++) {
         if (segments[i]) {
@@ -1020,6 +1184,29 @@ function createOsInputController({
         message: 'Keyboard input contains no printable characters',
       };
     }
+    const chord = resolveModifiedTextChord(safeText, normMods);
+    if (chord.error) {
+      return chord.error;
+    }
+    if (chord.isChord) {
+      const sent = activeBackend.send({
+        op: 'key',
+        key: chord.key,
+        modifiers: chord.modifiers,
+      });
+      if (!sent) {
+        return {
+          ok: false,
+          code: 'EXECUTION_FAILED',
+          reason: 'execution_failed',
+          message: 'Failed to dispatch key press on host',
+        };
+      }
+      return {
+        ok: true,
+        applied: { key: chord.key, modifiers: chord.modifiers },
+      };
+    }
     const sent = activeBackend.send({
       op: 'key',
       text: safeText,
@@ -1115,9 +1302,14 @@ module.exports = {
   normalizeSpecialKey,
   normalizeModifiers,
   sanitizeKeyboardText,
+  hasShortcutModifier,
+  resolveShortcutTextKey,
+  resolveModifiedTextChord,
   normalizePresenterAction,
   probeOsInputCapabilities,
   formatXdotoolCommand,
+  MAC_QUARTZ_WORKER_SCRIPT,
+  WIN_SENDINPUT_WORKER_SCRIPT,
   createOsInputController,
   getOsInputController,
   setOsInputControllerForTest,

@@ -32,6 +32,7 @@ import {
   detectTlsTrustPlatform,
   type TlsTrustPlatform,
 } from '../utils/tlsTrust';
+import { TlsTrustGuidePanel } from './TlsTrustGuidePanel';
 import { useTranslation } from '../i18n';
 
 const ICON_COMPONENTS: Record<TlsVisualIconKey, LucideIcon> = {
@@ -69,6 +70,9 @@ export interface TlsFingerprintCardProps {
   label: string;
   certDownloadHref?: string;
   profileDownloadHref?: string;
+  qrBaseUrl?: string | null;
+  defaultShowTrustSetup?: boolean;
+  defaultTrustPlatform?: TlsTrustPlatform;
   onCopy?: () => void | Promise<void>;
   copied?: boolean;
   onCopied?: () => void;
@@ -82,6 +86,9 @@ export const TlsFingerprintCard: React.FC<TlsFingerprintCardProps> = ({
   label,
   certDownloadHref,
   profileDownloadHref,
+  qrBaseUrl,
+  defaultShowTrustSetup = false,
+  defaultTrustPlatform,
   onCopy,
   copied: controlledCopied,
   onCopied,
@@ -95,8 +102,10 @@ export const TlsFingerprintCard: React.FC<TlsFingerprintCardProps> = ({
   const trustPanelId = useId();
   const detectedPlatform = useMemo(() => detectTlsTrustPlatform(), []);
   const [showHex, setShowHex] = useState(defaultShowHex);
-  const [showTrustSetup, setShowTrustSetup] = useState(false);
-  const [selectedPlatform, setSelectedPlatform] = useState<TlsTrustPlatform>(detectedPlatform);
+  const [showTrustSetup, setShowTrustSetup] = useState(defaultShowTrustSetup);
+  const [selectedPlatform, setSelectedPlatform] = useState<TlsTrustPlatform>(
+    defaultTrustPlatform ?? detectedPlatform,
+  );
 
   const installTarget = useMemo(
     () =>
@@ -241,94 +250,21 @@ export const TlsFingerprintCard: React.FC<TlsFingerprintCardProps> = ({
       </div>
 
       {/* Expandable OS-Aware HTTPS Trust Setup Drawer */}
-      {showTrustSetup && installTarget && (
+      {showTrustSetup && installTarget && certDownloadHref && (
         <div
           id={trustPanelId}
           data-testid="tls-trust-drawer"
-          className="pt-2.5 border-t space-y-2.5 text-start"
+          className="pt-2.5 border-t"
           style={{ borderColor: 'var(--border)' }}
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="inline-flex items-center gap-1">
-              {(['ios', 'android', 'desktop'] as const).map((osKey) => {
-                const isSelected = selectedPlatform === osKey;
-                const osLabel =
-                  osKey === 'ios'
-                    ? t('tlsTrust.osIos')
-                    : osKey === 'android'
-                      ? t('tlsTrust.osAndroid')
-                      : t('tlsTrust.osDesktop');
-                return (
-                  <button
-                    key={osKey}
-                    type="button"
-                    data-testid={`tls-trust-os-${osKey}`}
-                    aria-pressed={isSelected}
-                    onClick={() => setSelectedPlatform(osKey)}
-                    className={`px-2 py-1 min-h-[24px] rounded-lg text-[11px] font-medium border transition-colors ${
-                      isSelected
-                        ? 'bg-blue-500/15 dark:bg-blue-400/20 text-blue-700 dark:text-blue-300 border-blue-500/35 dark:border-blue-400/35'
-                        : 'border-transparent hover:border-black/10 dark:hover:border-white/10'
-                    }`}
-                    style={
-                      isSelected
-                        ? undefined
-                        : { color: 'var(--text-secondary)', background: 'var(--surface)' }
-                    }
-                  >
-                    {osLabel}
-                  </button>
-                );
-              })}
-            </div>
-
-            <a
-              href={
-                selectedPlatform === 'ios' ? installTarget.profileHref : installTarget.caCertHref
-              }
-              data-testid="tls-trust-drawer-install-link"
-              className="ab-btn ab-btn-ghost ab-target-min px-2.5 py-1 min-h-[24px] rounded-lg text-[11px] font-semibold inline-flex items-center gap-1"
-            >
-              <Download className="w-3 h-3" aria-hidden="true" />
-              <span>
-                {selectedPlatform === 'ios'
-                  ? t('tlsTrust.installIosProfileBtn')
-                  : selectedPlatform === 'android'
-                    ? t('tlsTrust.installAndroidCaBtn')
-                    : t('tlsTrust.installDesktopCaBtn')}
-              </span>
-            </a>
-          </div>
-
-          <ol
-            className="list-decimal list-inside space-y-1 text-[11px] leading-relaxed"
-            style={{ color: 'var(--text-secondary)' }}
-          >
-            {selectedPlatform === 'ios' && (
-              <>
-                <li>{t('tlsTrust.iosStep1')}</li>
-                <li>{t('tlsTrust.iosStep2')}</li>
-                <li>{t('tlsTrust.iosStep3')}</li>
-              </>
-            )}
-            {selectedPlatform === 'android' && (
-              <>
-                <li>{t('tlsTrust.androidStep1')}</li>
-                <li>{t('tlsTrust.androidStep2')}</li>
-                <li>{t('tlsTrust.androidStep3')}</li>
-              </>
-            )}
-            {selectedPlatform === 'desktop' && (
-              <>
-                <li>{t('tlsTrust.desktopStep1')}</li>
-                <li>{t('tlsTrust.desktopStep2')}</li>
-              </>
-            )}
-          </ol>
-
-          <p className="text-[10px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
-            {t('tlsTrust.persistsAcrossIpChanges')}
-          </p>
+          <TlsTrustGuidePanel
+            certDownloadHref={certDownloadHref}
+            profileDownloadHref={profileDownloadHref}
+            qrBaseUrl={qrBaseUrl}
+            selectedPlatform={selectedPlatform}
+            onSelectPlatform={setSelectedPlatform}
+            testId="tls-trust-drawer-content"
+          />
         </div>
       )}
 
