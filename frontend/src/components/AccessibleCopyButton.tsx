@@ -47,6 +47,7 @@ export interface AccessibleCopyButtonProps {
   'aria-describedby'?: string;
   'data-testid'?: string;
   statusTestId?: string;
+  buttonRef?: React.Ref<HTMLButtonElement>;
 }
 
 export const AccessibleCopyButton: React.FC<AccessibleCopyButtonProps> = ({
@@ -76,6 +77,7 @@ export const AccessibleCopyButton: React.FC<AccessibleCopyButtonProps> = ({
   'aria-describedby': ariaDescribedByProp,
   'data-testid': dataTestId,
   statusTestId,
+  buttonRef,
 }) => {
   const { t } = useTranslation();
   const descriptionId = useId();
@@ -165,6 +167,7 @@ export const AccessibleCopyButton: React.FC<AccessibleCopyButtonProps> = ({
   return (
     <>
       <button
+        ref={buttonRef}
         type="button"
         data-testid={dataTestId}
         onClick={() => void handleClick()}
