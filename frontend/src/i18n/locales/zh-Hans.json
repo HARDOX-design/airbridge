@@ -1822,7 +1822,8 @@
   "tools.inputPresenterPointerAria": "演示指针触控区",
   "tools.inputPresenterPointerHint": "按住并拖动以移动屏幕指针",
   "tools.inputHostBannerActive": "{name} 正在控制此电脑",
-  "tools.inputHostBannerShortcut": "随时按 Ctrl+Shift+Esc 立即撤销",
+  "tools.inputHostBannerShortcut": "在此标签页按 {shortcut} 或通过托盘菜单撤销",
+  "tools.inputHostBannerShortcutGlobal": "在任意应用中按 {shortcut} 立即撤销",
   "tools.inputHostBannerDisable": "禁用",
   "tools.inputUnknownPeer": "已连接的设备"
 }

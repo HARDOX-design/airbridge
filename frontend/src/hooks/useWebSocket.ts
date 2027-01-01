@@ -318,6 +318,7 @@ export interface ServerInfo {
   isMac?: boolean;
   isLinux?: boolean;
   isHost?: boolean;
+  globalRevokeHotkeyActive?: boolean;
   directDropSupported?: boolean;
   skipClientUploadHash?: boolean;
   roomSettings?: RoomSettings;

@@ -23,7 +23,7 @@ const DEFAULT_FALLBACK_POLL_INTERVAL_MS = 60000;
 const DEFAULT_REFRESH_DEBOUNCE_MS = 50;
 const REQUEST_TIMEOUT_MS = 3000;
 const DEFAULT_FEEDBACK_DURATION_MS = 6000;
-const TRAY_PROTOCOL_VERSION = 2;
+const TRAY_PROTOCOL_VERSION = 3;
 const MAX_VISIBLE_PEERS = 3;
 const MAX_VISIBLE_PEERS_FLAT = MAX_VISIBLE_PEERS;
 const MAX_VISIBLE_PEERS_SUBMENU = 12;
@@ -31,10 +31,12 @@ const MAX_ACTION_ID_BYTES = 63;
 const MAX_PEER_LABEL_RUNES = 48;
 const PEER_RING_ACTION_PREFIX = 'peer:ring:';
 const PEER_MENU_ACTION_PREFIX = 'peer:menu:';
+const ACTION_REVOKE_REMOTE_INPUT = 'revoke_remote_input';
 const ACTION_SEND_CLIPBOARD_TO_PEERS = 'send_clipboard_to_peers';
 const ACTION_CLIPBOARD_SETTINGS_SUBMENU = 'clipboard_settings_submenu';
 
 const ACTION_FAILURE_MESSAGES = {
+  revoke_remote_input: 'Failed to revoke remote control',
   open_dashboard: 'Failed to open AirBridge',
   copy_lan_url: 'Failed to copy LAN URL',
   copy_room_pin: 'Failed to copy Room PIN',
@@ -116,22 +118,37 @@ function redactPin(text, pin) {
 }
 
 function parseHelperCapabilities(msg) {
+  const defaults = {
+    submenu: false,
+    globalRevokeHotkey: false,
+    statusBadge: false,
+  };
   if (msg && typeof msg === 'object') {
-    if (
-      msg.capabilities &&
-      typeof msg.capabilities === 'object' &&
-      typeof msg.capabilities.submenu === 'boolean'
-    ) {
-      return { submenu: msg.capabilities.submenu };
+    if (msg.capabilities && typeof msg.capabilities === 'object') {
+      const hasSubmenu = typeof msg.capabilities.submenu === 'boolean';
+      const hasGlobalHotkey =
+        typeof msg.capabilities.globalRevokeHotkey === 'boolean';
+      const hasStatusBadge = typeof msg.capabilities.statusBadge === 'boolean';
+      if (hasSubmenu || hasGlobalHotkey || hasStatusBadge) {
+        return {
+          submenu: hasSubmenu
+            ? msg.capabilities.submenu
+            : Number.isInteger(msg.protocolVersion) && msg.protocolVersion >= 2,
+          globalRevokeHotkey: hasGlobalHotkey
+            ? msg.capabilities.globalRevokeHotkey
+            : false,
+          statusBadge: hasStatusBadge ? msg.capabilities.statusBadge : false,
+        };
+      }
     }
-    if (
-      Number.isInteger(msg.protocolVersion) &&
-      msg.protocolVersion >= TRAY_PROTOCOL_VERSION
-    ) {
-      return { submenu: true };
+    if (Number.isInteger(msg.protocolVersion) && msg.protocolVersion >= 2) {
+      return {
+        ...defaults,
+        submenu: true,
+      };
     }
   }
-  return { submenu: false };
+  return defaults;
 }
 function sanitizeLogDetail(errOrMessage, secrets = []) {
   let raw = '';
@@ -331,6 +348,9 @@ function buildTrayMenuModel({
   const hostClipboardPaused = Boolean(info?.hostClipboardSync?.paused === true);
   const excludePasswords = info?.hostClipboardSync?.excludePasswords !== false;
   const allowClipboard = info?.roomSettings?.allowClipboard !== false;
+  const allowRemoteInput = Boolean(
+    info?.roomSettings?.allowRemoteInput === true,
+  );
 
   let normalizedFeedback =
     typeof feedbackMessage === 'string' && feedbackMessage.trim()
@@ -348,13 +368,20 @@ function buildTrayMenuModel({
       : 'AirBridge Running';
 
   // Never include the room PIN in the top-level tooltip or menu item labels.
-  const tooltip = restarting
-    ? 'AirBridge — Restarting...'
-    : normalizedFeedback
-      ? `AirBridge — ${normalizedFeedback}`
-      : hostClipboardPaused
-        ? `AirBridge — Running (${lanUrl}, ${peerLabel}) — Clipboard paused`
-        : `AirBridge — Running (${lanUrl}, ${peerLabel})`;
+  let tooltip;
+  if (restarting) {
+    tooltip = 'AirBridge — Restarting...';
+  } else if (normalizedFeedback) {
+    tooltip = `AirBridge — ${normalizedFeedback}`;
+  } else {
+    tooltip = `AirBridge — Running (${lanUrl}, ${peerLabel})`;
+    if (allowRemoteInput) {
+      tooltip += ' — Remote Control Active';
+    }
+    if (hostClipboardPaused) {
+      tooltip += ' — Clipboard paused';
+    }
+  }
 
   const items = [
     { type: 'item', id: 'status_header', label: statusLabel, enabled: false },
@@ -373,6 +400,18 @@ function buildTrayMenuModel({
       label: `HTTPS: ${httpsUrl}`,
       enabled: false,
     });
+  }
+
+  if (allowRemoteInput) {
+    items.push(
+      { type: 'separator' },
+      {
+        type: 'item',
+        id: ACTION_REVOKE_REMOTE_INPUT,
+        label: 'Revoke Remote Control',
+        enabled: true,
+      },
+    );
   }
 
   items.push({
@@ -560,7 +599,7 @@ function buildTrayMenuModel({
     },
   );
 
-  return { tooltip, items };
+  return { tooltip, items, remoteInputActive: allowRemoteInput };
 }
 
 function defaultOpenUrl(
@@ -721,6 +760,7 @@ function createTrayController(options = {}) {
     shareClipboardText = null,
     updateHostClipboardSync = null,
     updateRoomClipboard = null,
+    revokeRemoteInput = null,
     helperPath: explicitHelperPath = null,
     spawnImpl = defaultSpawn,
     execFileImpl = defaultExecFile,
@@ -760,7 +800,11 @@ function createTrayController(options = {}) {
   let feedbackMessage = null;
   let stdoutBuffer = '';
   let lastSentPayload = '';
-  let helperCapabilities = { submenu: false };
+  let helperCapabilities = {
+    submenu: false,
+    globalRevokeHotkey: false,
+    statusBadge: false,
+  };
 
   function warnOnce(message) {
     if (warnedOnce) return;
@@ -879,11 +923,15 @@ function createTrayController(options = {}) {
       feedbackMessage,
       capabilities: helperCapabilities,
     });
-    sendCommand({
+    const cmd = {
       type: 'update',
       tooltip: model.tooltip,
       items: model.items,
-    });
+    };
+    if (model.remoteInputActive) {
+      cmd.remoteInputActive = true;
+    }
+    sendCommand(cmd);
   }
 
   async function readInProcessSnapshot() {
@@ -1024,6 +1072,49 @@ function createTrayController(options = {}) {
     let token = null;
 
     try {
+      if (actionId === ACTION_REVOKE_REMOTE_INPUT) {
+        if (typeof revokeRemoteInput === 'function') {
+          await revokeRemoteInput();
+          setFeedback('Remote control revoked');
+          await refresh();
+          return;
+        }
+        token = readTokenForPort(port);
+        if (!token) {
+          warnActionFailure(actionId, 'missing_host_token');
+          setFeedback('Host auth token unavailable');
+          return;
+        }
+        const revokeRes = await requestLocalApi({
+          port,
+          method: 'POST',
+          pathname: '/api/office/room-settings',
+          token,
+          body: { allowRemoteInput: false },
+        });
+        if (!revokeRes || !revokeRes.ok) {
+          warnActionFailure(
+            actionId,
+            'api_error',
+            `status=${revokeRes?.status || 0}`,
+          );
+          setFeedback(ACTION_FAILURE_MESSAGES.revoke_remote_input);
+          return;
+        }
+        if (lastInfo && typeof lastInfo === 'object') {
+          lastInfo = {
+            ...lastInfo,
+            roomSettings: {
+              ...lastInfo.roomSettings,
+              allowRemoteInput: false,
+            },
+          };
+        }
+        setFeedback('Remote control revoked');
+        pushMenuUpdate();
+        return;
+      }
+
       if (actionId === 'open_dashboard') {
         openUrlImpl(`http://localhost:${port}`, {
           platform,
@@ -1628,6 +1719,10 @@ function createTrayController(options = {}) {
         ready = true;
         lastSentPayload = '';
         void refresh();
+      } else if (msg.type === 'capabilities') {
+        helperCapabilities = parseHelperCapabilities(msg);
+        lastSentPayload = '';
+        void refresh();
       } else if (msg.type === 'unavailable') {
         warnOnce(
           `Native tray unavailable (${msg.reason || 'desktop tray protocol not present'}); continuing without tray icon.`,
@@ -1733,7 +1828,11 @@ function createTrayController(options = {}) {
     clearAllTimers();
     child = null;
     ready = false;
-    helperCapabilities = { submenu: false };
+    helperCapabilities = {
+      submenu: false,
+      globalRevokeHotkey: false,
+      statusBadge: false,
+    };
   }
 
   function updatePort(nextPort) {
@@ -1754,7 +1853,11 @@ function createTrayController(options = {}) {
     const activeChild = child;
     child = null;
     ready = false;
-    helperCapabilities = { submenu: false };
+    helperCapabilities = {
+      submenu: false,
+      globalRevokeHotkey: false,
+      statusBadge: false,
+    };
     if (!activeChild) {
       return;
     }
@@ -1798,6 +1901,7 @@ module.exports = {
   MAX_PEER_LABEL_RUNES,
   PEER_RING_ACTION_PREFIX,
   PEER_MENU_ACTION_PREFIX,
+  ACTION_REVOKE_REMOTE_INPUT,
   ACTION_SEND_CLIPBOARD_TO_PEERS,
   ACTION_CLIPBOARD_SETTINGS_SUBMENU,
   isMobileOs,

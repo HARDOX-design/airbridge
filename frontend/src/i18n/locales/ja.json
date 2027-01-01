@@ -1822,7 +1822,8 @@
   "tools.inputPresenterPointerAria": "プレゼンター用ポインター面",
   "tools.inputPresenterPointerHint": "押しながらドラッグして画面上のポインターを移動",
   "tools.inputHostBannerActive": "{name} がこのコンピューターを操作中",
-  "tools.inputHostBannerShortcut": "Ctrl+Shift+Esc でいつでも無効化できます",
+  "tools.inputHostBannerShortcut": "このタブで {shortcut} またはトレイメニューから無効化",
+  "tools.inputHostBannerShortcutGlobal": "どのアプリからでも {shortcut} で無効化",
   "tools.inputHostBannerDisable": "無効化",
   "tools.inputUnknownPeer": "接続中のデバイス"
 }

@@ -5,12 +5,18 @@
 #include <stdio.h>
 #include <string.h>
 
-#define TRAY_PROTOCOL_VERSION 2
+#define TRAY_PROTOCOL_VERSION 3
 #define MAX_MENU_ITEMS 64
 #define MAX_SUBMENU_ITEMS 16
 #define MAX_SUBMENU_TOTAL_ITEMS 128
 #define MAX_TEXT_LEN 256
 #define MAX_ID_LEN 64
+
+#if defined(__GNUC__) || defined(__clang__)
+#define TRAY_MAYBE_UNUSED __attribute__((unused))
+#else
+#define TRAY_MAYBE_UNUSED
+#endif
 
 typedef struct {
   int is_separator;
@@ -35,6 +41,7 @@ typedef struct {
 
 typedef struct {
   char tooltip[MAX_TEXT_LEN];
+  int remote_input_active;
   int item_count;
   TrayItem items[MAX_MENU_ITEMS];
   int submenu_item_count;
@@ -47,15 +54,34 @@ static void emit_json_raw(const char *line) {
   fflush(stdout);
 }
 
-static void emit_ready(const char *backend) {
+static TRAY_MAYBE_UNUSED void emit_ready_with_caps(
+    const char *backend, int global_revoke_hotkey, int status_badge) {
   if (!backend || !backend[0]) return;
   printf("{\"type\":\"ready\",\"backend\":\"");
   for (const char *p = backend; *p; p++) {
     if (*p == '"' || *p == '\\') putchar('\\');
     putchar(*p);
   }
-  printf("\",\"protocolVersion\":%d,\"capabilities\":{\"submenu\":true}}\n",
-         TRAY_PROTOCOL_VERSION);
+  printf(
+      "\",\"protocolVersion\":%d,\"capabilities\":{\"submenu\":true,"
+      "\"globalRevokeHotkey\":%s,\"statusBadge\":%s}}\n",
+      TRAY_PROTOCOL_VERSION,
+      global_revoke_hotkey ? "true" : "false",
+      status_badge ? "true" : "false");
+  fflush(stdout);
+}
+
+static TRAY_MAYBE_UNUSED void emit_ready(const char *backend) {
+  emit_ready_with_caps(backend, 0, 0);
+}
+
+static TRAY_MAYBE_UNUSED void emit_capabilities(int global_revoke_hotkey, int status_badge) {
+  printf(
+      "{\"type\":\"capabilities\",\"protocolVersion\":%d,\"capabilities\":{\"submenu\":true,"
+      "\"globalRevokeHotkey\":%s,\"statusBadge\":%s}}\n",
+      TRAY_PROTOCOL_VERSION,
+      global_revoke_hotkey ? "true" : "false",
+      status_badge ? "true" : "false");
   fflush(stdout);
 }
 
@@ -387,6 +413,9 @@ static int parse_command(const char *line, TrayState *next, char *cmd_type, size
       p = parse_json_string(p, cmd_type, cmd_type_size);
     } else if (strcmp(key, "tooltip") == 0) {
       p = parse_json_string(p, next->tooltip, sizeof(next->tooltip));
+    } else if (strcmp(key, "remoteInputActive") == 0) {
+      next->remote_input_active = (strncmp(p, "true", 4) == 0) ? 1 : 0;
+      p = skip_json_value(p);
     } else if (strcmp(key, "items") == 0 && *p == '[') {
       p++;
       while (*p) {

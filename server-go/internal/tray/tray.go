@@ -25,7 +25,7 @@ const (
 	defaultFeedbackDuration = 6 * time.Second
 
 	// ProtocolVersion is the current NDJSON tray helper protocol version.
-	ProtocolVersion = 2
+	ProtocolVersion = 3
 	// MaxVisiblePeers bounds how many connected peers are rendered as flat rows
 	// in the tray menu before collapsing the remainder into an overflow entry.
 	MaxVisiblePeers = 3
@@ -42,13 +42,16 @@ const (
 
 	PeerRingActionPrefix       = "peer:ring:"
 	PeerMenuActionPrefix       = "peer:menu:"
+	ActionRevokeRemoteInput    = "revoke_remote_input"
 	ActionSendClipboardToPeers = "send_clipboard_to_peers"
 	ActionClipboardSubmenu     = "clipboard_settings_submenu"
 )
 
 // Capabilities describes optional protocol features advertised by the native tray helper.
 type Capabilities struct {
-	Submenu bool `json:"submenu,omitempty"`
+	Submenu            bool `json:"submenu,omitempty"`
+	GlobalRevokeHotkey bool `json:"globalRevokeHotkey,omitempty"`
+	StatusBadge        bool `json:"statusBadge,omitempty"`
 }
 
 // Peer represents a connected device shown as a flat row or per-device submenu in the tray menu.
@@ -71,9 +74,10 @@ type MenuItem struct {
 
 // UpdateCommand is sent as a single NDJSON line to the native tray helper stdin.
 type UpdateCommand struct {
-	Type    string     `json:"type"`
-	Tooltip string     `json:"tooltip"`
-	Items   []MenuItem `json:"items"`
+	Type              string     `json:"type"`
+	Tooltip           string     `json:"tooltip"`
+	RemoteInputActive bool       `json:"remoteInputActive,omitempty"`
+	Items             []MenuItem `json:"items"`
 }
 
 type helperEvent struct {
@@ -95,6 +99,7 @@ type Snapshot struct {
 	HostClipboardPaused bool
 	ExcludePasswords    bool
 	AllowClipboard      bool
+	AllowRemoteInput    bool
 	AutostartEnabled    bool
 	Restarting          bool
 	Feedback            string
@@ -118,6 +123,7 @@ type Manager struct {
 	stdin         io.WriteCloser
 	lastPayload   string
 	caps          Capabilities
+	ready         bool
 	feedback      string
 	feedbackTimer *time.Timer
 	feedbackGen   uint64
@@ -244,15 +250,19 @@ func PeerMenuActionID(deviceID string) string {
 	return buildBoundedPeerActionID(PeerMenuActionPrefix, deviceID)
 }
 
-// ParseHelperCapabilities extracts negotiated protocol capabilities from a helper ready event.
+// ParseHelperCapabilities extracts negotiated protocol capabilities from a helper ready or capabilities event.
 func ParseHelperCapabilities(protocolVersion int, caps *Capabilities) Capabilities {
 	if caps != nil {
-		return Capabilities{Submenu: caps.Submenu}
+		return Capabilities{
+			Submenu:            caps.Submenu,
+			GlobalRevokeHotkey: caps.GlobalRevokeHotkey,
+			StatusBadge:        caps.StatusBadge,
+		}
 	}
-	if protocolVersion >= ProtocolVersion {
+	if protocolVersion >= 2 {
 		return Capabilities{Submenu: true}
 	}
-	return Capabilities{Submenu: false}
+	return Capabilities{}
 }
 
 // IsPeerRingAction reports whether actionID is a targeted peer ring action.
@@ -322,8 +332,13 @@ func BuildMenuWithCapabilities(s Snapshot, caps Capabilities) UpdateCommand {
 	tooltip := fmt.Sprintf("AirBridge (%d %s)", totalPeers, peerLabel)
 	if s.Restarting {
 		tooltip = "AirBridge - Restarting..."
-	} else if s.HostClipboardPaused {
-		tooltip += " - Clipboard paused"
+	} else {
+		if s.AllowRemoteInput {
+			tooltip += " - Remote Control Active"
+		}
+		if s.HostClipboardPaused {
+			tooltip += " - Clipboard paused"
+		}
 	}
 
 	header := "AirBridge"
@@ -344,6 +359,17 @@ func BuildMenuWithCapabilities(s Snapshot, caps Capabilities) UpdateCommand {
 	}
 	if fb != "" {
 		items = append(items, MenuItem{Type: "item", ID: "feedback_info", Label: fb, Enabled: false})
+	}
+	if s.AllowRemoteInput {
+		items = append(items,
+			MenuItem{Type: "separator"},
+			MenuItem{
+				Type:    "item",
+				ID:      ActionRevokeRemoteInput,
+				Label:   "Revoke Remote Control",
+				Enabled: true,
+			},
+		)
 	}
 
 	items = append(items,
@@ -507,9 +533,10 @@ func BuildMenuWithCapabilities(s Snapshot, caps Capabilities) UpdateCommand {
 	)
 
 	return UpdateCommand{
-		Type:    "update",
-		Tooltip: tooltip,
-		Items:   items,
+		Type:              "update",
+		Tooltip:           tooltip,
+		RemoteInputActive: s.AllowRemoteInput,
+		Items:             items,
 	}
 }
 
@@ -597,10 +624,21 @@ func (m *Manager) readLoop(stdout io.ReadCloser) {
 		case "ready":
 			m.mu.Lock()
 			m.caps = ParseHelperCapabilities(evt.ProtocolVersion, evt.Capabilities)
+			m.ready = true
+			m.lastPayload = ""
+			m.mu.Unlock()
+			m.Refresh()
+		case "capabilities":
+			m.mu.Lock()
+			m.caps = ParseHelperCapabilities(evt.ProtocolVersion, evt.Capabilities)
 			m.lastPayload = ""
 			m.mu.Unlock()
 			m.Refresh()
 		case "unavailable":
+			m.mu.Lock()
+			m.ready = false
+			m.caps = Capabilities{}
+			m.mu.Unlock()
 			if evt.Reason != "" {
 				log.Printf("tray helper unavailable: %s", evt.Reason)
 			}
@@ -692,6 +730,16 @@ func (m *Manager) Capabilities() Capabilities {
 	return m.caps
 }
 
+// IsReady reports whether the native tray helper has sent its ready handshake and is still active.
+func (m *Manager) IsReady() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.ready && !m.stopped
+}
+
 // Refresh rebuilds the menu from Snapshot and writes an update if changed.
 func (m *Manager) Refresh() {
 	if m == nil || m.cfg.Snapshot == nil {
@@ -741,6 +789,8 @@ func (m *Manager) Stop() {
 		return
 	}
 	m.stopped = true
+	m.ready = false
+	m.caps = Capabilities{}
 	if m.feedbackTimer != nil {
 		m.feedbackTimer.Stop()
 		m.feedbackTimer = nil

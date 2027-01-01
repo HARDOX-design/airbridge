@@ -88,6 +88,8 @@ export function buildTrayHelper({ target, outPath }) {
         spec.arch,
         '-framework',
         'Cocoa',
+        '-framework',
+        'Carbon',
         '-o',
         finalOut,
         spec.source,

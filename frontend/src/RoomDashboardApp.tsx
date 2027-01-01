@@ -3117,6 +3117,8 @@ const RoomDashboardContent: React.FC = () => {
           <RemoteInputHostBanner
             activity={remoteInputActivity}
             onUpdateRoomSettings={updateRoomSettings}
+            globalRevokeHotkeyActive={Boolean(serverInfo.globalRevokeHotkeyActive)}
+            isMac={Boolean(serverInfo.isMac)}
           />
         </Suspense>
       )}
