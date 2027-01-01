@@ -1,10 +1,10 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://airbridge.local/schemas/tray-contract.v3.schema.json",
-  "title": "AirBridge Native Tray Helper NDJSON Contract (v3)",
+  "$id": "https://airbridge.local/schemas/tray-contract.v4.schema.json",
+  "title": "AirBridge Native Tray Helper NDJSON Contract (v4)",
   "description": "Shared wire contract for Node.js (server/lib/trayController.js), Go (server-go/internal/tray/tray.go), and native tray helpers (macOS, Windows, Linux).",
   "x-airbridge-contract": {
-    "protocolVersion": 3,
+    "protocolVersion": 4,
     "legacyProtocolVersion": 1,
     "limits": {
       "maxTopLevelItems": 64,
@@ -15,12 +15,15 @@
       "maxPeerLabelRunes": 48,
       "maxVisiblePeersFlat": 3,
       "maxVisiblePeersSubmenu": 12,
-      "maxSubmenuDepth": 1
+      "maxSubmenuDepth": 1,
+      "maxDropPaths": 500,
+      "maxDropLineBytes": 57344
     },
     "capabilities": {
       "submenu": "Helper supports one-level nested submenu items with child items arrays",
       "globalRevokeHotkey": "Helper supports registering an OS-wide global hotkey to emit revoke_remote_input while remoteInputActive is true",
-      "statusBadge": "Helper supports rendering an active-control status badge or attention icon while remoteInputActive is true"
+      "statusBadge": "Helper supports rendering an active-control status badge or attention icon while remoteInputActive is true",
+      "dragDrop": "Helper supports native drag-and-drop onto the tray icon and emits drop events"
     },
     "itemTypes": ["item", "checkbox", "separator", "submenu"],
     "leafItemTypes": ["item", "checkbox", "separator"],
@@ -66,6 +69,7 @@
     { "$ref": "#/$defs/readyEvent" },
     { "$ref": "#/$defs/capabilitiesEvent" },
     { "$ref": "#/$defs/actionEvent" },
+    { "$ref": "#/$defs/dropEvent" },
     { "$ref": "#/$defs/unavailableEvent" }
   ],
   "$defs": {
@@ -192,7 +196,8 @@
           "properties": {
             "submenu": { "type": "boolean" },
             "globalRevokeHotkey": { "type": "boolean" },
-            "statusBadge": { "type": "boolean" }
+            "statusBadge": { "type": "boolean" },
+            "dragDrop": { "type": "boolean" }
           },
           "additionalProperties": true
         }
@@ -213,7 +218,8 @@
           "properties": {
             "submenu": { "type": "boolean" },
             "globalRevokeHotkey": { "type": "boolean" },
-            "statusBadge": { "type": "boolean" }
+            "statusBadge": { "type": "boolean" },
+            "dragDrop": { "type": "boolean" }
           },
           "additionalProperties": true
         }
@@ -226,6 +232,36 @@
       "properties": {
         "type": { "const": "action" },
         "id": { "$ref": "#/$defs/actionId" }
+      },
+      "additionalProperties": false
+    },
+    "dropEvent": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "drop" },
+        "paths": {
+          "type": "array",
+          "maxItems": 500,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "urls": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "text": {
+          "type": "string"
+        },
+        "oversized": {
+          "type": "boolean"
+        }
       },
       "additionalProperties": false
     },

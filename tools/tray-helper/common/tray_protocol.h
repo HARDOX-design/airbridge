@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define TRAY_PROTOCOL_VERSION 3
+#define TRAY_PROTOCOL_VERSION 4
 #define MAX_MENU_ITEMS 64
 #define MAX_SUBMENU_ITEMS 16
 #define MAX_SUBMENU_TOTAL_ITEMS 128
@@ -64,7 +64,7 @@ static TRAY_MAYBE_UNUSED void emit_ready_with_caps(
   }
   printf(
       "\",\"protocolVersion\":%d,\"capabilities\":{\"submenu\":true,"
-      "\"globalRevokeHotkey\":%s,\"statusBadge\":%s}}\n",
+      "\"globalRevokeHotkey\":%s,\"statusBadge\":%s,\"dragDrop\":false}}\n",
       TRAY_PROTOCOL_VERSION,
       global_revoke_hotkey ? "true" : "false",
       status_badge ? "true" : "false");
@@ -78,7 +78,7 @@ static TRAY_MAYBE_UNUSED void emit_ready(const char *backend) {
 static TRAY_MAYBE_UNUSED void emit_capabilities(int global_revoke_hotkey, int status_badge) {
   printf(
       "{\"type\":\"capabilities\",\"protocolVersion\":%d,\"capabilities\":{\"submenu\":true,"
-      "\"globalRevokeHotkey\":%s,\"statusBadge\":%s}}\n",
+      "\"globalRevokeHotkey\":%s,\"statusBadge\":%s,\"dragDrop\":false}}\n",
       TRAY_PROTOCOL_VERSION,
       global_revoke_hotkey ? "true" : "false",
       status_badge ? "true" : "false");

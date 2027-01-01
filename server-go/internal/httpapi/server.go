@@ -321,6 +321,11 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	return s
 }
 
+// AcquireStore returns the currently active vault store and a release callback.
+func (s *Server) AcquireStore() (*vault.Store, func()) {
+	return s.acquireStore()
+}
+
 func (s *Server) acquireStore() (*vault.Store, func()) {
 	s.storeMu.RLock()
 	slot := s.storeSlot

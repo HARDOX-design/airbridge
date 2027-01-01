@@ -10,6 +10,21 @@
 
 static const OSType kAirBridgeHotKeySignature = 'ABRG';
 static const UInt32 kAirBridgeRevokeHotKeyId = 1;
+static const NSInteger kAirBridgeProtocolVersion = 4;
+static const NSUInteger kAirBridgeMaxDropPaths = 500;
+static const NSUInteger kAirBridgeMaxDropURLs = 64;
+static const NSUInteger kAirBridgeMaxDropLineBytes = 56 * 1024;
+
+static void emitJsonDataLine(NSData *data) {
+  if (!data || data.length == 0) {
+    return;
+  }
+  flockfile(stdout);
+  fwrite(data.bytes, 1, data.length, stdout);
+  fputc('\n', stdout);
+  fflush(stdout);
+  funlockfile(stdout);
+}
 
 static void emitJsonLine(NSDictionary *payload) {
   NSError *err = nil;
@@ -19,18 +34,24 @@ static void emitJsonLine(NSDictionary *payload) {
   if (!data || err) {
     return;
   }
-  fwrite(data.bytes, 1, data.length, stdout);
-  fputc('\n', stdout);
-  fflush(stdout);
+  emitJsonDataLine(data);
 }
 
-static NSImage *createAirBridgeIcon(BOOL activeBadge) {
+static NSImage *createAirBridgeIcon(BOOL activeBadge, BOOL dragHighlight) {
   NSSize size = NSMakeSize(18.0, 18.0);
   NSImage *image = [NSImage imageWithSize:size
                                   flipped:YES
                            drawingHandler:^BOOL(NSRect dstRect) {
                              (void)dstRect;
-                             if (activeBadge) {
+                             if (dragHighlight) {
+                               NSBezierPath *bg = [NSBezierPath
+                                   bezierPathWithRoundedRect:NSMakeRect(0.5, 0.5, 17.0, 17.0)
+                                                     xRadius:4.0
+                                                     yRadius:4.0];
+                               [[NSColor controlAccentColor] setFill];
+                               [bg fill];
+                               [[NSColor whiteColor] setFill];
+                             } else if (activeBadge) {
                                [[NSColor labelColor] setFill];
                              } else {
                                [[NSColor blackColor] setFill];
@@ -92,7 +113,7 @@ static NSImage *createAirBridgeIcon(BOOL activeBadge) {
                              [right closePath];
                              [right fill];
 
-                             if (activeBadge) {
+                             if (activeBadge && !dragHighlight) {
                                NSBezierPath *ring =
                                    [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(10.5, 0.5, 7.0, 7.0)];
                                [[NSColor windowBackgroundColor] setFill];
@@ -106,7 +127,7 @@ static NSImage *createAirBridgeIcon(BOOL activeBadge) {
 
                              return YES;
                            }];
-  [image setTemplate:!activeBadge];
+  [image setTemplate:(!activeBadge && !dragHighlight)];
   return image;
 }
 
@@ -134,11 +155,238 @@ static OSStatus airbridgeHotKeyHandler(
   return eventNotHandledErr;
 }
 
-@interface AirBridgeTrayDelegate : NSObject <NSApplicationDelegate>
+@protocol AirBridgeDropViewDelegate <NSObject>
+- (void)dropViewSetDragHighlighted:(BOOL)highlighted;
+- (void)dropViewDidReceivePaths:(NSArray<NSString *> *)paths
+                           urls:(NSArray<NSString *> *)urls
+                           text:(NSString *)text
+                      oversized:(BOOL)oversized;
+@end
+
+@interface AirBridgeDropView : NSView <NSDraggingDestination>
+@property(nonatomic, weak) id<AirBridgeDropViewDelegate> delegate;
+@end
+
+@implementation AirBridgeDropView
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+  self = [super initWithFrame:frameRect];
+  if (self) {
+    [self registerForDraggedTypes:@[
+      NSPasteboardTypeFileURL,
+      NSPasteboardTypeURL,
+      NSPasteboardTypeString,
+    ]];
+  }
+  return self;
+}
+
+- (BOOL)isOpaque {
+  return NO;
+}
+
+- (void)mouseDown:(NSEvent *)event {
+  if (self.superview) {
+    [self.superview mouseDown:event];
+  } else {
+    [super mouseDown:event];
+  }
+}
+
+- (void)rightMouseDown:(NSEvent *)event {
+  if (self.superview) {
+    [self.superview rightMouseDown:event];
+  } else {
+    [super rightMouseDown:event];
+  }
+}
+
+- (void)otherMouseDown:(NSEvent *)event {
+  if (self.superview) {
+    [self.superview otherMouseDown:event];
+  } else {
+    [super otherMouseDown:event];
+  }
+}
+
+- (BOOL)pasteboardHasSupportedPayload:(NSPasteboard *)pb {
+  if (!pb) {
+    return NO;
+  }
+
+  NSArray *fileURLs = [pb readObjectsForClasses:@[[NSURL class]]
+                                        options:@{
+                                          NSPasteboardURLReadingFileURLsOnlyKey : @YES,
+                                        }];
+  for (id obj in fileURLs) {
+    if ([obj isKindOfClass:[NSURL class]]) {
+      NSURL *url = (NSURL *)obj;
+      if ([url isFileURL] && url.path.length > 0) {
+        return YES;
+      }
+    }
+  }
+
+  NSArray *webURLs = [pb readObjectsForClasses:@[[NSURL class]] options:nil];
+  for (id obj in webURLs) {
+    if ([obj isKindOfClass:[NSURL class]]) {
+      NSURL *url = (NSURL *)obj;
+      if (![url isFileURL] && url.absoluteString.length > 0) {
+        return YES;
+      }
+    }
+  }
+
+  NSString *rawURL = [pb stringForType:NSPasteboardTypeURL];
+  if ([rawURL isKindOfClass:[NSString class]]) {
+    NSString *trimmedURL =
+        [rawURL stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (trimmedURL.length > 0) {
+      return YES;
+    }
+  }
+
+  NSString *rawString = [pb stringForType:NSPasteboardTypeString];
+  if ([rawString isKindOfClass:[NSString class]]) {
+    NSString *trimmed =
+        [rawString stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (trimmed.length > 0) {
+      return YES;
+    }
+  }
+
+  return NO;
+}
+
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+  BOOL valid = [self pasteboardHasSupportedPayload:[sender draggingPasteboard]];
+  [self.delegate dropViewSetDragHighlighted:valid];
+  return valid ? NSDragOperationCopy : NSDragOperationNone;
+}
+
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender {
+  BOOL valid = [self pasteboardHasSupportedPayload:[sender draggingPasteboard]];
+  [self.delegate dropViewSetDragHighlighted:valid];
+  return valid ? NSDragOperationCopy : NSDragOperationNone;
+}
+
+- (void)draggingExited:(id<NSDraggingInfo>)sender {
+  (void)sender;
+  [self.delegate dropViewSetDragHighlighted:NO];
+}
+
+- (void)draggingEnded:(id<NSDraggingInfo>)sender {
+  (void)sender;
+  [self.delegate dropViewSetDragHighlighted:NO];
+}
+
+- (BOOL)prepareForDragOperation:(id<NSDraggingInfo>)sender {
+  return [self pasteboardHasSupportedPayload:[sender draggingPasteboard]];
+}
+
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+  [self.delegate dropViewSetDragHighlighted:NO];
+  NSPasteboard *pb = [sender draggingPasteboard];
+  if (!pb) {
+    return NO;
+  }
+
+  NSArray *fileURLs = [pb readObjectsForClasses:@[[NSURL class]]
+                                        options:@{
+                                          NSPasteboardURLReadingFileURLsOnlyKey : @YES,
+                                        }];
+  if (fileURLs.count > 0) {
+    NSMutableArray<NSString *> *paths = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    BOOL exceededLimit = NO;
+    for (id obj in fileURLs) {
+      if (![obj isKindOfClass:[NSURL class]]) {
+        continue;
+      }
+      NSURL *url = (NSURL *)obj;
+      if (![url isFileURL] || url.path.length == 0) {
+        continue;
+      }
+      NSString *path = url.path;
+      if ([seen containsObject:path]) {
+        continue;
+      }
+      [seen addObject:path];
+      if (paths.count >= kAirBridgeMaxDropPaths) {
+        exceededLimit = YES;
+        break;
+      }
+      [paths addObject:path];
+    }
+    if (exceededLimit) {
+      [self.delegate dropViewDidReceivePaths:nil urls:nil text:nil oversized:YES];
+      return YES;
+    }
+    if (paths.count > 0) {
+      [self.delegate dropViewDidReceivePaths:paths urls:nil text:nil oversized:NO];
+      return YES;
+    }
+  }
+
+  NSMutableArray<NSString *> *urls = [NSMutableArray array];
+  NSMutableSet<NSString *> *seenURLs = [NSMutableSet set];
+  NSArray *allURLs = [pb readObjectsForClasses:@[[NSURL class]] options:nil];
+  for (id obj in allURLs) {
+    if (![obj isKindOfClass:[NSURL class]]) {
+      continue;
+    }
+    NSURL *url = (NSURL *)obj;
+    if ([url isFileURL] || url.absoluteString.length == 0) {
+      continue;
+    }
+    NSString *abs = url.absoluteString;
+    if (![seenURLs containsObject:abs]) {
+      [seenURLs addObject:abs];
+      if (urls.count < kAirBridgeMaxDropURLs) {
+        [urls addObject:abs];
+      }
+    }
+  }
+  if (urls.count == 0) {
+    NSString *rawURL = [pb stringForType:NSPasteboardTypeURL];
+    if ([rawURL isKindOfClass:[NSString class]]) {
+      NSString *trimmedURL = [rawURL
+          stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+      if (trimmedURL.length > 0) {
+        [urls addObject:trimmedURL];
+      }
+    }
+  }
+  if (urls.count > 0) {
+    [self.delegate dropViewDidReceivePaths:nil urls:urls text:nil oversized:NO];
+    return YES;
+  }
+
+  NSString *rawString = [pb stringForType:NSPasteboardTypeString];
+  if ([rawString isKindOfClass:[NSString class]]) {
+    NSString *trimmed = [rawString
+        stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (trimmed.length > 0) {
+      [self.delegate dropViewDidReceivePaths:nil urls:nil text:rawString oversized:NO];
+      return YES;
+    }
+  }
+
+  return NO;
+}
+
+@end
+
+@interface AirBridgeTrayDelegate : NSObject <NSApplicationDelegate, AirBridgeDropViewDelegate>
 @property(nonatomic, strong) NSStatusItem *statusItem;
+@property(nonatomic, strong) AirBridgeDropView *dropView;
 @property(nonatomic, strong) NSMenu *menu;
 @property(nonatomic, strong) NSImage *defaultIcon;
 @property(nonatomic, strong) NSImage *activeIcon;
+@property(nonatomic, strong) NSImage *highlightIcon;
+@property(nonatomic, strong) dispatch_queue_t dropQueue;
+@property(nonatomic, assign) BOOL remoteInputActive;
+@property(nonatomic, assign) BOOL dragHighlighted;
 @property(nonatomic, assign) EventHandlerRef hotKeyHandlerRef;
 @property(nonatomic, assign) EventHotKeyRef hotKeyRef;
 @property(nonatomic, assign) BOOL hotKeyHandlerInstalled;
@@ -146,6 +394,113 @@ static OSStatus airbridgeHotKeyHandler(
 @end
 
 @implementation AirBridgeTrayDelegate
+
+- (void)syncStatusIcon {
+  if (!self.statusItem || !self.statusItem.button) {
+    return;
+  }
+  if (self.dragHighlighted) {
+    self.statusItem.button.image = self.highlightIcon;
+    self.statusItem.button.highlighted = YES;
+  } else {
+    self.statusItem.button.highlighted = NO;
+    self.statusItem.button.image = self.remoteInputActive ? self.activeIcon : self.defaultIcon;
+  }
+}
+
+- (void)dropViewSetDragHighlighted:(BOOL)highlighted {
+  if (self.dragHighlighted == highlighted) {
+    return;
+  }
+  self.dragHighlighted = highlighted;
+  [self syncStatusIcon];
+}
+
+- (void)dropViewDidReceivePaths:(NSArray<NSString *> *)paths
+                           urls:(NSArray<NSString *> *)urls
+                           text:(NSString *)text
+                      oversized:(BOOL)oversized {
+  NSArray<NSString *> *pathsCopy = [paths copy];
+  NSArray<NSString *> *urlsCopy = [urls copy];
+  NSString *textCopy = [text copy];
+  dispatch_queue_t queue = self.dropQueue;
+  if (!queue) {
+    queue = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0);
+  }
+  dispatch_async(queue, ^{
+    if (oversized) {
+      emitJsonLine(@{@"type" : @"drop", @"oversized" : @YES});
+      return;
+    }
+
+    if (pathsCopy.count > 0) {
+      NSMutableArray<NSString *> *batch = [NSMutableArray array];
+      for (NSString *path in pathsCopy) {
+        [batch addObject:path];
+        NSError *err = nil;
+        NSData *encoded = [NSJSONSerialization
+            dataWithJSONObject:@{@"type" : @"drop", @"paths" : batch}
+                       options:0
+                         error:&err];
+        if (!encoded || err) {
+          [batch removeLastObject];
+          continue;
+        }
+        if (encoded.length > kAirBridgeMaxDropLineBytes) {
+          [batch removeLastObject];
+          if (batch.count > 0) {
+            emitJsonLine(@{@"type" : @"drop", @"paths" : batch});
+            [batch removeAllObjects];
+            [batch addObject:path];
+            NSData *singleEncoded = [NSJSONSerialization
+                dataWithJSONObject:@{@"type" : @"drop", @"paths" : batch}
+                           options:0
+                             error:&err];
+            if (!singleEncoded || err || singleEncoded.length > kAirBridgeMaxDropLineBytes) {
+              [batch removeAllObjects];
+              emitJsonLine(@{@"type" : @"drop", @"oversized" : @YES});
+              return;
+            }
+          } else {
+            emitJsonLine(@{@"type" : @"drop", @"oversized" : @YES});
+            return;
+          }
+        }
+      }
+      if (batch.count > 0) {
+        emitJsonLine(@{@"type" : @"drop", @"paths" : batch});
+      }
+      return;
+    }
+
+    if (urlsCopy.count > 0) {
+      NSError *err = nil;
+      NSData *encoded = [NSJSONSerialization
+          dataWithJSONObject:@{@"type" : @"drop", @"urls" : urlsCopy}
+                     options:0
+                       error:&err];
+      if (!encoded || err || encoded.length > kAirBridgeMaxDropLineBytes) {
+        emitJsonLine(@{@"type" : @"drop", @"oversized" : @YES});
+        return;
+      }
+      emitJsonDataLine(encoded);
+      return;
+    }
+
+    if (textCopy.length > 0) {
+      NSError *err = nil;
+      NSData *encoded = [NSJSONSerialization
+          dataWithJSONObject:@{@"type" : @"drop", @"text" : textCopy}
+                     options:0
+                       error:&err];
+      if (!encoded || err || encoded.length > kAirBridgeMaxDropLineBytes) {
+        emitJsonLine(@{@"type" : @"drop", @"oversized" : @YES});
+        return;
+      }
+      emitJsonDataLine(encoded);
+    }
+  });
+}
 
 - (void)unregisterRevokeHotKey {
   if (self.hotKeyRef) {
@@ -177,11 +532,12 @@ static OSStatus airbridgeHotKeyHandler(
           self.hotKeyFallbackReported = NO;
           emitJsonLine(@{
             @"type" : @"capabilities",
-            @"protocolVersion" : @3,
+            @"protocolVersion" : @(kAirBridgeProtocolVersion),
             @"capabilities" : @{
               @"submenu" : @YES,
               @"globalRevokeHotkey" : @YES,
-              @"statusBadge" : @YES
+              @"statusBadge" : @YES,
+              @"dragDrop" : @YES
             }
           });
         }
@@ -189,11 +545,12 @@ static OSStatus airbridgeHotKeyHandler(
         self.hotKeyFallbackReported = YES;
         emitJsonLine(@{
           @"type" : @"capabilities",
-          @"protocolVersion" : @3,
+          @"protocolVersion" : @(kAirBridgeProtocolVersion),
           @"capabilities" : @{
             @"submenu" : @YES,
             @"globalRevokeHotkey" : @NO,
-            @"statusBadge" : @YES
+            @"statusBadge" : @YES,
+            @"dragDrop" : @YES
           }
         });
       }
@@ -219,10 +576,29 @@ static OSStatus airbridgeHotKeyHandler(
     return;
   }
 
-  self.defaultIcon = createAirBridgeIcon(NO);
-  self.activeIcon = createAirBridgeIcon(YES);
-  self.statusItem.button.image = self.defaultIcon;
-  self.statusItem.button.toolTip = @"AirBridge";
+  self.dropQueue = dispatch_queue_create("com.airbridge.tray.drop", DISPATCH_QUEUE_SERIAL);
+  self.defaultIcon = createAirBridgeIcon(NO, NO);
+  self.activeIcon = createAirBridgeIcon(YES, NO);
+  self.highlightIcon = createAirBridgeIcon(NO, YES);
+  self.remoteInputActive = NO;
+  self.dragHighlighted = NO;
+
+  NSStatusBarButton *button = self.statusItem.button;
+  button.image = self.defaultIcon;
+  button.toolTip = @"AirBridge";
+
+  self.dropView = [[AirBridgeDropView alloc] initWithFrame:button.bounds];
+  self.dropView.delegate = self;
+  self.dropView.translatesAutoresizingMaskIntoConstraints = NO;
+  self.dropView.toolTip = @"AirBridge";
+  [button addSubview:self.dropView];
+  [NSLayoutConstraint activateConstraints:@[
+    [self.dropView.leadingAnchor constraintEqualToAnchor:button.leadingAnchor],
+    [self.dropView.trailingAnchor constraintEqualToAnchor:button.trailingAnchor],
+    [self.dropView.topAnchor constraintEqualToAnchor:button.topAnchor],
+    [self.dropView.bottomAnchor constraintEqualToAnchor:button.bottomAnchor],
+  ]];
+
   self.menu = [[NSMenu alloc] initWithTitle:@"AirBridge"];
   self.menu.autoenablesItems = NO;
   self.statusItem.menu = self.menu;
@@ -243,11 +619,12 @@ static OSStatus airbridgeHotKeyHandler(
   emitJsonLine(@{
     @"type" : @"ready",
     @"backend" : @"nsstatusbar",
-    @"protocolVersion" : @3,
+    @"protocolVersion" : @(kAirBridgeProtocolVersion),
     @"capabilities" : @{
       @"submenu" : @YES,
       @"globalRevokeHotkey" : @(self.hotKeyHandlerInstalled),
-      @"statusBadge" : @YES
+      @"statusBadge" : @YES,
+      @"dragDrop" : @YES
     }
   });
   [self startStdinReader];
@@ -256,6 +633,11 @@ static OSStatus airbridgeHotKeyHandler(
 - (void)applicationWillTerminate:(NSNotification *)notification {
   (void)notification;
   [self unregisterRevokeHotKey];
+  if (self.dropView) {
+    [self.dropView unregisterDraggedTypes];
+    self.dropView.delegate = nil;
+    self.dropView = nil;
+  }
   if (self.hotKeyHandlerRef) {
     RemoveEventHandler(self.hotKeyHandlerRef);
     self.hotKeyHandlerRef = NULL;
@@ -309,12 +691,14 @@ static OSStatus airbridgeHotKeyHandler(
   NSString *tooltip = cmd[@"tooltip"];
   if ([tooltip isKindOfClass:[NSString class]]) {
     self.statusItem.button.toolTip = tooltip;
+    if (self.dropView) {
+      self.dropView.toolTip = tooltip;
+    }
   }
 
   BOOL remoteInputActive = [cmd[@"remoteInputActive"] boolValue];
-  if (self.statusItem && self.statusItem.button) {
-    self.statusItem.button.image = remoteInputActive ? self.activeIcon : self.defaultIcon;
-  }
+  self.remoteInputActive = remoteInputActive;
+  [self syncStatusIcon];
   [self syncGlobalRevokeHotKey:remoteInputActive];
 
   NSArray *items = cmd[@"items"];

@@ -25,7 +25,7 @@ const (
 	defaultFeedbackDuration = 6 * time.Second
 
 	// ProtocolVersion is the current NDJSON tray helper protocol version.
-	ProtocolVersion = 3
+	ProtocolVersion = 4
 	// MaxVisiblePeers bounds how many connected peers are rendered as flat rows
 	// in the tray menu before collapsing the remainder into an overflow entry.
 	MaxVisiblePeers = 3
@@ -52,6 +52,15 @@ type Capabilities struct {
 	Submenu            bool `json:"submenu,omitempty"`
 	GlobalRevokeHotkey bool `json:"globalRevokeHotkey,omitempty"`
 	StatusBadge        bool `json:"statusBadge,omitempty"`
+	DragDrop           bool `json:"dragDrop,omitempty"`
+}
+
+// DropEvent describes files, URLs, or text dropped onto a tray icon that advertises dragDrop.
+type DropEvent struct {
+	Paths     []string `json:"paths,omitempty"`
+	URLs      []string `json:"urls,omitempty"`
+	Text      string   `json:"text,omitempty"`
+	Oversized bool     `json:"oversized,omitempty"`
 }
 
 // Peer represents a connected device shown as a flat row or per-device submenu in the tray menu.
@@ -86,6 +95,10 @@ type helperEvent struct {
 	Reason          string        `json:"reason,omitempty"`
 	ProtocolVersion int           `json:"protocolVersion,omitempty"`
 	Capabilities    *Capabilities `json:"capabilities,omitempty"`
+	Paths           []string      `json:"paths,omitempty"`
+	URLs            []string      `json:"urls,omitempty"`
+	Text            string        `json:"text,omitempty"`
+	Oversized       bool          `json:"oversized,omitempty"`
 }
 
 // Snapshot carries the live state rendered in the OS menu bar / tray menu.
@@ -112,6 +125,7 @@ type Config struct {
 	FeedbackDuration time.Duration
 	Snapshot         func() Snapshot
 	OnAction         func(actionID string)
+	OnDrop           func(evt DropEvent)
 }
 
 // Manager supervises the native airbridge-tray helper over NDJSON stdio.
@@ -257,6 +271,7 @@ func ParseHelperCapabilities(protocolVersion int, caps *Capabilities) Capabiliti
 			Submenu:            caps.Submenu,
 			GlobalRevokeHotkey: caps.GlobalRevokeHotkey,
 			StatusBadge:        caps.StatusBadge,
+			DragDrop:           caps.DragDrop,
 		}
 	}
 	if protocolVersion >= 2 {
@@ -647,6 +662,19 @@ func (m *Manager) readLoop(stdout io.ReadCloser) {
 			if evt.ID != "" && m.cfg.OnAction != nil {
 				actionID := evt.ID
 				go m.cfg.OnAction(actionID)
+			}
+		case "drop":
+			m.mu.Lock()
+			allowDrop := m.caps.DragDrop
+			m.mu.Unlock()
+			if allowDrop && m.cfg.OnDrop != nil {
+				dropEvt := DropEvent{
+					Paths:     evt.Paths,
+					URLs:      evt.URLs,
+					Text:      evt.Text,
+					Oversized: evt.Oversized,
+				}
+				go m.cfg.OnDrop(dropEvt)
 			}
 		}
 	}
