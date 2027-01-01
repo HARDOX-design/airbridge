@@ -6,6 +6,10 @@ import {
   type PeerPreference,
 } from './peerPreferences.ts';
 import type { RoomDirectoryEntry } from './roomDirectory';
+import {
+  buildDuplicateDeviceTagMap,
+  formatDisambiguatedDeviceName,
+} from './verificationCode.ts';
 
 export interface PaletteVaultFile {
   name: string;
@@ -26,6 +30,7 @@ export interface ResolvedRingPickerPeer<T extends PaletteMobilePeer = PaletteMob
   device: T;
   displayName: string;
   rawName: string;
+  collisionTag?: string;
 }
 
 export type CommandPaletteView =
@@ -109,12 +114,27 @@ export function buildRingPickerPeers<T extends PaletteMobilePeer>(
     };
   });
 
-  return sortPeersWithFavorites(enriched, peerPreferences).map((entry) => {
+  const resolvedEntries = sortPeersWithFavorites(enriched, peerPreferences).map((entry) => {
     const resolved = resolvePeerLabel(entry, peerPreferences[entry.id]);
     return {
       device: entry.device,
       displayName: resolved.displayName,
       rawName: resolved.rawName,
+    };
+  });
+
+  const duplicateTags = buildDuplicateDeviceTagMap(
+    resolvedEntries,
+    (entry) => entry.device.id,
+    (entry) => entry.displayName
+  );
+
+  return resolvedEntries.map((entry) => {
+    const collisionTag = duplicateTags.get(entry.device.id) ?? '';
+    return {
+      ...entry,
+      displayName: formatDisambiguatedDeviceName(entry.displayName, collisionTag),
+      collisionTag,
     };
   });
 }

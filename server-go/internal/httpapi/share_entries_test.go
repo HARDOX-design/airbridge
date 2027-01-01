@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
 	"io"
@@ -463,5 +464,219 @@ func TestShareInputAndTargetHelperParity(t *testing.T) {
 	entFileBody := decodeMap(entFile)
 	if entFile.StatusCode != http.StatusBadRequest || entFileBody["status"] != "bad_request" || entFileBody["error"] != "Only shared folders can be browsed" {
 		t.Fatalf("expected 400 directory-root rejection in entries, got %d %v", entFile.StatusCode, entFileBody)
+	}
+}
+
+func TestShareTargetedFilesExcludedFromZipTopLevelAndCreate(t *testing.T) {
+	srv, upDir, _, sec := newPhase4TestServer(t)
+	hostTok := sec.HostSecret()
+
+	rootDir := filepath.Join(upDir, "BrowseRoot")
+	docsDir := filepath.Join(rootDir, "docs")
+	privateOnlyDir := filepath.Join(rootDir, "private-only")
+	onlyTargetedDir := filepath.Join(upDir, "OnlyTargeted")
+	for _, d := range []string{docsDir, privateOnlyDir, onlyTargetedDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	_ = os.WriteFile(filepath.Join(rootDir, "public.txt"), []byte("public-body"), 0o644)
+	_ = os.WriteFile(filepath.Join(rootDir, "targeted.txt"), []byte("secret-targeted-body"), 0o644)
+	_ = os.WriteFile(filepath.Join(docsDir, "guide.md"), []byte("# Public Guide"), 0o644)
+	_ = os.WriteFile(filepath.Join(privateOnlyDir, "host-only.txt"), []byte("secret-nested"), 0o644)
+	_ = os.WriteFile(filepath.Join(upDir, "standalone.txt"), []byte("standalone-public"), 0o644)
+	_ = os.WriteFile(filepath.Join(onlyTargetedDir, "secret.txt"), []byte("only-secret"), 0o644)
+	_ = os.WriteFile(filepath.Join(upDir, "later-targeted.txt"), []byte("will-become-targeted"), 0o644)
+	_ = os.WriteFile(filepath.Join(upDir, "later-targeted.txt.abenc"), makeAbenc2Fixture(16), 0o644)
+
+	sec.SetTargetedFile("BrowseRoot/targeted.txt", security.TargetedMeta{RecipientIDs: []string{"dev_alice"}})
+	sec.SetTargetedFile("BrowseRoot/private-only/host-only.txt", security.TargetedMeta{RecipientIDs: []string{"dev_alice"}})
+	sec.SetTargetedFile("OnlyTargeted/secret.txt", security.TargetedMeta{RecipientIDs: []string{"dev_alice"}})
+
+	readZipNames := func(res *http.Response) map[string]bool {
+		t.Helper()
+		defer res.Body.Close()
+		raw, err := io.ReadAll(res.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+		if err != nil {
+			t.Fatalf("failed to open zip response: %v", err)
+		}
+		names := make(map[string]bool, len(zr.File))
+		for _, f := range zr.File {
+			names[f.Name] = true
+		}
+		return names
+	}
+
+	// 1. Direct share link creation for a targeted file (single or in bundle) must be rejected with 403.
+	createTargetedSingle := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"BrowseRoot/targeted.txt"}`)
+	createTargetedSingle.Body.Close()
+	if createTargetedSingle.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 creating share link for targeted file, got %d", createTargetedSingle.StatusCode)
+	}
+
+	createTargetedBundle := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","paths":["standalone.txt","BrowseRoot/targeted.txt"]}`)
+	createTargetedBundle.Body.Close()
+	if createTargetedBundle.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 creating bundle share link with targeted file, got %d", createTargetedBundle.StatusCode)
+	}
+
+	// 2. Folder ZIP download includes public files and excludes targeted files.
+	folderCr := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"BrowseRoot"}`)
+	var folderCreated map[string]any
+	_ = json.NewDecoder(folderCr.Body).Decode(&folderCreated)
+	folderCr.Body.Close()
+	if folderCr.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for BrowseRoot share, got %d: %v", folderCr.StatusCode, folderCreated)
+	}
+	folderTok, _ := folderCreated["token"].(string)
+
+	folderZipRes, err := http.Get(srv.URL + "/api/share/" + folderTok + "/download")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if folderZipRes.StatusCode != http.StatusOK {
+		folderZipRes.Body.Close()
+		t.Fatalf("expected 200 for folder ZIP, got %d", folderZipRes.StatusCode)
+	}
+	folderNames := readZipNames(folderZipRes)
+	if !folderNames["public.txt"] || !folderNames["docs/guide.md"] {
+		t.Fatalf("expected public files in folder ZIP, got %v", folderNames)
+	}
+	if folderNames["targeted.txt"] || folderNames["private-only/host-only.txt"] {
+		t.Fatalf("targeted files must be excluded from folder ZIP, got %v", folderNames)
+	}
+
+	// 3. Bundle ZIP download includes public files and excludes targeted files.
+	bundleCr := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","paths":["BrowseRoot","standalone.txt"]}`)
+	var bundleCreated map[string]any
+	_ = json.NewDecoder(bundleCr.Body).Decode(&bundleCreated)
+	bundleCr.Body.Close()
+	if bundleCr.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for bundle share, got %d: %v", bundleCr.StatusCode, bundleCreated)
+	}
+	bundleTok, _ := bundleCreated["token"].(string)
+
+	bundleZipRes, err := http.Get(srv.URL + "/api/share/" + bundleTok + "/download")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bundleZipRes.StatusCode != http.StatusOK {
+		bundleZipRes.Body.Close()
+		t.Fatalf("expected 200 for bundle ZIP, got %d", bundleZipRes.StatusCode)
+	}
+	bundleNames := readZipNames(bundleZipRes)
+	if !bundleNames["BrowseRoot/public.txt"] || !bundleNames["BrowseRoot/docs/guide.md"] || !bundleNames["standalone.txt"] {
+		t.Fatalf("expected public files in bundle ZIP, got %v", bundleNames)
+	}
+	if bundleNames["BrowseRoot/targeted.txt"] || bundleNames["BrowseRoot/private-only/host-only.txt"] {
+		t.Fatalf("targeted files must be excluded from bundle ZIP, got %v", bundleNames)
+	}
+
+	// Marking standalone.txt targeted after bundle creation also excludes it from bundle ZIP.
+	sec.SetTargetedFile("standalone.txt", security.TargetedMeta{RecipientIDs: []string{"dev_alice"}})
+	bundleZipRes2, err := http.Get(srv.URL + "/api/share/" + bundleTok + "/download")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bundleZipRes2.StatusCode != http.StatusOK {
+		bundleZipRes2.Body.Close()
+		t.Fatalf("expected 200 for second bundle ZIP, got %d", bundleZipRes2.StatusCode)
+	}
+	bundleNames2 := readZipNames(bundleZipRes2)
+	if bundleNames2["standalone.txt"] || bundleNames2["BrowseRoot/targeted.txt"] {
+		t.Fatalf("newly targeted file must be excluded from bundle ZIP, got %v", bundleNames2)
+	}
+
+	// 4. Folder containing ONLY targeted files returns HTTP 404 and does not consume single-use quota.
+	onlyCr := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"OnlyTargeted","singleUse":true}`)
+	var onlyCreated map[string]any
+	_ = json.NewDecoder(onlyCr.Body).Decode(&onlyCreated)
+	onlyCr.Body.Close()
+	if onlyCr.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for OnlyTargeted share, got %d: %v", onlyCr.StatusCode, onlyCreated)
+	}
+	onlyTok, _ := onlyCreated["token"].(string)
+
+	onlyZipRes, err := http.Get(srv.URL + "/api/share/" + onlyTok + "/download")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var onlyErrBody map[string]string
+	_ = json.NewDecoder(onlyZipRes.Body).Decode(&onlyErrBody)
+	onlyZipRes.Body.Close()
+	if onlyZipRes.StatusCode != http.StatusNotFound || onlyErrBody["status"] != "not_found" {
+		t.Fatalf("expected 404 not_found for all-targeted folder ZIP, got %d %v", onlyZipRes.StatusCode, onlyErrBody)
+	}
+
+	// Add a public file to OnlyTargeted; single-use quota must still be intact.
+	_ = os.WriteFile(filepath.Join(onlyTargetedDir, "now-public.txt"), []byte("ok"), 0o644)
+	onlyZipRetry, err := http.Get(srv.URL + "/api/share/" + onlyTok + "/download")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if onlyZipRetry.StatusCode != http.StatusOK {
+		onlyZipRetry.Body.Close()
+		t.Fatalf("expected 200 after adding public file (quota not consumed), got %d", onlyZipRetry.StatusCode)
+	}
+	onlyRetryNames := readZipNames(onlyZipRetry)
+	if !onlyRetryNames["now-public.txt"] || onlyRetryNames["secret.txt"] {
+		t.Fatalf("unexpected entries in OnlyTargeted retry ZIP: %v", onlyRetryNames)
+	}
+
+	// 5. Top-level single-file share (targeted after link creation) returns 404 not_found on download, preview, and encrypted-header.
+	plainCr := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"later-targeted.txt"}`)
+	var plainCreated map[string]any
+	_ = json.NewDecoder(plainCr.Body).Decode(&plainCreated)
+	plainCr.Body.Close()
+	if plainCr.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for later-targeted.txt share, got %d", plainCr.StatusCode)
+	}
+	plainTok, _ := plainCreated["token"].(string)
+
+	abencCr := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"later-targeted.txt.abenc"}`)
+	var abencCreated map[string]any
+	_ = json.NewDecoder(abencCr.Body).Decode(&abencCreated)
+	abencCr.Body.Close()
+	if abencCr.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for later-targeted.txt.abenc share, got %d", abencCr.StatusCode)
+	}
+	abencTok, _ := abencCreated["token"].(string)
+
+	sec.SetTargetedFile("later-targeted.txt", security.TargetedMeta{RecipientIDs: []string{"dev_alice"}})
+	sec.SetTargetedFile("later-targeted.txt.abenc", security.TargetedMeta{RecipientIDs: []string{"dev_alice"}})
+
+	for _, tc := range []struct {
+		name   string
+		method string
+		url    string
+	}{
+		{"top-level download GET", http.MethodGet, srv.URL + "/api/share/" + plainTok + "/download"},
+		{"top-level download HEAD", http.MethodHead, srv.URL + "/api/share/" + plainTok + "/download"},
+		{"top-level preview GET", http.MethodGet, srv.URL + "/api/share/" + plainTok + "/preview"},
+		{"top-level preview HEAD", http.MethodHead, srv.URL + "/api/share/" + plainTok + "/preview"},
+		{"top-level encrypted-header GET", http.MethodGet, srv.URL + "/api/share/" + abencTok + "/encrypted-header"},
+		{"top-level encrypted-header HEAD", http.MethodHead, srv.URL + "/api/share/" + abencTok + "/encrypted-header"},
+	} {
+		req, _ := http.NewRequest(tc.method, tc.url, nil)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s request failed: %v", tc.name, err)
+		}
+		var errBody map[string]string
+		if tc.method == http.MethodGet {
+			_ = json.NewDecoder(res.Body).Decode(&errBody)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusNotFound {
+			t.Fatalf("%s: expected 404, got %d (%v)", tc.name, res.StatusCode, errBody)
+		}
+		if tc.method == http.MethodGet && errBody["status"] != "not_found" {
+			t.Fatalf("%s: expected status=not_found, got %v", tc.name, errBody)
+		}
 	}
 }

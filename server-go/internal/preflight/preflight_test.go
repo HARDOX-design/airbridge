@@ -484,3 +484,140 @@ func TestConcurrentSlotReservationRaceSafety(t *testing.T) {
 		t.Fatalf("expected strictly 1 reservation win and %d rejections, got wins=%d rejects=%d", workers-1, wins.Load(), rejects.Load())
 	}
 }
+
+func TestReservationHelperEdgeCases(t *testing.T) {
+	t.Run("invalid paths and missing fileId precedence", func(t *testing.T) {
+		dir := t.TempDir()
+		mgr := New(Options{})
+		peer := Requester{DeviceID: "peer-invalid", ClientIP: "10.0.0.5", IsHost: false}
+
+		created, pfErr := mgr.CreateSession(CreateParams{
+			Files:                []ManifestFile{{RelativePath: "ok.txt", Name: "ok.txt", Size: 10}},
+			Sender:               "PeerInvalid",
+			Requester:            peer,
+			DestinationDir:       dir,
+			RequireReceiveReview: false,
+		})
+		if pfErr != nil {
+			t.Fatalf("create session failed: %v", pfErr)
+		}
+
+		for _, badPath := range []string{"", "../escape.txt", "a/../b.txt"} {
+			if _, err := mgr.ReserveUploadSlot(created.SessionID, badPath, "auto_suffix", 4); err == nil || err.Status != http.StatusForbidden || err.Code != ErrCodeFileNotApproved {
+				t.Fatalf("ReserveUploadSlot(%q): expected 403 %s, got %v", badPath, ErrCodeFileNotApproved, err)
+			}
+			if _, err := mgr.ReserveParallelUploadSlot(created.SessionID, "file_bad", badPath, "auto_suffix", 4); err == nil || err.Status != http.StatusForbidden || err.Code != ErrCodeFileNotApproved {
+				t.Fatalf("ReserveParallelUploadSlot(%q): expected 403 %s, got %v", badPath, ErrCodeFileNotApproved, err)
+			}
+		}
+
+		// Missing fileId must be validated before path normalization.
+		if _, err := mgr.ReserveParallelUploadSlot(created.SessionID, "   ", "../escape.txt", "auto_suffix", 4); err == nil || err.Status != http.StatusBadRequest || err.Code != ErrCodeInvalidManifestEntry {
+			t.Fatalf("expected 400 %s for missing fileId with invalid path, got %v", ErrCodeInvalidManifestEntry, err)
+		}
+	})
+
+	t.Run("parallel chunk size overflow on new and bound slots", func(t *testing.T) {
+		dir := t.TempDir()
+		mgr := New(Options{})
+		peer := Requester{DeviceID: "peer-overflow", ClientIP: "10.0.0.6", IsHost: false}
+
+		created, pfErr := mgr.CreateSession(CreateParams{
+			Files:                []ManifestFile{{RelativePath: "clip.bin", Name: "clip.bin", Size: 10}},
+			Sender:               "PeerOverflow",
+			Requester:            peer,
+			DestinationDir:       dir,
+			RequireReceiveReview: false,
+		})
+		if pfErr != nil {
+			t.Fatalf("create session failed: %v", pfErr)
+		}
+
+		// Oversized declared chunk on a new parallel slot returns 413 without binding or consuming the slot.
+		if _, err := mgr.ReserveParallelUploadSlot(created.SessionID, "file_clip", "clip.bin", "auto_suffix", 11); err == nil || err.Status != http.StatusRequestEntityTooLarge || err.Code != ErrCodeSizeExceeded {
+			t.Fatalf("expected 413 %s for oversized new parallel slot chunk, got %v", ErrCodeSizeExceeded, err)
+		}
+
+		// Slot remains available for a valid initial chunk reservation.
+		res0, pfErr := mgr.ReserveParallelUploadSlot(created.SessionID, "file_clip", "clip.bin", "auto_suffix", 6)
+		if pfErr != nil {
+			t.Fatalf("reserve valid initial parallel chunk failed: %v", pfErr)
+		}
+		if res0.MaxFileBytes != 10 || res0.Target.RelativePath != "clip.bin" {
+			t.Fatalf("unexpected reservation metadata: %+v", res0)
+		}
+
+		// Write 6 bytes on chunk 0 so writtenBytes == 6.
+		r0, rb0 := mgr.WrapChunkBudgetReader(res0, 0, bytes.NewReader([]byte("123456")))
+		if _, err := io.ReadAll(r0); err != nil {
+			rb0()
+			t.Fatalf("chunk 0 read failed: %v", err)
+		}
+
+		// Oversized declared chunk on bound parallel slot (6 + 5 > 10) returns 413.
+		if _, err := mgr.ReserveParallelUploadSlot(created.SessionID, "file_clip", "clip.bin", "auto_suffix", 5); err == nil || err.Status != http.StatusRequestEntityTooLarge || err.Code != ErrCodeSizeExceeded {
+			t.Fatalf("expected 413 %s for oversized bound parallel slot chunk, got %v", ErrCodeSizeExceeded, err)
+		}
+
+		// Exact remaining declared chunk (6 + 4 == 10) succeeds on the bound slot.
+		res1, pfErr := mgr.ReserveParallelUploadSlot(created.SessionID, "file_clip", "clip.bin", "auto_suffix", 4)
+		if pfErr != nil {
+			t.Fatalf("reserve exact remaining bound parallel chunk failed: %v", pfErr)
+		}
+		if res1.SlotID != res0.SlotID {
+			t.Fatalf("expected bound slot reuse (%d), got %d", res0.SlotID, res1.SlotID)
+		}
+	})
+
+	t.Run("zero-byte parts for single-stream and parallel slots", func(t *testing.T) {
+		dir := t.TempDir()
+		mgr := New(Options{})
+		peer := Requester{DeviceID: "peer-zero", ClientIP: "10.0.0.7", IsHost: false}
+
+		created, pfErr := mgr.CreateSession(CreateParams{
+			Files: []ManifestFile{
+				{RelativePath: "empty.txt", Name: "empty.txt", Size: 0},
+				{RelativePath: "par-empty.txt", Name: "par-empty.txt", Size: 0},
+			},
+			Sender:               "PeerZero",
+			Requester:            peer,
+			DestinationDir:       dir,
+			RequireReceiveReview: false,
+		})
+		if pfErr != nil {
+			t.Fatalf("create session failed: %v", pfErr)
+		}
+
+		// Single-stream 0-byte part succeeds.
+		resSingle, pfErr := mgr.ReserveUploadSlot(created.SessionID, "empty.txt", "auto_suffix", 0)
+		if pfErr != nil {
+			t.Fatalf("ReserveUploadSlot zero-byte part failed: %v", pfErr)
+		}
+		if resSingle.MaxFileBytes != 0 {
+			t.Fatalf("expected MaxFileBytes=0, got %d", resSingle.MaxFileBytes)
+		}
+		if err := mgr.CompleteUploadSlot(resSingle, 0); err != nil {
+			t.Fatalf("CompleteUploadSlot zero-byte file failed: %v", err)
+		}
+
+		// Parallel 0-byte part succeeds on both new and bound slots.
+		resPar0, pfErr := mgr.ReserveParallelUploadSlot(created.SessionID, "file_zero", "par-empty.txt", "auto_suffix", 0)
+		if pfErr != nil {
+			t.Fatalf("ReserveParallelUploadSlot zero-byte new slot failed: %v", pfErr)
+		}
+		resPar1, pfErr := mgr.ReserveParallelUploadSlot(created.SessionID, "file_zero", "par-empty.txt", "auto_suffix", 0)
+		if pfErr != nil {
+			t.Fatalf("ReserveParallelUploadSlot zero-byte bound slot failed: %v", pfErr)
+		}
+		if resPar1.SlotID != resPar0.SlotID {
+			t.Fatalf("expected bound slot reuse (%d), got %d", resPar0.SlotID, resPar1.SlotID)
+		}
+		// Non-zero chunk on a 0-byte bound slot is still rejected with 413.
+		if _, err := mgr.ReserveParallelUploadSlot(created.SessionID, "file_zero", "par-empty.txt", "auto_suffix", 1); err == nil || err.Status != http.StatusRequestEntityTooLarge || err.Code != ErrCodeSizeExceeded {
+			t.Fatalf("expected 413 %s for non-zero chunk on 0-byte bound slot, got %v", ErrCodeSizeExceeded, err)
+		}
+		if err := mgr.CompleteUploadSlot(resPar1, 0); err != nil {
+			t.Fatalf("CompleteUploadSlot zero-byte parallel file failed: %v", err)
+		}
+	})
+}
