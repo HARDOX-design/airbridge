@@ -98,8 +98,6 @@ export const IosShortcutGuide: React.FC<IosShortcutGuideProps> = ({
     if (disabled || isMintingRef.current) return;
     isMintingRef.current = true;
     setIsMintingToken(true);
-    setTokenError(null);
-    setIsUnavailable(false);
     reportError('');
     reportStatus(t('app.iosShortcutTokenLoading'));
     try {
@@ -113,12 +111,14 @@ export const IosShortcutGuide: React.FC<IosShortcutGuideProps> = ({
             document.activeElement === retryButtonRef.current;
           setShortcutToken(result.token);
           setTokenError(null);
+          setIsUnavailable(false);
           reportError('');
           reportStatus(t('app.iosShortcutTokenReady'));
         } else {
           pendingFocusAfterRetryRef.current = false;
           const errMsg = t('app.iosShortcutTokenError');
           setTokenError(errMsg);
+          setIsUnavailable(false);
           reportStatus('');
           reportError(errMsg);
         }
@@ -136,6 +136,7 @@ export const IosShortcutGuide: React.FC<IosShortcutGuideProps> = ({
             document.activeElement === retryButtonRef.current;
           setShortcutToken(result.token);
           setTokenError(null);
+          setIsUnavailable(false);
           reportError('');
           reportStatus(t('app.iosShortcutTokenReady'));
         } else {
@@ -151,6 +152,7 @@ export const IosShortcutGuide: React.FC<IosShortcutGuideProps> = ({
       pendingFocusAfterRetryRef.current = false;
       const errMsg = t('app.iosShortcutTokenError');
       setTokenError(errMsg);
+      setIsUnavailable(false);
       reportStatus('');
       reportError(errMsg);
     } finally {
