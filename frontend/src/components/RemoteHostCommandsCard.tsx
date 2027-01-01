@@ -42,6 +42,7 @@ import {
   type RemoteHostCommandPresetFlags,
   type RemoteHostCommandPresetId,
 } from '../utils/remoteHostCommands';
+import { getAsyncActionControlState } from '../utils/aria';
 import { ConfirmModal } from './ConfirmModal';
 import {
   INTERACTIVE_FOCUS_RING_CLASS,
@@ -49,7 +50,6 @@ import {
 } from './InteractiveSurface';
 import { RemoteToolPermissionRow } from './RemoteToolPermissionRow';
 import { useTranslation } from '../i18n';
-import { getAsyncActionControlState } from '../utils/aria';
 
 interface RemoteHostCommandsCardProps {
   isConnected: boolean;

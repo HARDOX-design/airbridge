@@ -23,6 +23,7 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [note, setNote] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const captureButtonRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (!previewUrl) return undefined;
@@ -75,6 +76,8 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
       onClose={onClose}
       role="dialog"
       ariaLabelledBy={titleId}
+      initialFocusRef={captureButtonRef}
+      focusTransitionKey={capturedFile && safePreviewUrl ? 'preview' : 'capture'}
       wrapperClassName="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-x-hidden overflow-y-auto"
       className="max-w-md p-6 sm:p-7 transition-colors"
       panelInitial={{ opacity: 0, scale: 0.96, filter: 'blur(4px)', y: 6 }}
@@ -98,7 +101,7 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
         <h3 id={titleId} className="font-display text-xl font-extrabold tracking-tight text-[#0F1115] dark:text-[#F3F4F6]">
           {t('camera.title')}
         </h3>
-        <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-1">
+        <p className="text-xs text-[var(--text-secondary)] mt-1">
           {t('tools.cameraSnapDesc')}
         </p>
       </div>
@@ -162,14 +165,15 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
       ) : (
         <div className="py-8 flex flex-col items-center justify-center">
           <button
+            ref={captureButtonRef}
             type="button"
             onClick={handleRetake}
-            className="apple-press w-24 h-24 rounded-2xl bg-[#F1F5F9] dark:bg-[#181C26] hover:bg-[#E2E8F0] dark:hover:bg-[#1F2430] border border-[#E2E8F0] dark:border-white/[0.1] flex flex-col items-center justify-center gap-2 text-[#10B981] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
+            className="apple-press w-24 h-24 rounded-2xl bg-[var(--surface-alt)] hover:bg-[var(--surface-hover)] border border-[var(--input-border)] flex flex-col items-center justify-center gap-2 text-[var(--status-success-text)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
           >
             <M3CameraIcon className="w-8 h-8" />
             <span className="text-[11px] font-semibold">{t('camera.capture')}</span>
           </button>
-          <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-4 font-medium">
+          <p className="text-xs text-[var(--text-secondary)] mt-4 font-medium">
             {t('camera.tapHint')}
           </p>
         </div>

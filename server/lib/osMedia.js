@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { fileURLToPath } = require('url');
+const { whichSync: defaultWhichSync } = require('./whichSync');
 
 const VALID_MEDIA_ACTIONS = new Set([
   'play',
@@ -221,28 +222,6 @@ function normalizePlaybackStatus(raw) {
     return 'stopped';
   }
   return 'unknown';
-}
-
-function defaultWhichSync(binary) {
-  if (!binary || typeof binary !== 'string') return null;
-  const pathEnv = process.env.PATH || '';
-  const dirs = pathEnv.split(path.delimiter).filter(Boolean);
-  const exts =
-    process.platform === 'win32'
-      ? (process.env.PATHEXT || '.EXE;.CMD;.BAT').split(';').filter(Boolean)
-      : [''];
-  for (const dir of dirs) {
-    for (const ext of exts) {
-      const candidate = path.join(dir, binary + ext);
-      try {
-        fs.accessSync(candidate, fs.constants.X_OK);
-        return candidate;
-      } catch {
-        // continue searching PATH
-      }
-    }
-  }
-  return null;
 }
 
 function findMacNowPlayingBinary(whichSync = defaultWhichSync) {

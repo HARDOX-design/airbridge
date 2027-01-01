@@ -193,6 +193,13 @@ export function canRetryBatchRows(state: DirectBatchState): boolean {
   return state.phase === 'partial_failure' && state.role === 'sending';
 }
 
+export function shouldScheduleNextBatchRowOnResume(
+  state: DirectBatchState,
+  activeBatchFileId: string
+): boolean {
+  return state.phase === 'transferring' && state.role === 'sending' && !activeBatchFileId;
+}
+
 export function canReofferBatch(state: DirectBatchState): boolean {
   return (state.phase === 'declined' || state.phase === 'timed_out') && state.role === 'sending';
 }
@@ -430,7 +437,7 @@ export function directBatchReducer(
             ...row,
             status: 'paused' as const,
             transferred: checkpoint,
-            resumeOffset: checkpoint > 0 ? checkpoint : row.resumeOffset,
+            resumeOffset: checkpoint > 0 ? checkpoint : undefined,
           };
         }),
       };

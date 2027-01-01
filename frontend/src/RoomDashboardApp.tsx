@@ -93,6 +93,7 @@ import { useWebSocket, deduplicateDevices, type ChatAttachment } from './hooks/u
 import type { ChatAttachmentUploadOptions } from './utils/chatAttachments';
 import { serverUrl } from './utils/serverUrl';
 import { getAuthHeaders } from './utils/device';
+import { getPairingApprovalCode } from './utils/verificationCode';
 import { usePeerPreferences } from './hooks/usePeerPreferences';
 import { getOfflineFavorites, resolvePeerLabel } from './utils/peerPreferences';
 import { ROOM_BROADCAST_CHANNEL, getMessageChannelId, getOfflineDmActivityIds } from './utils/chatChannels';
@@ -1294,12 +1295,19 @@ const RoomDashboardContent: React.FC = () => {
     for (const req of pending) {
       if (!announcedApprovalIdsRef.current.has(req.id)) {
         announcedApprovalIdsRef.current.add(req.id);
+        const matchCode = getPairingApprovalCode(req.id, serverInfo?.tlsFingerprint);
+        const baseAnnouncement = t('app.connectionRequestAnnouncement', {
+          name: req.name,
+          ip: req.ip,
+        });
         announceAssertive(
-          t('app.connectionRequestAnnouncement', { name: req.name, ip: req.ip })
+          matchCode
+            ? `${baseAnnouncement} ${t('pairing.verifyCodeLabel')}: ${matchCode}.`
+            : baseAnnouncement
         );
       }
     }
-  }, [serverInfo?.isHost, serverInfo?.pendingApprovalRequests, announceAssertive, t]);
+  }, [serverInfo?.isHost, serverInfo?.pendingApprovalRequests, serverInfo?.tlsFingerprint, announceAssertive, t]);
 
   useEffect(() => {
     const currentIds = new Set(visiblePendingShareRequests.map((entry) => entry.request.id));
@@ -2225,11 +2233,15 @@ const RoomDashboardContent: React.FC = () => {
           serverInfo?.isHost && serverInfo.pendingApprovalRequests && serverInfo.pendingApprovalRequests.length > 0
             ? (() => {
                 const firstReq = serverInfo.pendingApprovalRequests[0];
+                const matchCode = getPairingApprovalCode(firstReq.id, serverInfo?.tlsFingerprint);
                 return {
                   key: 'host-approval-banner',
                   ariaLabel: t('app.hostApprovalRequestAria'),
                   icon: <Users className="w-4 h-4" aria-hidden="true" />,
                   title: t('app.connectionRequestTitle', { count: serverInfo.pendingApprovalRequests.length }),
+                  matchCode,
+                  matchCodeLabel: t('pairing.verifyCodeLabel'),
+                  matchCodeHint: t('pairing.verifyCodeHint'),
                   actor: firstReq.name,
                   detail: t('app.connectionRequestVerifiedPin', { ip: firstReq.ip }),
                   approveRef: deviceApproveButtonRef,
@@ -2252,6 +2264,9 @@ const RoomDashboardContent: React.FC = () => {
                   ariaLabel: t('app.shareApprovalRequestAria'),
                   icon: <Link2 className="w-4 h-4" aria-hidden="true" />,
                   title: t('app.shareRequestTitle', { count: visiblePendingShareRequests.length }),
+                  matchCode: '',
+                  matchCodeLabel: '',
+                  matchCodeHint: '',
                   actor: firstEntry.request.deviceLabel,
                   detail: formatShareRequestActionText(firstEntry, t),
                   approveRef: shareAcceptButtonRef,
@@ -2280,21 +2295,42 @@ const RoomDashboardContent: React.FC = () => {
                 className="ab-card p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4"
                 style={{ borderColor: 'var(--accent)' }}
               >
-                <div className="flex items-center gap-3 min-w-0">
+                <div className="flex items-start gap-3 min-w-0">
                   <div
-                    className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
+                    className="w-9 h-9 mt-0.5 rounded-lg flex items-center justify-center shrink-0"
                     style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
                   >
                     {banner.icon}
                   </div>
                   <div className="min-w-0">
-                    <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                      {banner.title}
-                    </h2>
-                    <p className="text-xs truncate" style={{ color: 'var(--text-secondary)' }}>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <h2 className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                        {banner.title}
+                      </h2>
+                      {banner.matchCode && (
+                        <span
+                          data-testid="host-approval-banner-sas"
+                          title={banner.matchCodeHint}
+                          className="inline-flex items-center px-2 py-0.5 rounded-md font-mono text-xs font-bold tracking-wider tabular-nums shrink-0"
+                          style={{
+                            background: 'var(--accent-soft)',
+                            color: 'var(--accent)',
+                            border: '1px solid color-mix(in srgb, var(--accent) 30%, transparent)',
+                          }}
+                        >
+                          {banner.matchCodeLabel}: {banner.matchCode}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs break-words mt-0.5" style={{ color: 'var(--text-secondary)' }}>
                       <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>{banner.actor}</span>{' '}
                       {banner.detail}
                     </p>
+                    {banner.matchCode && banner.matchCodeHint && (
+                      <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                        {banner.matchCodeHint}
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -3117,6 +3153,8 @@ const RoomDashboardContent: React.FC = () => {
           <RemoteInputHostBanner
             activity={remoteInputActivity}
             onUpdateRoomSettings={updateRoomSettings}
+            globalRevokeHotkeyActive={Boolean(serverInfo.globalRevokeHotkeyActive)}
+            isMac={Boolean(serverInfo.isMac)}
           />
         </Suspense>
       )}

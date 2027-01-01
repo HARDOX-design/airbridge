@@ -19,6 +19,7 @@ import {
 import { DeviceOsIcon } from './DeviceOsIcon';
 import {
   TICKET_EXPIRING_THRESHOLD_SECONDS,
+  buildPairingBaseUrl,
   formatTicketCountdown,
 } from '../utils/pairing';
 import { usePairingState } from '../hooks/usePairingState';
@@ -34,6 +35,7 @@ import { AccessibleModal } from './AccessibleModal';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { ScrollableRegion } from './ScrollableRegion';
 import { TlsFingerprintCard } from './TlsFingerprintCard';
+import { buildDuplicateDeviceTagMap } from '../utils/verificationCode';
 import { useTranslation } from '../i18n';
 
 interface DevicePairingQRProps {
@@ -330,12 +332,17 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
               />
             </div>
 
-            {useHttps && serverInfo?.tlsFingerprint && (
+            {serverInfo?.tlsFingerprint && (
               <TlsFingerprintCard
                 fingerprint={serverInfo.tlsFingerprint}
                 label={t('pairing.tlsFingerprint')}
                 certDownloadHref={serverUrl('/api/office/tls-cert')}
                 profileDownloadHref={serverUrl('/api/office/tls-cert?format=mobileconfig')}
+                qrBaseUrl={buildPairingBaseUrl(serverInfo, {
+                  selectedIp: activeIp,
+                  protocol: 'http',
+                  addressMode: useMdns ? 'mdns' : 'ip',
+                })}
                 className="mt-2.5"
               />
             )}
@@ -367,40 +374,62 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                 aria-label={t('pairing.activeDevices')}
                 className="space-y-1.5 max-h-32 overflow-y-auto pe-1"
               >
-                {devices.map((device) => {
-                  const isMe = device.id === myDeviceId;
-                  return (
-                    <div
-                      key={device.id}
-                      className="flex items-center justify-between p-2.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0B0F19] border border-black/[0.04] dark:border-white/[0.06] text-xs"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="w-7 h-7 rounded-lg bg-white dark:bg-[#161E2E] border border-black/[0.05] dark:border-white/[0.08] flex items-center justify-center shrink-0">
-                          <DeviceOsIcon os={device.os || device.name} className="w-4 h-4" active />
-                        </div>
-                        <div className="min-w-0 flex items-center gap-1.5">
-                          <span className="font-medium text-[#0F1115] dark:text-[#F3F4F6] truncate">{device.name}</span>
-                          {isMe && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-black/[0.06] dark:bg-white/[0.1] text-ab-textSecondary font-mono shrink-0">
-                              {t('common.you')}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-
-                      {device.battery && (
-                        <div className="flex items-center gap-1 text-ab-textSecondary text-[11px] font-mono tabular-nums shrink-0">
-                          {device.battery.charging ? (
-                            <BatteryCharging className="w-3.5 h-3.5 text-ab-statusSuccess" />
-                          ) : (
-                            <Battery className="w-3.5 h-3.5" />
-                          )}
-                          <span>{device.battery.level}%</span>
-                        </div>
-                      )}
-                    </div>
+                {(() => {
+                  const duplicateDeviceTags = buildDuplicateDeviceTagMap(
+                    devices,
+                    (device) => device.id,
+                    (device) => device.name
                   );
-                })}
+                  return devices.map((device) => {
+                    const isMe = device.id === myDeviceId;
+                    const collisionTag = duplicateDeviceTags.get(device.id) ?? '';
+                    return (
+                      <div
+                        key={device.id}
+                        className="flex items-center justify-between p-2.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0B0F19] border border-black/[0.04] dark:border-white/[0.06] text-xs"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-7 h-7 rounded-lg bg-white dark:bg-[#161E2E] border border-black/[0.05] dark:border-white/[0.08] flex items-center justify-center shrink-0">
+                            <DeviceOsIcon os={device.os || device.name} className="w-4 h-4" active />
+                          </div>
+                          <div className="min-w-0 flex items-center gap-1.5">
+                            <span className="font-medium text-[#0F1115] dark:text-[#F3F4F6] truncate">{device.name}</span>
+                            {collisionTag && (
+                              <span
+                                data-testid="peer-collision-tag"
+                                className="inline-flex items-center px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold shrink-0"
+                                style={{
+                                  background: 'var(--surface)',
+                                  color: 'var(--text-secondary)',
+                                  border: '1px solid var(--border)',
+                                }}
+                                title={t('roomDirectory.duplicateNameTagTitle', { tag: collisionTag })}
+                              >
+                                #{collisionTag}
+                              </span>
+                            )}
+                            {isMe && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-black/[0.06] dark:bg-white/[0.1] text-ab-textSecondary font-mono shrink-0">
+                                {t('common.you')}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {device.battery && (
+                          <div className="flex items-center gap-1 text-ab-textSecondary text-[11px] font-mono tabular-nums shrink-0">
+                            {device.battery.charging ? (
+                              <BatteryCharging className="w-3.5 h-3.5 text-ab-statusSuccess" />
+                            ) : (
+                              <Battery className="w-3.5 h-3.5" />
+                            )}
+                            <span>{device.battery.level}%</span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  });
+                })()}
               </ScrollableRegion>
             </div>
 

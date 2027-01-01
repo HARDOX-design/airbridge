@@ -18,8 +18,13 @@ import { usePairingState } from '../hooks/usePairingState';
 import { useTabList } from '../hooks/useTabList';
 import { SlidingIndicator } from './SlidingIndicator';
 import { isCapabilitySupported } from '../utils/serverCapabilities';
+import { buildPairingBaseUrl } from '../utils/pairing';
 import { serverUrl } from '../utils/serverUrl';
-import { buildTlsCertInstallTarget, detectTlsTrustPlatform } from '../utils/tlsTrust';
+import {
+  buildTlsCertInstallTarget,
+  detectTlsTrustPlatform,
+  type TlsTrustPlatform,
+} from '../utils/tlsTrust';
 import {
   PairingAddressModeToggle,
   PairingIpSelector,
@@ -56,6 +61,9 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
   const { t } = useTranslation();
   const shouldReduceMotion = Boolean(useReducedMotion());
   const [activeTab, setActiveTab] = useState<PairingMethodTab>('qr');
+  const [recoveryTrustPlatform, setRecoveryTrustPlatform] = useState<TlsTrustPlatform>(() =>
+    detectTlsTrustPlatform(),
+  );
   const {
     isOpen: isRecoveryOpen,
     getTriggerProps: getRecoveryTriggerProps,
@@ -423,13 +431,18 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
             </div>
           )}
 
-          {/* TLS SHA-256 Fingerprint & Cert Download when HTTPS is selected */}
-          {useHttps && serverInfo?.tlsFingerprint && (
+          {/* TLS SHA-256 Fingerprint, Cert Download & Trust Setup (available even on default HTTP pairing) */}
+          {serverInfo?.tlsFingerprint && (
             <TlsFingerprintCard
               fingerprint={serverInfo.tlsFingerprint}
               label={t('pairing.tlsFingerprint')}
               certDownloadHref={serverUrl('/api/office/tls-cert')}
               profileDownloadHref={serverUrl('/api/office/tls-cert?format=mobileconfig')}
+              qrBaseUrl={buildPairingBaseUrl(serverInfo, {
+                selectedIp: activeIp,
+                protocol: 'http',
+                addressMode: useMdns ? 'mdns' : 'ip',
+              })}
               onCopied={() => showToast?.(t('officeSecurity.tlsFingerprintCopied'), 'success')}
               announceCopyStatus={shouldAnnounceCopyLocally}
             />
@@ -535,11 +548,11 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                   </div>
                 </button>
 
-                {/* Tile 2: TLS Certificate (OS-aware: iOS .mobileconfig profile or inline Root CA) */}
+                {/* Tile 2: TLS Certificate (OS-aware with selectable target device OS) */}
                 {hasTlsCert ? (
                   (() => {
                     const trustTarget = buildTlsCertInstallTarget(
-                      detectTlsTrustPlatform(),
+                      recoveryTrustPlatform,
                       serverUrl('/api/office/tls-cert'),
                       serverUrl('/api/office/tls-cert?format=mobileconfig'),
                     );
@@ -556,36 +569,78 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                           ? t('tlsTrust.androidRecoveryDesc')
                           : t('pairing.troubleTlsDesc');
                     return (
-                      <a
-                        href={trustTarget.href}
-                        data-testid="first-run-tls-install-link"
-                        className="apple-press flex items-start gap-3 p-3 rounded-lg border text-start transition-colors group hover:border-[#94A3B8] dark:hover:border-[#3F3F46]"
+                      <div
+                        className="flex flex-col justify-between gap-2.5 p-3 rounded-lg border text-start transition-colors hover:border-[#94A3B8] dark:hover:border-[#3F3F46]"
                         style={{
                           background: 'var(--surface)',
                           borderColor: 'var(--border)',
                         }}
                       >
-                        <span
-                          className="mt-0.5 w-7 h-7 rounded-md border flex items-center justify-center shrink-0 text-ab-textSecondary group-hover:text-[#0F172A] dark:group-hover:text-white transition-colors"
-                          style={{
-                            background: 'var(--surface-alt)',
-                            borderColor: 'var(--border)',
-                          }}
+                        <a
+                          href={trustTarget.href}
+                          data-testid="first-run-tls-install-link"
+                          className="apple-press flex items-start gap-3 text-start group rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                         >
-                          <Shield className="w-3.5 h-3.5" aria-hidden="true" />
-                        </span>
-                        <div className="min-w-0">
-                          <div
-                            className="text-xs font-semibold mb-0.5"
-                            style={{ color: 'var(--text-primary)' }}
+                          <span
+                            className="mt-0.5 w-7 h-7 rounded-md border flex items-center justify-center shrink-0 text-ab-textSecondary group-hover:text-[#0F172A] dark:group-hover:text-white transition-colors"
+                            style={{
+                              background: 'var(--surface-alt)',
+                              borderColor: 'var(--border)',
+                            }}
                           >
-                            {tileTitle}
+                            <Shield className="w-3.5 h-3.5" aria-hidden="true" />
+                          </span>
+                          <div className="min-w-0">
+                            <div
+                              className="text-xs font-semibold mb-0.5"
+                              style={{ color: 'var(--text-primary)' }}
+                            >
+                              {tileTitle}
+                            </div>
+                            <p className="text-[11px] text-ab-textSecondary leading-snug">
+                              {tileDesc}
+                            </p>
                           </div>
-                          <p className="text-[11px] text-ab-textSecondary leading-snug">
-                            {tileDesc}
-                          </p>
+                        </a>
+
+                        <div
+                          className="flex flex-wrap items-center gap-1 pt-2 border-t"
+                          style={{ borderColor: 'var(--border)' }}
+                          role="group"
+                          aria-label={t('tlsTrust.targetDeviceLabel')}
+                        >
+                          {(['ios', 'android', 'desktop'] as const).map((osKey) => {
+                            const isSelected = recoveryTrustPlatform === osKey;
+                            const osLabel =
+                              osKey === 'ios'
+                                ? t('tlsTrust.osIos')
+                                : osKey === 'android'
+                                  ? t('tlsTrust.osAndroid')
+                                  : t('tlsTrust.osDesktop');
+                            return (
+                              <button
+                                key={osKey}
+                                type="button"
+                                data-testid={`first-run-recovery-os-${osKey}`}
+                                aria-pressed={isSelected}
+                                onClick={() => setRecoveryTrustPlatform(osKey)}
+                                className={`px-2 py-0.5 min-h-[24px] rounded-md text-[11px] font-medium border transition-colors ${
+                                  isSelected
+                                    ? 'bg-blue-500/15 dark:bg-blue-400/20 text-blue-700 dark:text-blue-300 border-blue-500/35 dark:border-blue-400/35'
+                                    : 'border-transparent hover:border-black/10 dark:hover:border-white/10'
+                                }`}
+                                style={
+                                  isSelected
+                                    ? undefined
+                                    : { color: 'var(--text-secondary)', background: 'var(--surface-alt)' }
+                                }
+                              >
+                                {osLabel}
+                              </button>
+                            );
+                          })}
                         </div>
-                      </a>
+                      </div>
                     );
                   })()
                 ) : (

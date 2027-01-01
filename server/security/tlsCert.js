@@ -12,7 +12,6 @@ const DOTTED_NUMERIC_RE = /^\d+(?:\.\d+){3}$/;
 
 const CA_VALIDITY_DAYS = 3650;
 const LEAF_VALIDITY_DAYS = 398;
-const CERT_VALIDITY_DAYS = LEAF_VALIDITY_DAYS;
 const CA_COMMON_NAME = 'AirBridge Local Root CA';
 const CERT_COMMON_NAME = 'AirBridge Local';
 const OID_SHA256_WITH_RSA = '1.2.840.113549.1.1.11';
@@ -507,86 +506,6 @@ function signLeafCertFromKeyPair(
   };
 }
 
-function signSelfSignedCertFromKeyPair(
-  spkiDer,
-  privateKeyPem,
-  sanList,
-  options = {},
-) {
-  const validityDays =
-    Number.isInteger(options.validityDays) && options.validityDays > 0
-      ? options.validityDays
-      : CERT_VALIDITY_DAYS;
-
-  const serialBytes = crypto.randomBytes(16);
-  serialBytes[0] &= 0x7f;
-  if (serialBytes[0] === 0) serialBytes[0] = 0x01;
-
-  const sigAlgDer = derSequence([derOid(OID_SHA256_WITH_RSA), derNull()]);
-  const nameDer = derSequence([
-    derSet([
-      derSequence([derOid(OID_COMMON_NAME), derUtf8String(CERT_COMMON_NAME)]),
-    ]),
-  ]);
-
-  const notBefore = new Date();
-  const notAfter = new Date(
-    notBefore.getTime() + validityDays * 24 * 60 * 60 * 1000,
-  );
-  const validityDer = derSequence([derTime(notBefore), derTime(notAfter)]);
-
-  // Basic Constraints: critical, CA:FALSE
-  const basicConstraintsExt = derExtension(
-    OID_BASIC_CONSTRAINTS,
-    derSequence([]),
-    true,
-  );
-  // Key Usage: critical, digitalSignature (bit 0) + keyEncipherment (bit 2) => 0xa0 with 5 unused bits
-  const keyUsageExt = derExtension(
-    OID_KEY_USAGE,
-    derBitString(Buffer.from([0xa0]), 5),
-    true,
-  );
-  // Extended Key Usage: serverAuth (1.3.6.1.5.5.7.3.1)
-  const extKeyUsageExt = derExtension(
-    OID_EXT_KEY_USAGE,
-    derSequence([derOid(OID_EKU_SERVER_AUTH)]),
-    false,
-  );
-  const sanExt = derExtension(
-    OID_SUBJECT_ALT_NAME,
-    encodeSanExtensionValue(sanList),
-    false,
-  );
-
-  const extensionsDer = derContextExplicit(
-    3,
-    derSequence([basicConstraintsExt, keyUsageExt, extKeyUsageExt, sanExt]),
-  );
-
-  const tbsDer = derSequence([
-    derContextExplicit(0, derInteger(2)), // X.509 v3
-    derInteger(serialBytes),
-    sigAlgDer,
-    nameDer,
-    validityDer,
-    nameDer,
-    spkiDer,
-    extensionsDer,
-  ]);
-
-  const signer = crypto.createSign('sha256');
-  signer.update(tbsDer);
-  signer.end();
-  const signature = signer.sign(privateKeyPem);
-
-  const certDer = derSequence([tbsDer, sigAlgDer, derBitString(signature, 0)]);
-  return {
-    keyPem: privateKeyPem,
-    certPem: formatPem('CERTIFICATE', certDer),
-  };
-}
-
 function generateKeyPairAsync(type, options) {
   return new Promise((resolve, reject) => {
     crypto.generateKeyPair(type, options, (err, publicKey, privateKey) => {
@@ -769,36 +688,6 @@ function buildMobileConfigProfile(caCertPem, options = {}) {
     '</plist>',
     '',
   ].join('\n');
-}
-
-/**
- * Generates an RSA-2048 SHA-256 self-signed X.509 v3 certificate in-process using Node.js crypto.
- * Compatible with Node.js >=20 with zero external or native dependencies.
- */
-function generateSelfSignedCertInProcess(sanList, options = {}) {
-  const { publicKey: spkiDer, privateKey: privateKeyPem } =
-    crypto.generateKeyPairSync('rsa', createRsa2048KeyPairOptions());
-  return signSelfSignedCertFromKeyPair(
-    spkiDer,
-    privateKeyPem,
-    sanList,
-    options,
-  );
-}
-
-/**
- * Asynchronously generates an RSA-2048 SHA-256 self-signed X.509 v3 certificate in-process
- * using crypto.generateKeyPair on the libuv thread pool before X.509 DER signing.
- */
-async function generateSelfSignedCertInProcessAsync(sanList, options = {}) {
-  const { publicKey: spkiDer, privateKey: privateKeyPem } =
-    await generateKeyPairAsync('rsa', createRsa2048KeyPairOptions());
-  return signSelfSignedCertFromKeyPair(
-    spkiDer,
-    privateKeyPem,
-    sanList,
-    options,
-  );
 }
 
 function formatOpensslFailureReason(err) {
@@ -1865,8 +1754,6 @@ module.exports = {
   generateLeafCertInProcessAsync,
   generateRootCaInProcess,
   generateRootCaInProcessAsync,
-  generateSelfSignedCertInProcess,
-  generateSelfSignedCertInProcessAsync,
   getLocalCertInfo,
   getTlsStatus,
 };

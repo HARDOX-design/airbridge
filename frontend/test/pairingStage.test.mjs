@@ -667,10 +667,35 @@ try {
   });
   assert.ok(ticketCounter >= 3, 'Expected ticket to rotate upon credential_consumed SSE event');
 
-  // 6. Test SecurityTabPanel exposes 4x4 visual TLS fingerprint card to non-host remote clients while keeping audit log host-only
+  // 6. Test SecurityTabPanel exposes 4x4 visual TLS fingerprint card, cert download, Trust Setup drawer, and phone install QR to non-host remote clients while keeping audit log host-only
   await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=security-remote&theme=dark`, { waitUntil: 'domcontentloaded' });
   await page.getByTestId('tls-fingerprint-grid').waitFor({ state: 'visible' });
   assert.equal(await page.getByTestId('tls-fingerprint-grid').locator('[data-testid="tls-fingerprint-cell"]').count(), 16);
+  const secCertLink = page.getByTestId('tls-cert-install-link');
+  await secCertLink.waitFor({ state: 'visible' });
+  assert.ok(((await secCertLink.getAttribute('href')) || '').includes('/api/office/tls-cert'));
+  await page.getByTestId('tls-trust-drawer-toggle').click();
+  await page.getByTestId('tls-trust-drawer').waitFor({ state: 'visible' });
+  await page.getByTestId('tls-trust-os-ios').click();
+  await page.getByTestId('tls-trust-install-qr').waitFor({ state: 'visible' });
+  assert.equal(
+    (await page.getByTestId('tls-trust-install-qr-url').textContent())?.trim(),
+    'http://airbridge.local:5050/api/office/tls-cert?format=mobileconfig',
+  );
+  await page.getByTestId('tls-trust-os-android').click();
+  assert.equal(
+    (await page.getByTestId('tls-trust-install-qr-url').textContent())?.trim(),
+    'http://airbridge.local:5050/api/office/tls-cert',
+  );
+  const axeSecTrust = await new AxeBuilder({ page })
+    .include('[data-testid="tls-fingerprint-card"]')
+    .withRules(['aria-allowed-attr', 'color-contrast'])
+    .analyze();
+  assert.deepEqual(
+    axeSecTrust.violations,
+    [],
+    `Expected zero axe violations in SecurityTabPanel trust drawer, got: ${JSON.stringify(axeSecTrust.violations, null, 2)}`,
+  );
   await page.getByTestId('tls-fingerprint-toggle').click();
   await page.getByTestId('tls-fingerprint-hex').waitFor({ state: 'visible' });
   assert.equal((await page.getByTestId('tls-fingerprint-hex').textContent())?.trim(), 'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99');
@@ -688,8 +713,32 @@ try {
   assert.deepEqual(remoteEvents, ['remote-copy-fingerprint']);
   assert.equal(await page.getByText('Live Security Audit Log').count(), 0, 'Host-only Live Security Audit Log must remain hidden for remote clients');
   if (SCREENSHOT_DIR) {
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'security-tab-remote-dark.png') });
+    fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'security-tab-remote-dark.png'), fullPage: true });
   }
+
+  // 6b. Test FirstRunPairingStage and DevicePairingQR expose Trust Setup & selectable target OS while HTTP is default (useHttps=false)
+  await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=stage&theme=dark`, { waitUntil: 'domcontentloaded' });
+  await page.getByTestId('tls-trust-drawer-toggle').waitFor({ state: 'visible' });
+  await page.getByTestId('first-run-recovery-os-ios').click();
+  assert.ok(
+    ((await page.getByTestId('first-run-tls-install-link').getAttribute('href')) || '').endsWith(
+      '/api/office/tls-cert?format=mobileconfig',
+    ),
+    'Selecting iOS target OS in FirstRunPairingStage recovery tile must route to .mobileconfig',
+  );
+  await page.getByTestId('tls-trust-drawer-toggle').click();
+  await page.getByTestId('tls-trust-os-ios').click();
+  await page.getByTestId('tls-trust-install-qr').waitFor({ state: 'visible' });
+  if (SCREENSHOT_DIR) {
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'first-run-http-trust-setup-dark.png'), fullPage: true });
+  }
+
+  await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=modal&theme=dark`, { waitUntil: 'domcontentloaded' });
+  await page.getByTestId('tls-trust-drawer-toggle').waitFor({ state: 'visible' });
+  await page.getByTestId('tls-trust-drawer-toggle').click();
+  await page.getByTestId('tls-trust-os-android').click();
+  await page.getByTestId('tls-trust-install-qr').waitFor({ state: 'visible' });
 
   await context.close();
 

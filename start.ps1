@@ -15,7 +15,7 @@ try {
     Write-Host "[OK] Detected Node.js: $nodeVersion" -ForegroundColor Green
 } catch {
     Write-Host "[ERROR] Node.js is not installed or not in PATH." -ForegroundColor Red
-    Write-Host "Please download and install Node.js 18+ from https://nodejs.org" -ForegroundColor Yellow
+    Write-Host "Please download and install Node.js 22+ from https://nodejs.org" -ForegroundColor Yellow
     exit 1
 }
 
