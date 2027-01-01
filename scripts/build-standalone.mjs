@@ -179,7 +179,7 @@ function main() {
     '--bundle',
     '--platform=node',
     '--format=cjs',
-    '--target=node20',
+    '--target=node22',
     '--minify',
     '--external:node:sea',
     `--define:process.env.AIRBRIDGE_BUILD_VERSION=${JSON.stringify(options.version)}`,

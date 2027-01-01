@@ -11,7 +11,7 @@ REM Check if Node.js is installed
 where node >nul 2>nul
 if %ERRORLEVEL% neq 0 (
     echo [ERROR] Node.js is not found on your system.
-    echo Please install Node.js 18+ from https://nodejs.org
+    echo Please install Node.js 22+ from https://nodejs.org
     echo Then run this script again.
     pause
     exit /b 1
