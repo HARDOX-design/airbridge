@@ -21,6 +21,7 @@ import {
   type SpecialKey,
 } from '../utils/remoteInput';
 import { useTranslation } from '../i18n';
+import { RemoteToolPermissionRow } from './RemoteToolPermissionRow';
 
 const Glyph: React.FC<{ d: string; className?: string; style?: React.CSSProperties }> = ({ d, className, style }) => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className={className} style={style} aria-hidden="true">
@@ -79,6 +80,8 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
 }) => {
   const { t } = useTranslation();
   const keyboardInputId = useId();
+  const cardTitleId = useId();
+  const cardDescId = useId();
   const [mode, setMode] = useState<RemoteInputMode>('touchpad');
   const [isExpanded, setIsExpanded] = useState(false);
   const [togglingSetting, setTogglingSetting] = useState(false);
@@ -645,12 +648,14 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
           />
           <div className="min-w-0">
             <p
+              id={cardTitleId}
               className="font-display text-sm font-semibold"
               style={{ color: 'var(--text-primary)' }}
             >
               {t('tools.inputTitle')}
             </p>
             <p
+              id={cardDescId}
               className="text-xs truncate"
               style={{ color: 'var(--text-tertiary)' }}
             >
@@ -686,32 +691,15 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
           )}
 
           {isHost && canUpdateRoomSettings && onUpdateRoomSettings && (
-            <button
-              type="button"
-              role="switch"
-              aria-checked={allowRemoteInput}
-              aria-label={t('tools.inputHostToggleAria')}
+            <RemoteToolPermissionRow
+              checked={allowRemoteInput}
+              onToggle={handleToggleHostOptIn}
+              titleId={cardTitleId}
+              descriptionId={cardDescId}
+              disabled={!isHost || !canUpdateRoomSettings || !onUpdateRoomSettings}
+              busy={togglingSetting}
               data-testid="remote-input-host-toggle"
-              disabled={togglingSetting}
-              onClick={() => void handleToggleHostOptIn()}
-              className="ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0 gap-2"
-            >
-              <span>
-                {allowRemoteInput ? t('common.enabled') : t('common.disabled')}
-              </span>
-              <span
-                aria-hidden="true"
-                className={`w-7 h-4 rounded-full p-0.5 flex items-center transition-colors duration-150 ${
-                  allowRemoteInput ? 'bg-emerald-500' : 'bg-zinc-500/70'
-                }`}
-              >
-                <span
-                  className={`w-3 h-3 rounded-full bg-white shadow-sm transition-transform duration-150 ${
-                    allowRemoteInput ? 'translate-x-3' : 'translate-x-0'
-                  }`}
-                />
-              </span>
-            </button>
+            />
           )}
         </div>
       </div>

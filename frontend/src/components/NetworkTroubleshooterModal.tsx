@@ -20,6 +20,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
+import { AsyncActionButton } from './AsyncActionButton';
 import type { FocusTargetResolver } from '../utils/focusManagement';
 import { CompactButton } from './CompactButton';
 import { useDisclosure } from '../hooks/useDisclosure';
@@ -901,43 +902,25 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
 
           <div className="flex flex-wrap items-center gap-2">
             {canApplyFirewallRule && (
-              <button
-                type="button"
-                onClick={() => void handleApplyFirewallRules()}
-                disabled={isApplyingFirewall}
+              <AsyncActionButton
+                busy={isApplyingFirewall}
+                busyLabel={t('troubleshooter.applyingFirewall')}
+                idleLabel={t('troubleshooter.applyFirewallRules')}
+                icon={<ShieldCheck className="w-3 h-3" aria-hidden="true" />}
+                onClick={handleApplyFirewallRules}
                 className="ab-btn ab-btn-primary h-7 px-2.5 text-[11px]"
-              >
-                {isApplyingFirewall ? (
-                  <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
-                ) : (
-                  <ShieldCheck className="w-3 h-3" aria-hidden="true" />
-                )}
-                <span>
-                  {isApplyingFirewall
-                    ? t('troubleshooter.applyingFirewall')
-                    : t('troubleshooter.applyFirewallRules')}
-                </span>
-              </button>
+              />
             )}
 
             {canOpenFirewallSettings && (
-              <button
-                type="button"
-                onClick={() => void handleOpenFirewallSettings()}
-                disabled={isOpeningFirewall}
+              <AsyncActionButton
+                busy={isOpeningFirewall}
+                busyLabel={t('troubleshooter.openingFirewall')}
+                idleLabel={t('troubleshooter.openFirewallSettings')}
+                icon={<ExternalLink className="w-3 h-3" aria-hidden="true" />}
+                onClick={handleOpenFirewallSettings}
                 className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px]"
-              >
-                {isOpeningFirewall ? (
-                  <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
-                ) : (
-                  <ExternalLink className="w-3 h-3" aria-hidden="true" />
-                )}
-                <span>
-                  {isOpeningFirewall
-                    ? t('troubleshooter.openingFirewall')
-                    : t('troubleshooter.openFirewallSettings')}
-                </span>
-              </button>
+              />
             )}
 
             <div
