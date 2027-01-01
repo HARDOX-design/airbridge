@@ -257,6 +257,57 @@ function LocalizedIncomingTransferHarness() {
   );
 }
 
+function IosShortcutGuideHarness() {
+  const params = new URLSearchParams(window.location.search);
+  const theme = params.get('theme') || 'dark';
+  const surfaceStyle = params.get('surface') || 'default';
+
+  React.useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    if (surfaceStyle === 'default') {
+      document.documentElement.removeAttribute('data-surface-style');
+    } else {
+      document.documentElement.setAttribute('data-surface-style', surfaceStyle);
+    }
+  }, [theme, surfaceStyle]);
+
+  const handleMintShortcutToken = useCallback(async () => {
+    window.__shortcutMintCalls = (window.__shortcutMintCalls || 0) + 1;
+    const script = window.__shortcutMintQueue || [];
+    const next = script.length > 0 ? script.shift() : { token: 'ab_sc_default_token' };
+    if (next.waitForRelease) {
+      await new Promise((resolve) => {
+        window.__releaseShortcutMint = resolve;
+      });
+    } else if (next.delayMs) {
+      await new Promise((resolve) => setTimeout(resolve, next.delayMs));
+    }
+    if (next.error) {
+      throw new Error(next.error);
+    }
+    return { token: next.token };
+  }, []);
+
+  return React.createElement(
+    'main',
+    {
+      id: 'main-content',
+      tabIndex: -1,
+      className: 'min-h-screen w-full max-w-[390px] mx-auto px-4 py-6 space-y-4 focus:outline-none',
+      style: { background: 'var(--surface)', color: 'var(--text-primary)' },
+    },
+    React.createElement('h1', { className: 'text-base font-bold' }, 'AirBridge'),
+    React.createElement(PwaInstallBanner, {
+      mode: 'ios-safari',
+      isMobile: true,
+      onInstall: () => {},
+      onDismiss: () => {},
+      shortcutEndpointUrl: 'https://airbridge.local:5443/api/shortcut-share',
+      onMintShortcutToken: handleMintShortcutToken,
+    })
+  );
+}
+
 function App() {
   const params = new URLSearchParams(window.location.search);
   const flow = params.get('flow') || 'island';
@@ -266,7 +317,9 @@ function App() {
       ? React.createElement(ShareDownloadPage, { token })
       : flow === 'incoming-i18n'
         ? React.createElement(LocalizedIncomingTransferHarness)
-        : React.createElement(DynamicIslandModalsHarness);
+        : flow === 'ios-shortcut'
+          ? React.createElement(IosShortcutGuideHarness)
+          : React.createElement(DynamicIslandModalsHarness);
   return React.createElement(I18nProvider, null, body);
 }
 
@@ -603,6 +656,239 @@ async function testIncomingTransferLiveRegionAndLocalization(browser, baseUrl, c
   }
 }
 
+async function testIosShortcutGuideAccessibility(browser, baseUrl, captureScreenshots) {
+  console.log('Testing PwaInstallBanner iOS Shortcut guide live status, focus preservation, and contrast...');
+
+  for (const variant of [
+    { theme: 'dark', surface: 'default', label: 'dark default' },
+    { theme: 'dark', surface: 'soft', label: 'dark soft' },
+    { theme: 'light', surface: 'default', label: 'light default' },
+  ]) {
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      reducedMotion: 'reduce',
+      locale: 'en-US',
+    });
+    try {
+      const page = await context.newPage();
+      page.on('pageerror', (err) => console.error('PAGEERROR:', err));
+      await page.addInitScript(() => {
+        window.__copiedTexts = [];
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: {
+            writeText: async (value) => {
+              window.__copiedTexts.push(value);
+            },
+          },
+        });
+        window.__shortcutMintCalls = 0;
+        window.__shortcutMintQueue = [
+          { error: 'HTTP 503' },
+          { waitForRelease: true, token: 'ab_sc_retry_ok_123456' },
+          { waitForRelease: true, token: 'ab_sc_refresh_ok_789012' },
+        ];
+      });
+
+      await page.goto(
+        `${baseUrl}/shared-focus-live-status.html?flow=ios-shortcut&theme=${variant.theme}&surface=${variant.surface}`,
+        { waitUntil: 'networkidle' }
+      );
+
+      // 1. Pre-mounted polite and assertive live regions exist before expanding the guide
+      const politeStatus = page.getByTestId('ios-shortcut-token-status');
+      const assertiveError = page.getByTestId('ios-shortcut-token-error');
+      assert.equal(await politeStatus.count(), 1);
+      assert.equal(await assertiveError.count(), 1);
+      assert.equal(await politeStatus.getAttribute('role'), 'status');
+      assert.equal(await politeStatus.getAttribute('aria-live'), 'polite');
+      assert.equal(await assertiveError.getAttribute('role'), 'alert');
+      assert.equal(await assertiveError.getAttribute('aria-live'), 'assertive');
+      assert.equal((await politeStatus.textContent())?.trim(), '');
+      assert.equal((await assertiveError.textContent())?.trim(), '');
+
+      // 2. Expand the Share Sheet guide -> initial mint fails -> assertive alert announces error
+      const shareSheetBtn = page.getByRole('button', { name: 'Share Sheet' });
+      await shareSheetBtn.click();
+
+      const retryBtn = page.getByTestId('ios-shortcut-retry-token');
+      await retryBtn.waitFor({ state: 'visible' });
+      await page.waitForFunction(
+        () =>
+          document
+            .querySelector('[data-testid="ios-shortcut-token-error"]')
+            ?.textContent?.includes('Could not mint shortcut token. Tap Retry.'),
+        undefined,
+        { timeout: 3000 }
+      );
+
+      // Verify ghost button borders are present (ab-btn-ghost instead of undefined ab-btn-secondary)
+      const borderWidths = await page.evaluate(() => {
+        const share = document.querySelector('[data-ios-shortcut-toggle="true"]');
+        const copyUrl = document.querySelector('[data-testid="ios-shortcut-copy-url"]');
+        const retry = document.querySelector('[data-testid="ios-shortcut-retry-token"]');
+        return {
+          share: share ? getComputedStyle(share).borderTopWidth : '',
+          copyUrl: copyUrl ? getComputedStyle(copyUrl).borderTopWidth : '',
+          retry: retry ? getComputedStyle(retry).borderTopWidth : '',
+        };
+      });
+      assert.equal(borderWidths.share, '1px', `Expected 1px border on Share Sheet button: ${JSON.stringify(borderWidths)}`);
+      assert.equal(borderWidths.copyUrl, '1px', `Expected 1px border on Copy URL button: ${JSON.stringify(borderWidths)}`);
+      assert.equal(borderWidths.retry, '1px', `Expected 1px border on Retry button: ${JSON.stringify(borderWidths)}`);
+
+      // Focus Retry via keyboard so :focus-visible ring is visible and run axe-core in error state
+      const copyUrlBtn = page.getByRole('button', { name: 'Copy URL' });
+      await copyUrlBtn.focus();
+      await page.keyboard.press('Tab');
+      if (captureScreenshots && variant.theme === 'dark' && variant.surface === 'default') {
+        await page.screenshot({ path: '/tmp/ios-shortcut-dark-error.png' });
+      }
+      await runAxeAudit(page, `PwaInstallBanner iOS Shortcut error (${variant.label})`);
+
+      // 3. Copy URL button has distinct accessible name and announces via polite LiveStatusRegion
+      await copyUrlBtn.click();
+      await page.waitForFunction(
+        () =>
+          document
+            .querySelector('[data-testid="ios-shortcut-copy-url-status"]')
+            ?.textContent?.includes('Upload URL copied to clipboard'),
+        undefined,
+        { timeout: 3000 }
+      );
+      const copiedAfterUrl = await page.evaluate(() => window.__copiedTexts);
+      assert.equal(copiedAfterUrl[0], 'https://airbridge.local:5443/api/shortcut-share');
+
+      // 4. Focus Retry -> activate -> stays mounted & focused with aria-disabled/aria-busy while in-flight
+      await retryBtn.focus();
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(
+        () =>
+          document
+            .querySelector('[data-testid="ios-shortcut-token-status"]')
+            ?.textContent?.includes('Minting scoped token...'),
+        undefined,
+        { timeout: 3000 }
+      );
+
+      const retryBusyState = await page.evaluate(() => {
+        const btn = document.querySelector('[data-testid="ios-shortcut-retry-token"]');
+        return {
+          exists: Boolean(btn),
+          isFocused: document.activeElement === btn,
+          hasNativeDisabled: btn ? btn.hasAttribute('disabled') : null,
+          ariaDisabled: btn?.getAttribute('aria-disabled'),
+          ariaBusy: btn?.getAttribute('aria-busy'),
+          calls: window.__shortcutMintCalls,
+        };
+      });
+      assert.equal(retryBusyState.exists, true, 'Retry button must stay mounted while retry is in flight');
+      assert.equal(retryBusyState.isFocused, true, `Expected Retry to retain focus while busy: ${JSON.stringify(retryBusyState)}`);
+      assert.equal(retryBusyState.hasNativeDisabled, false, 'Retry must not use native disabled while busy');
+      assert.equal(retryBusyState.ariaDisabled, 'true');
+      assert.equal(retryBusyState.ariaBusy, 'true');
+      assert.equal(retryBusyState.calls, 2);
+
+      // Repeated click while busy must be blocked without moving focus
+      await retryBtn.click({ force: true });
+      const callsAfterDuplicateClick = await page.evaluate(() => window.__shortcutMintCalls);
+      assert.equal(callsAfterDuplicateClick, 2, 'Duplicate Retry click while busy must be ignored');
+
+      // Release Retry promise -> focus moves to Shortcut Token copy button, polite region announces ready
+      await page.evaluate(() => window.__releaseShortcutMint?.());
+      const copyTokenBtn = page.getByRole('button', { name: 'Copy Token' });
+      await copyTokenBtn.waitFor({ state: 'visible' });
+
+      await page.waitForFunction(
+        () =>
+          document
+            .querySelector('[data-testid="ios-shortcut-token-status"]')
+            ?.textContent?.includes('Shortcut token ready'),
+        undefined,
+        { timeout: 3000 }
+      );
+      await page.waitForFunction(
+        () =>
+          document.activeElement === document.querySelector('[data-testid="ios-shortcut-copy-token"]'),
+        undefined,
+        { timeout: 3000 }
+      );
+      assert.equal((await assertiveError.textContent())?.trim(), '');
+
+      // 5. Copy Token button has distinct accessible name and announces via polite LiveStatusRegion
+      await copyTokenBtn.click();
+      await page.waitForFunction(
+        () =>
+          document
+            .querySelector('[data-testid="ios-shortcut-copy-token-status"]')
+            ?.textContent?.includes('Shortcut token copied to clipboard'),
+        undefined,
+        { timeout: 3000 }
+      );
+      const copiedAfterToken = await page.evaluate(() => window.__copiedTexts);
+      assert.equal(copiedAfterToken[1], 'ab_sc_retry_ok_123456');
+
+      if (captureScreenshots && variant.theme === 'light' && variant.surface === 'default') {
+        await page.screenshot({ path: '/tmp/ios-shortcut-light-ready.png' });
+      }
+      await runAxeAudit(page, `PwaInstallBanner iOS Shortcut ready (${variant.label})`);
+
+      // 6. Focus Refresh -> activate -> retains focus with aria-disabled/aria-busy while in-flight
+      const refreshBtn = page.getByTestId('ios-shortcut-refresh-token');
+      await refreshBtn.focus();
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(
+        () =>
+          document
+            .querySelector('[data-testid="ios-shortcut-token-status"]')
+            ?.textContent?.includes('Minting scoped token...'),
+        undefined,
+        { timeout: 3000 }
+      );
+
+      const refreshBusyState = await page.evaluate(() => {
+        const btn = document.querySelector('[data-testid="ios-shortcut-refresh-token"]');
+        return {
+          isFocused: document.activeElement === btn,
+          hasNativeDisabled: btn ? btn.hasAttribute('disabled') : null,
+          ariaDisabled: btn?.getAttribute('aria-disabled'),
+          ariaBusy: btn?.getAttribute('aria-busy'),
+          calls: window.__shortcutMintCalls,
+        };
+      });
+      assert.equal(refreshBusyState.isFocused, true, `Expected Refresh to retain focus while busy: ${JSON.stringify(refreshBusyState)}`);
+      assert.equal(refreshBusyState.hasNativeDisabled, false, 'Refresh must not use native disabled while busy');
+      assert.equal(refreshBusyState.ariaDisabled, 'true');
+      assert.equal(refreshBusyState.ariaBusy, 'true');
+      assert.equal(refreshBusyState.calls, 3);
+
+      // Duplicate click while busy must be blocked
+      await refreshBtn.click({ force: true });
+      assert.equal(await page.evaluate(() => window.__shortcutMintCalls), 3);
+
+      // Release Refresh promise -> polite status announces ready and Refresh keeps focus
+      await page.evaluate(() => window.__releaseShortcutMint?.());
+      await page.waitForFunction(
+        () =>
+          document
+            .querySelector('[data-testid="ios-shortcut-token-status"]')
+            ?.textContent?.includes('Shortcut token ready'),
+        undefined,
+        { timeout: 3000 }
+      );
+      await page.getByText('ab_sc_refresh_ok_789012').waitFor({ state: 'visible' });
+      const focusedAfterRefresh = await page.evaluate(
+        () => document.activeElement === document.querySelector('[data-testid="ios-shortcut-refresh-token"]')
+      );
+      assert.equal(focusedAfterRefresh, true, 'Refresh button should retain focus after refresh resolves');
+
+      console.log(`  [PASS] PwaInstallBanner iOS Shortcut guide (${variant.label})`);
+    } finally {
+      await context.close();
+    }
+  }
+}
+
 async function run() {
   const viteServer = await createServer({
     root: frontendRoot,
@@ -625,6 +911,7 @@ async function run() {
     await testDynamicIslandModalsAndPwaBanner(browser, baseUrl, captureScreenshots);
     await testShareDownloadTerminalError(browser, baseUrl, captureScreenshots);
     await testIncomingTransferLiveRegionAndLocalization(browser, baseUrl, captureScreenshots);
+    await testIosShortcutGuideAccessibility(browser, baseUrl, captureScreenshots);
     console.log('\nAll shared focus handoff, live status, and localization tests passed.');
   } finally {
     await browser.close();
