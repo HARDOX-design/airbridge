@@ -286,10 +286,9 @@ export const OfficeLockModal: React.FC<OfficeLockModalProps> = ({
       wrapperClassName="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-x-hidden overflow-y-auto"
       backdropClassName="!bg-[#090C12]/75 !backdrop-blur-xl"
       className="max-w-sm p-6 sm:p-7"
-      panelInitial={{ opacity: 0, scale: 0.95, y: 10 }}
+      panelInitial={{ opacity: 0, scale: 0.96, y: 8 }}
       panelAnimate={{ opacity: 1, scale: 1, y: 0 }}
-      panelExit={{ opacity: 0, scale: 0.96, y: 8 }}
-      backdropTransition={{ duration: 0.2 }}
+      panelExit={{ opacity: 0, scale: 0.96, y: 6 }}
     >
       {isWaitingApproval ? (
         /* State 2: Waiting for Host Approval */

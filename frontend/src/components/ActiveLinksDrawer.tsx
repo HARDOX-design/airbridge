@@ -13,6 +13,10 @@ import { ShareRequestCard } from './ShareRequestCard';
 import { copyToClipboard } from '../utils/clipboard';
 import { getEarliestActiveExpiry, scheduleExpiryTimer } from '../utils/expiryCountdown';
 import { resolveShareLinkOrigin } from '../utils/shareLinkSync';
+import {
+  AB_DRAWER_TRANSITION,
+  AB_MODAL_BACKDROP_TRANSITION,
+} from '../utils/motion';
 import { useTranslation } from '../i18n';
 
 interface ActiveLinksDrawerProps {
@@ -93,8 +97,8 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
       panelInitial={{ x: '100%' }}
       panelAnimate={{ x: 0 }}
       panelExit={{ x: '100%' }}
-      panelTransition={{ type: 'spring', stiffness: 420, damping: 38 }}
-      backdropTransition={{ duration: 0.18 }}
+      panelTransition={AB_DRAWER_TRANSITION}
+      backdropTransition={AB_MODAL_BACKDROP_TRANSITION}
     >
       {/* Slide-over Drawer Panel */}
       <div

@@ -51,6 +51,8 @@ func (s *Server) registerDesktopSettingsRoutes() {
 	s.mux.HandleFunc("GET /api/network-settings/autostart", s.handleGetAutostart)
 	s.mux.HandleFunc("POST /api/network-settings/autostart", s.handlePostAutostart)
 
+	s.mux.HandleFunc("POST /api/host/stage", s.handleHostStage)
+	s.mux.HandleFunc("GET /api/battery", s.handleBattery)
 	s.mux.HandleFunc("GET /api/diagnostics", s.handleDiagnostics)
 	s.mux.HandleFunc("POST /api/diagnostics/open-firewall", s.handleOpenFirewall)
 	s.mux.HandleFunc("POST /api/diagnostics/apply-firewall-rule", s.handleApplyFirewallRule)
@@ -1804,4 +1806,51 @@ func parseStrictJSONInt64(raw json.RawMessage) (int64, bool) {
 		}
 	}
 	return 0, false
+}
+
+func (s *Server) handleHostStage(w http.ResponseWriter, r *http.Request) {
+	if !s.isVerifiedHostRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "Forbidden: local staging requires a verified host token",
+		})
+		return
+	}
+	if !requireJSONContentType(w, r) {
+		return
+	}
+	var body struct {
+		Paths []string `json:"paths"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+		return
+	}
+	store, release := s.acquireStore()
+	defer release()
+	policy := "auto_suffix"
+	if s.state != nil {
+		policy = state.NormalizeCollisionPolicy(s.state.RoomSettings().CollisionPolicy)
+	}
+	result, err := store.StageLocalPaths(body.Paths, policy)
+	if err != nil {
+		status := http.StatusBadRequest
+		switch {
+		case errors.Is(err, vault.ErrPathTraversal), errors.Is(err, vault.ErrRelativePath), errors.Is(err, vault.ErrVaultOverlap), errors.Is(err, vault.ErrHiddenPathForbidden), errors.Is(err, vault.ErrSymlinkForbidden):
+			status = http.StatusForbidden
+		}
+		writeJSON(w, status, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":         true,
+		"staged":          true,
+		"files":           result.Files,
+		"skippedFiles":    result.SkippedFiles,
+		"skippedHidden":   result.SkippedHidden,
+		"skippedSymlinks": result.SkippedSymlinks,
+	})
+}
+
+func (s *Server) handleBattery(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"battery": readHostBattery()})
 }

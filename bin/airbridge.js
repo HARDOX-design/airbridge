@@ -38,7 +38,7 @@ function formatCliUpdateStatus(updateStatus) {
   switch (state) {
     case 'ready':
       return downloaded
-        ? `ready (${downloaded} downloaded — restart AirBridge to apply)`
+        ? `ready (${downloaded} downloaded - restart AirBridge to apply)`
         : 'ready (restart AirBridge to apply)';
     case 'available':
       return latest ? `available (${latest})` : 'available';
@@ -1283,7 +1283,7 @@ async function runCli(argv, io = {}) {
         const targetLabel = status.hostAlias
           ? `"${status.hostAlias}" (${status.targetUrl})`
           : status.targetUrl;
-        const codeSuffix = status.errorCode ? ` — ${status.errorCode}` : '';
+        const codeSuffix = status.errorCode ? ` - ${status.errorCode}` : '';
         stdout.write(
           `AirBridge server: TLS verification failed (${targetLabel}${codeSuffix})\n`,
         );
@@ -1302,11 +1302,11 @@ async function runCli(argv, io = {}) {
           : status.targetUrl;
         const reason =
           status.status === 'timeout'
-            ? ' — timed out'
+            ? ' - timed out'
             : status.status === 'dns_error'
-              ? ' — DNS lookup failed'
+              ? ' - DNS lookup failed'
               : status.status === 'occupied'
-                ? ' — non-AirBridge service responded'
+                ? ' - non-AirBridge service responded'
                 : '';
         stdout.write(
           `AirBridge server: unreachable (${targetLabel}${reason})\n`,

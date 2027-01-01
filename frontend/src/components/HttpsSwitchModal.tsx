@@ -303,7 +303,7 @@ export const HttpsSwitchModal: React.FC<HttpsSwitchModalProps> = ({
         />
       </div>
 
-      {/* Actions — Switch to HTTPS is never blocked by probe state */}
+      {/* Actions - Switch to HTTPS is never blocked by probe state */}
       <div className="flex flex-wrap items-center justify-end gap-2">
         <button
           type="button"

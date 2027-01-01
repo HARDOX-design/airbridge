@@ -4,7 +4,6 @@ import {
   Download,
   FolderOpen,
   Zap,
-  ChevronDown,
   Check,
 } from 'lucide-react';
 import type { CollisionPolicy, ServerInfo } from '../hooks/useWebSocket';
@@ -147,25 +146,18 @@ export const VaultOptionsPopover: React.FC<VaultOptionsPopoverProps> = ({
             <span className="shrink-0" style={{ color: 'var(--text-tertiary)' }}>
               {t('fileTransfer.collisionsLabel')}
             </span>
-            <span className="relative inline-flex items-center">
-              <select
-                aria-label={t('fileTransfer.collisionPolicyAria')}
-                data-testid="collision-policy-select"
-                value={collisionPolicy}
-                disabled={isUpdatingPolicy}
-                onChange={(e) => onCollisionPolicyChange(e.target.value as CollisionPolicy)}
-                className="appearance-none bg-transparent pe-4 rounded-md font-semibold cursor-pointer text-end"
-                style={{ color: 'var(--text-primary)' }}
-              >
-                <option value="auto_suffix">{t('fileTransfer.collisionAutoSuffix')}</option>
-                <option value="overwrite">{t('fileTransfer.collisionOverwrite')}</option>
-                <option value="skip">{t('fileTransfer.collisionSkip')}</option>
-              </select>
-              <ChevronDown
-                className="pointer-events-none w-3.5 h-3.5 absolute end-0"
-                style={{ color: 'var(--text-tertiary)' }}
-              />
-            </span>
+            <select
+              aria-label={t('fileTransfer.collisionPolicyAria')}
+              data-testid="collision-policy-select"
+              value={collisionPolicy}
+              disabled={isUpdatingPolicy}
+              onChange={(e) => onCollisionPolicyChange(e.target.value as CollisionPolicy)}
+              className="ab-select max-w-[11rem]"
+            >
+              <option value="auto_suffix">{t('fileTransfer.collisionAutoSuffix')}</option>
+              <option value="overwrite">{t('fileTransfer.collisionOverwrite')}</option>
+              <option value="skip">{t('fileTransfer.collisionSkip')}</option>
+            </select>
           </label>
         )}
 

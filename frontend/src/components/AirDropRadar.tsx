@@ -399,7 +399,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                         onClick={onToggleInstantSend}
                         aria-pressed={instantSend}
                         title={t('radar.instantSendTitle')}
-                        className="apple-press inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full text-[11px] font-medium border transition-colors"
+                        className="ab-btn ab-btn-ghost text-[11px] h-8 px-3"
                         style={
                           instantSend && !encryptEnabled
                             ? {

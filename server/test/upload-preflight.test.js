@@ -21,6 +21,7 @@ const {
   getPreflightRequester,
   verifyUploadPreflightRequest,
   validatePreflightRename,
+  MAX_MANIFEST_FILES,
 } = require('../lib/uploadPreflight');
 const { issueDeviceToken } = require('../middleware/auth');
 const serverModule = require('../index');
@@ -550,6 +551,30 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
       assert.equal(
         emptyManifest.errorCode,
         PREFLIGHT_ERROR_CODES.MANIFEST_EMPTY,
+      );
+
+      const largeManifest = await manager.createPreflightSession({
+        files: Array.from({ length: 12415 }, (_, i) => ({
+          relativePath: `folder/file-${i}.txt`,
+          name: `file-${i}.txt`,
+          size: 1,
+        })),
+        destinationDir: path.join(TEST_ROOT_DIR, 'uploads-large'),
+      });
+      assert.equal(largeManifest.ok, true);
+
+      const tooMany = await manager.createPreflightSession({
+        files: Array.from({ length: MAX_MANIFEST_FILES + 1 }, (_, i) => ({
+          relativePath: `overflow/file-${i}.txt`,
+          name: `file-${i}.txt`,
+          size: 1,
+        })),
+        destinationDir: path.join(TEST_ROOT_DIR, 'uploads-overflow'),
+      });
+      assert.equal(tooMany.ok, false);
+      assert.equal(
+        tooMany.errorCode,
+        PREFLIGHT_ERROR_CODES.MANIFEST_TOO_MANY_FILES,
       );
 
       const missingSession = await manager.resolvePreflightSession({

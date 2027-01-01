@@ -369,22 +369,22 @@ function buildTrayMenuModel({
   const statusLabel = restarting
     ? 'AirBridge Restarting...'
     : normalizedFeedback
-      ? `AirBridge — ${normalizedFeedback}`
+      ? `AirBridge - ${normalizedFeedback}`
       : 'AirBridge Running';
 
   // Never include the room PIN in the top-level tooltip or menu item labels.
   let tooltip;
   if (restarting) {
-    tooltip = 'AirBridge — Restarting...';
+    tooltip = 'AirBridge - Restarting...';
   } else if (normalizedFeedback) {
-    tooltip = `AirBridge — ${normalizedFeedback}`;
+    tooltip = `AirBridge - ${normalizedFeedback}`;
   } else {
-    tooltip = `AirBridge — Running (${lanUrl}, ${peerLabel})`;
+    tooltip = `AirBridge - Running (${lanUrl}, ${peerLabel})`;
     if (allowRemoteInput) {
-      tooltip += ' — Remote Control Active';
+      tooltip += ' - Remote Control Active';
     }
     if (hostClipboardPaused) {
-      tooltip += ' — Clipboard paused';
+      tooltip += ' - Clipboard paused';
     }
   }
 

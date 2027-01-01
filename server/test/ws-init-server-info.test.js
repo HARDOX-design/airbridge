@@ -258,8 +258,13 @@ describe('Enriched WebSocket init and async battery telemetry', () => {
       // 3. Fresh remote peer (no device cookie) gets minted deviceId + Set-Cookie + deviceToken in init,
       //    and never receives hostToken, approvedDevices, or pendingApprovalRequests
       const freshPeerConn = await connectSocket(
-        `ws://127.0.0.1:${port}/ws?name=FreshPeer&pin=4826`,
-        { headers: { 'x-airbridge-simulated-peer': '1' } },
+        `ws://127.0.0.1:${port}/ws?name=FreshPeer`,
+        {
+          headers: {
+            'x-airbridge-simulated-peer': '1',
+            'x-airbridge-pin': '4826',
+          },
+        },
       );
       sockets.push(freshPeerConn.ws);
 
@@ -324,10 +329,11 @@ describe('Enriched WebSocket init and async battery telemetry', () => {
 
       // 5. Reconnecting with verified device cookie does NOT re-emit deviceToken in init
       const returningPeerConn = await connectSocket(
-        `ws://127.0.0.1:${port}/ws?name=ReturningPeer&pin=4826`,
+        `ws://127.0.0.1:${port}/ws?name=ReturningPeer`,
         {
           headers: {
             'x-airbridge-simulated-peer': '1',
+            'x-airbridge-pin': '4826',
             cookie: deviceCookie.split(';')[0],
           },
         },

@@ -51,7 +51,7 @@ const INITIAL_CLIPS = [
   {
     id: 'clip-inv-1',
     kind: 'text',
-    text: 'Invoice INV-2025-0418 — Client: Northstar Studio | Amount: $2,450.00 | Due: May 15, 2025',
+    text: 'Invoice INV-2025-0418 - Client: Northstar Studio | Amount: $2,450.00 | Due: May 15, 2025',
     from: 'MacBook Pro',
     timestamp: Date.now() - 120_000,
     pinned: false,
@@ -75,7 +75,7 @@ const INITIAL_CLIPS = [
   {
     id: 'clip-inv-pinned',
     kind: 'text',
-    text: 'Pinned invoice template — do not delete',
+    text: 'Pinned invoice template - do not delete',
     from: 'MacBook Pro',
     timestamp: Date.now() - 7_200_000,
     pinned: true,
@@ -83,7 +83,7 @@ const INITIAL_CLIPS = [
   {
     id: 'clip-other-1',
     kind: 'text',
-    text: 'Weekly team standup notes — unrelated to search',
+    text: 'Weekly team standup notes - unrelated to search',
     from: 'Pixel 9 Pro',
     timestamp: Date.now() - 900_000,
     pinned: false,

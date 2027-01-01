@@ -238,8 +238,6 @@ Accepts `?id=`, `?deviceId=`, or `X-Device-Id` for persistent device IDs and `?n
 
 Before replacing the Node.js `v1.2.0` release workflow, these remaining deltas from `server/` still need Go implementations:
 
-- **Office/host helpers**: `POST /api/office/download-token`.
-- **Desktop/settings helpers**: `POST /api/host/stage`, `GET /api/battery`.
 - **Optional**: Pure-Go mDNS responder (`_http._tcp.local`).
 
 ## Contributing a Route

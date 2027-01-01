@@ -25,9 +25,9 @@ describe('filePreview bounded text helpers', () => {
   });
 
   it('decodes full HTTP 200 UTF-8 content without truncation suffix', () => {
-    const encoded = new TextEncoder().encode('Hello, AirBridge — 日本語!');
+    const encoded = new TextEncoder().encode('Hello, AirBridge - 日本語!');
     const result = decodeBoundedTextPreview(toArrayBuffer(encoded), 200, null, encoded.byteLength);
-    assert.equal(result, 'Hello, AirBridge — 日本語!');
+    assert.equal(result, 'Hello, AirBridge - 日本語!');
   });
 
   it('decodes complete HTTP 206 range without truncation suffix', () => {

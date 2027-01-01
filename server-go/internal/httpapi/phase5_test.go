@@ -121,7 +121,7 @@ func TestTLSCertPersistAndServeHTTPS(t *testing.T) {
 	go func() { _ = srv.Serve(ln) }()
 	defer srv.Close()
 
-	// Trust ONLY the original Root CA from b1 — must verify the rotated leaf b3 cleanly
+	// Trust ONLY the original Root CA from b1 - must verify the rotated leaf b3 cleanly
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(b1.CACertPEM) {
 		t.Fatalf("failed to load Root CA PEM into pool")

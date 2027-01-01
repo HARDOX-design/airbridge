@@ -50,10 +50,10 @@ Server engines determine submenu support as follows:
 | Max total submenu child items     | `128` | `MAX_SUBMENU_TOTAL_ITEMS`      |
 | Max action ID bytes (UTF-8)       | `63`  | `MAX_ID_LEN - 1`               |
 | Max tooltip / label bytes (UTF-8) | `255` | `MAX_TEXT_LEN - 1`             |
-| Max peer display name runes       | `48`  | —                              |
-| Max visible peers (flat mode)     | `3`   | —                              |
-| Max visible peers (submenu mode)  | `12`  | —                              |
-| Max submenu nesting depth         | `1`   | —                              |
+| Max peer display name runes       | `48`  | -                              |
+| Max visible peers (flat mode)     | `3`   | -                              |
+| Max visible peers (submenu mode)  | `12`  | -                              |
+| Max submenu nesting depth         | `1`   | -                              |
 
 Supported menu item `type` values:
 

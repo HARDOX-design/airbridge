@@ -50,7 +50,7 @@ func (s *Server) handleUploadPreflight(w http.ResponseWriter, r *http.Request) {
 		Sender string                   `json:"sender"`
 		Files  []preflight.ManifestFile `json:"files"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4*1024*1024)).Decode(&body); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 50*1024*1024)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
 		return
 	}

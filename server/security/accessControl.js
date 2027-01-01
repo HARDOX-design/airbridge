@@ -14,7 +14,7 @@ const {
   verifyShortcutToken,
   isShortcutTokenAllowedRoute,
   isSessionApproved,
-  isCurrentSession,
+  isSessionBoundToRequest,
 } = require('./session');
 const {
   isDeviceIdBoundToOtherIp,
@@ -67,7 +67,7 @@ function isAuthorizedRequest(req, state, options = {}) {
 
   let isPinAuthed = false;
   const verifiedSession = extractVerifiedSession(req);
-  if (isCurrentSession(verifiedSession)) {
+  if (isSessionBoundToRequest(verifiedSession, req)) {
     isPinAuthed = true;
   }
 
@@ -115,10 +115,7 @@ function isAuthorizedRequest(req, state, options = {}) {
 
   if (!isPinAuthed) {
     const rawPin =
-      req.headers['x-airbridge-pin'] ||
-      (req.query && req.query.pin) ||
-      (req.body && req.body.pin) ||
-      '';
+      req.headers['x-airbridge-pin'] || (req.body && req.body.pin) || '';
     const clientPin =
       typeof rawPin === 'string' ? rawPin.trim() : String(rawPin).trim();
     const ip = getNormalizedRemoteAddress(req);
@@ -139,7 +136,7 @@ function isAuthorizedRequest(req, state, options = {}) {
   }
 
   if (state.officeSecurity.requireApproval) {
-    if (isCurrentSession(verifiedSession)) {
+    if (isSessionBoundToRequest(verifiedSession, req)) {
       return isSessionApproved(verifiedSession, state);
     }
     if (dlPayload) {
@@ -332,13 +329,11 @@ function resolveWsRequestAuth(req, state, deps = {}) {
 
   let queryId = null;
   let queryName = null;
-  let queryPin = null;
   let querySimulatePeer = null;
   try {
     const urlObj = new URL(req && req.url ? req.url : '/', 'http://localhost');
     queryId = urlObj.searchParams.get('id');
     queryName = urlObj.searchParams.get('name');
-    queryPin = urlObj.searchParams.get('pin');
     querySimulatePeer = urlObj.searchParams.get('simulatePeer');
   } catch {}
 
@@ -356,7 +351,7 @@ function resolveWsRequestAuth(req, state, deps = {}) {
   const wsSession =
     rawSession &&
     rawSession.sub === 'office_user' &&
-    isCurrentSession(rawSession)
+    isSessionBoundToRequest(rawSession, req)
       ? rawSession
       : null;
   const hasCookieAuth = Boolean(wsSession);
@@ -373,13 +368,16 @@ function resolveWsRequestAuth(req, state, deps = {}) {
   const officeEnabled = Boolean(
     state && state.officeSecurity && state.officeSecurity.enabled,
   );
+  const headerPin =
+    req && req.headers && typeof req.headers['x-airbridge-pin'] === 'string'
+      ? req.headers['x-airbridge-pin'].trim()
+      : '';
   const hasValidQueryPin = Boolean(
     officeEnabled &&
     !isHost &&
     !hasCookieAuth &&
-    queryPin !== null &&
-    queryPin !== '' &&
-    checkPinTimingSafe(queryPin, state.officeSecurity.pin),
+    headerPin !== '' &&
+    checkPinTimingSafe(headerPin, state.officeSecurity.pin),
   );
 
   const isDeviceBoundToOtherIp = Boolean(
@@ -393,7 +391,8 @@ function resolveWsRequestAuth(req, state, deps = {}) {
     remoteIp,
     cleanQueryId,
     queryName,
-    queryPin,
+    queryPin: headerPin || null,
+    headerPin,
     isSimulatedPeer,
     isHost,
     wsSession,

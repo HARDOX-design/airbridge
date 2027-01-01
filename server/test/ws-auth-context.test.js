@@ -165,10 +165,11 @@ describe('WebSocket wsAuthContext single-pass authentication', () => {
       // 2. Peer connection via query PIN -> single verifySessionToken, single verifyPinTimingSafe, verified device token
       resetCounts();
       const pinPeer = await connectAndWaitFirstMessage(
-        `ws://127.0.0.1:${port}/ws?id=peer_pin_1&name=PinPeer&pin=7391`,
+        `ws://127.0.0.1:${port}/ws?id=peer_pin_1&name=PinPeer`,
         {
           headers: {
             'x-airbridge-simulated-peer': '1',
+            'x-airbridge-pin': '7391',
             'x-airbridge-device-token': auth.issueDeviceToken('peer_pin_1'),
           },
         },
@@ -237,10 +238,11 @@ describe('WebSocket wsAuthContext single-pass authentication', () => {
       // 4. Pending-approval peer with valid PIN and verified device token -> receives auth_required without PIN leak
       resetCounts();
       const pendingPeer = await connectAndWaitFirstMessage(
-        `ws://127.0.0.1:${port}/ws?id=%20peer_pending_ctx%20&pin=7391`,
+        `ws://127.0.0.1:${port}/ws?id=%20peer_pending_ctx%20`,
         {
           headers: {
             'x-airbridge-simulated-peer': '1',
+            'x-airbridge-pin': '7391',
             'x-airbridge-device-token':
               auth.issueDeviceToken('peer_pending_ctx'),
           },

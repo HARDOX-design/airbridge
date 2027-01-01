@@ -356,6 +356,11 @@ class StateStore {
       '.airbridge_state.wal.compacting',
     );
     this.legacyUploadsDir = options.legacyUploadsDir || null;
+    this.migrateLegacyOfficeSecurity =
+      typeof options.migrateLegacyOfficeSecurity === 'boolean'
+        ? options.migrateLegacyOfficeSecurity
+        : !(process.env.NODE_TEST_CONTEXT || process.env.NODE_ENV === 'test');
+    this.officeSecurityMigrated = false;
     this.caseInsensitive =
       typeof options.caseInsensitive === 'boolean'
         ? options.caseInsensitive
@@ -385,6 +390,7 @@ class StateStore {
         ),
         pin: generateRoomPin(),
         requireApproval: false, // When true, host must explicitly approve each non-host peer
+        schemaVersion: 2,
       },
       roomSettings: {
         roomName: 'AirBridge Room',
@@ -1042,6 +1048,11 @@ class StateStore {
         this.state.officeSecurity.requireApproval = Boolean(
           parsed.officeSecurity.requireApproval,
         );
+        this.state.officeSecurity.schemaVersion = Number.isInteger(
+          parsed.officeSecurity.schemaVersion,
+        )
+          ? parsed.officeSecurity.schemaVersion
+          : 1;
       }
       if (parsed.roomSettings && typeof parsed.roomSettings === 'object') {
         if (
@@ -1177,6 +1188,49 @@ class StateStore {
       console.log(
         `[StateStore] Replayed ${this.walEntryCount} WAL mutation(s) on startup.`,
       );
+    }
+
+    this._migrateLegacyOfficeSecurity();
+  }
+
+  _isSixDigitRoomPin(pin) {
+    return typeof pin === 'string' && /^[1-9]\d{5}$/.test(pin);
+  }
+
+  _migrateLegacyOfficeSecurity() {
+    if (
+      !this.state.officeSecurity ||
+      typeof this.state.officeSecurity !== 'object'
+    ) {
+      return;
+    }
+    const currentVersion = Number(this.state.officeSecurity.schemaVersion) || 1;
+    if (!this.migrateLegacyOfficeSecurity || currentVersion >= 2) {
+      this.state.officeSecurity.schemaVersion = Math.max(currentVersion, 2);
+      return;
+    }
+
+    const pin = String(this.state.officeSecurity.pin || '');
+    const legacyFourDigit = /^\d{4}$/.test(pin);
+    let changed = false;
+
+    // Pre-hardening installs defaulted Office Security off and used 4-digit PINs.
+    // A later explicit opt-out keeps a 6-digit PIN, so leave that choice intact.
+    if (!this.state.officeSecurity.enabled && legacyFourDigit) {
+      this.state.officeSecurity.enabled = true;
+      changed = true;
+    }
+    if (!this._isSixDigitRoomPin(pin)) {
+      this.state.officeSecurity.pin = generateRoomPin();
+      changed = true;
+    }
+    this.state.officeSecurity.schemaVersion = 2;
+    this.officeSecurityMigrated = changed;
+    if (changed) {
+      console.log(
+        '[StateStore] Migrated legacy Office Security defaults to a 6-digit Room PIN.',
+      );
+      void this.save();
     }
   }
 
@@ -1498,6 +1552,7 @@ class StateStore {
         enabled: Boolean(this.state.officeSecurity?.enabled),
         pin: String(this.state.officeSecurity?.pin || ''),
         requireApproval: Boolean(this.state.officeSecurity?.requireApproval),
+        schemaVersion: Number(this.state.officeSecurity?.schemaVersion) || 2,
       },
       roomSettings: {
         roomName: String(this.state.roomSettings?.roomName || 'AirBridge Room'),

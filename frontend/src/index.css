@@ -3,7 +3,11 @@
 @tailwind utilities;
 
 :root {
+  color-scheme: light;
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ab-motion-fast: 150ms;
+  --ab-motion-base: 180ms;
+  --ab-motion-panel: 220ms;
   --surface: #FFFFFF;
   --surface-hover: #F9FAFB;
   --surface-alt: #F3F4F6;
@@ -122,6 +126,7 @@ html[data-layout-width="wide"] .ab-main-container {
 }
 
 .dark {
+  color-scheme: dark;
   --surface: #111113;
   --surface-hover: #18181B;
   --surface-alt: #18181B;
@@ -385,6 +390,38 @@ button, [role="button"], a {
     box-shadow: 0 0 0 2px var(--focus-ring-offset);
   }
   .ab-input:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  /* Native OS dropdowns: keep the platform popup button and menu chrome. */
+  select,
+  select.ab-select {
+    appearance: auto;
+    -webkit-appearance: menulist;
+    background-color: revert;
+    background-image: none;
+    border: revert;
+    border-radius: revert;
+    color: revert;
+    font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif;
+    font-size: 0.8125rem;
+    line-height: 1.25;
+    min-height: 2rem;
+    padding-block: 0.25rem;
+    padding-inline: 0.5rem 1.75rem;
+    cursor: pointer;
+  }
+  select:focus {
+    outline: 2px solid transparent;
+    outline-offset: 2px;
+  }
+  select:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 2px var(--focus-ring-offset);
+  }
+  select:disabled {
     opacity: 0.55;
     cursor: not-allowed;
   }

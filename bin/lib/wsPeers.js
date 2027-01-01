@@ -56,7 +56,7 @@ function resolveWebSocketCtor(options = {}) {
 }
 
 function buildPeersWsUrl(baseUrl, options = {}) {
-  const { pin = null, name = 'AirBridge CLI' } = options;
+  const { name = 'AirBridge CLI' } = options;
   let urlObj;
   try {
     urlObj = new URL(baseUrl);
@@ -79,10 +79,6 @@ function buildPeersWsUrl(baseUrl, options = {}) {
   if (name) {
     urlObj.searchParams.set('name', name);
   }
-  if (pin) {
-    urlObj.searchParams.set('pin', pin);
-  }
-
   return urlObj.toString();
 }
 
@@ -205,14 +201,20 @@ function fetchPeers(options) {
     Object.keys(tlsOptions).length > 0,
   );
   const WebSocketCtor =
-    WebSocketImpl || resolveWebSocketCtor({ preferWsPackage: hasCustomTls });
+    WebSocketImpl ||
+    resolveWebSocketCtor({ preferWsPackage: hasCustomTls || Boolean(pin) });
 
   return new Promise((resolve, reject) => {
     let ws;
     try {
-      ws = hasCustomTls
-        ? new WebSocketCtor(wsUrl, tlsOptions)
-        : new WebSocketCtor(wsUrl);
+      const wsOptions = {
+        ...(hasCustomTls ? tlsOptions : {}),
+        ...(pin ? { headers: { 'x-airbridge-pin': String(pin) } } : {}),
+      };
+      ws =
+        Object.keys(wsOptions).length > 0
+          ? new WebSocketCtor(wsUrl, wsOptions)
+          : new WebSocketCtor(wsUrl);
     } catch (err) {
       reject(
         new Error(

@@ -508,6 +508,21 @@ func (s *Server) Handler() http.Handler {
 					pending = false
 				}
 			}
+			if !authed && security.IsDownloadTokenAllowedRoute(r) {
+				if _, ok := s.sec.VerifyDownloadToken(strings.TrimSpace(r.URL.Query().Get("dlToken")), clientIP(r)); ok {
+					authed = true
+					pending = false
+				}
+			}
+			if !authed && r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/direct-pipe/") && strings.HasSuffix(r.URL.Path, "/download") {
+				pipeID := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/direct-pipe/"), "/download")
+				if tok := strings.TrimSpace(r.URL.Query().Get("tok")); tok != "" && pipeID != "" {
+					if subj, _, ok := s.sec.VerifyToken(tok, "dpipe:"+pipeID); ok && subj != "" {
+						authed = true
+						pending = false
+					}
+				}
+			}
 			if !authed {
 				status := http.StatusUnauthorized
 				msg := "Room PIN required"

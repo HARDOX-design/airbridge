@@ -101,7 +101,7 @@ describe('updateStatus helpers', () => {
     );
     assert.equal(
       t('aboutUpdates.cooldownNotice', { seconds: 45 }),
-      'Recently checked — try again in 45s'
+      'Recently checked - try again in 45s'
     );
   });
 

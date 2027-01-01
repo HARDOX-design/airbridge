@@ -761,7 +761,7 @@ finalize_install() {
   if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
     uninstall_cmd="$0 --uninstall"
   else
-    uninstall_ref="${RELEASE_TAG:-main}"
+    uninstall_ref="${RELEASE_TAG:-v1.2.0}"
     uninstall_cmd="curl -fsSL https://raw.githubusercontent.com/$REPO/$uninstall_ref/$INSTALLER_UNINSTALL_SCRIPT_PATH | bash -s -- --uninstall"
   fi
 

@@ -134,10 +134,13 @@ function requestPathname(req) {
 
 function allowsQueryHostToken(req) {
   const pathname = requestPathname(req);
-  return (
-    pathname === '/api/office/pairing-events' ||
-    pathname.endsWith('/pairing-events')
-  );
+  if (
+    pathname !== '/api/office/pairing-events' &&
+    !pathname.endsWith('/pairing-events')
+  ) {
+    return false;
+  }
+  return isLoopbackAddress(getNormalizedRemoteAddress(req));
 }
 
 function extractHostToken(req) {
@@ -182,9 +185,14 @@ function requestHostHeaderIsLocal(req) {
 
 function setHostTokenCookie(res, token) {
   if (!res || typeof res.cookie !== 'function' || !token) return;
+  const secure = Boolean(
+    res.req &&
+    ((res.req.socket && res.req.socket.encrypted) || res.req.secure === true),
+  );
   res.cookie(HOST_TOKEN_COOKIE, token, {
     httpOnly: true,
     sameSite: 'strict',
+    secure,
     path: '/',
   });
 }

@@ -23,7 +23,7 @@ const (
 	DefaultPendingTimeout = 60 * time.Second
 	DefaultApprovedTTL    = 15 * time.Minute
 	DefaultMaxSessions    = 100
-	MaxManifestFiles      = 5000
+	MaxManifestFiles      = 100000
 	retentionGrace        = 5 * time.Minute
 )
 
@@ -1152,6 +1152,8 @@ func (m *Manager) VerifyTransferToken(token string, requester Requester, require
 	if !isSessionRequester(rec, requester) {
 		return nil, &Error{Status: http.StatusForbidden, Code: ErrCodeTokenForbidden, Message: "Forbidden: preflight token belongs to another client"}
 	}
+	// Keep large transfers alive while chunks are still arriving.
+	rec.expiresAt = m.nowMs() + m.approvedTTL.Milliseconds()
 
 	filesCopy := make([]EvaluatedFile, len(rec.files))
 	copy(filesCopy, rec.files)

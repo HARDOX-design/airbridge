@@ -1314,13 +1314,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
     const endpoint = new URL(serverUrl('/ws'));
     endpoint.protocol = endpoint.protocol === 'https:' ? 'wss:' : 'ws:';
-    const sessionToken = getSessionAuthToken();
-    const hostToken = getHostToken();
-    // Never place the reusable Room PIN in WebSocket URLs once a signed session or host token exists
-    const pinPart = (!sessionToken && !hostToken && officePinRef.current)
-      ? `&pin=${encodeURIComponent(officePinRef.current)}`
-      : '';
-    const wsUrl = `${endpoint}?id=${encodeURIComponent(myDeviceIdRef.current)}&name=${encodeURIComponent(deviceNameRef.current)}${pinPart}`;
+    const wsUrl = `${endpoint}?id=${encodeURIComponent(myDeviceIdRef.current)}&name=${encodeURIComponent(deviceNameRef.current)}`;
 
     try {
       const ws = new WebSocket(wsUrl);

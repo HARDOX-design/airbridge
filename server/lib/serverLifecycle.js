@@ -9,7 +9,7 @@ const WS_CLOSE_SERVER_RESTARTING = 4005;
 const WS_CLOSE_SERVER_STOPPING = 4006;
 
 const SERVER_SOCKET_OPTIONS = Object.freeze({
-  highWaterMark: 2 * 1024 * 1024,
+  highWaterMark: 8 * 1024 * 1024,
   noDelay: true,
   keepAlive: true,
   keepAliveInitialDelay: 60000,

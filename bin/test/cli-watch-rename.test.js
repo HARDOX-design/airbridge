@@ -494,9 +494,10 @@ describe('CLI watch unit tests (backoff, files_uploaded dispatch, fatal errors)'
 
     const sockets = [];
     class FakeWebSocket extends EventEmitter {
-      constructor(url) {
+      constructor(url, options = {}) {
         super();
         this.url = url;
+        this.options = options;
         this.readyState = 1;
         this.closedWith = null;
         sockets.push(this);
@@ -543,7 +544,8 @@ describe('CLI watch unit tests (backoff, files_uploaded dispatch, fatal errors)'
     // Connection 1 connects, receives init, then drops unexpectedly
     await waitForCondition(() => sockets.length === 1);
     assert.match(sockets[0].url, /^ws:\/\/127\.0\.0\.1:5050\/ws\?/);
-    assert.match(sockets[0].url, /pin=4242/);
+    assert.equal(sockets[0].url.includes('pin='), false);
+    assert.equal(sockets[0].options?.headers?.['x-airbridge-pin'], '4242');
 
     sockets[0].emit(
       'message',

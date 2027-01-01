@@ -2393,6 +2393,7 @@ function createShareLinksPublicRouter({
       res.cookie(`airbridge_share_${link.id}`, accessToken, {
         httpOnly: true,
         sameSite: 'strict',
+        secure: Boolean(req.secure || (req.socket && req.socket.encrypted)),
         path: `/api/share/${encodeURIComponent(link.token)}`,
         maxAge: remainingMs,
       });

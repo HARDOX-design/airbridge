@@ -6,6 +6,11 @@ const path = require('node:path');
 const http = require('node:http');
 const WebSocket = require('ws');
 
+const TEST_ROOT_DIR = fs.mkdtempSync(
+  path.join(os.tmpdir(), 'airbridge-room-directory-'),
+);
+process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
+process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 process.env.NODE_ENV = 'test';
 
 const {
@@ -286,8 +291,9 @@ describe('Room Directory persistence in StateStore', () => {
         false,
         'Oldest unpinned device should be evicted first',
       );
+      await store.flush();
     } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5 });
     }
   });
 
@@ -408,6 +414,7 @@ describe('Room Directory API and WebSocket synchronization', () => {
     if (server.listening) {
       await new Promise((resolve) => server.close(resolve));
     }
+    fs.rmSync(TEST_ROOT_DIR, { recursive: true, force: true });
   });
 
   it('enforces host-only mutations (403 for non-host), broadcasts live updates, and serves full directory on init', async () => {

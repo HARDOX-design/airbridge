@@ -3,6 +3,7 @@ import { LazyMotion, m, AnimatePresence, MotionConfig } from 'framer-motion';
 import { Users, UserCheck, UserX, RefreshCw, Copy, Check, Activity, WifiOff, Link2, Power, ExternalLink, FileText, ShieldCheck } from 'lucide-react';
 import { Header } from './components/Header';
 import { isCapabilitySupported } from './utils/serverCapabilities';
+import { AB_TAB_PANEL_TRANSITION } from './utils/motion';
 import { SlidingIndicator } from './components/SlidingIndicator';
 import {
   ACCENT_PRESETS,
@@ -133,7 +134,7 @@ import {
 const TAB_PANEL_MOTION = {
   initial: { opacity: 0 },
   animate: { opacity: 1 },
-  transition: { duration: 0.14, ease: 'easeOut' as const },
+  transition: AB_TAB_PANEL_TRANSITION,
 };
 import {
   scanDataTransferItems,

@@ -101,24 +101,24 @@ const isMobileUpload = isMobileDevice();
 
 /**
  * Adaptive chunk sizing for maximum LAN Wi-Fi throughput.
- * Massive 1GB+ files on Desktop use 32MB chunks; mobile caps at 8MB to prevent RAM spikes and Wi-Fi stalls.
+ * Desktop files use 8-64MB chunks; mobile caps at 16MB to keep RAM bounded.
  */
 export function getOptimalChunkSize(fileSize: number): number {
   if (isMobileUpload) {
-    if (fileSize >= 256 * 1024 * 1024) return 8 * 1024 * 1024;
-    if (fileSize >= 64 * 1024 * 1024) return 4 * 1024 * 1024;
-    return 2 * 1024 * 1024;
+    if (fileSize >= 256 * 1024 * 1024) return 16 * 1024 * 1024;
+    if (fileSize >= 64 * 1024 * 1024) return 8 * 1024 * 1024;
+    return 4 * 1024 * 1024;
   }
-  if (fileSize >= 1024 * 1024 * 1024) return 32 * 1024 * 1024; // 32MB chunks (>= 1GB)
-  if (fileSize >= 256 * 1024 * 1024) return 16 * 1024 * 1024;  // 16MB chunks (>= 256MB)
-  if (fileSize >= 64 * 1024 * 1024) return 8 * 1024 * 1024;   // 8MB chunks (>= 64MB)
-  return 4 * 1024 * 1024; // 4MB chunks for smaller files
+  if (fileSize >= 512 * 1024 * 1024) return 64 * 1024 * 1024;
+  if (fileSize >= 128 * 1024 * 1024) return 32 * 1024 * 1024;
+  if (fileSize >= 32 * 1024 * 1024) return 16 * 1024 * 1024;
+  return 8 * 1024 * 1024;
 }
 
 const MAX_PARALLEL_CHUNKS = isMobileUpload ? 4 : 6;
-export const LARGE_FILE_THRESHOLD = 16 * 1024 * 1024; // 16MB - switch to chunked streaming
-const MAX_CONCURRENT_BATCHES = isMobileUpload ? 3 : 4;
-const MAX_CONCURRENT_LARGE_FILES = isMobileUpload ? 2 : 2;
+export const LARGE_FILE_THRESHOLD = 8 * 1024 * 1024; // 8MB - switch to chunked streaming
+const MAX_CONCURRENT_BATCHES = isMobileUpload ? 4 : 6;
+const MAX_CONCURRENT_LARGE_FILES = isMobileUpload ? 2 : 3;
 const MAX_CONCURRENT_ENCRYPTIONS = 2;
 const MAX_THROTTLE_RETRIES = 6;
 const MAX_THROTTLE_WAIT_MS = 30000;
@@ -1053,7 +1053,7 @@ async function uploadSmallBatch(
 
 /**
  * High-End Parallel Multi-File Uploader with AbortSignal cancellation and structured UploadResult outcomes.
- * - Massive files (>= 16MB) use adaptive 8-32MB parallel chunk streaming.
+ * - Files (>= 8MB) use adaptive 8-64MB parallel chunk streaming.
  * - Small/medium files are batched and uploaded concurrently across multiple workers.
  * - Preserves failed TraversedFile items for surgical per-item retry.
  */
@@ -1244,7 +1244,7 @@ export async function uploadFilesSmartly(
     };
     let totalBytesAll = activeItems.reduce((acc, curr) => acc + getPlannedItemSize(curr, uploadOptions.e2ee), 0);
 
-    // Fast path: Single small file (< 16MB)
+    // Fast path: Single small file below the chunked-upload threshold
     if (activeItems.length === 1 && getPlannedItemSize(activeItems[0], uploadOptions.e2ee) < LARGE_FILE_THRESHOLD) {
       let loadedBytes = 0;
       let effectiveTotalBytes = totalBytesAll;
@@ -1380,8 +1380,8 @@ export async function uploadFilesSmartly(
     let currentBatch: TraversedFile[] = [];
     let currentBatchBytes = 0;
 
-    const batchMaxFiles = options?.e2ee ? 1 : (isMobileUpload ? 80 : 200);
-    const batchMaxBytes = isMobileUpload ? 32 * 1024 * 1024 : 100 * 1024 * 1024;
+    const batchMaxFiles = options?.e2ee ? 1 : (isMobileUpload ? 120 : 400);
+    const batchMaxBytes = isMobileUpload ? 48 * 1024 * 1024 : 200 * 1024 * 1024;
     for (const item of smallFiles) {
       const size = getPlannedItemSize(item, options?.e2ee);
       if (currentBatch.length >= batchMaxFiles || (currentBatchBytes + size > batchMaxBytes && currentBatch.length > 0)) {

@@ -2523,7 +2523,7 @@
       label: 'Max file size',
       question: 'What is the maximum file or folder size?',
       answer:
-        'Resumable parallel chunking streams files and nested folders up to 10 GB+ without buffering them in browser memory.',
+        'There is no fixed 10GB or 100GB cap. 10GB, 100GB, and 1000GB files and folders transfer when the receiving disk has enough free space. Desktop transfers can go up to about 62.5TB per file; 1PB is not supported.',
       rules: [
         {
           pattern: /\b(size|limit|limits|max|maximum|large|huge|big)\b/,
@@ -2542,7 +2542,7 @@
       label: 'Security & PIN',
       question: 'Is it safe on shared office Wi-Fi?',
       answer:
-        'Yes. Turn on Office Room Protection for a 4-digit PIN, HMAC httpOnly sessions, Host Approval, and optional AES-256-GCM encryption.',
+        'Yes. Turn on Office Room Protection for a 6-digit PIN, HMAC httpOnly sessions, Host Approval, and optional AES-256-GCM encryption.',
       rules: [
         { pattern: /\b(pin|passcode|password|approval|approve)\b/, weight: 3 },
         {
@@ -2617,7 +2617,7 @@
       label: 'Docker setup',
       question: 'How do I run AirBridge in Docker?',
       answer:
-        'Run ghcr.io/ursishant/airbridge:latest with --network host (so LAN discovery and mDNS work automatically), -e PORT=5050, and a volume mount to /app/uploads.',
+        'Run ghcr.io/ursishant/airbridge:latest with --network host (so LAN discovery and mDNS work automatically), -e PORT=5050, and a volume mount to /data/uploads.',
       rules: [
         {
           pattern:
@@ -2968,7 +2968,7 @@
   async function copyMobileShareUrl() {
     const url = getCanonicalShareUrl();
     if (await writeClipboardText(url)) {
-      toast('Link copied — open it on your desktop');
+      toast('Link copied - open it on your desktop');
       return true;
     }
     revealMobileFallbackUrl(url);
@@ -2981,7 +2981,7 @@
     if (typeof navigator.share === 'function') {
       try {
         await navigator.share({
-          title: 'AirBridge — Local Wi-Fi File Transfer',
+          title: 'AirBridge - Local Wi-Fi File Transfer',
           text: 'Install AirBridge on your computer to transfer files with your phone over local Wi-Fi.',
           url,
         });

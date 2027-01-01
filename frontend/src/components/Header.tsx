@@ -1638,7 +1638,7 @@ export const Header: React.FC<HeaderProps> = ({
           )}
         </m.div>
 
-        {/* Dedicated Priority Undo Lane — Docked Undo Pill directly below Dynamic Island */}
+        {/* Dedicated Priority Undo Lane - Docked Undo Pill directly below Dynamic Island */}
         <div
           role="status"
           aria-live="polite"
@@ -1672,7 +1672,7 @@ export const Header: React.FC<HeaderProps> = ({
             </LazyBoundary>
           )}
         </div>
-        {/* Dedicated Standard Notification Lane — Docked Toast Pill directly below Dynamic Island */}
+        {/* Dedicated Standard Notification Lane - Docked Toast Pill directly below Dynamic Island */}
         <div
           data-testid="docked-toast-pill-lane"
           className="pointer-events-none flex justify-center w-full"

@@ -451,7 +451,7 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
                         onChange={(e) => onSelectMediaPlayer?.(e.target.value)}
                         disabled={!isConnected || !onSelectMediaPlayer}
                         data-testid="remote-media-player-select"
-                        className="ab-input h-9 px-2 text-xs max-w-[10rem] truncate"
+                        className="ab-select h-9 max-w-[10rem] truncate"
                       >
                         {selectablePlayers.map((playerId) => (
                           <option key={playerId} value={playerId}>

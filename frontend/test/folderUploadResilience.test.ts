@@ -479,7 +479,7 @@ describe('folderUpload hidden filtering and uploadFilesSmartly batch bisection',
   });
 
   it('clamps chunk upload progress to chunkBlob.size while forwarding batch upload progress unclamped', async () => {
-    const chunkSize = 4 * 1024 * 1024;
+    const chunkSize = uploadMod.getOptimalChunkSize(16 * 1024 * 1024);
     const chunkReportedLoaded: number[] = [];
     const batchReportedLoaded: number[] = [];
 

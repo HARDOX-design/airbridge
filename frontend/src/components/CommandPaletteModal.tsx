@@ -24,6 +24,10 @@ import {
 import type { ConnectedDevice, RingTarget, RoomDirectoryEntry } from '../hooks/useWebSocket';
 import type { VaultFileItem } from '../hooks/useVaultFiles';
 import type { TabType } from '../utils/uiPreferences';
+import {
+  AB_MODAL_BACKDROP_TRANSITION,
+  AB_MODAL_PANEL_TRANSITION,
+} from '../utils/motion';
 import type { PeerPreference } from '../utils/peerPreferences';
 import { AccessibleModal } from './AccessibleModal';
 import type { FocusTargetResolver } from '../utils/focusManagement';
@@ -449,8 +453,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       panelInitial={{ opacity: 0, scale: 0.96, y: -8 }}
       panelAnimate={{ opacity: 1, scale: 1, y: 0 }}
       panelExit={{ opacity: 0, scale: 0.96, y: -6 }}
-      panelTransition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-      backdropTransition={{ duration: 0.14 }}
+      panelTransition={AB_MODAL_PANEL_TRANSITION}
+      backdropTransition={AB_MODAL_BACKDROP_TRANSITION}
     >
       {breadcrumbLabel && (
         <div

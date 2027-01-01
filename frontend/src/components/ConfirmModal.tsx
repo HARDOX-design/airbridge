@@ -10,6 +10,10 @@ import {
   Loader2,
 } from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
+import {
+  AB_MODAL_BACKDROP_TRANSITION,
+  AB_MODAL_PANEL_TRANSITION,
+} from '../utils/motion';
 import { useTranslation } from '../i18n';
 
 export interface ConfirmModalProps {
@@ -131,8 +135,8 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
       panelInitial={{ opacity: 0, scale: 0.96, y: 8 }}
       panelAnimate={{ opacity: 1, scale: 1, y: 0 }}
       panelExit={{ opacity: 0, scale: 0.96, y: 8 }}
-      panelTransition={{ type: 'spring', stiffness: 460, damping: 34 }}
-      backdropTransition={{ duration: 0.18 }}
+      panelTransition={AB_MODAL_PANEL_TRANSITION}
+      backdropTransition={AB_MODAL_BACKDROP_TRANSITION}
     >
       {/* Inline Header Icon + Title */}
       <div className="flex items-center gap-3">

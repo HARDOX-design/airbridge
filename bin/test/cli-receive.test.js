@@ -1125,12 +1125,12 @@ describe('WebSocket peer discovery unit tests', () => {
     );
   });
 
-  it('builds ws/wss URLs with optional pin query param', () => {
+  it('builds ws/wss URLs without putting the Room PIN in the query string', () => {
     const httpUrl = buildPeersWsUrl('http://192.168.1.20:5050', {
       pin: '1234',
       name: 'CLI',
     });
-    assert.equal(httpUrl, 'ws://192.168.1.20:5050/ws?name=CLI&pin=1234');
+    assert.equal(httpUrl, 'ws://192.168.1.20:5050/ws?name=CLI');
 
     const httpsUrl = buildPeersWsUrl('https://airbridge.local:8443', {
       name: 'CLI',
@@ -1973,7 +1973,7 @@ describe('CLI --resume HTTP 206 continuation and SHA-256 verification', () => {
       path.join(TEST_ROOT_DIR, 'cli-resume-targeted-'),
     );
     const filename = 'targeted-lease-resume.bin';
-    const payload = crypto.randomBytes(4 * 1024 * 1024);
+    const payload = crypto.randomBytes(32 * 1024 * 1024);
     const expectedSha = crypto
       .createHash('sha256')
       .update(payload)
@@ -3697,7 +3697,7 @@ describe('Progress pausing around interactive prompts and JSON-mode prompt suppr
       `Expected passphrase prompt: ${JSON.stringify(writes)}`,
     );
     assert.equal(writes[promptIdx - 1], '\r\x1b[K');
-    // Immediately following the prompt must be the newline from promptHiddenInput — no progress writes in between
+    // Immediately following the prompt must be the newline from promptHiddenInput - no progress writes in between
     assert.equal(
       writes[promptIdx + 1],
       '\n',

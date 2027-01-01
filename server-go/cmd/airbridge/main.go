@@ -185,6 +185,9 @@ func main() {
 		if strings.TrimSpace(snap.VaultDestination) != "" {
 			st.SetVaultDestination(snap.VaultDestination)
 		}
+		if snap.OfficeSecurity.SchemaVersion < 2 {
+			_ = persist.SaveConfig(cfg.DataDir, persist.BuildConfigSnapshot(st, sec, sh))
+		}
 	}
 
 	// Restore persisted vaultDestination on boot unless AIRBRIDGE_UPLOADS_DIR is explicitly set.
@@ -730,7 +733,7 @@ func main() {
 
 const (
 	tcpKeepAlivePeriod = 60 * time.Second
-	tcpSocketBufBytes  = 2 << 20
+	tcpSocketBufBytes  = 8 << 20
 )
 
 func newHTTPSConfig(cert tls.Certificate) *tls.Config {

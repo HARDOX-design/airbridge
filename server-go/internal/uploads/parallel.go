@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	MaxTotalChunks = 50000
-	chunkBufSize   = 1 << 20 // 1 MiB pooled buffer eliminates 32 KiB syscall churn
+	MaxTotalChunks = 1000000
+	chunkBufSize   = 4 << 20 // 4 MiB pooled buffer for high-throughput LAN copies
 )
 
 var uploadBufPool = sync.Pool{

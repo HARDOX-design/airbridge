@@ -37,6 +37,21 @@ type OfficeConfig struct {
 	PIN             string `json:"pin,omitempty"`
 	RequireApproval bool   `json:"requireApproval"`
 	SessionVersion  int    `json:"sessionVersion"`
+	SchemaVersion   int    `json:"schemaVersion,omitempty"`
+}
+
+const (
+	DownloadTokenTTL = 30 * time.Minute
+)
+
+type DownloadTokenClaims struct {
+	Sub            string `json:"sub"`
+	IP             string `json:"ip"`
+	DeviceID       string `json:"deviceId"`
+	Approved       bool   `json:"approved"`
+	SessionVersion int    `json:"sessionVersion"`
+	IssuedAtNs     int64  `json:"issuedAtNs"`
+	ExpiresAtNs    int64  `json:"expiresAtNs"`
 }
 
 type PendingRequest struct {
@@ -111,6 +126,7 @@ func New() *Manager {
 			PIN:             GeneratePIN(),
 			RequireApproval: false,
 			SessionVersion:  1,
+			SchemaVersion:   2,
 		},
 		approved:         make(map[string]struct{}),
 		approvedSessions: make(map[string]struct{}),
@@ -332,6 +348,19 @@ func (m *Manager) RestoreOffice(cfg OfficeConfig, approved []string, targeted ma
 	}
 	if cfg.PIN == "" {
 		cfg.PIN = GeneratePIN()
+	}
+	if !testing.Testing() && cfg.SchemaVersion < 2 {
+		legacyFourDigit := isFourDigitPIN(cfg.PIN)
+		if !cfg.Enabled && legacyFourDigit {
+			cfg.Enabled = true
+		}
+		if !isSixDigitPIN(cfg.PIN) {
+			cfg.PIN = GeneratePIN()
+			cfg.SessionVersion++
+		}
+		cfg.SchemaVersion = 2
+	} else if cfg.SchemaVersion < 2 {
+		cfg.SchemaVersion = 2
 	}
 	m.office = cfg
 	m.approved = make(map[string]struct{}, len(approved))
@@ -1105,4 +1134,93 @@ func isRoomPIN(s string) bool {
 
 func isFourDigitPIN(s string) bool {
 	return len(s) == 4 && isRoomPIN(s)
+}
+
+func isSixDigitPIN(s string) bool {
+	if len(s) != 6 || s[0] == '0' {
+		return false
+	}
+	return isRoomPIN(s)
+}
+
+func (m *Manager) IssueDownloadToken(ip, devID string, approved bool, ttl time.Duration) string {
+	if ttl <= 0 {
+		ttl = DownloadTokenTTL
+	}
+	m.mu.Lock()
+	ver := m.office.SessionVersion
+	iatNs := m.nextIssuedAtForDeviceLocked(devID)
+	m.mu.Unlock()
+
+	claims := DownloadTokenClaims{
+		Sub:            "download_grant",
+		IP:             normalizeTokenIP(ip),
+		DeviceID:       strings.TrimSpace(devID),
+		Approved:       approved,
+		SessionVersion: ver,
+		IssuedAtNs:     iatNs,
+		ExpiresAtNs:    iatNs + ttl.Nanoseconds(),
+	}
+	encoded, err := json.Marshal(claims)
+	if err != nil {
+		return ""
+	}
+	return m.signRaw(string(encoded))
+}
+
+func (m *Manager) VerifyDownloadToken(raw, clientIP string) (DownloadTokenClaims, bool) {
+	if strings.TrimSpace(raw) == "" {
+		return DownloadTokenClaims{}, false
+	}
+	decoded, ok := m.verifyRawBytes(strings.TrimSpace(raw))
+	if !ok {
+		return DownloadTokenClaims{}, false
+	}
+	var claims DownloadTokenClaims
+	if err := json.Unmarshal(decoded, &claims); err != nil {
+		return DownloadTokenClaims{}, false
+	}
+	if claims.Sub != "download_grant" || claims.ExpiresAtNs <= 0 || time.Now().UnixNano() > claims.ExpiresAtNs {
+		return DownloadTokenClaims{}, false
+	}
+	normClientIP := normalizeTokenIP(clientIP)
+	if claims.IP != "" && normClientIP != "" && normalizeTokenIP(claims.IP) != normClientIP {
+		return DownloadTokenClaims{}, false
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if claims.SessionVersion != m.office.SessionVersion {
+		return DownloadTokenClaims{}, false
+	}
+	if claims.DeviceID != "" {
+		if revNs, wasRevoked := m.revokedAt[claims.DeviceID]; wasRevoked && claims.IssuedAtNs <= revNs {
+			return DownloadTokenClaims{}, false
+		}
+	}
+	if m.office.Enabled && m.office.RequireApproval {
+		if !claims.Approved || claims.DeviceID == "" {
+			return DownloadTokenClaims{}, false
+		}
+		if _, isApp := m.approved[claims.DeviceID]; !isApp {
+			return DownloadTokenClaims{}, false
+		}
+	}
+	return claims, true
+}
+
+func IsDownloadTokenAllowedRoute(r *http.Request) bool {
+	if r == nil || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+		return false
+	}
+	p := r.URL.Path
+	if p == "/api/download-zip" {
+		return true
+	}
+	for _, prefix := range []string{"/api/files/", "/api/files-ranged/", "/api/files-raw/", "/api/thumbnails/", "/api/download-folder/"} {
+		if strings.HasPrefix(p, prefix) && len(p) > len(prefix) {
+			return true
+		}
+	}
+	return false
 }

@@ -379,8 +379,13 @@ describe('WebSocket open_url_request bidirectional handoff', () => {
 
       // 2. Peer with PIN but pending host approval cannot send open_url_request
       pendingPeer = await connectSocket(
-        `ws://127.0.0.1:${port}/ws?name=PendingPhone&os=Android&pin=4321`,
-        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+        `ws://127.0.0.1:${port}/ws?name=PendingPhone&os=Android`,
+        {
+          headers: {
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-pin': '4321',
+          },
+        },
       );
       await pendingPeer.waitForMessage((m) => m.type === 'auth_required');
 

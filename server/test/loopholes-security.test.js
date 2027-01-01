@@ -63,10 +63,11 @@ describe('Security Loophole Regression Tests', () => {
     const connect = (cookie) =>
       new Promise((resolve, reject) => {
         const ws = new WebSocket(
-          `ws://127.0.0.1:${server.address().port}/ws?id=approved_ws&pin=2468`,
+          `ws://127.0.0.1:${server.address().port}/ws?id=approved_ws`,
           {
             headers: {
               'x-airbridge-simulated-peer': 'true',
+              'x-airbridge-pin': '2468',
               ...(cookie ? { cookie } : {}),
             },
           },
@@ -222,8 +223,11 @@ describe('Security Loophole Regression Tests', () => {
       // 5 failed WebSocket upgrade attempts using wrong query PIN must lock out with 429
       for (let i = 0; i < 5; i++) {
         await new Promise((resolve) => {
-          const wsFail = new WebSocket(`ws://127.0.0.1:${port}/ws?pin=0000`, {
-            headers: { 'x-airbridge-simulated-peer': 'true' },
+          const wsFail = new WebSocket(`ws://127.0.0.1:${port}/ws`, {
+            headers: {
+              'x-airbridge-simulated-peer': 'true',
+              'x-airbridge-pin': '0000',
+            },
           });
           wsFail.on('unexpected-response', (_req, res) => {
             assert.equal(res.statusCode, 401);
@@ -235,8 +239,11 @@ describe('Security Loophole Regression Tests', () => {
       }
 
       await new Promise((resolve) => {
-        const wsLocked = new WebSocket(`ws://127.0.0.1:${port}/ws?pin=2468`, {
-          headers: { 'x-airbridge-simulated-peer': 'true' },
+        const wsLocked = new WebSocket(`ws://127.0.0.1:${port}/ws`, {
+          headers: {
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-pin': '2468',
+          },
         });
         wsLocked.on('unexpected-response', (_req, res) => {
           assert.equal(res.statusCode, 429);
@@ -251,12 +258,12 @@ describe('Security Loophole Regression Tests', () => {
       // Connect with valid PIN while pending host approval -> must not receive clipboard_sync or PIN
       const receivedTypes = [];
       let leakedPin = false;
-      pendingWs = new WebSocket(
-        `ws://127.0.0.1:${port}/ws?id=dev_pending_ws&pin=2468`,
-        {
-          headers: { 'x-airbridge-simulated-peer': 'true' },
+      pendingWs = new WebSocket(`ws://127.0.0.1:${port}/ws?id=dev_pending_ws`, {
+        headers: {
+          'x-airbridge-simulated-peer': 'true',
+          'x-airbridge-pin': '2468',
         },
-      );
+      });
 
       await new Promise((resolve, reject) => {
         const t = setTimeout(
@@ -760,28 +767,40 @@ describe('Security Loophole Regression Tests', () => {
     }
   });
 
-  it('allows parallel upload offsets beyond 10GB while still rejecting excessive totalChunks', async () => {
+  it('allows parallel upload offsets beyond 100GB while still rejecting excessive totalChunks', async () => {
     const testServer = http.createServer(app);
     await new Promise((resolve) => testServer.listen(0, '127.0.0.1', resolve));
     const baseUrl = `http://127.0.0.1:${testServer.address().port}`;
-    const testFileId = 'large_limit_test_12gb';
-    const partGlobPrefix = `.large_12gb.bin.${testFileId}.part`;
+    const testFileId = 'large_limit_test_100gb';
+    const partGlobPrefix = `.large_100gb.bin.${testFileId}.part`;
 
     try {
-      const form12Gb = new FormData();
-      form12Gb.append('fileId', testFileId);
-      form12Gb.append('chunkIndex', '350'); // A short final chunk beyond 10GiB.
-      form12Gb.append('totalChunks', '351');
-      form12Gb.append('chunkSize', String(32 * 1024 * 1024));
-      form12Gb.append('filename', 'large_12gb.bin');
-      form12Gb.append('fileSize', String(350 * 32 * 1024 * 1024 + 5));
-      form12Gb.append('chunk', new Blob(['hello']), 'large_12gb.bin');
+      const hundredGb = 100 * 1024 * 1024 * 1024;
+      const chunkSize = 64 * 1024 * 1024;
+      const chunkIndex = Math.floor(hundredGb / chunkSize);
+      const form100Gb = new FormData();
+      form100Gb.append('fileId', testFileId);
+      form100Gb.append('chunkIndex', String(chunkIndex));
+      form100Gb.append('totalChunks', String(chunkIndex + 1));
+      form100Gb.append('chunkSize', String(chunkSize));
+      form100Gb.append('filename', 'large_100gb.bin');
+      form100Gb.append('fileSize', String(hundredGb + 5));
+      form100Gb.append('chunk', new Blob(['hello']), 'large_100gb.bin');
 
-      const res12Gb = await fetch(`${baseUrl}/api/upload-parallel`, {
+      const res100Gb = await fetch(`${baseUrl}/api/upload-parallel`, {
         method: 'POST',
-        body: form12Gb,
+        body: form100Gb,
       });
-      assert.equal(res12Gb.status, 200);
+      const body100Gb = await res100Gb.json().catch(() => ({}));
+      assert.notEqual(
+        res100Gb.status,
+        400,
+        `100GB fileSize must be accepted as a valid size, got ${res100Gb.status} ${JSON.stringify(body100Gb)}`,
+      );
+      assert.ok(
+        res100Gb.status === 200 || res100Gb.status === 507,
+        `Expected 200 or disk-capacity 507 for a 100GB declaration, got ${res100Gb.status}`,
+      );
 
       const formTooManyChunks = new FormData();
       formTooManyChunks.append('fileId', 'too_many_chunks_test');

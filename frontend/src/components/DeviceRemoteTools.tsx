@@ -515,7 +515,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
                   value={effectiveRingTargetId}
                   onChange={(e) => setSelectedRingTargetId(e.target.value)}
                   disabled={!isConnected || !hasMobilePeers}
-                  className="ab-input h-9 px-2.5 text-xs flex-1 min-w-[9rem]"
+                  className="ab-select h-9 flex-1 min-w-[9rem]"
                 >
                   {resolvedMobilePeers.map(({ device, displayName }) => (
                     <option key={device.id} value={device.id}>
@@ -635,7 +635,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
                     value={effectiveUrlTargetId}
                     onChange={(e) => setSelectedUrlTargetId(e.target.value)}
                     disabled={!isConnected}
-                    className="ab-input text-xs h-9 px-3 sm:w-52 shrink-0 disabled:opacity-50"
+                    className="ab-select h-9 sm:w-52 shrink-0"
                   >
                     {otherDevices.map((dev) => {
                       const label = formatDisambiguatedDeviceName(

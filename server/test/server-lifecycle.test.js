@@ -1124,7 +1124,7 @@ describe('configured server factory helpers', () => {
     assert.equal(calls.length, 1);
     assert.equal(calls[0].handler, app);
     assert.deepEqual(calls[0].options, {
-      highWaterMark: 2 * 1024 * 1024,
+      highWaterMark: 8 * 1024 * 1024,
       noDelay: true,
       keepAlive: true,
       keepAliveInitialDelay: 60000,
@@ -1186,7 +1186,7 @@ describe('configured server factory helpers', () => {
       minVersion: 'TLSv1.2',
       maxVersion: 'TLSv1.3',
       sessionTimeout: 300,
-      highWaterMark: 2 * 1024 * 1024,
+      highWaterMark: 8 * 1024 * 1024,
       noDelay: true,
       keepAlive: true,
       keepAliveInitialDelay: 60000,

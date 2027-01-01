@@ -86,7 +86,7 @@ const {
 
 const MIN_FREE_DISK_BYTES = 256 * 1024 * 1024; // 256MB safety margin
 const DISK_SPACE_CACHE_TTL_MS = 1000; // 1s TTL cache for async statfs checks
-const MAX_CHUNK_SIZE_BYTES = 64 * 1024 * 1024; // 64MB cap matching multer chunkUpload
+const MAX_CHUNK_SIZE_BYTES = 128 * 1024 * 1024; // 128MB cap for high-throughput LAN chunks
 const MAX_TOTAL_CHUNKS = 1000000;
 const MAX_BULK_DELETE_FILES = 500;
 const DOWNLOAD_GRANT_TTL_MS = 5 * 60 * 1000; // 5-minute lease for multi-range downloads
@@ -3115,7 +3115,7 @@ function createFilesRouter(options) {
     multer({
       storage: createDirectChunkStorage(),
       limits: { fileSize: MAX_CHUNK_SIZE_BYTES },
-      fileHwm: 1024 * 1024,
+      fileHwm: 4 * 1024 * 1024,
     });
 
   function sendParallelChunkError(res, err) {
@@ -3279,12 +3279,12 @@ function createFilesRouter(options) {
             fileHandle = await fs.promises.open(transfer.partPath, 'r+');
             await pipeline(
               fs.createReadStream(safeChunkPath, {
-                highWaterMark: 1024 * 1024,
+                highWaterMark: 4 * 1024 * 1024,
               }),
               fileHandle.createWriteStream({
                 start: meta.position,
                 autoClose: true,
-                highWaterMark: 1024 * 1024,
+                highWaterMark: 4 * 1024 * 1024,
               }),
             );
           } finally {
@@ -4857,7 +4857,7 @@ function createFilesRouter(options) {
         if (rangeHeader) {
           const unthrottledHwm = Math.max(
             256 * 1024,
-            Math.min(8 * 1024 * 1024, targetBytes),
+            Math.min(16 * 1024 * 1024, targetBytes),
           );
           const streamHwm = isThrottled
             ? Math.min(
@@ -4884,7 +4884,7 @@ function createFilesRouter(options) {
         } else {
           const unthrottledHwm = Math.max(
             256 * 1024,
-            Math.min(8 * 1024 * 1024, fileSize || 65536),
+            Math.min(16 * 1024 * 1024, fileSize || 65536),
           );
           const streamHwm = isThrottled
             ? Math.min(

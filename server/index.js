@@ -1125,7 +1125,7 @@ function validateOpenUrlPayload(rawUrl) {
 wss.on('headers', (headers, req) => {
   if (req && req._issuedDeviceToken) {
     headers.push(
-      `Set-Cookie: ${DEVICE_TOKEN_COOKIE}=${encodeURIComponent(req._issuedDeviceToken)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000`,
+      `Set-Cookie: ${DEVICE_TOKEN_COOKIE}=${encodeURIComponent(req._issuedDeviceToken)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000${req.socket && req.socket.encrypted ? '; Secure' : ''}`,
     );
   }
 });
@@ -1872,7 +1872,10 @@ function handleUpgradeRequest(req, socket, head) {
     if (authInfo.hasValidQueryPin) {
       resetPinAttempts(authInfo.remoteIp, 'office');
       hasPinAuth = true;
-    } else if (authInfo.queryPin !== null && authInfo.queryPin !== '') {
+    } else if (
+      (authInfo.headerPin && authInfo.headerPin !== '') ||
+      (authInfo.queryPin !== null && authInfo.queryPin !== '')
+    ) {
       recordFailedPinAttempt(authInfo.remoteIp, 'office');
     }
 

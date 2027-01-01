@@ -21,9 +21,9 @@ const {
 } = require('../middleware/auth');
 
 const DEFAULT_PENDING_TIMEOUT_MS = 60 * 1000; // 60 seconds
-const DEFAULT_APPROVED_TTL_MS = 15 * 60 * 1000; // 15 minutes
+const DEFAULT_APPROVED_TTL_MS = 15 * 60 * 1000; // 15 minutes idle; active uploads slide this window
 const DEFAULT_MAX_SESSIONS = 100;
-const MAX_MANIFEST_FILES = 5000;
+const MAX_MANIFEST_FILES = 100000;
 const PREFLIGHT_FS_CONCURRENCY = 16;
 const VALID_CONFLICT_ACTIONS = new Set(['keep_both', 'replace', 'skip']);
 
@@ -962,6 +962,8 @@ function createUploadPreflightManager(options = {}) {
         error: 'Forbidden: preflight token belongs to another client',
       };
     }
+    // Keep large transfers alive while chunks are still arriving.
+    session.expiresAt = Date.now() + approvedTtlMs;
     return { ok: true, session };
   }
 
@@ -1250,4 +1252,5 @@ module.exports = {
   validatePreflightRename,
   validateSessionDestinationOverride,
   PREFLIGHT_ERROR_CODES,
+  MAX_MANIFEST_FILES,
 };

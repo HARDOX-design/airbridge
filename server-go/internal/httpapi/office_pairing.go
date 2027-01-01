@@ -24,6 +24,26 @@ func (s *Server) registerOfficeRoutes() {
 	s.mux.HandleFunc("POST /api/office/redeem-ticket", s.handleOfficeRedeemTicket)
 	s.mux.HandleFunc("GET /api/office/pairing-events", s.handleOfficePairingEvents)
 	s.mux.HandleFunc("GET /api/office/security-audit", s.handleOfficeAudit)
+	s.mux.HandleFunc("POST /api/office/download-token", s.handleOfficeDownloadToken)
+}
+
+func (s *Server) handleOfficeDownloadToken(w http.ResponseWriter, r *http.Request) {
+	devID := s.resolveClientDeviceID(r)
+	approved := true
+	off := s.sec.OfficeStatus()
+	if off.RequireApproval && !isLoopbackRequest(r) {
+		approved = s.sec.IsApprovedDevice(devID)
+	}
+	token := s.sec.IssueDownloadToken(clientIP(r), devID, approved, security.DownloadTokenTTL)
+	if token == "" {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to mint download token"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":     true,
+		"token":       token,
+		"expiresInMs": security.DownloadTokenTTL.Milliseconds(),
+	})
 }
 
 func (s *Server) issueOfficeDeviceIdentity(w http.ResponseWriter, r *http.Request) (devID, devToken string) {

@@ -283,11 +283,22 @@ function extractVerifiedDeviceToken(req) {
 /**
  * Sets the signed HttpOnly, SameSite=Strict device identity cookie on an Express response.
  */
+function isSecureCookieRequest(resOrReq) {
+  const req =
+    resOrReq && resOrReq.req && typeof resOrReq.req === 'object'
+      ? resOrReq.req
+      : resOrReq;
+  return Boolean(
+    req && ((req.socket && req.socket.encrypted) || req.secure === true),
+  );
+}
+
 function setDeviceIdentityCookie(res, token) {
   if (!res || typeof res.cookie !== 'function' || !token) return;
   res.cookie(DEVICE_TOKEN_COOKIE, token, {
     httpOnly: true,
     sameSite: 'strict',
+    secure: isSecureCookieRequest(res),
     path: '/',
     maxAge: DEVICE_TOKEN_TTL_MS,
   });
@@ -387,14 +398,14 @@ function verifyShortcutToken(token, clientIp = null) {
 }
 
 /**
- * Issues a short-lived IP-bound download/media grant token (default 2 minutes)
+ * Issues a short-lived IP-bound download/media grant token (default 30 minutes)
  * so Room PINs never appear in download or preview URLs.
  */
 function issueDownloadToken(
   ip,
   deviceId = null,
   approved = false,
-  ttlMs = 2 * 60 * 1000,
+  ttlMs = 30 * 60 * 1000,
 ) {
   const iat = getIssuedAtForDevice(deviceId);
   const payload = {
@@ -715,6 +726,22 @@ function isCurrentSession(session) {
   return true;
 }
 
+function isSessionBoundToRequest(session, req) {
+  if (!isCurrentSession(session)) return false;
+  if (!session.ip) return true;
+  const remoteIp =
+    req && req.socket && req.socket.remoteAddress
+      ? normalizeTokenIp(req.socket.remoteAddress)
+      : '';
+  if (remoteIp && normalizeTokenIp(session.ip) === remoteIp) {
+    return true;
+  }
+  const device = extractVerifiedDeviceToken(req);
+  return Boolean(
+    session.deviceId && device && device.deviceId === session.deviceId,
+  );
+}
+
 /**
  * Extracts and cryptographically verifies an office user session token from cookie or authorization header.
  */
@@ -770,6 +797,7 @@ module.exports = {
   verifyDeviceToken,
   extractVerifiedDeviceToken,
   setDeviceIdentityCookie,
+  isSecureCookieRequest,
   issueSession,
   issueDownloadToken,
   verifyDownloadToken,
@@ -787,5 +815,6 @@ module.exports = {
   setSessionApproval,
   isSessionApproved,
   isCurrentSession,
+  isSessionBoundToRequest,
   extractVerifiedSession,
 };

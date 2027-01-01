@@ -454,9 +454,14 @@ function watchFiles(options) {
 
       let ws;
       try {
-        ws = hasCustomTls
-          ? new WebSocketCtor(wsUrl, tlsOptions)
-          : new WebSocketCtor(wsUrl);
+        const wsOptions = {
+          ...(hasCustomTls ? tlsOptions : {}),
+          ...(pin ? { headers: { 'x-airbridge-pin': String(pin) } } : {}),
+        };
+        ws =
+          Object.keys(wsOptions).length > 0
+            ? new WebSocketCtor(wsUrl, wsOptions)
+            : new WebSocketCtor(wsUrl);
       } catch (err) {
         scheduleReconnect(
           `Failed to open WebSocket: ${err && err.message ? err.message : String(err)}`,

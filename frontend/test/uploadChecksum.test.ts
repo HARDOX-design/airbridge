@@ -411,7 +411,10 @@ describe('streaming SHA-256 helper and browser upload checksum verification', ()
       'TestMac',
     );
     assert.equal(largeRes.ok, true);
-    assert.equal(chunkRequests.length, 4);
+    assert.equal(
+      chunkRequests.length,
+      Math.ceil(largeBytes.length / uploadMod.getOptimalChunkSize(largeBytes.length)),
+    );
     const finalChunkReq = chunkRequests.find((r) => r.chunkIndex === r.totalChunks - 1);
     assert.ok(finalChunkReq, 'Final chunk should be sent');
     assert.equal(finalChunkReq.expectedSha256, expectedLargeHash);

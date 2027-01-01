@@ -55,6 +55,10 @@ import { ProgressBar } from './ProgressBar';
 import { ShareFolderBrowser, type ShareFolderEntry } from './ShareFolderBrowser';
 import { isAbortError } from '../utils/abortError';
 import { serverUrl } from '../utils/serverUrl';
+import {
+  AB_MODAL_BACKDROP_TRANSITION,
+  AB_MODAL_PANEL_TRANSITION,
+} from '../utils/motion';
 import { buildShareEndpointUrl } from '../utils/shareUrlHelpers';
 import { copyToClipboard } from '../utils/clipboard';
 import { scheduleExpiryTimer } from '../utils/expiryCountdown';
@@ -3617,8 +3621,8 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           panelInitial={{ opacity: 0 }}
           panelAnimate={{ opacity: 1 }}
           panelExit={{ opacity: 0 }}
-          panelTransition={{ duration: 0.18 }}
-          backdropTransition={{ duration: 0.18 }}
+          panelTransition={AB_MODAL_PANEL_TRANSITION}
+          backdropTransition={AB_MODAL_BACKDROP_TRANSITION}
         >
           {activePreviewTarget && (
             <>

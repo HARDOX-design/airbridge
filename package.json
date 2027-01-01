@@ -1,7 +1,7 @@
 {
   "name": "airbridge-mac-android",
   "version": "1.2.0",
-  "description": "Open-source AirDrop alternative for Windows, macOS, Android, iOS, and Linux. Zero-install local Wi-Fi file transfer, 10GB+ folder beaming, and live clipboard sync.",
+  "description": "Open-source AirDrop alternative for Windows, macOS, Android, iOS, and Linux. Zero-install local Wi-Fi file transfer for 10GB, 100GB, and 1000GB files, plus live clipboard sync.",
   "homepage": "https://github.com/ursishant/airbridge#readme",
   "repository": {
     "type": "git",

@@ -894,4 +894,34 @@ describe('State Persistence & Atomic Concurrency', () => {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('migrates legacy disabled 4-digit office security to an enabled 6-digit PIN', () => {
+    const tempDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-office-migrate-'),
+    );
+    try {
+      fs.writeFileSync(
+        path.join(tempDir, '.airbridge_state.json'),
+        JSON.stringify({
+          officeSecurity: {
+            enabled: false,
+            pin: '2196',
+            requireApproval: true,
+          },
+        }),
+        'utf8',
+      );
+      const store = new StateStore({
+        appDataDir: tempDir,
+        migrateLegacyOfficeSecurity: true,
+      });
+      const state = store.getState();
+      assert.equal(state.officeSecurity.enabled, true);
+      assert.match(state.officeSecurity.pin, /^[1-9]\d{5}$/);
+      assert.equal(state.officeSecurity.schemaVersion, 2);
+      assert.equal(store.officeSecurityMigrated, true);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });

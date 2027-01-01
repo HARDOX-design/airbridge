@@ -372,6 +372,7 @@ function createOfficeRouter(options) {
       res.cookie('airbridge_session', token, {
         httpOnly: true,
         sameSite: 'strict',
+        secure: Boolean(req.secure || (req.socket && req.socket.encrypted)),
         maxAge: 24 * 60 * 60 * 1000,
       });
       return res.json({
@@ -451,6 +452,7 @@ function createOfficeRouter(options) {
         res.cookie('airbridge_session', token, {
           httpOnly: true,
           sameSite: 'strict',
+          secure: Boolean(req.secure || (req.socket && req.socket.encrypted)),
           maxAge: 24 * 60 * 60 * 1000,
         });
 
@@ -497,6 +499,7 @@ function createOfficeRouter(options) {
         res.cookie('airbridge_session', token, {
           httpOnly: true,
           sameSite: 'strict',
+          secure: Boolean(req.secure || (req.socket && req.socket.encrypted)),
           maxAge: 24 * 60 * 60 * 1000,
         });
       }
@@ -533,6 +536,7 @@ function createOfficeRouter(options) {
     res.cookie('airbridge_session', token, {
       httpOnly: true,
       sameSite: 'strict',
+      secure: Boolean(req.secure || (req.socket && req.socket.encrypted)),
       maxAge: 24 * 60 * 60 * 1000,
     });
     if (viaTicket || viaPairingCode) {
@@ -1060,7 +1064,7 @@ function createOfficeRouter(options) {
       !state.officeSecurity?.requireApproval ||
       isHost ||
       Boolean(devId && (state.approvedDevices || []).includes(devId));
-    const ttlMs = 2 * 60 * 1000;
+    const ttlMs = 30 * 60 * 1000;
     const token = issueDownloadToken(ip, devId, approved, ttlMs);
     return res.json({ success: true, token, expiresInMs: ttlMs });
   });

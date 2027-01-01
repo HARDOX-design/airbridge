@@ -35,8 +35,8 @@ describe('HTTPS transport tuning (TLS 1.3, session resumption, keep-alive)', () 
     );
     assert.match(
       lifecycleSrc,
-      /highWaterMark:\s*2\s*\*\s*1024\s*\*\s*1024/,
-      'server/lib/serverLifecycle.js should configure 2 MiB socket highWaterMark',
+      /highWaterMark:\s*8\s*\*\s*1024\s*\*\s*1024/,
+      'server/lib/serverLifecycle.js should configure 8 MiB socket highWaterMark',
     );
     assert.match(
       lifecycleSrc,
@@ -76,7 +76,7 @@ describe('HTTPS transport tuning (TLS 1.3, session resumption, keep-alive)', () 
         minVersion: 'TLSv1.2',
         maxVersion: 'TLSv1.3',
         sessionTimeout: 300,
-        highWaterMark: 2 * 1024 * 1024,
+        highWaterMark: 8 * 1024 * 1024,
         noDelay: true,
         keepAlive: true,
         keepAliveInitialDelay: 60000,

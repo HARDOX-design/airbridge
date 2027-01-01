@@ -48,9 +48,9 @@ static void test_html_and_basic_escapes(void) {
 static void test_non_ascii_bmp_escapes(void) {
   // 2-byte UTF-8: U+00E9 (é), U+00A9 (©)
   assert_parse_str("\"Caf\\u00e9 \\u00E9 \\u00a9\"", "Caf\xC3\xA9 \xC3\xA9 \xC2\xA9");
-  // 3-byte UTF-8: U+2014 (—), U+4E2D (中), U+6587 (文), U+2603 (☃)
-  assert_parse_str("\"A\\u2014B \\u4e2d\\u6587 \\u2603\"",
-                   "A\xE2\x80\x94" "B \xE4\xB8\xAD\xE6\x96\x87 \xE2\x98\x83");
+  // 3-byte UTF-8: U+20AC, U+4E2D, U+6587, U+2603
+  assert_parse_str("\"A\\u20acB \\u4e2d\\u6587 \\u2603\"",
+                   "A\xE2\x82\xAC" "B \xE4\xB8\xAD\xE6\x96\x87 \xE2\x98\x83");
 }
 
 static void test_surrogate_pairs(void) {

@@ -1277,7 +1277,7 @@ describe('Streaming FormData and Blob uploads with fixed Content-Length', () => 
         const form = new FormData();
         form.append('sender', 'CLI-Stream-Test');
         form.append('note"quote\r\nline', 'value-with-unicode-日本語');
-        form.append('files', diskBlob, 'report "final" — 日本語.txt');
+        form.append('files', diskBlob, 'report "final" - 日本語.txt');
         form.append(
           'files',
           new Blob([], { type: 'text/plain' }),
@@ -1320,7 +1320,7 @@ describe('Streaming FormData and Blob uploads with fixed Content-Length', () => 
       // Verify wire bytes include RFC 7578 escaping for quotes and CRLF
       const wireText = receivedBody.toString('utf8');
       assert.match(wireText, /name="note%22quote%0D%0Aline"/);
-      assert.match(wireText, /filename="report %22final%22 — 日本語\.txt"/);
+      assert.match(wireText, /filename="report %22final%22 - 日本語\.txt"/);
 
       // Verify busboy (AirBridge's server multipart parser) decodes every part cleanly
       const parsed = await parseMultipartWithBusboy(

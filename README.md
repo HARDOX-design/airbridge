@@ -6,7 +6,7 @@
 
 ### High-Speed Offline Local Wi-Fi File Transfer, Folder Beaming & Live Clipboard Sync for Windows, macOS, Android, iOS, and Linux
 
-*Open-source AirDrop, LocalSend, and PairDrop alternative • Zero client app installs • 10GB+ folder beaming • Text & image clipboard sync • Optional AES-256-GCM E2EE over HTTPS • 8 languages (incl. RTL)*
+*Open-source AirDrop, LocalSend, and PairDrop alternative • Zero client app installs • 10GB, 100GB, and 1000GB transfers • Text & image clipboard sync • Optional AES-256-GCM E2EE over HTTPS • 8 languages (incl. RTL)*
 
 [![CI](https://github.com/ursishant/airbridge/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ursishant/airbridge/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/ursishant/airbridge?label=Release)](https://github.com/ursishant/airbridge/releases/latest)
@@ -71,7 +71,7 @@ AirBridge solves this friction. It runs a native host daemon on Windows, macOS, 
 
 ### 1. Multi-Device LAN File & Folder Sharing
 - **Recursive Folder Engine**: Preserves complete directory trees during upload and download.
-- **Large File Streaming**: Resumable chunked pipeline reliably beams multi-gigabyte video archives and ISO images up to 10GB+.
+- **Large File Streaming**: Resumable chunked pipeline transfers 10GB, 100GB, and 1000GB files and folders when the receiving disk has enough free space.
 - **Vault Archive & Bulk Deletion**: Grid and list views with file previews, on-demand ZIP archive compilation, single-file downloads, and multi-file bulk deletion with select-all bar.
 - **Native OS Reveal**: Click Explorer on Windows or Finder on macOS to highlight files directly in their folder.
 
@@ -251,7 +251,7 @@ Download [`docker-compose.yml`](docker-compose.yml) (or paste it directly into P
 
 ```bash
 # Download docker-compose.yml without cloning the repository
-curl -fsSLO https://raw.githubusercontent.com/ursishant/airbridge/main/docker-compose.yml
+curl -fsSLO https://raw.githubusercontent.com/ursishant/airbridge/v1.2.0/docker-compose.yml
 
 # Pull the matching amd64/arm64 image and start AirBridge in the background
 docker compose up -d
@@ -479,7 +479,7 @@ If you ever wish to stop or completely remove AirBridge from your system:
         |                 AirBridge High-Speed Core                   |
         |  - Express / Node.js Engine                                 |
         |  - Multi-Client WebSocket Mesh (Unlimited or 1-100 Peers)   |
-        |  - Resumable Chunked Streamer (10GB+ files)                 |
+        |  - Resumable Chunked Streamer (10GB / 100GB / 1000GB)       |
         |  - Office Room PIN Authorization Gate                       |
         |  - Native OS Explorer / Finder Integration                  |
         +-------------------------------------------------------------+
@@ -524,7 +524,7 @@ If you ever wish to stop or completely remove AirBridge from your system:
 Download the standalone AirBridge binary for your Mac, Windows PC, or Linux host from [downloads/README.md](downloads/README.md) (no Node.js required), or run `npm start` from source. Scan the displayed QR code with your Android phone or iPhone, or open the LAN IP URL (`http://<LAN-IP>:5050`) in any browser. Drag and drop files or folders to transfer immediately over Wi-Fi with no client app install.
 
 ### How is AirBridge different from LocalSend, Snapdrop, or PairDrop?
-Unlike LocalSend, receiving phones and laptops do not need a native app installed: any browser joins instantly via QR code. Unlike hosted Snapdrop or PairDrop instances, AirBridge runs 100% offline on your own host machine and adds recursive 10GB+ folder beaming, live text and image clipboard sync, broadcast and 1:1 peer chat, Office Room PIN protection, guest share links, and a terminal CLI.
+Unlike LocalSend, receiving phones and laptops do not need a native app installed: any browser joins instantly via QR code. Unlike hosted Snapdrop or PairDrop instances, AirBridge runs 100% offline on your own host machine and adds recursive 10GB, 100GB, and 1000GB folder beaming, live text and image clipboard sync, broadcast and 1:1 peer chat, Office Room PIN protection, guest share links, and a terminal CLI.
 
 ### Does AirBridge work without an internet connection?
 Yes. AirBridge operates 100% locally over your Wi-Fi router, office LAN switch, or mobile hotspot. No files ever leave your local network or touch external cloud servers.
@@ -533,7 +533,7 @@ Yes. AirBridge operates 100% locally over your Wi-Fi router, office LAN switch, 
 Yes. AirBridge syncs both UTF-8 text and clipboard images (PNG, JPEG, WebP, GIF) in real time with history search, preview lightbox, and per-item deletion. On Linux desktop hosts, install `wl-clipboard` (Wayland) or `xclip` (X11) for full host text and image clipboard sync (`xsel` only supports text sync).
 
 ### What is the maximum file size AirBridge supports?
-AirBridge uses a resumable parallel chunked streaming pipeline supporting individual files and nested directories up to 10GB+ without browser memory crashes.
+AirBridge has no fixed 10GB or 100GB cap. 10GB, 100GB, and 1000GB files and folders transfer when the receiving disk has enough free space. The practical desktop ceiling is about 62.5TB per file because of the chunk limit; 1PB transfers are not supported.
 
 ### Is AirBridge safe to use on shared office or co-working Wi-Fi?
 Yes. **Office Room Protection** is enabled by default and requires the 6-digit Room PIN shown on the host, plus optional **Host Approval**, before any peer on the same Wi-Fi subnet can access files, chat, or clipboard history. For sensitive transfers, open the HTTPS URL and enable optional browser-side `AES-256-GCM` encryption (`PBKDF2-SHA256`, 310,000 iterations).

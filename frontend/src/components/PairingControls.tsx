@@ -394,7 +394,7 @@ export const PairingIpSelector: React.FC<PairingIpSelectorProps> = ({
           id={id}
           value={activeIp}
           onChange={(e) => onSelectIp(e.target.value)}
-          className="ab-input h-8 px-2.5 py-1 text-xs font-mono tabular-nums"
+          className="ab-select h-8 font-mono tabular-nums"
         >
           {allIps.map((ip) => (
             <option key={ip.address} value={ip.address}>
@@ -413,7 +413,7 @@ export const PairingIpSelector: React.FC<PairingIpSelectorProps> = ({
       <select
         value={activeIp}
         onChange={(e) => onSelectIp(e.target.value)}
-        className="ab-input rounded-xl px-2.5 py-1 text-xs font-mono tabular-nums"
+        className="ab-select font-mono tabular-nums"
       >
         {allIps.map((ip) => (
           <option key={ip.address} value={ip.address}>

@@ -4,6 +4,10 @@ import { m, AnimatePresence } from 'framer-motion';
 import type { TargetAndTransition, Transition } from 'framer-motion';
 import { useModalFocusTrap } from '../hooks/useModalFocusTrap';
 import type { FocusTargetResolver } from '../utils/focusManagement';
+import {
+  AB_MODAL_BACKDROP_TRANSITION,
+  AB_MODAL_PANEL_TRANSITION,
+} from '../utils/motion';
 
 export interface AccessibleModalProps {
   isOpen: boolean;
@@ -46,15 +50,9 @@ const DEFAULT_PANEL_EXIT: TargetAndTransition = {
   y: 6,
 };
 
-const DEFAULT_PANEL_TRANSITION: Transition = {
-  duration: 0.22,
-  ease: [0.16, 1, 0.3, 1],
-};
+const DEFAULT_PANEL_TRANSITION: Transition = AB_MODAL_PANEL_TRANSITION;
 
-const DEFAULT_BACKDROP_TRANSITION: Transition = {
-  duration: 0.18,
-  ease: [0.16, 1, 0.3, 1],
-};
+const DEFAULT_BACKDROP_TRANSITION: Transition = AB_MODAL_BACKDROP_TRANSITION;
 
 export const AccessibleModal: React.FC<AccessibleModalProps> = ({
   isOpen,

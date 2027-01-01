@@ -409,7 +409,7 @@ describe('Server live bandwidth throttling integration', () => {
       256 * 1024,
     );
 
-    // Download file — 200 KiB at 256 KiB/s (minus 64 KiB burst -> ~530ms)
+    // Download file - 200 KiB at 256 KiB/s (minus 64 KiB burst -> ~530ms)
     const dlStart = performance.now();
     const dlRes = await fetch(`${baseUrl}/api/files/throttled.bin`);
     assert.equal(dlRes.status, 200);
@@ -421,7 +421,7 @@ describe('Server live bandwidth throttling integration', () => {
       `Expected throttled download >= 350ms, took ${dlElapsedMs.toFixed(0)}ms`,
     );
 
-    // Download ZIP — also paced
+    // Download ZIP - also paced
     const zipStart = performance.now();
     const zipRes = await fetch(`${baseUrl}/api/download-zip?compress=0`);
     assert.equal(zipRes.status, 200);

@@ -755,11 +755,12 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       const uploadedChunkIndices: number[] = [];
       let statusRequested = false;
 
-      // 20 MB file -> 5 chunks of 4 MB each
-      const fileSize = 20 * 1024 * 1024;
+      // 24 MB stays on 8 MB desktop chunks, so three chunks leave two to resume
+      const fileSize = 24 * 1024 * 1024;
       const chunkSize = uploadMod.getOptimalChunkSize(fileSize);
       const totalChunks = Math.ceil(fileSize / chunkSize);
-      assert.equal(totalChunks, 5);
+      assert.equal(chunkSize, 8 * 1024 * 1024);
+      assert.equal(totalChunks, 3);
 
       globalThis.fetch = (async (input: string | URL | Request) => {
         const url = typeof input === 'string' ? input : input.toString();
@@ -772,7 +773,7 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
             JSON.stringify({
               exists: true,
               completed: false,
-              receivedChunks: [0, 1, 2],
+              receivedChunks: [0],
               totalChunks,
               chunkSize,
               fileSize,
@@ -831,8 +832,8 @@ describe('transferManager, download outcomes, and upload abort/partial-retry', (
       assert.equal(statusRequested, true, 'Expected status endpoint to be queried');
       assert.equal(result.ok, true);
       assert.equal(result.status, 'completed');
-      assert.deepEqual(uploadedChunkIndices.sort((a, b) => a - b), [3, 4], 'Must skip chunks 0, 1, 2 and upload only 3 and 4');
-      assert.ok(progressPercents[0] >= 60, `Expected initial resumed progress >= 60%, got ${progressPercents[0]}%`);
+      assert.deepEqual(uploadedChunkIndices.sort((a, b) => a - b), [1, 2], 'Must skip chunk 0 and upload only 1 and 2');
+      assert.ok(progressPercents[0] >= 30, `Expected initial resumed progress >= 30%, got ${progressPercents[0]}%`);
     });
 
     it('separates pause abort from cancel abort: calls /pause and NEVER /abort on pause', async () => {

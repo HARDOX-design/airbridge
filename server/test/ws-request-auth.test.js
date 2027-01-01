@@ -49,7 +49,7 @@ describe('resolveWsRequestAuth', () => {
     assert.equal(res.remoteIp, '192.0.2.50');
     assert.equal(res.cleanQueryId, 'dev_abc');
     assert.equal(res.queryName, 'Laptop');
-    assert.equal(res.queryPin, '4321');
+    assert.equal(res.queryPin, null);
     assert.equal(res.isSimulatedPeer, true);
     assert.equal(res.isHost, false);
     assert.equal(res.wsSession, null);
@@ -139,7 +139,7 @@ describe('resolveWsRequestAuth', () => {
     assert.equal(res.hasValidQueryPin, false);
   });
 
-  it('evaluates query PIN purely without mutating PIN lockout counters', () => {
+  it('evaluates header PIN purely without mutating PIN lockout counters', () => {
     const state = { officeSecurity: { enabled: true, pin: '2468' } };
     const ip = '192.0.2.50';
 
@@ -149,9 +149,19 @@ describe('resolveWsRequestAuth', () => {
     const before = getPinLockoutInfo(ip);
     assert.equal(before.remainingAttempts, 3);
 
+    const queryRes = resolveWsRequestAuth(
+      makeReq({ url: '/ws?pin=2468', remoteAddress: ip }),
+      state,
+    );
+    assert.equal(queryRes.hasValidQueryPin, false);
+
     // Wrong PIN must not increment failedAttempts
     const wrongRes = resolveWsRequestAuth(
-      makeReq({ url: '/ws?pin=0000', remoteAddress: ip }),
+      makeReq({
+        url: '/ws',
+        remoteAddress: ip,
+        headers: { 'x-airbridge-pin': '0000' },
+      }),
       state,
     );
     assert.equal(wrongRes.hasValidQueryPin, false);
@@ -159,7 +169,11 @@ describe('resolveWsRequestAuth', () => {
 
     // Valid PIN must not reset failedAttempts
     const validRes = resolveWsRequestAuth(
-      makeReq({ url: '/ws?pin=2468', remoteAddress: ip }),
+      makeReq({
+        url: '/ws',
+        remoteAddress: ip,
+        headers: { 'x-airbridge-pin': '2468' },
+      }),
       state,
     );
     assert.equal(validRes.hasValidQueryPin, true);

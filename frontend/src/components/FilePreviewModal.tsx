@@ -2,6 +2,10 @@ import { serverUrl } from '../utils/serverUrl';
 import React, { useState, useEffect, useId, useRef, useCallback } from 'react';
 import { m } from 'framer-motion';
 import { AccessibleModal } from './AccessibleModal';
+import {
+  AB_MODAL_BACKDROP_TRANSITION,
+  AB_MODAL_PANEL_TRANSITION,
+} from '../utils/motion';
 import { MediaPreviewSurface } from './MediaPreviewSurface';
 import {
   X,
@@ -204,8 +208,8 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
       panelInitial={{ opacity: 0 }}
       panelAnimate={{ opacity: 1 }}
       panelExit={{ opacity: 0 }}
-      panelTransition={{ duration: 0.18 }}
-      backdropTransition={{ duration: 0.18 }}
+      panelTransition={AB_MODAL_PANEL_TRANSITION}
+      backdropTransition={AB_MODAL_BACKDROP_TRANSITION}
     >
       {file && (
         <>
