@@ -337,6 +337,136 @@ func TestShareFolderApprovalScopedToSubPath(t *testing.T) {
 	}
 }
 
+func TestShareInputAndTargetHelperParity(t *testing.T) {
+	srv, upDir, _, sec := newPhase4TestServer(t)
+	hostTok := sec.HostSecret()
+
+	folderPath := filepath.Join(upDir, "ParityFolder")
+	if err := os.MkdirAll(folderPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(folderPath, "public.txt"), []byte("public"), 0o644)
+	_ = os.WriteFile(filepath.Join(folderPath, "excluded.txt"), []byte("excluded"), 0o644)
+	_ = os.WriteFile(filepath.Join(upDir, "single.txt"), []byte("single"), 0o644)
+	sec.SetTargetedFile("ParityFolder/excluded.txt", security.TargetedMeta{RecipientIDs: []string{"dev_host"}})
+
+	decodeMap := func(res *http.Response) map[string]any {
+		t.Helper()
+		defer res.Body.Close()
+		var out map[string]any
+		if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+			t.Fatalf("failed to decode json response: %v", err)
+		}
+		return out
+	}
+
+	// 1. Multi-item bundle for request-access validation parity (errorCode and no "status" field)
+	bCr := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","paths":["ParityFolder","single.txt"],"autoAccept":false}`)
+	bCreated := decodeMap(bCr)
+	if bCr.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 bundle, got %d: %v", bCr.StatusCode, bCreated)
+	}
+	bTok, _ := bCreated["token"].(string)
+
+	// Invalid itemIndex -> 400 with SHARE_INVALID_ITEM_INDEX and no status key
+	rBadIdx, err := http.Post(srv.URL+"/api/share/"+bTok+"/request-access", "application/json", strings.NewReader(`{"action":"download","itemIndex":99}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	badIdxBody := decodeMap(rBadIdx)
+	if rBadIdx.StatusCode != http.StatusBadRequest || badIdxBody["errorCode"] != "SHARE_INVALID_ITEM_INDEX" {
+		t.Fatalf("expected 400 SHARE_INVALID_ITEM_INDEX, got %d %v", rBadIdx.StatusCode, badIdxBody)
+	}
+	if _, hasStatus := badIdxBody["status"]; hasStatus {
+		t.Fatalf("request-access must omit status key on item index error: %v", badIdxBody)
+	}
+
+	// Missing itemIndex with bundle path -> 400 with SHARE_INVALID_ITEM_INDEX and no status key
+	rMissingIdx, err := http.Post(srv.URL+"/api/share/"+bTok+"/request-access", "application/json", strings.NewReader(`{"action":"download","path":"public.txt"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	missingIdxBody := decodeMap(rMissingIdx)
+	if rMissingIdx.StatusCode != http.StatusBadRequest || missingIdxBody["errorCode"] != "SHARE_INVALID_ITEM_INDEX" {
+		t.Fatalf("expected 400 SHARE_INVALID_ITEM_INDEX for bundle path without itemIndex, got %d %v", rMissingIdx.StatusCode, missingIdxBody)
+	}
+	if _, hasStatus := missingIdxBody["status"]; hasStatus {
+		t.Fatalf("request-access must omit status key on missing bundle index: %v", missingIdxBody)
+	}
+
+	// Invalid dotfile path -> 403 and no status key
+	rDot, err := http.Post(srv.URL+"/api/share/"+bTok+"/request-access", "application/json", strings.NewReader(`{"action":"download","itemIndex":0,"path":".secret"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dotBody := decodeMap(rDot)
+	if rDot.StatusCode != http.StatusForbidden || dotBody["error"] != "Forbidden path" {
+		t.Fatalf("expected 403 Forbidden path, got %d %v", rDot.StatusCode, dotBody)
+	}
+	if _, hasStatus := dotBody["status"]; hasStatus {
+		t.Fatalf("request-access must omit status key on subpath validation error: %v", dotBody)
+	}
+
+	// Targeted-excluded subpath -> 404 and no status key
+	rExcl, err := http.Post(srv.URL+"/api/share/"+bTok+"/request-access", "application/json", strings.NewReader(`{"action":"download","itemIndex":0,"path":"excluded.txt"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exclBody := decodeMap(rExcl)
+	if rExcl.StatusCode != http.StatusNotFound || exclBody["error"] != "The requested item was not found" {
+		t.Fatalf("expected 404 for excluded subpath in request-access, got %d %v", rExcl.StatusCode, exclBody)
+	}
+	if _, hasStatus := exclBody["status"]; hasStatus {
+		t.Fatalf("request-access must omit status key on excluded target: %v", exclBody)
+	}
+
+	// 2. Approval check runs BEFORE target resolution / exclusion checks on encrypted-header and download
+	unapprovedHdr, err := http.Get(srv.URL + "/api/share/" + bTok + "/encrypted-header?item=0&path=excluded.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unapprovedHdrBody := decodeMap(unapprovedHdr)
+	if unapprovedHdr.StatusCode != http.StatusForbidden || unapprovedHdrBody["status"] != "approval_required" {
+		t.Fatalf("expected 403 approval_required before exclusion check on encrypted-header, got %d %v", unapprovedHdr.StatusCode, unapprovedHdrBody)
+	}
+
+	unapprovedDl, err := http.Get(srv.URL + "/api/share/" + bTok + "/download?item=0&path=excluded.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unapprovedDlBody := decodeMap(unapprovedDl)
+	if unapprovedDl.StatusCode != http.StatusForbidden || unapprovedDlBody["status"] != "approval_required" || unapprovedDlBody["errorCode"] != "SHARE_APPROVAL_REQUIRED" {
+		t.Fatalf("expected 403 approval_required before exclusion check on download, got %d %v", unapprovedDl.StatusCode, unapprovedDlBody)
+	}
+
+	// 3. Preview rejects folder root and entries rejects file root with exact error payloads
+	fCr := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"ParityFolder","autoAccept":true}`)
+	fCreated := decodeMap(fCr)
+	fTok, _ := fCreated["token"].(string)
+
+	prevDir, err := http.Get(srv.URL + "/api/share/" + fTok + "/preview")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevDirBody := decodeMap(prevDir)
+	if prevDir.StatusCode != http.StatusBadRequest || prevDirBody["status"] != "bad_request" || prevDirBody["error"] != "Folders cannot be previewed inline" {
+		t.Fatalf("expected 400 folder preview rejection, got %d %v", prevDir.StatusCode, prevDirBody)
+	}
+
+	sCr := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"single.txt","autoAccept":true}`)
+	sCreated := decodeMap(sCr)
+	sTok, _ := sCreated["token"].(string)
+
+	entFile, err := http.Get(srv.URL + "/api/share/" + sTok + "/entries?path=sub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entFileBody := decodeMap(entFile)
+	if entFile.StatusCode != http.StatusBadRequest || entFileBody["status"] != "bad_request" || entFileBody["error"] != "Only shared folders can be browsed" {
+		t.Fatalf("expected 400 directory-root rejection in entries, got %d %v", entFile.StatusCode, entFileBody)
+	}
+}
+
 func TestShareTargetedFilesExcludedFromZipTopLevelAndCreate(t *testing.T) {
 	srv, upDir, _, sec := newPhase4TestServer(t)
 	hostTok := sec.HostSecret()
