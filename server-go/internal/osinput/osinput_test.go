@@ -122,3 +122,89 @@ func TestControllerDispatchAndPermissions(t *testing.T) {
 		t.Fatalf("expected PERMISSION_REQUIRED, got %+v", err)
 	}
 }
+
+func TestKeyboardInputModifiedChordsAndValidation(t *testing.T) {
+	rec := &recordingBackend{}
+	ctrl := New(Config{
+		CapabilitiesOverride: &Capabilities{
+			Pointer:   true,
+			Keyboard:  true,
+			Presenter: true,
+			Platform:  "darwin",
+			Backend:   "quartz",
+		},
+		Backend: rec,
+	})
+
+	// Single-character shortcuts resolve to native key chords
+	if err := ctrl.KeyboardInput("c", "", []string{"meta"}); err != nil {
+		t.Fatalf("unexpected Cmd+C error: %v", err)
+	}
+	if err := ctrl.KeyboardInput("Z", "", []string{"ctrl"}); err != nil {
+		t.Fatalf("unexpected Ctrl+Z error: %v", err)
+	}
+	if err := ctrl.KeyboardInput("t", "", []string{"ctrl", "shift"}); err != nil {
+		t.Fatalf("unexpected Ctrl+Shift+T error: %v", err)
+	}
+	if err := ctrl.KeyboardInput("+", "", []string{"ctrl"}); err != nil {
+		t.Fatalf("unexpected Ctrl++ error: %v", err)
+	}
+	if err := ctrl.KeyboardInput(" ", "", []string{"meta"}); err != nil {
+		t.Fatalf("unexpected Cmd+Space error: %v", err)
+	}
+	if err := ctrl.KeyboardInput("a", "", []string{"shift"}); err != nil {
+		t.Fatalf("unexpected Shift+a error: %v", err)
+	}
+
+	// Shift-only multi-character text types normally
+	if err := ctrl.KeyboardInput("Hello", "", []string{"shift"}); err != nil {
+		t.Fatalf("unexpected Shift-only text error: %v", err)
+	}
+
+	if len(rec.keys) != 7 {
+		t.Fatalf("expected 7 dispatched key events, got %d: %+v", len(rec.keys), rec.keys)
+	}
+	if rec.keys[0].Key != "c" || rec.keys[0].Text != "" || strings.Join(rec.keys[0].Modifiers, ",") != "meta" {
+		t.Fatalf("unexpected Cmd+C event: %+v", rec.keys[0])
+	}
+	if rec.keys[1].Key != "z" || rec.keys[1].Text != "" || strings.Join(rec.keys[1].Modifiers, ",") != "ctrl" {
+		t.Fatalf("unexpected Ctrl+Z event: %+v", rec.keys[1])
+	}
+	if rec.keys[2].Key != "t" || rec.keys[2].Text != "" || strings.Join(rec.keys[2].Modifiers, ",") != "ctrl,shift" {
+		t.Fatalf("unexpected Ctrl+Shift+T event: %+v", rec.keys[2])
+	}
+	if rec.keys[3].Key != "=" || rec.keys[3].Text != "" || strings.Join(rec.keys[3].Modifiers, ",") != "ctrl,shift" {
+		t.Fatalf("unexpected Ctrl++ event: %+v", rec.keys[3])
+	}
+	if rec.keys[4].Key != "space" || rec.keys[4].Text != "" || strings.Join(rec.keys[4].Modifiers, ",") != "meta" {
+		t.Fatalf("unexpected Cmd+Space event: %+v", rec.keys[4])
+	}
+	if rec.keys[5].Key != "a" || rec.keys[5].Text != "" || strings.Join(rec.keys[5].Modifiers, ",") != "shift" {
+		t.Fatalf("unexpected Shift+a event: %+v", rec.keys[5])
+	}
+	if rec.keys[6].Text != "Hello" || rec.keys[6].Key != "" || strings.Join(rec.keys[6].Modifiers, ",") != "shift" {
+		t.Fatalf("unexpected Shift-only text event: %+v", rec.keys[6])
+	}
+
+	// Multi-character or non-ASCII text with ctrl/alt/meta is rejected with INVALID_ARGUMENT
+	beforeRejected := len(rec.keys)
+	for _, tc := range []struct {
+		text string
+		mods []string
+	}{
+		{text: "hello", mods: []string{"ctrl"}},
+		{text: "hello", mods: []string{"meta"}},
+		{text: "hello", mods: []string{"alt", "shift"}},
+		{text: "é", mods: []string{"ctrl"}},
+		{text: "🚀", mods: []string{"meta"}},
+		{text: "\n", mods: []string{"ctrl"}},
+	} {
+		err := ctrl.KeyboardInput(tc.text, "", tc.mods)
+		if err == nil || err.Code != "INVALID_ARGUMENT" {
+			t.Fatalf("expected INVALID_ARGUMENT for text=%q mods=%v, got %+v", tc.text, tc.mods, err)
+		}
+	}
+	if len(rec.keys) != beforeRejected {
+		t.Fatalf("expected no backend dispatch on rejected modified text, got %d new events", len(rec.keys)-beforeRejected)
+	}
+}
