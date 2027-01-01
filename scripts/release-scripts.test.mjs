@@ -159,8 +159,8 @@ function validateStandaloneNodeRuntimeManifest(rawJson) {
   );
   assert.match(
     manifest.version,
-    /^20\.\d+\.\d+$/,
-    `Manifest version must be a Node 20.x.y string, got ${manifest.version}`,
+    /^22\.\d+\.\d+$/,
+    `Manifest version must be a Node 22.x.y string, got ${manifest.version}`,
   );
 
   assert.equal(
@@ -213,7 +213,7 @@ function validateStandaloneNodeRuntimeManifest(rawJson) {
   return manifest;
 }
 
-test('standalone-node-runtime.json pins a valid Node 20.x.y version and all five release archives', () => {
+test('standalone-node-runtime.json pins a valid Node 22.x.y version and all five release archives', () => {
   const raw = fs.readFileSync(STANDALONE_RUNTIME_MANIFEST, 'utf8');
   const manifest = validateStandaloneNodeRuntimeManifest(raw);
   assert.equal(Object.keys(manifest.archives).length, 5);
@@ -230,10 +230,10 @@ test('standalone-node-runtime manifest validation rejects malformed JSON, wrong 
   );
 
   const wrongMajor = structuredClone(validManifest);
-  wrongMajor.version = '22.1.0';
+  wrongMajor.version = '20.1.0';
   assert.throws(
     () => validateStandaloneNodeRuntimeManifest(JSON.stringify(wrongMajor)),
-    /Node 20\.x\.y/,
+    /Node 22\.x\.y/,
   );
 
   const missingKey = structuredClone(validManifest);
@@ -245,7 +245,7 @@ test('standalone-node-runtime manifest validation rejects malformed JSON, wrong 
 
   const mismatchedFilename = structuredClone(validManifest);
   mismatchedFilename.archives['linux-x64.tar.xz'].filename =
-    'node-v20.0.0-linux-x64.tar.xz';
+    'node-v22.0.0-linux-x64.tar.xz';
   assert.throws(
     () =>
       validateStandaloneNodeRuntimeManifest(JSON.stringify(mismatchedFilename)),

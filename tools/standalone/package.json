@@ -4,7 +4,7 @@
   "description": "Pinned standalone executable build toolchain (esbuild and postject)",
   "license": "Apache-2.0",
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "devDependencies": {
     "esbuild": "0.28.2",
