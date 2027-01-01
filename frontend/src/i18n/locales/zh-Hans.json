@@ -1713,9 +1713,9 @@
   "app.iosShortcutTokenLabel": "快捷指令令牌",
   "app.iosShortcutTokenLoading": "正在生成令牌...",
   "app.iosShortcutTokenError": "无法生成令牌，请点击重试。",
-  "app.iosShortcutStep1": "在 Apple 快捷指令中新建快捷指令并开启“在共享表单中显示”。",
-  "app.iosShortcutStep2": "添加“获取 URL 内容”(POST)，设置请求头 X-AirBridge-Shortcut-Token，发送表单 (files) 或 JSON (text/url)。",
-  "app.iosShortcutStep3": "可选：读取返回的 deepLink，用“打开 URL”打开服务器地址 + deepLink。",
+  "app.iosShortcutStep1": "打开 Apple 快捷指令，点击 +，开启“在共享表单中显示”，并允许接收文件、图像、文本和 URL。",
+  "app.iosShortcutStep2": "添加“获取 URL 内容”操作，粘贴上方的上传地址，将方法改为 POST，并使用上方的请求头名称和快捷指令令牌添加请求头。",
+  "app.iosShortcutStep3": "将请求体设为表单，使用上方的文件字段名称添加文件字段并设为“快捷指令输入”，然后保存快捷指令。",
   "app.shortcutUploadedOne": "已通过 iOS 快捷指令收到 {count} 个文件",
   "app.shortcutUploadedMany": "已通过 iOS 快捷指令收到 {count} 个文件",
   "tlsTrust.installProfileShort": "iOS 描述文件",
@@ -1824,5 +1824,12 @@
   "tools.inputHostBannerActive": "{name} 正在控制此电脑",
   "tools.inputHostBannerShortcut": "随时按 Ctrl+Shift+Esc 立即撤销",
   "tools.inputHostBannerDisable": "禁用",
-  "tools.inputUnknownPeer": "已连接的设备"
+  "tools.inputUnknownPeer": "已连接的设备",
+  "app.iosShortcutHeaderLabel": "请求头名称",
+  "app.iosShortcutFieldLabel": "文件字段名称",
+  "app.iosShortcutUnavailable": "此服务器不支持 iOS 共享表单快捷指令。",
+  "app.iosShortcutAdvancedTitle": "高级：共享后自动打开 AirBridge（可选）",
+  "app.iosShortcutAdvancedDesc": "可选：从返回结果中通过“获取词典值”读取 deepLink，再用“打开 URL”打开服务器地址加 deepLink。",
+  "tools.iosShortcutSetupToggle": "设置",
+  "tools.iosShortcutHideToggle": "隐藏"
 }

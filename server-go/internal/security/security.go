@@ -8,8 +8,10 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"math/big"
+	"net"
 	"net/http"
 	"path"
 	"slices"
@@ -26,6 +28,7 @@ const (
 	MaxPendingGlobal  = 50
 	MaxPendingPerIP   = 3
 	PendingTTL        = 15 * time.Minute
+	ShortcutTokenTTL  = 7 * 24 * time.Hour
 )
 
 type OfficeConfig struct {
@@ -139,7 +142,7 @@ func (m *Manager) signRaw(payload string) string {
 	return base64.RawURLEncoding.EncodeToString([]byte(payload)) + "." + sig
 }
 
-func (m *Manager) verifyRaw(raw string) ([]string, bool) {
+func (m *Manager) verifyRawBytes(raw string) ([]byte, bool) {
 	parts := strings.SplitN(raw, ".", 2)
 	if len(parts) != 2 {
 		return nil, false
@@ -153,6 +156,14 @@ func (m *Manager) verifyRaw(raw string) ([]string, bool) {
 	wantSig := mac.Sum(nil)
 	gotSig, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil || !hmac.Equal(gotSig, wantSig) {
+		return nil, false
+	}
+	return decoded, true
+}
+
+func (m *Manager) verifyRaw(raw string) ([]string, bool) {
+	decoded, ok := m.verifyRawBytes(raw)
+	if !ok {
 		return nil, false
 	}
 	return strings.Split(string(decoded), "|"), true
@@ -344,6 +355,152 @@ func (m *Manager) ApprovedList() []string {
 		out = append(out, id)
 	}
 	return out
+}
+
+func (m *Manager) IsApprovedDevice(devID string) bool {
+	if devID == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.approved[devID]
+	return ok
+}
+
+// ShortcutTokenClaims holds the verified claims of a scoped iOS Shortcut share token.
+type ShortcutTokenClaims struct {
+	Sub            string `json:"sub"`
+	IP             string `json:"ip,omitempty"`
+	DeviceID       string `json:"deviceId,omitempty"`
+	Approved       bool   `json:"approved"`
+	SessionVersion int    `json:"authVersion"`
+	IssuedAtNs     int64  `json:"iat"`
+	ExpiresAtNs    int64  `json:"exp"`
+}
+
+func normalizeTokenIP(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(trimmed); err == nil {
+		trimmed = host
+	}
+	trimmed = strings.TrimPrefix(strings.TrimSuffix(trimmed, "]"), "[")
+	if ip := net.ParseIP(trimmed); ip != nil {
+		if v4 := ip.To4(); v4 != nil {
+			return v4.String()
+		}
+		return ip.String()
+	}
+	return strings.ToLower(strings.TrimPrefix(trimmed, "::ffff:"))
+}
+
+func (m *Manager) nextIssuedAtForDeviceLocked(devID string) int64 {
+	now := time.Now().UnixNano()
+	if devID != "" {
+		if revNs, ok := m.revokedAt[devID]; ok && now <= revNs {
+			return revNs + 1
+		}
+	}
+	return now
+}
+
+// IssueShortcutToken mints a scoped HMAC-SHA256 token for POST /api/shortcut-share
+// without exposing the Room PIN.
+func (m *Manager) IssueShortcutToken(ip, devID string, approved bool, ttl time.Duration) string {
+	if ttl <= 0 {
+		ttl = ShortcutTokenTTL
+	}
+	m.mu.Lock()
+	ver := m.office.SessionVersion
+	iatNs := m.nextIssuedAtForDeviceLocked(devID)
+	m.mu.Unlock()
+
+	claims := ShortcutTokenClaims{
+		Sub:            "shortcut_share",
+		IP:             normalizeTokenIP(ip),
+		DeviceID:       strings.TrimSpace(devID),
+		Approved:       approved,
+		SessionVersion: ver,
+		IssuedAtNs:     iatNs,
+		ExpiresAtNs:    iatNs + ttl.Nanoseconds(),
+	}
+	encoded, err := json.Marshal(claims)
+	if err != nil {
+		return ""
+	}
+	return m.signRaw(string(encoded))
+}
+
+// VerifyShortcutToken validates a scoped shortcut token's HMAC signature, expiry,
+// IP binding, session version, device revocation, and room approval requirement.
+func (m *Manager) VerifyShortcutToken(raw, clientIP string) (ShortcutTokenClaims, bool) {
+	if strings.TrimSpace(raw) == "" {
+		return ShortcutTokenClaims{}, false
+	}
+	decoded, ok := m.verifyRawBytes(strings.TrimSpace(raw))
+	if !ok {
+		return ShortcutTokenClaims{}, false
+	}
+	var claims ShortcutTokenClaims
+	if err := json.Unmarshal(decoded, &claims); err != nil {
+		return ShortcutTokenClaims{}, false
+	}
+	if claims.Sub != "shortcut_share" || claims.ExpiresAtNs <= 0 || time.Now().UnixNano() > claims.ExpiresAtNs {
+		return ShortcutTokenClaims{}, false
+	}
+	normClientIP := normalizeTokenIP(clientIP)
+	if claims.IP != "" && normClientIP != "" && normalizeTokenIP(claims.IP) != normClientIP {
+		return ShortcutTokenClaims{}, false
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if claims.SessionVersion != m.office.SessionVersion {
+		return ShortcutTokenClaims{}, false
+	}
+	if claims.DeviceID != "" {
+		if revNs, wasRevoked := m.revokedAt[claims.DeviceID]; wasRevoked && claims.IssuedAtNs <= revNs {
+			return ShortcutTokenClaims{}, false
+		}
+	}
+	if m.office.Enabled && m.office.RequireApproval {
+		if !claims.Approved || claims.DeviceID == "" {
+			return ShortcutTokenClaims{}, false
+		}
+		if _, isApp := m.approved[claims.DeviceID]; !isApp {
+			return ShortcutTokenClaims{}, false
+		}
+	}
+	return claims, true
+}
+
+// ExtractShortcutToken reads a shortcut token from X-AirBridge-Shortcut-Token
+// (or Authorization: Bearer fallback).
+func ExtractShortcutToken(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if tok := strings.TrimSpace(r.Header.Get("X-AirBridge-Shortcut-Token")); tok != "" {
+		return tok
+	}
+	if auth := strings.TrimSpace(r.Header.Get("Authorization")); len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
+		return strings.TrimSpace(auth[7:])
+	}
+	return ""
+}
+
+// IsShortcutTokenAllowedRoute returns true strictly for POST /api/shortcut-share.
+func IsShortcutTokenAllowedRoute(r *http.Request) bool {
+	if r == nil || r.URL == nil || r.Method != http.MethodPost {
+		return false
+	}
+	rawPath := r.URL.Path
+	if rawPath == "" || !strings.HasPrefix(rawPath, "/") || strings.ContainsAny(rawPath, "\x00\\") {
+		return false
+	}
+	return rawPath == "/api/shortcut-share" && path.Clean(rawPath) == "/api/shortcut-share"
 }
 
 func (m *Manager) PendingList() []PendingRequest {

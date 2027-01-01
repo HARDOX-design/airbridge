@@ -417,6 +417,7 @@ function createServerInfoBuilder(options) {
         remoteHostCommands: true,
         remoteHostCommandPresets: resolveRemoteHostCommandPresets(),
         remoteInputControl: resolveRemoteInputCapabilities(),
+        iosShortcutShare: true,
       },
       hostClipboard: resolveHostClipboardStatus(),
       roomSettings: safeState.roomSettings || {

@@ -492,6 +492,12 @@ func (s *Server) Handler() http.Handler {
 		}
 		if s.requiresAuthPath(r.URL.Path) {
 			authed, pending := s.sec.IsAuthorized(r, isLoopbackRequest(r), s.resolveClientDeviceID(r))
+			if !authed && security.IsShortcutTokenAllowedRoute(r) {
+				if _, ok := s.sec.VerifyShortcutToken(security.ExtractShortcutToken(r), clientIP(r)); ok {
+					authed = true
+					pending = false
+				}
+			}
 			if !authed {
 				status := http.StatusUnauthorized
 				msg := "Room PIN required"
@@ -514,6 +520,9 @@ func (s *Server) routes() {
 
 	s.mux.HandleFunc("GET /api/files", s.handleListFiles)
 	s.mux.HandleFunc("POST /api/upload", s.handleUpload)
+	s.mux.HandleFunc("POST /api/shortcut-token", s.handleShortcutToken)
+	s.mux.HandleFunc("POST /api/office/shortcut-token", s.handleShortcutToken)
+	s.mux.HandleFunc("POST /api/shortcut-share", s.handleShortcutShare)
 	s.mux.HandleFunc("GET /api/files/", s.handleServeFile("/api/files/"))
 	s.mux.HandleFunc("GET /api/files-ranged/", s.handleServeFile("/api/files-ranged/"))
 	s.mux.HandleFunc("GET /api/files-raw/", s.handleServeFile("/api/files-raw/"))
@@ -727,6 +736,7 @@ func (s *Server) serverCapabilities() map[string]any {
 		"remoteHostCommands":       true,
 		"remoteHostCommandPresets": s.supportedRemoteHostCommandPresets(),
 		"remoteInputControl":       s.hub.InputCapabilities(),
+		"iosShortcutShare":         true,
 	}
 }
 
