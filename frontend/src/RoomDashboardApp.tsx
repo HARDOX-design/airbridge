@@ -108,8 +108,11 @@ import { ShareLinksProvider } from './contexts/ShareLinksContext';
 import { useShareLinksContext } from './hooks/useShareLinksContext';
 import { useAutoSaveDrops } from './hooks/useAutoSaveDrops';
 import { useStagingQueue } from './hooks/useStagingQueue';
-import { evaluateStagingCapacity, summarizeStagedItems } from './utils/stagingQueue';
-import { formatByteCount } from './utils/formatDuration';
+import { evaluateStagingCapacity, formatRecipientSummary, summarizeStagedItems } from './utils/stagingQueue';
+import {
+  formatUploadValidationError,
+  validatePreUpload,
+} from './utils/uploadValidation';
 import { useTheme } from './hooks/useTheme';
 import { useAnnouncer } from './hooks/useAnnouncer';
 import { useStatusAnnouncement } from './hooks/useStatusAnnouncement';
@@ -142,7 +145,7 @@ import { createDirectDropEventGate, DIRECT_DROP_EVENT_NAME } from './utils/direc
 import { TransferManagerProvider } from './contexts/TransferManagerContext';
 import { useTransferManager } from './hooks/useTransferManager';
 import type { TransferEncryptedSource } from './utils/transferManager';
-import { isWebCryptoAvailable } from './utils/e2ee';
+import { buildHttpsSwitchUrl } from './utils/e2ee';
 import type {
   LaunchQueueLike,
   ShareQueryState,
@@ -1045,12 +1048,14 @@ const RoomDashboardContent: React.FC = () => {
   ) => {
     if (!items || (items as any).length === 0) return;
 
-    if (isOfficeLocked) {
-      showToast(t('app.roomLockedStage'), 'error');
-      return;
-    }
-    if (!serverInfo?.isHost && roomSettings.allowUploads === false) {
-      showToast(t('app.uploadsDisabledByHost'), 'error');
+    const precheck = validatePreUpload({
+      isOfficeLocked,
+      isHost: Boolean(serverInfo?.isHost),
+      allowUploads: roomSettings.allowUploads,
+      lockAction: 'stage',
+    });
+    if (!precheck.ok) {
+      showToast(formatUploadValidationError(precheck, t), 'error');
       return;
     }
 
@@ -1475,18 +1480,30 @@ const RoomDashboardContent: React.FC = () => {
     };
   }, []);
 
-  const executeUpload = async (files: TraversedFile[], explicitTargetIds?: string[]): Promise<boolean> => {
+  const executeUpload = async (
+    files: TraversedFile[],
+    explicitTargetIds?: string[],
+    options?: { silent?: boolean },
+  ): Promise<boolean> => {
     if (!files || files.length === 0) return false;
 
-    if (encryptEnabled) {
-      if (!isWebCryptoAvailable()) {
-        showToast(t('app.encryptionRequiresHttps'), 'error');
-        return false;
+    const totalBytes = files.reduce((sum, item) => sum + (item.file.size || 0), 0);
+    const precheck = validatePreUpload({
+      isOfficeLocked,
+      isHost: Boolean(serverInfo?.isHost),
+      allowUploads: roomSettings.allowUploads,
+      lockAction: 'send',
+      totalBytes,
+      availableUploadBytes: serverInfo?.availableUploadBytes,
+      checkEncryption: true,
+      encryptEnabled,
+      encryptPassphrase,
+    });
+    if (!precheck.ok) {
+      if (!options?.silent) {
+        showToast(formatUploadValidationError(precheck, t), 'error');
       }
-      if (!encryptPassphrase) {
-        showToast(t('app.encryptionPassphraseRequired'), 'error');
-        return false;
-      }
+      return false;
     }
 
     const targetIds = explicitTargetIds && explicitTargetIds.length > 0 ? explicitTargetIds : selectedTargetIds;
@@ -1494,24 +1511,44 @@ const RoomDashboardContent: React.FC = () => {
     return true;
   };
 
+  const handleSendCameraSnap = async (files: TraversedFile[]) => {
+    const { executeGuardedCameraSnapSubmission } = await import('./utils/cameraSnap');
+    return executeGuardedCameraSnapSubmission({
+      files,
+      isOfficeLocked,
+      isHost: Boolean(serverInfo?.isHost),
+      allowUploads: roomSettings.allowUploads,
+      availableUploadBytes: serverInfo?.availableUploadBytes,
+      currentVaultDir,
+      selectedTargetIds,
+      instantSend,
+      stagedItemCount: stagedItems.length,
+      stagedTotalBytes: summarizeStagedItems(stagedItems).totalBytes,
+      encryptEnabled,
+      encryptPassphrase,
+      t,
+      executeUpload,
+      stageUpload: handleGlobalUpload,
+    });
+  };
+
   const handleSendStaged = async () => {
     if (isSendingStaged || stagedItems.length === 0) return;
-    if (isOfficeLocked) {
-      showToast(t('app.roomLockedSend'), 'error');
-      return;
-    }
-    if (!serverInfo?.isHost && roomSettings.allowUploads === false) {
-      showToast(t('app.uploadsDisabledByHost'), 'error');
-      return;
-    }
 
     const { totalBytes } = summarizeStagedItems(stagedItems);
-    const capacity = evaluateStagingCapacity(totalBytes, serverInfo?.availableUploadBytes);
-    if (capacity.isOverCapacity) {
-      showToast(
-        t('app.hostDiskSpaceShortfall', { size: formatByteCount(capacity.shortfallBytes) }),
-        'error',
-      );
+    const precheck = validatePreUpload({
+      isOfficeLocked,
+      isHost: Boolean(serverInfo?.isHost),
+      allowUploads: roomSettings.allowUploads,
+      lockAction: 'send',
+      totalBytes,
+      availableUploadBytes: serverInfo?.availableUploadBytes,
+      checkEncryption: true,
+      encryptEnabled,
+      encryptPassphrase,
+    });
+    if (!precheck.ok) {
+      showToast(formatUploadValidationError(precheck, t), 'error');
       return;
     }
 
@@ -2985,7 +3022,23 @@ const RoomDashboardContent: React.FC = () => {
           <CameraRapidSnap
             isOpen={isCameraSnapOpen}
             onClose={() => setIsCameraSnapOpen(false)}
-            onSendSnap={dispatchUpload}
+            onSendSnap={handleSendCameraSnap}
+            recipientSummary={formatRecipientSummary(
+              selectedTargetIds,
+              cleanDevices
+                .filter((d) => d.id !== myDeviceId)
+                .map((d) => ({ id: d.id, name: resolvePeerLabel(d, peerPreferences[d.id]).displayName })),
+            )}
+            currentVaultDir={currentVaultDir}
+            instantSend={instantSend}
+            stagedItemCount={stagedItems.length}
+            encryptEnabled={encryptEnabled}
+            encryptPassphrase={encryptPassphrase}
+            httpsSwitchUrl={buildHttpsSwitchUrl(serverInfo?.httpsPort)}
+            onToggleEncrypt={() => setEncryptEnabled((prev) => !prev)}
+            onChangeEncryptPassphrase={setEncryptPassphrase}
+            isOfficeLocked={isOfficeLocked}
+            uploadsDisabled={!serverInfo?.isHost && roomSettings.allowUploads === false}
           />
         </Suspense>
       )}

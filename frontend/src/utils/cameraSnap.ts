@@ -1,3 +1,17 @@
+import { normalizeVaultDir, prefixUploadRelativePath } from './vaultExplorer.ts';
+import {
+  formatUploadValidationError,
+  validatePreUpload,
+  type TranslateFn,
+} from './uploadValidation.ts';
+import type { TraversedFile } from './folderUpload.ts';
+
+export type CameraSnapSendResult =
+  | { accepted: true }
+  | { accepted: false; error: string };
+
+export type CameraSnapDispatchMode = 'direct' | 'stage';
+
 const SAFE_IMAGE_EXTENSIONS = new Set([
   '.jpg',
   '.jpeg',
@@ -110,4 +124,109 @@ export function createCameraSnapFile(
     type: file.type || 'image/jpeg',
     lastModified: file.lastModified || timestamp,
   });
+}
+
+export function resolveCameraSnapDispatchMode({
+  instantSend,
+  stagedItemCount,
+}: {
+  instantSend: boolean;
+  stagedItemCount: number;
+}): CameraSnapDispatchMode {
+  return instantSend && stagedItemCount === 0 ? 'direct' : 'stage';
+}
+
+export interface GuardedCameraSnapSubmissionParams {
+  files: TraversedFile[];
+  isOfficeLocked: boolean;
+  isHost: boolean;
+  allowUploads?: boolean;
+  availableUploadBytes?: number | null;
+  currentVaultDir: string;
+  selectedTargetIds: string[];
+  instantSend: boolean;
+  stagedItemCount: number;
+  stagedTotalBytes: number;
+  encryptEnabled: boolean;
+  encryptPassphrase: string;
+  webCryptoReady?: boolean;
+  t: TranslateFn;
+  executeUpload: (
+    files: TraversedFile[],
+    explicitTargetIds?: string[],
+    options?: { silent?: boolean },
+  ) => Promise<boolean>;
+  stageUpload: (
+    files: TraversedFile[],
+    isFromInput?: boolean,
+    explicitTargetIds?: string[],
+    explicitTargetDir?: string,
+  ) => void;
+}
+
+export async function executeGuardedCameraSnapSubmission({
+  files,
+  isOfficeLocked,
+  isHost,
+  allowUploads,
+  availableUploadBytes,
+  currentVaultDir,
+  selectedTargetIds,
+  instantSend,
+  stagedItemCount,
+  stagedTotalBytes,
+  encryptEnabled,
+  encryptPassphrase,
+  webCryptoReady,
+  t,
+  executeUpload,
+  stageUpload,
+}: GuardedCameraSnapSubmissionParams): Promise<CameraSnapSendResult> {
+  if (!files || files.length === 0) {
+    return { accepted: false, error: t('app.uploadsDisabledByHost') };
+  }
+
+  const mode = resolveCameraSnapDispatchMode({ instantSend, stagedItemCount });
+  const snapBytes = files.reduce((sum, item) => sum + (item.file.size || 0), 0);
+  const normalizedVaultDir = normalizeVaultDir(currentVaultDir);
+
+  const precheck = validatePreUpload({
+    isOfficeLocked,
+    isHost,
+    allowUploads,
+    lockAction: mode === 'direct' ? 'send' : 'stage',
+    totalBytes: mode === 'direct' ? snapBytes : stagedTotalBytes + snapBytes,
+    availableUploadBytes,
+    checkEncryption: mode === 'direct',
+    encryptEnabled,
+    encryptPassphrase,
+    webCryptoReady,
+  });
+
+  if (!precheck.ok) {
+    return {
+      accepted: false,
+      error: formatUploadValidationError(precheck, t),
+    };
+  }
+
+  if (mode === 'direct') {
+    const prefixedFiles = normalizedVaultDir
+      ? files.map((item) => ({
+          ...item,
+          relativePath: prefixUploadRelativePath(item.relativePath, normalizedVaultDir),
+        }))
+      : files;
+    const dispatched = await executeUpload(prefixedFiles, selectedTargetIds, { silent: true });
+    if (!dispatched) {
+      return {
+        accepted: false,
+        error: t('app.uploadsDisabledByHost'),
+      };
+    }
+    return { accepted: true };
+  }
+
+  stageUpload(files, true, undefined, normalizedVaultDir);
+  return { accepted: true };
 }

@@ -50,12 +50,37 @@ import { TransferManagerProvider } from '/src/contexts/TransferManagerContext.ts
 import { useTransferManager } from '/src/hooks/useTransferManager.ts';
 import { CameraRapidSnap } from '/src/components/CameraRapidSnap.tsx';
 import { TransferTray } from '/src/components/TransferTray.tsx';
+import { executeGuardedCameraSnapSubmission } from '/src/utils/cameraSnap.ts';
+
+window.__testLog = { direct: [], staged: [] };
 
 function HarnessInner() {
   const { t } = useTranslation();
   const [isCameraOpen, setIsCameraOpen] = useState(true);
   const [toasts, setToasts] = useState([]);
+  const [stageState, setStageState] = useState({
+    recipientSummary: 'Everyone in room',
+    selectedTargetIds: [],
+    currentVaultDir: '',
+    instantSend: true,
+    stagedItemCount: 0,
+    stagedTotalBytes: 0,
+    encryptEnabled: false,
+    encryptPassphrase: '',
+    isOfficeLocked: false,
+    uploadsDisabled: false,
+    availableUploadBytes: null,
+  });
   const { jobs, enqueueUpload, setCallbacks } = useTransferManager();
+
+  useEffect(() => {
+    window.__setHarnessState = (patch) => {
+      setStageState((prev) => ({ ...prev, ...patch }));
+    };
+    return () => {
+      delete window.__setHarnessState;
+    };
+  }, []);
 
   const showToast = useCallback((message, type = 'info') => {
     setToasts((prev) => [...prev, { message, type }]);
@@ -66,16 +91,48 @@ function HarnessInner() {
   }, [setCallbacks, showToast]);
 
   const handleSendSnap = useCallback(
-    (files) => {
-      if (!files.length) return;
-      enqueueUpload({
-        items: files,
-        sender: 'Pixel 9 Pro',
-        label: files[0].file.name,
-        targetIds: [],
-      });
-    },
-    [enqueueUpload]
+    (files) =>
+      executeGuardedCameraSnapSubmission({
+        files,
+        isOfficeLocked: stageState.isOfficeLocked,
+        isHost: !stageState.uploadsDisabled,
+        allowUploads: !stageState.uploadsDisabled,
+        availableUploadBytes: stageState.availableUploadBytes,
+        currentVaultDir: stageState.currentVaultDir,
+        selectedTargetIds: stageState.selectedTargetIds,
+        instantSend: stageState.instantSend,
+        stagedItemCount: stageState.stagedItemCount,
+        stagedTotalBytes: stageState.stagedTotalBytes,
+        encryptEnabled: stageState.encryptEnabled,
+        encryptPassphrase: stageState.encryptPassphrase,
+        webCryptoReady: true,
+        t,
+        executeUpload: async (uploadFiles, targetIds) => {
+          window.__testLog.direct.push({
+            relativePaths: uploadFiles.map((f) => f.relativePath),
+            targetIds: targetIds ?? [],
+            encrypted: stageState.encryptEnabled,
+            passphrase: stageState.encryptPassphrase,
+          });
+          enqueueUpload({
+            items: uploadFiles,
+            sender: 'Pixel 9 Pro',
+            label: uploadFiles[0].file.name,
+            targetIds: targetIds ?? [],
+            options: stageState.encryptEnabled
+              ? { e2ee: { passphrase: stageState.encryptPassphrase } }
+              : undefined,
+          });
+          return true;
+        },
+        stageUpload: (stagedFiles, _isFromInput, _targetIds, explicitDir) => {
+          window.__testLog.staged.push({
+            names: stagedFiles.map((f) => f.file.name),
+            dir: explicitDir ?? '',
+          });
+        },
+      }),
+    [stageState, enqueueUpload, t]
   );
 
   return (
@@ -141,6 +198,20 @@ function HarnessInner() {
           isOpen={isCameraOpen}
           onClose={() => setIsCameraOpen(false)}
           onSendSnap={handleSendSnap}
+          recipientSummary={stageState.recipientSummary}
+          currentVaultDir={stageState.currentVaultDir}
+          instantSend={stageState.instantSend}
+          stagedItemCount={stageState.stagedItemCount}
+          encryptEnabled={stageState.encryptEnabled}
+          encryptPassphrase={stageState.encryptPassphrase}
+          onToggleEncrypt={() =>
+            setStageState((prev) => ({ ...prev, encryptEnabled: !prev.encryptEnabled }))
+          }
+          onChangeEncryptPassphrase={(value) =>
+            setStageState((prev) => ({ ...prev, encryptPassphrase: value }))
+          }
+          isOfficeLocked={stageState.isOfficeLocked}
+          uploadsDisabled={stageState.uploadsDisabled}
         />
       )}
     </div>
@@ -402,6 +473,177 @@ async function run() {
       uploadHeadersSeen[1]['x-airbridge-preflight-token']?.startsWith('tok_snap_'),
       'Expected fresh preflight token on retry'
     );
+
+    // 7. Transfer Context strip + E2EE empty passphrase rejection + inline recovery + encrypted direct dispatch
+    await page.evaluate(() => {
+      window.__setHarnessState({
+        recipientSummary: 'MacBook Pro',
+        selectedTargetIds: ['dev-mbp'],
+        currentVaultDir: 'Finance/Receipts',
+        instantSend: true,
+        stagedItemCount: 0,
+        stagedTotalBytes: 0,
+        encryptEnabled: true,
+        encryptPassphrase: '',
+        isOfficeLocked: false,
+        uploadsDisabled: false,
+        availableUploadBytes: 1024 * 1024,
+      });
+    });
+    await page.getByTestId('open-camera-btn').click();
+    await dialog.waitFor({ state: 'visible' });
+
+    const transferContext = dialog.getByTestId('camera-transfer-context');
+    await transferContext.waitFor({ state: 'visible' });
+    assert.ok(
+      await dialog.getByTestId('camera-recipient-summary').getByText('MacBook Pro').isVisible(),
+      'Expected active recipientSummary in Transfer Context strip'
+    );
+    assert.ok(
+      await dialog.getByTestId('camera-vault-folder').getByText('Finance/Receipts').isVisible(),
+      'Expected active currentVaultDir in Transfer Context strip'
+    );
+    assert.equal(
+      await dialog.getByTestId('upload-encrypt-toggle').getAttribute('aria-pressed'),
+      'true',
+      'Expected E2EE toggle active in CameraRapidSnap'
+    );
+
+    await dialog.locator('input[type="file"]').setInputFiles(samplePath);
+    await dialog.getByLabel('Optional photo label').fill('Confidential Contract');
+    await dialog.getByTestId('camera-send-btn').click();
+
+    // Must remain open with inline passphrase error, preserving photo preview and note
+    const errorRegion = dialog.getByTestId('camera-snap-error');
+    await errorRegion.getByRole('alert').waitFor({ state: 'visible' });
+    assert.ok(
+      await errorRegion.getByText('Enter a passphrase before uploading encrypted files.').isVisible(),
+      'Expected inline passphrase validation error'
+    );
+    assert.ok(
+      await dialog.getByAltText('Captured photo preview').isVisible(),
+      'Captured photo preview must be preserved after validation rejection'
+    );
+    assert.equal(
+      await dialog.getByLabel('Optional photo label').inputValue(),
+      'Confidential Contract',
+      'Photo note must be preserved after validation rejection'
+    );
+
+    // Ensure Send button remains visible within the compact mobile viewport (390x844)
+    const sendBtnBox = await dialog.getByTestId('camera-send-btn').boundingBox();
+    assert.ok(sendBtnBox && sendBtnBox.y + sendBtnBox.height <= 844, 'Send button must stay within mobile viewport');
+
+    if (captureScreenshots) {
+      await page.screenshot({ path: '/tmp/camera-snap-transfer-context-e2ee-error.png' });
+    }
+
+    // Enter passphrase -> error clears -> direct encrypted dispatch succeeds
+    await dialog.getByPlaceholder('Enter a passphrase').fill('vault-key-2027');
+    assert.equal(
+      await errorRegion.getByRole('alert').count(),
+      0,
+      'Inline error should clear when passphrase is updated'
+    );
+    await dialog.getByTestId('camera-send-btn').click();
+    await dialog.waitFor({ state: 'hidden' });
+
+    const directLog = await page.evaluate(() => window.__testLog.direct);
+    const lastDirect = directLog[directLog.length - 1];
+    assert.deepEqual(lastDirect.targetIds, ['dev-mbp'], 'Expected encrypted snap routed only to selectedTargetIds');
+    assert.equal(lastDirect.encrypted, true, 'Expected encrypted flag on direct snap dispatch');
+    assert.ok(
+      lastDirect.relativePaths[0].startsWith('Finance/Receipts/Confidential Contract_'),
+      `Expected currentVaultDir prefix on relativePath, got ${lastDirect.relativePaths[0]}`
+    );
+
+    // 8. Stage First mode shows queue feedback and stages with currentVaultDir applied
+    await page.evaluate(() => {
+      window.__setHarnessState({
+        recipientSummary: 'iPad Air',
+        selectedTargetIds: ['dev-ipad'],
+        currentVaultDir: 'Design/Assets',
+        instantSend: false,
+        stagedItemCount: 0,
+        stagedTotalBytes: 0,
+        encryptEnabled: false,
+        encryptPassphrase: '',
+        isOfficeLocked: false,
+        uploadsDisabled: false,
+        availableUploadBytes: 1024 * 1024,
+      });
+    });
+    await page.getByTestId('open-camera-btn').click();
+    await dialog.waitFor({ state: 'visible' });
+    assert.ok(
+      await dialog.getByTestId('camera-delivery-mode').getByText('Will be added to Transfer Stage queue').isVisible(),
+      'Expected Stage First delivery feedback in modal'
+    );
+    await dialog.locator('input[type="file"]').setInputFiles(samplePath);
+    await dialog.getByLabel('Optional photo label').fill('Wireframe');
+    await dialog.getByRole('button', { name: 'Add to Queue' }).waitFor({ state: 'visible' });
+
+    if (captureScreenshots) {
+      await page.screenshot({ path: '/tmp/camera-snap-stage-first.png' });
+    }
+
+    await dialog.getByRole('button', { name: 'Add to Queue' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+
+    const stagedLog = await page.evaluate(() => window.__testLog.staged);
+    assert.equal(stagedLog.length, 1, 'Expected photo to be staged in Stage First mode');
+    assert.equal(stagedLog[0].dir, 'Design/Assets', 'Expected currentVaultDir applied to staged snap');
+    assert.ok(stagedLog[0].names[0].startsWith('Wireframe_'), `Unexpected staged name: ${stagedLog[0].names[0]}`);
+
+    // 9. Room locked, uploads disabled, and disk quota exceeded keep modal open & preserve photo/note
+    await page.evaluate(() => {
+      window.__setHarnessState({
+        instantSend: true,
+        stagedItemCount: 0,
+        isOfficeLocked: true,
+        uploadsDisabled: false,
+        availableUploadBytes: 1024 * 1024,
+      });
+    });
+    await page.getByTestId('open-camera-btn').click();
+    await dialog.waitFor({ state: 'visible' });
+    assert.ok(
+      await dialog.getByTestId('camera-room-locked-badge').isVisible(),
+      'Expected Room locked badge in Transfer Context strip'
+    );
+    await dialog.locator('input[type="file"]').setInputFiles(samplePath);
+    await dialog.getByLabel('Optional photo label').fill('Board Notes');
+    await dialog.getByTestId('camera-send-btn').click();
+
+    await errorRegion.getByRole('alert').waitFor({ state: 'visible' });
+    assert.ok(
+      await errorRegion.getByText('Room is locked. Unlock to send files.').isVisible(),
+      'Expected inline room locked error'
+    );
+    assert.ok(await dialog.getByAltText('Captured photo preview').isVisible());
+    assert.equal(await dialog.getByLabel('Optional photo label').inputValue(), 'Board Notes');
+
+    await page.evaluate(() => {
+      window.__setHarnessState({ isOfficeLocked: false, uploadsDisabled: true });
+    });
+    await dialog.getByTestId('camera-send-btn').click();
+    assert.ok(
+      await errorRegion.getByText('File uploads are disabled by the room host').isVisible(),
+      'Expected inline uploads disabled error'
+    );
+    assert.ok(await dialog.getByAltText('Captured photo preview').isVisible());
+    assert.equal(await dialog.getByLabel('Optional photo label').inputValue(), 'Board Notes');
+
+    await page.evaluate(() => {
+      window.__setHarnessState({ uploadsDisabled: false, availableUploadBytes: 10 });
+    });
+    await dialog.getByTestId('camera-send-btn').click();
+    assert.ok(
+      await errorRegion.getByText(/Not enough space on host/).isVisible(),
+      'Expected inline disk quota error'
+    );
+    assert.ok(await dialog.getByAltText('Captured photo preview').isVisible());
+    assert.equal(await dialog.getByLabel('Optional photo label').inputValue(), 'Board Notes');
 
     console.log('CameraRapidSnap shared upload pipeline Playwright suite passed.');
     await context.close();
