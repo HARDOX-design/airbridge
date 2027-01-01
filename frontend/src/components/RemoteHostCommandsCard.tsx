@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
 import { Lock, Power } from 'lucide-react';
 import type { RoomSettings, ShowToastOptions } from '../hooks/useWebSocket';
 
@@ -42,7 +42,9 @@ import {
   type RemoteHostCommandPresetFlags,
   type RemoteHostCommandPresetId,
 } from '../utils/remoteHostCommands';
+import { getAsyncActionControlState } from '../utils/aria';
 import { ConfirmModal } from './ConfirmModal';
+import { SwitchTrack } from './InteractiveSurface';
 import { useTranslation } from '../i18n';
 
 interface RemoteHostCommandsCardProps {
@@ -73,6 +75,10 @@ export const RemoteHostCommandsCard: React.FC<RemoteHostCommandsCardProps> = ({
   showToast,
 }) => {
   const { t } = useTranslation();
+  const baseId = useId();
+  const cardTitleId = `${baseId}-title`;
+  const cardDescId = `${baseId}-desc`;
+  const hostToggleStateId = `${baseId}-state`;
   const [togglingSetting, setTogglingSetting] = useState(false);
   const [confirmPreset, setConfirmPreset] =
     useState<RemoteHostCommandPresetId | null>(null);
@@ -87,8 +93,13 @@ export const RemoteHostCommandsCard: React.FC<RemoteHostCommandsCardProps> = ({
     normalizedSupported
   );
 
+  const hostToggleControlState = getAsyncActionControlState(
+    !isHost || !canUpdateRoomSettings || !onUpdateRoomSettings,
+    togglingSetting
+  );
+
   const handleToggleMaster = async () => {
-    if (!onUpdateRoomSettings || !canUpdateRoomSettings || togglingSetting) return;
+    if (!hostToggleControlState.isInteractive || !onUpdateRoomSettings) return;
     setTogglingSetting(true);
     try {
       await onUpdateRoomSettings({
@@ -215,12 +226,17 @@ export const RemoteHostCommandsCard: React.FC<RemoteHostCommandsCardProps> = ({
           />
           <div className="min-w-0">
             <p
+              id={cardTitleId}
               className="font-display text-sm font-semibold"
               style={{ color: 'var(--text-primary)' }}
             >
               {t('tools.hostCmdTitle')}
             </p>
-            <p className="text-xs truncate" style={{ color: 'var(--text-tertiary)' }}>
+            <p
+              id={cardDescId}
+              className="text-xs truncate"
+              style={{ color: 'var(--text-tertiary)' }}
+            >
               {t('tools.hostCmdDesc', { host: hostLabel })}
             </p>
           </div>
@@ -231,29 +247,29 @@ export const RemoteHostCommandsCard: React.FC<RemoteHostCommandsCardProps> = ({
             type="button"
             role="switch"
             aria-checked={allowRemoteHostCommands}
-            aria-label={t('tools.hostCmdHostToggleAria')}
+            aria-labelledby={`${hostToggleStateId} ${cardTitleId}`}
+            aria-describedby={cardDescId}
             data-testid="remote-host-commands-host-toggle"
-            disabled={togglingSetting}
-            onClick={() => void handleToggleMaster()}
-            className="ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0 gap-2"
+            disabled={hostToggleControlState.disabled}
+            aria-disabled={hostToggleControlState['aria-disabled']}
+            aria-busy={hostToggleControlState['aria-busy']}
+            onClick={() => {
+              if (hostToggleControlState.isInteractive) {
+                void handleToggleMaster();
+              }
+            }}
+            className={`ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0 gap-2 ${
+              hostToggleControlState.isInteractive
+                ? 'cursor-pointer'
+                : 'opacity-50 cursor-not-allowed'
+            }`}
           >
-            <span>
+            <span id={hostToggleStateId}>
               {allowRemoteHostCommands
                 ? t('common.enabled')
                 : t('common.disabled')}
             </span>
-            <span
-              aria-hidden="true"
-              className={`w-7 h-4 rounded-full p-0.5 flex items-center transition-colors duration-150 ${
-                allowRemoteHostCommands ? 'bg-emerald-500' : 'bg-zinc-500/70'
-              }`}
-            >
-              <span
-                className={`w-3 h-3 rounded-full bg-white shadow-sm transition-transform duration-150 ${
-                  allowRemoteHostCommands ? 'translate-x-3' : 'translate-x-0'
-                }`}
-              />
-            </span>
+            <SwitchTrack checked={allowRemoteHostCommands} />
           </button>
         )}
       </div>
@@ -285,24 +301,33 @@ export const RemoteHostCommandsCard: React.FC<RemoteHostCommandsCardProps> = ({
             {REMOTE_HOST_COMMAND_PRESET_META.map((meta) => {
               const supported = supportedSet.has(meta.id);
               const enabled = normalizedFlags[meta.settingKey];
+              const presetLabelId = `${baseId}-preset-${meta.id}-label`;
+              const presetStateId = `${baseId}-preset-${meta.id}-state`;
+              const presetControlState = getAsyncActionControlState(
+                !supported || !canUpdateRoomSettings || !onUpdateRoomSettings,
+                togglingSetting
+              );
               return (
                 <button
                   key={meta.id}
                   type="button"
                   role="switch"
                   aria-checked={supported && enabled}
-                  aria-label={t('tools.hostCmdPresetToggleAria', {
-                    preset: getPresetLabel(meta.id),
-                  })}
+                  aria-labelledby={`${presetLabelId} ${presetStateId}`}
                   data-testid={`remote-host-command-toggle-${meta.id}`}
-                  disabled={
-                    !supported ||
-                    !canUpdateRoomSettings ||
-                    !onUpdateRoomSettings ||
-                    togglingSetting
-                  }
-                  onClick={() => void handleTogglePreset(meta.settingKey)}
-                  className="rounded-xl px-3 py-2.5 border text-start transition-colors disabled:opacity-50 flex items-center justify-between gap-2"
+                  disabled={presetControlState.disabled}
+                  aria-disabled={presetControlState['aria-disabled']}
+                  aria-busy={presetControlState['aria-busy']}
+                  onClick={() => {
+                    if (presetControlState.isInteractive) {
+                      void handleTogglePreset(meta.settingKey);
+                    }
+                  }}
+                  className={`rounded-xl px-3 py-2.5 border text-start transition-colors flex items-center justify-between gap-2 ${
+                    presetControlState.isInteractive
+                      ? 'cursor-pointer'
+                      : 'opacity-50 cursor-not-allowed'
+                  }`}
                   style={{
                     background:
                       supported && enabled
@@ -318,12 +343,14 @@ export const RemoteHostCommandsCard: React.FC<RemoteHostCommandsCardProps> = ({
                     {renderPresetIcon(meta.id)}
                     <div className="min-w-0">
                       <span
+                        id={presetLabelId}
                         className="text-xs font-semibold block truncate"
                         style={{ color: 'var(--text-primary)' }}
                       >
                         {getPresetLabel(meta.id)}
                       </span>
                       <span
+                        id={presetStateId}
                         className="text-[11px] block truncate"
                         style={{ color: 'var(--text-tertiary)' }}
                       >
@@ -335,18 +362,7 @@ export const RemoteHostCommandsCard: React.FC<RemoteHostCommandsCardProps> = ({
                       </span>
                     </div>
                   </div>
-                  <span
-                    aria-hidden="true"
-                    className={`w-7 h-4 rounded-full p-0.5 flex items-center shrink-0 transition-colors duration-150 ${
-                      supported && enabled ? 'bg-emerald-500' : 'bg-zinc-500/70'
-                    }`}
-                  >
-                    <span
-                      className={`w-3 h-3 rounded-full bg-white shadow-sm transition-transform duration-150 ${
-                        supported && enabled ? 'translate-x-3' : 'translate-x-0'
-                      }`}
-                    />
-                  </span>
+                  <SwitchTrack checked={supported && enabled} />
                 </button>
               );
             })}

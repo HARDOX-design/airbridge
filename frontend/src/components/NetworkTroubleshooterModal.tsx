@@ -43,6 +43,7 @@ import {
   type ServerDiagnosticsPayload,
 } from '../utils/networkDiagnostics';
 import type { SecurityAuditEvent } from '../utils/securityAuditHelpers';
+import { getAsyncActionControlState } from '../utils/aria';
 import { getAuthHeaders, getHostToken, getOfficePin, getSessionAuthToken } from '../utils/device';
 import { serverUrl } from '../utils/serverUrl';
 import { copyToClipboard } from '../utils/clipboard';
@@ -421,8 +422,17 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
     await handleCopy('connection_logs', formatted, t('troubleshooter.logsLabel'));
   };
 
+  const applyFirewallControlState = getAsyncActionControlState(
+    !canApplyFirewallRule,
+    isApplyingFirewall
+  );
+  const openFirewallControlState = getAsyncActionControlState(
+    !canOpenFirewallSettings,
+    isOpeningFirewall
+  );
+
   const handleOpenFirewallSettings = async () => {
-    if (isOpeningFirewall || !canOpenFirewallSettings) return;
+    if (!openFirewallControlState.isInteractive) return;
     setIsOpeningFirewall(true);
     try {
       const res = await fetch(serverUrl('/api/diagnostics/open-firewall'), {
@@ -461,7 +471,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
   };
 
   const handleApplyFirewallRules = async () => {
-    if (isApplyingFirewall || !canApplyFirewallRule) return;
+    if (!applyFirewallControlState.isInteractive) return;
     setIsApplyingFirewall(true);
     try {
       const res = await fetch(serverUrl('/api/diagnostics/apply-firewall-rule'), {
@@ -903,9 +913,19 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
             {canApplyFirewallRule && (
               <button
                 type="button"
-                onClick={() => void handleApplyFirewallRules()}
-                disabled={isApplyingFirewall}
-                className="ab-btn ab-btn-primary h-7 px-2.5 text-[11px]"
+                onClick={() => {
+                  if (applyFirewallControlState.isInteractive) {
+                    void handleApplyFirewallRules();
+                  }
+                }}
+                disabled={applyFirewallControlState.disabled}
+                aria-disabled={applyFirewallControlState['aria-disabled']}
+                aria-busy={applyFirewallControlState['aria-busy']}
+                className={`ab-btn ab-btn-primary h-7 px-2.5 text-[11px] ${
+                  applyFirewallControlState.isInteractive
+                    ? 'cursor-pointer'
+                    : 'opacity-50 cursor-not-allowed'
+                }`}
               >
                 {isApplyingFirewall ? (
                   <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
@@ -923,9 +943,19 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
             {canOpenFirewallSettings && (
               <button
                 type="button"
-                onClick={() => void handleOpenFirewallSettings()}
-                disabled={isOpeningFirewall}
-                className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px]"
+                onClick={() => {
+                  if (openFirewallControlState.isInteractive) {
+                    void handleOpenFirewallSettings();
+                  }
+                }}
+                disabled={openFirewallControlState.disabled}
+                aria-disabled={openFirewallControlState['aria-disabled']}
+                aria-busy={openFirewallControlState['aria-busy']}
+                className={`ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] ${
+                  openFirewallControlState.isInteractive
+                    ? 'cursor-pointer'
+                    : 'opacity-50 cursor-not-allowed'
+                }`}
               >
                 {isOpeningFirewall ? (
                   <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
