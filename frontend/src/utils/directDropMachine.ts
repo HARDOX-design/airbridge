@@ -221,11 +221,27 @@ export function isAlreadyReceivingPipeFromPeer(
     return false;
   }
   if (state.phase === 'transferring_pipe' || state.phase === 'paused') {
-    const sameBatch = Boolean(
-      offer.batchId && state.batchId && offer.batchId === state.batchId
-    );
-    const sameFile = state.filename === offer.filename && state.size === offer.size;
-    return sameBatch || sameFile;
+    if (offer.pipeId && state.pipeId && offer.pipeId === state.pipeId) {
+      return true;
+    }
+    const stateBatchId = state.batchId || state.pipeOffer?.batchId || '';
+    const offerBatchId = offer.batchId || '';
+    if (stateBatchId || offerBatchId) {
+      if (!stateBatchId || stateBatchId !== offerBatchId) {
+        return false;
+      }
+      const stateFileId = state.pipeOffer?.fileId || '';
+      const offerFileId = offer.fileId || '';
+      if (stateFileId && offerFileId) {
+        return stateFileId === offerFileId;
+      }
+      return (
+        offer.filename === state.filename &&
+        offer.size === state.size &&
+        (offer.batchIndex || 0) === state.batchIndex
+      );
+    }
+    return offer.filename === state.filename && offer.size === state.size;
   }
   return true;
 }

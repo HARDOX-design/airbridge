@@ -183,4 +183,35 @@ describe('directDropStaging', () => {
     assert.equal(badHash.valid, false);
     assert.match(badHash.error ?? '', /hash|sha-256/i);
   });
+
+  it('reports persistent capacity accurately based on storage headroom and backend availability', async () => {
+    const { storage } = createMockOpfsStorage();
+    const okStore = new DirectDropStagingStore({ storage, indexedDBFactory: null });
+    assert.equal(await okStore.hasPersistentCapacity(1024 * 1024), true);
+
+    // Remaining quota (10 MiB) < expectedBytes (1 MiB) + DIRECT_STAGING_MIN_HEADROOM_BYTES (16 MiB)
+    const lowQuotaStorage: DirectStagingStorageLike = {
+      getDirectory: storage.getDirectory,
+      estimate: async () => ({ quota: 20 * 1024 * 1024, usage: 10 * 1024 * 1024 }),
+    };
+    const lowQuotaStore = new DirectDropStagingStore({
+      storage: lowQuotaStorage,
+      indexedDBFactory: {} as IDBFactory,
+    });
+    assert.equal(await lowQuotaStore.hasPersistentCapacity(1024 * 1024), false);
+    const cp = await lowQuotaStore.begin({
+      key: 'tx_low_quota',
+      name: 'large.bin',
+      size: 1024 * 1024,
+      mime: 'application/octet-stream',
+    });
+    assert.equal(cp.backend, 'memory');
+
+    // No OPFS and no IndexedDB -> no persistent capacity
+    const noStorageStore = new DirectDropStagingStore({
+      storage: null,
+      indexedDBFactory: null,
+    });
+    assert.equal(await noStorageStore.hasPersistentCapacity(1024), false);
+  });
 });

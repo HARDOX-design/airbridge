@@ -47,6 +47,18 @@ try {
     writable: true,
   });
 } catch {}
+// The a11y harness drives Direct Pipe UI states with synthetic SSE events
+// (direct_pipe_progress / direct_pipe_done) and empty /api/direct-pipe/ route mocks,
+// so simulate unavailable persistent staging headroom to keep native SSE-driven mode active.
+try {
+  if (navigator.storage) {
+    Object.defineProperty(navigator.storage, 'estimate', {
+      value: async () => ({ quota: 1024 * 1024, usage: 1024 * 1024 }),
+      configurable: true,
+      writable: true,
+    });
+  }
+} catch {}
 
 function DirectDropA11yHarness() {
   const [pendingSend, setPendingSend] = React.useState(null);

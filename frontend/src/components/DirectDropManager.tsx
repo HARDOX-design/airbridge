@@ -1562,20 +1562,45 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   }, [onClearPendingSend, pendingSend, sendInviteForQueueItem]);
 
   const startStagedPipeDownload = useCallback(
-    (transferId: string, offer: DirectPipeOffer, downloadToken?: string) => {
+    (
+      transferId: string,
+      offer: DirectPipeOffer,
+      downloadToken?: string,
+      explicitStagingKey?: string
+    ) => {
       if (activePipeAbortRef.current) {
         activePipeAbortRef.current.abort();
       }
       const fetchController = new AbortController();
       activePipeAbortRef.current = fetchController;
-      activePipeFetchRef.current = offer.pipeId;
-      const stagingKey = offer.fileId || (stateRef.current.phase !== 'idle' ? stateRef.current.sessionId : offer.pipeId);
+      const stagingKey =
+        explicitStagingKey ||
+        offer.fileId ||
+        (stateRef.current.phase !== 'idle' ? stateRef.current.sessionId : offer.pipeId);
       const startedAt = performance.now();
       let lastUiTick = 0;
+
+      const isPausedNow = () => stateRef.current.phase === 'paused';
 
       void (async () => {
         try {
           const store = getStagingStore();
+          const hasPersistentCapacity = await store.hasPersistentCapacity(offer.size);
+          if (fetchController.signal.aborted || isPausedNow()) {
+            return;
+          }
+          if (!hasPersistentCapacity) {
+            if (activePipeAbortRef.current === fetchController) {
+              activePipeAbortRef.current = null;
+            }
+            if (activePipeFetchRef.current === offer.pipeId) {
+              activePipeFetchRef.current = '';
+            }
+            startNativePipeDownload(offer, downloadToken);
+            return;
+          }
+
+          activePipeFetchRef.current = offer.pipeId;
           const qs = downloadToken ? `?tok=${encodeURIComponent(downloadToken)}` : '';
           const resp = await fetch(
             serverUrl(`/api/direct-pipe/${encodeURIComponent(offer.pipeId)}/download${qs}`),
@@ -1634,6 +1659,13 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                 lastUiTick = tick;
                 const elapsedSec = Math.max(0.001, (tick - startedAt) / 1000);
                 const speedBps = streamBytes / elapsedSec;
+                if (batchStateRef.current.phase === 'transferring' && offer.fileId) {
+                  dispatchBatch({
+                    type: 'ROW_PROGRESS',
+                    fileId: offer.fileId,
+                    transferred: totalTransferred,
+                  });
+                }
                 dispatch({
                   type: 'PROGRESS',
                   transferId,
@@ -1650,7 +1682,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
             streamBytes = buf.byteLength;
           }
 
-          if (fetchController.signal.aborted || stateRef.current.phase === 'paused') return;
+          if (fetchController.signal.aborted || isPausedNow()) return;
           if (activePipeFetchRef.current === offer.pipeId) {
             activePipeFetchRef.current = '';
           }
@@ -1666,7 +1698,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
           }
 
           triggerDownload(stagedBlob, offer.filename);
-          await store.clear(stagingKey);
+          await store.clear(stagingKey, { deferFileRemovalMs: 10000 });
           resumeCheckpointsRef.current.delete(stagingKey);
 
           const elapsedSec = Math.max(0.001, (performance.now() - startedAt) / 1000);
@@ -1677,6 +1709,16 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
             total: offer.size > 0 ? offer.size : stagedBlob.size,
             speedBps: streamBytes / elapsedSec,
           });
+          if (
+            batchStateRef.current.phase === 'transferring' &&
+            batchStateRef.current.role === 'receiving' &&
+            offer.fileId
+          ) {
+            const next = dispatchBatch({ type: 'COMPLETE_ROW', fileId: offer.fileId });
+            if (next.phase !== 'idle') {
+              finalizeBatchReceiveIfComplete(next.rows, 'relay', offer.filename);
+            }
+          }
         } catch (err) {
           if (
             fetchController.signal.aborted ||
@@ -1699,10 +1741,23 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
             error: errMsg,
             errorLang,
           });
+          if (
+            batchStateRef.current.phase === 'transferring' &&
+            batchStateRef.current.role === 'receiving' &&
+            offer.fileId
+          ) {
+            dispatchBatch({
+              type: 'FAIL_ROW',
+              fileId: offer.fileId,
+              error: errMsg,
+              errorLang,
+              resumeOffset: getStagingStore().getCheckpoint(stagingKey)?.receivedBytes ?? 0,
+            });
+          }
         }
       })();
     },
-    [getStagingStore, locale, t]
+    [dispatchBatch, finalizeBatchReceiveIfComplete, getStagingStore, locale, t]
   );
 
   useEffect(() => {
@@ -2025,10 +2080,8 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                 });
               }
             })();
-          } else if (localizedOffer.startOffset && localizedOffer.startOffset > 0) {
-            startStagedPipeDownload(transferId, localizedOffer, downloadToken);
           } else {
-            startNativePipeDownload(localizedOffer, downloadToken);
+            startStagedPipeDownload(transferId, localizedOffer, downloadToken, offer.fileId);
           }
           return;
         }
@@ -2046,13 +2099,11 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
         }
 
         const transferId = alreadyReceivingFromPeer ? cur.transferId : makeOpaqueId('tx');
-        const hasResumeOffset = Boolean(localizedOffer.startOffset && localizedOffer.startOffset > 0);
+        const stagingKey =
+          localizedOffer.fileId ||
+          (alreadyReceivingFromPeer ? cur.sessionId : localizedOffer.pipeId);
         if (autoAccept) {
-          if (hasResumeOffset) {
-            startStagedPipeDownload(transferId, localizedOffer, downloadToken);
-          } else {
-            startNativePipeDownload(localizedOffer, downloadToken);
-          }
+          startStagedPipeDownload(transferId, localizedOffer, downloadToken, stagingKey);
           if (trusted && !alreadyReceivingFromPeer) {
             showToast(
               t('directDrop.autoAcceptingToast', { filename: offer.filename, peerName: senderName }),
@@ -2356,12 +2407,13 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
         return;
       }
 
+      const matchesSingleSession = cur.phase !== 'idle' && cur.sessionId === sessionId;
       const matchesBatchSession =
         (kind === 'pause' || kind === 'resume') &&
         curBatch.phase !== 'idle' &&
         Boolean(sessionId) &&
-        curBatch.sessionId === sessionId;
-      const matchesSingleSession = cur.phase !== 'idle' && cur.sessionId === sessionId;
+        (curBatch.sessionId === sessionId ||
+          (typeof sig.batchId === 'string' && Boolean(sig.batchId) && curBatch.batchId === sig.batchId));
       if (!matchesSingleSession && !matchesBatchSession) return;
 
       if (kind === 'cancel' || kind === 'decline') {
@@ -2447,6 +2499,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
               activePipeAbortRef.current.abort();
               activePipeAbortRef.current = null;
             }
+            activePipeFetchRef.current = '';
           }
         }
         return;
@@ -2986,16 +3039,12 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
           showToast(t('directDrop.transferInterrupted'), 'error');
           return;
         }
-        if (acceptMode === 'staged') {
-          startStagedPipeDownload(state.transferId, state.pipeOffer, state.downloadToken);
-        } else {
-          startNativePipeDownload(state.pipeOffer, state.downloadToken);
-        }
         dispatch({
           type: 'ACCEPT_INCOMING',
           transferId: state.transferId,
           autoAccepted: alwaysAcceptChecked,
         });
+        startStagedPipeDownload(state.transferId, state.pipeOffer, state.downloadToken, stagingKey);
         return;
       }
       dispatch({
@@ -3095,6 +3144,17 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     queueRef.current = null;
     serverPipeSpeedRef.current = null;
 
+    if (activePipeAbortRef.current) {
+      activePipeAbortRef.current.abort();
+      activePipeAbortRef.current = null;
+    }
+    activePipeFetchRef.current = '';
+    const cancelStagingKey = activeBatchFileIdRef.current || state.sessionId || state.pipeId;
+    if (cancelStagingKey) {
+      void stagingStoreRef.current?.clear(cancelStagingKey);
+      resumeCheckpointsRef.current.delete(cancelStagingKey);
+    }
+
     cancelActiveTransferTransport(state);
 
     getTransportRegistry().teardown(state.transferId);
@@ -3154,7 +3214,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
         }
       }
 
-      if (cur.phase !== 'idle' && isPausablePhase(cur.phase)) {
+      if (canPauseSingle) {
         dispatch({
           type: 'PAUSE',
           transferId: cur.transferId,
@@ -3172,7 +3232,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
         });
       }
 
-      if (cur.phase !== 'idle' && isPausablePhase(cur.phase)) {
+      if (canPauseSingle) {
         const handle = getTransportRegistry().get(cur.transferId);
         handle?.pauseGate?.pause();
         if (handle?.dc && handle.dc.readyState === 'open') {
@@ -3191,6 +3251,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
             activePipeAbortRef.current.abort();
             activePipeAbortRef.current = null;
           }
+          activePipeFetchRef.current = '';
         }
         if (cur.peerId && cur.sessionId) {
           sendDirectSignal(cur.peerId, {
@@ -3204,6 +3265,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
         sendDirectSignal(curBatch.peerId, {
           kind: 'pause',
           sessionId: curBatch.sessionId,
+          batchId: curBatch.batchId,
           reason,
           offset: 0,
         });
@@ -3265,6 +3327,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
       sendDirectSignal(curBatch.peerId, {
         kind: 'resume',
         sessionId: curBatch.sessionId,
+        batchId: curBatch.batchId,
         offset: 0,
       });
     }
@@ -3918,7 +3981,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     const isBatchPaused = batchState.phase === 'paused';
     const canPauseBatch =
       batchState.phase === 'transferring' &&
-      (state.phase === 'idle' || isPausablePhase(state.phase));
+      (state.phase === 'idle' || state.phase === 'advancing' || isPausablePhase(state.phase));
     const showPerRowRetry = canRetryBatchRows(batchState);
     const showReoffer = canReofferBatch(batchState);
     const headingText = isIncoming

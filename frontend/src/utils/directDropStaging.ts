@@ -204,6 +204,7 @@ export class DirectDropStagingStore {
   private readonly idbFactory: IDBFactory | null;
   private readonly onStorageUnavailable?: (reason: string) => void;
   private readonly entries = new Map<string, InternalEntry>();
+  private readonly pendingOpfsRemovals = new Map<string, ReturnType<typeof setTimeout>>();
   private opfsDirPromise: Promise<DirectStagingOpfsDirLike | null> | null = null;
   private idbPromise: Promise<IDBDatabase | null> | null = null;
   private storageUnavailableNotified = false;
@@ -230,24 +231,32 @@ export class DirectDropStagingStore {
     }
   }
 
+  private async hasStorageHeadroom(expectedBytes: number): Promise<boolean> {
+    if (!this.storage || typeof this.storage.estimate !== 'function') {
+      return true;
+    }
+    try {
+      const est = await this.storage.estimate();
+      const quota = typeof est?.quota === 'number' && Number.isFinite(est.quota) ? est.quota : 0;
+      const usage = typeof est?.usage === 'number' && Number.isFinite(est.usage) ? est.usage : 0;
+      if (quota > 0) {
+        const remaining = Math.max(0, quota - usage);
+        if (remaining < expectedBytes + DIRECT_STAGING_MIN_HEADROOM_BYTES) {
+          return false;
+        }
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private async getOpfsDir(expectedBytes: number): Promise<DirectStagingOpfsDirLike | null> {
     if (!this.storage || typeof this.storage.getDirectory !== 'function') {
       return null;
     }
-    if (typeof this.storage.estimate === 'function') {
-      try {
-        const est = await this.storage.estimate();
-        const quota = typeof est?.quota === 'number' && Number.isFinite(est.quota) ? est.quota : 0;
-        const usage = typeof est?.usage === 'number' && Number.isFinite(est.usage) ? est.usage : 0;
-        if (quota > 0) {
-          const remaining = Math.max(0, quota - usage);
-          if (remaining < expectedBytes + DIRECT_STAGING_MIN_HEADROOM_BYTES) {
-            return null;
-          }
-        }
-      } catch {
-        return null;
-      }
+    if (!(await this.hasStorageHeadroom(expectedBytes))) {
+      return null;
     }
     if (!this.opfsDirPromise) {
       this.opfsDirPromise = (async () => {
@@ -260,6 +269,18 @@ export class DirectDropStagingStore {
       })();
     }
     return this.opfsDirPromise;
+  }
+
+  async hasPersistentCapacity(expectedBytes: number): Promise<boolean> {
+    if (!(await this.hasStorageHeadroom(expectedBytes))) {
+      return false;
+    }
+    const opfsDir = await this.getOpfsDir(expectedBytes);
+    if (opfsDir) {
+      return true;
+    }
+    const db = await this.getIdb();
+    return db !== null;
   }
 
   private async getIdb(): Promise<IDBDatabase | null> {
@@ -291,11 +312,18 @@ export class DirectDropStagingStore {
       await this.clear(key);
     }
 
+    const hasHeadroom = await this.hasStorageHeadroom(size);
+
     // Tier 1: OPFS
-    const opfsDir = await this.getOpfsDir(size);
+    const opfsDir = hasHeadroom ? await this.getOpfsDir(size) : null;
     if (opfsDir) {
       try {
         const opfsFileName = sanitizeStageFileName(key);
+        const pendingRemoval = this.pendingOpfsRemovals.get(opfsFileName);
+        if (pendingRemoval !== undefined) {
+          clearTimeout(pendingRemoval);
+          this.pendingOpfsRemovals.delete(opfsFileName);
+        }
         const opfsHandle = await opfsDir.getFileHandle(opfsFileName, { create: true });
         if (typeof opfsHandle.createWritable === 'function') {
           const checkpoint: StagedTransferCheckpoint = {
@@ -323,7 +351,7 @@ export class DirectDropStagingStore {
     }
 
     // Tier 2: IndexedDB
-    const db = await this.getIdb();
+    const db = hasHeadroom ? await this.getIdb() : null;
     if (db) {
       try {
         const checkpoint: StagedTransferCheckpoint = {
@@ -503,19 +531,36 @@ export class DirectDropStagingStore {
     return { blob, integrity };
   }
 
-  async clear(key: string): Promise<void> {
+  async clear(key: string, options?: { deferFileRemovalMs?: number }): Promise<void> {
     const entry = this.entries.get(key);
     this.entries.delete(key);
     if (!entry) return;
 
     if (entry.checkpoint.backend === 'opfs' && entry.opfsFileName) {
-      try {
-        const dir = await this.opfsDirPromise;
-        if (dir) {
-          await dir.removeEntry(entry.opfsFileName);
+      const fileName = entry.opfsFileName;
+      const removeNow = async () => {
+        try {
+          const dir = await this.opfsDirPromise;
+          if (dir) {
+            await dir.removeEntry(fileName);
+          }
+        } catch {
+          // ignore missing entry
         }
-      } catch {
-        // ignore missing entry
+      };
+      const deferMs = options?.deferFileRemovalMs ?? 0;
+      if (deferMs > 0) {
+        const existingTimer = this.pendingOpfsRemovals.get(fileName);
+        if (existingTimer !== undefined) {
+          clearTimeout(existingTimer);
+        }
+        const timer = setTimeout(() => {
+          this.pendingOpfsRemovals.delete(fileName);
+          void removeNow();
+        }, deferMs);
+        this.pendingOpfsRemovals.set(fileName, timer);
+      } else {
+        await removeNow();
       }
     } else if (entry.checkpoint.backend === 'indexeddb') {
       try {

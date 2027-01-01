@@ -667,6 +667,59 @@ describe('directDropReducer', () => {
     assert.equal(prompted.transferId, 'tx_unrelated');
   });
 
+  it('matches batch fileId during transferring_pipe and rejects mismatched batch fileId from untrusted peer', () => {
+    const batchOffer1: DirectPipeOffer = {
+      ...makePipeOffer('dp_b_1'),
+      batchId: 'batch_42',
+      fileId: 'file_1',
+      batchIndex: 1,
+      batchTotal: 2,
+    };
+    const receiving = directDropReducer(INITIAL_DIRECT_DROP_STATE, {
+      type: 'RECEIVE_PIPE_OFFER',
+      transferId: 'tx_batch_recv',
+      offer: batchOffer1,
+      downloadToken: 'tok_b1',
+      autoAccept: true,
+      trusted: false,
+    });
+    assert.equal(receiving.phase, 'transferring_pipe');
+
+    const resumedBatchOffer: DirectPipeOffer = {
+      ...batchOffer1,
+      pipeId: 'dp_b_2',
+      startOffset: 8192,
+    };
+    const matched = directDropReducer(receiving, {
+      type: 'RECEIVE_PIPE_OFFER',
+      transferId: 'tx_ignored',
+      offer: resumedBatchOffer,
+      downloadToken: 'tok_b2',
+      autoAccept: false,
+      trusted: false,
+    });
+    assert.equal(matched.phase, 'transferring_pipe');
+    assert.equal(matched.transferId, 'tx_batch_recv');
+    assert.equal(matched.pipeId, 'dp_b_2');
+
+    const differentFileOffer: DirectPipeOffer = {
+      ...batchOffer1,
+      pipeId: 'dp_b_3',
+      fileId: 'file_2',
+      filename: 'other.bin',
+    };
+    const rejected = directDropReducer(matched, {
+      type: 'RECEIVE_PIPE_OFFER',
+      transferId: 'tx_other_file',
+      offer: differentFileOffer,
+      downloadToken: 'tok_b3',
+      autoAccept: false,
+      trusted: false,
+    });
+    assert.equal(rejected.phase, 'incoming');
+    assert.equal(rejected.transferId, 'tx_other_file');
+  });
+
   it('enforces verified resume offsets with zero fallback when staging has no checkpoint', async () => {
     const store = new DirectDropStagingStore({
       storage: null,
