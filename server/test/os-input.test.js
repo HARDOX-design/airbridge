@@ -12,9 +12,12 @@ const {
   normalizeSpecialKey,
   normalizeModifiers,
   sanitizeKeyboardText,
+  resolveShortcutTextKey,
   normalizePresenterAction,
   probeOsInputCapabilities,
   formatXdotoolCommand,
+  MAC_QUARTZ_WORKER_SCRIPT,
+  WIN_SENDINPUT_WORKER_SCRIPT,
   createOsInputController,
 } = require('../lib/osInput');
 
@@ -202,5 +205,133 @@ describe('osInput validation, clamping, and capability probing', () => {
 
     ctrl.shutdown();
     assert.equal(closed, true);
+  });
+
+  it('resolves single-character modified shortcuts to native key chords and rejects unsupported modified text', () => {
+    assert.deepEqual(resolveShortcutTextKey('c'), {
+      key: 'c',
+      impliedShift: false,
+    });
+    assert.deepEqual(resolveShortcutTextKey('Z'), {
+      key: 'z',
+      impliedShift: false,
+    });
+    assert.deepEqual(resolveShortcutTextKey('+'), {
+      key: '=',
+      impliedShift: true,
+    });
+    assert.deepEqual(resolveShortcutTextKey(' '), {
+      key: 'space',
+      impliedShift: false,
+    });
+    assert.equal(resolveShortcutTextKey('hello'), null);
+    assert.equal(resolveShortcutTextKey('🚀'), null);
+
+    const sent = [];
+    const ctrl = createOsInputController({
+      capabilitiesOverride: {
+        pointer: true,
+        keyboard: true,
+        presenter: true,
+        permissionRequired: false,
+        platform: 'darwin',
+        backend: 'quartz',
+      },
+      backend: {
+        send: (cmd) => {
+          sent.push(cmd);
+          return true;
+        },
+        close: () => {},
+      },
+    });
+
+    assert.equal(
+      ctrl.keyboardInput({ text: 'c', modifiers: ['meta'] }).ok,
+      true,
+    );
+    assert.equal(
+      ctrl.keyboardInput({ text: 'z', modifiers: ['ctrl'] }).ok,
+      true,
+    );
+    assert.equal(
+      ctrl.keyboardInput({ text: 'T', modifiers: ['ctrl', 'shift'] }).ok,
+      true,
+    );
+    assert.equal(
+      ctrl.keyboardInput({ text: '+', modifiers: ['ctrl'] }).ok,
+      true,
+    );
+    assert.equal(
+      ctrl.keyboardInput({ text: 'Hello', modifiers: ['shift'] }).ok,
+      true,
+    );
+
+    assert.deepEqual(sent, [
+      { op: 'key', key: 'c', modifiers: ['meta'] },
+      { op: 'key', key: 'z', modifiers: ['ctrl'] },
+      { op: 'key', key: 't', modifiers: ['ctrl', 'shift'] },
+      { op: 'key', key: '=', modifiers: ['ctrl', 'shift'] },
+      { op: 'key', text: 'Hello', modifiers: ['shift'] },
+    ]);
+
+    const rejectedMulti = ctrl.keyboardInput({
+      text: 'hello',
+      modifiers: ['ctrl'],
+    });
+    assert.equal(rejectedMulti.ok, false);
+    assert.equal(rejectedMulti.code, 'INVALID_ARGUMENT');
+    assert.equal(rejectedMulti.reason, 'invalid_modified_text');
+
+    const rejectedEmoji = ctrl.keyboardInput({
+      text: '🚀',
+      modifiers: ['meta'],
+    });
+    assert.equal(rejectedEmoji.ok, false);
+    assert.equal(rejectedEmoji.code, 'INVALID_ARGUMENT');
+
+    const rejectedNonAscii = ctrl.keyboardInput({
+      text: 'é',
+      modifiers: ['alt'],
+    });
+    assert.equal(rejectedNonAscii.ok, false);
+    assert.equal(rejectedNonAscii.code, 'INVALID_ARGUMENT');
+
+    // No extra events were dispatched for rejected inputs
+    assert.equal(sent.length, 5);
+
+    // xdotool formatting handles both normalized key chords and direct modified text chords
+    assert.equal(
+      formatXdotoolCommand({ op: 'key', key: 'z', modifiers: ['ctrl'] }),
+      'key --clearmodifiers ctrl+z',
+    );
+    assert.equal(
+      formatXdotoolCommand({ op: 'key', text: 'c', modifiers: ['meta'] }),
+      'key --clearmodifiers super+c',
+    );
+    assert.equal(
+      formatXdotoolCommand({
+        op: 'key',
+        text: 't',
+        modifiers: ['ctrl', 'shift'],
+      }),
+      'key --clearmodifiers ctrl+shift+t',
+    );
+    assert.equal(
+      formatXdotoolCommand({ op: 'key', text: '+', modifiers: ['ctrl'] }),
+      'key --clearmodifiers ctrl+shift+equal',
+    );
+    assert.equal(
+      formatXdotoolCommand({ op: 'key', text: 'hello', modifiers: ['ctrl'] }),
+      '',
+    );
+
+    // macOS and Windows worker scripts include native letter/punctuation keycodes and safe guards
+    assert.match(MAC_QUARTZ_WORKER_SCRIPT, /\bc:\s*8\b/);
+    assert.match(MAC_QUARTZ_WORKER_SCRIPT, /\bz:\s*6\b/);
+    assert.match(MAC_QUARTZ_WORKER_SCRIPT, /shortcutMask/);
+    assert.match(WIN_SENDINPUT_WORKER_SCRIPT, /\bc\s*=\s*0x43\b/);
+    assert.match(WIN_SENDINPUT_WORKER_SCRIPT, /\bz\s*=\s*0x5A\b/);
+    assert.match(WIN_SENDINPUT_WORKER_SCRIPT, /\bfinally\s*\{/);
   });
 });

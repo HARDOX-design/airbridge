@@ -72,7 +72,53 @@ var winVKMap = map[string]uint16{
 	"pageup":    0x21,
 	"pagedown":  0x22,
 	"f5":        0x74,
+	"0":         0x30,
+	"1":         0x31,
+	"2":         0x32,
+	"3":         0x33,
+	"4":         0x34,
+	"5":         0x35,
+	"6":         0x36,
+	"7":         0x37,
+	"8":         0x38,
+	"9":         0x39,
+	"a":         0x41,
 	"b":         0x42,
+	"c":         0x43,
+	"d":         0x44,
+	"e":         0x45,
+	"f":         0x46,
+	"g":         0x47,
+	"h":         0x48,
+	"i":         0x49,
+	"j":         0x4A,
+	"k":         0x4B,
+	"l":         0x4C,
+	"m":         0x4D,
+	"n":         0x4E,
+	"o":         0x4F,
+	"p":         0x50,
+	"q":         0x51,
+	"r":         0x52,
+	"s":         0x53,
+	"t":         0x54,
+	"u":         0x55,
+	"v":         0x56,
+	"w":         0x57,
+	"x":         0x58,
+	"y":         0x59,
+	"z":         0x5A,
+	";":         0xBA,
+	"=":         0xBB,
+	",":         0xBC,
+	"-":         0xBD,
+	".":         0xBE,
+	"/":         0xBF,
+	"`":         0xC0,
+	"[":         0xDB,
+	"\\":        0xDC,
+	"]":         0xDD,
+	"'":         0xDE,
 }
 
 var winModMap = map[string]uint16{
@@ -185,30 +231,54 @@ func (b *windowsBackend) SendMouse(ev MouseEvent) error {
 	}
 }
 
+func (b *windowsBackend) sendVKChord(vk uint16, modifiers []string) error {
+	var pressed []uint16
+	defer func() {
+		for i := len(pressed) - 1; i >= 0; i-- {
+			_ = b.sendKeyRaw(pressed[i], 0, winKeyEventKeyUp)
+		}
+	}()
+	for _, m := range modifiers {
+		if mvk, exists := winModMap[m]; exists {
+			if err := b.sendKeyRaw(mvk, 0, 0); err != nil {
+				return err
+			}
+			pressed = append(pressed, mvk)
+		}
+	}
+	downErr := b.sendKeyRaw(vk, 0, 0)
+	upErr := b.sendKeyRaw(vk, 0, winKeyEventKeyUp)
+	if downErr != nil {
+		return downErr
+	}
+	return upErr
+}
+
 func (b *windowsBackend) SendKey(ev KeyEvent) error {
+	if ev.Key == "" && ev.Text != "" && len(ev.Modifiers) > 0 {
+		chordKey, chordMods, isChord, cmdErr := ResolveModifiedTextChord(ev.Text, ev.Modifiers)
+		if cmdErr != nil {
+			return cmdErr
+		}
+		if isChord {
+			ev.Key = chordKey
+			ev.Modifiers = chordMods
+			ev.Text = ""
+		}
+	}
 	if ev.Key != "" {
 		vk, ok := winVKMap[ev.Key]
 		if !ok {
 			return nil
 		}
-		var mods []uint16
-		for _, m := range ev.Modifiers {
-			if mvk, exists := winModMap[m]; exists {
-				mods = append(mods, mvk)
-				_ = b.sendKeyRaw(mvk, 0, 0)
-			}
-		}
-		_ = b.sendKeyRaw(vk, 0, 0)
-		err := b.sendKeyRaw(vk, 0, winKeyEventKeyUp)
-		for i := len(mods) - 1; i >= 0; i-- {
-			_ = b.sendKeyRaw(mods[i], 0, winKeyEventKeyUp)
-		}
-		return err
+		return b.sendVKChord(vk, ev.Modifiers)
 	}
 	if ev.Text != "" {
 		units := utf16.Encode([]rune(ev.Text))
 		for _, u := range units {
-			_ = b.sendKeyRaw(0, u, winKeyEventUnicode)
+			if err := b.sendKeyRaw(0, u, winKeyEventUnicode); err != nil {
+				return err
+			}
 			if err := b.sendKeyRaw(0, u, winKeyEventUnicode|winKeyEventKeyUp); err != nil {
 				return err
 			}
