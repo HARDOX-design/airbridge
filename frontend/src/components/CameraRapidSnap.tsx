@@ -331,7 +331,7 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
               <M3CameraIcon className="w-8 h-8" />
               <span className="text-[11px] font-semibold">{t('camera.capture')}</span>
             </button>
-            <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-3.5 font-medium">
+            <p className="text-xs text-[var(--text-secondary)] mt-3.5 font-medium">
               {t('camera.tapHint')}
             </p>
           </div>

@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Check, ChevronDown, Copy, RefreshCw, Share } from 'lucide-react';
 import { useTranslation } from '../i18n/index.ts';
+import { useFocusTransition } from '../hooks/useFocusTransition.ts';
+import { getAsyncActionControlState } from '../utils/aria.ts';
 import type { ServerCapabilities } from '../utils/serverCapabilities.ts';
 import {
   SHORTCUT_TOKEN_HEADER_NAME,
@@ -8,6 +10,8 @@ import {
   mintShortcutToken,
   resolveShortcutEndpointUrl,
 } from '../utils/iosShortcut.ts';
+import { AccessibleCopyButton } from './AccessibleCopyButton.tsx';
+import { LiveStatusRegion } from './LiveStatusRegion.tsx';
 
 export type ShortcutTokenMinter = () => Promise<{ token: string; expiresInMs?: number }>;
 
@@ -18,33 +22,8 @@ export interface IosShortcutGuideProps {
   autoMint?: boolean;
   showHeader?: boolean;
   disabled?: boolean;
-}
-
-type CopyField = 'url' | 'header' | 'token' | 'field';
-
-async function copyToClipboard(value: string): Promise<boolean> {
-  if (!value) return false;
-  try {
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(value);
-      return true;
-    }
-    if (typeof document !== 'undefined') {
-      const textarea = document.createElement('textarea');
-      textarea.value = value;
-      textarea.setAttribute('readonly', '');
-      textarea.style.position = 'fixed';
-      textarea.style.opacity = '0';
-      document.body.appendChild(textarea);
-      textarea.select();
-      document.execCommand('copy');
-      document.body.removeChild(textarea);
-      return true;
-    }
-  } catch {
-    // Ignore clipboard failures in restricted environments
-  }
-  return false;
+  onStatusAnnouncement?: (message: string) => void;
+  onErrorAnnouncement?: (message: string) => void;
 }
 
 export const IosShortcutGuide: React.FC<IosShortcutGuideProps> = ({
@@ -54,37 +33,94 @@ export const IosShortcutGuide: React.FC<IosShortcutGuideProps> = ({
   autoMint = true,
   showHeader = true,
   disabled = false,
+  onStatusAnnouncement,
+  onErrorAnnouncement,
 }) => {
   const { t } = useTranslation();
+  const { scheduleFocus } = useFocusTransition();
   const [shortcutToken, setShortcutToken] = useState<string>('');
   const [isMintingToken, setIsMintingToken] = useState(false);
   const [tokenError, setTokenError] = useState<string | null>(null);
   const [isUnavailable, setIsUnavailable] = useState(false);
-  const [copiedField, setCopiedField] = useState<CopyField | null>(null);
+  const [localStatusAnnouncement, setLocalStatusAnnouncement] = useState('');
+  const [localErrorAnnouncement, setLocalErrorAnnouncement] = useState('');
+
   const hasAutoMintedRef = useRef(false);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+  const isMintingRef = useRef(false);
+  const pendingFocusAfterRetryRef = useRef(false);
+  const retryButtonRef = useRef<HTMLButtonElement | null>(null);
+  const tokenCopyButtonRef = useRef<HTMLButtonElement | null>(null);
+  const refreshButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  const reportStatus = useCallback(
+    (message: string) => {
+      if (onStatusAnnouncement) {
+        onStatusAnnouncement(message);
+      } else {
+        setLocalStatusAnnouncement(message);
+      }
+    },
+    [onStatusAnnouncement]
+  );
+
+  const reportError = useCallback(
+    (message: string) => {
+      if (onErrorAnnouncement) {
+        onErrorAnnouncement(message);
+      } else {
+        setLocalErrorAnnouncement(message);
+      }
+    },
+    [onErrorAnnouncement]
+  );
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
+      mountedRef.current = false;
     };
   }, []);
 
+  useEffect(() => {
+    if (!pendingFocusAfterRetryRef.current || tokenError || isMintingToken || !shortcutToken) {
+      return;
+    }
+    pendingFocusAfterRetryRef.current = false;
+    scheduleFocus(() => tokenCopyButtonRef.current, {
+      fallback: () => refreshButtonRef.current,
+    });
+  }, [isMintingToken, scheduleFocus, shortcutToken, tokenError]);
+
+  const tokenActionState = getAsyncActionControlState(disabled, isMintingToken);
+
   const mintToken = useCallback(async () => {
-    if (disabled) return;
+    if (disabled || isMintingRef.current) return;
+    isMintingRef.current = true;
     setIsMintingToken(true);
     setTokenError(null);
     setIsUnavailable(false);
+    reportError('');
+    reportStatus(t('app.iosShortcutTokenLoading'));
     try {
       if (onMintShortcutToken) {
         const result = await onMintShortcutToken();
+        if (!mountedRef.current) return;
         if (result?.token) {
+          pendingFocusAfterRetryRef.current =
+            typeof document !== 'undefined' &&
+            retryButtonRef.current !== null &&
+            document.activeElement === retryButtonRef.current;
           setShortcutToken(result.token);
+          setTokenError(null);
+          reportError('');
+          reportStatus(t('app.iosShortcutTokenReady'));
         } else {
-          setTokenError(t('app.iosShortcutTokenError'));
+          pendingFocusAfterRetryRef.current = false;
+          const errMsg = t('app.iosShortcutTokenError');
+          setTokenError(errMsg);
+          reportStatus('');
+          reportError(errMsg);
         }
       } else {
         const result = await mintShortcutToken({
@@ -92,19 +128,38 @@ export const IosShortcutGuide: React.FC<IosShortcutGuideProps> = ({
           fallbackError: t('app.iosShortcutTokenError'),
           unavailableError: t('app.iosShortcutUnavailable'),
         });
+        if (!mountedRef.current) return;
         if (result.ok) {
+          pendingFocusAfterRetryRef.current =
+            typeof document !== 'undefined' &&
+            retryButtonRef.current !== null &&
+            document.activeElement === retryButtonRef.current;
           setShortcutToken(result.token);
+          setTokenError(null);
+          reportError('');
+          reportStatus(t('app.iosShortcutTokenReady'));
         } else {
+          pendingFocusAfterRetryRef.current = false;
           setTokenError(result.error);
           setIsUnavailable(result.unavailable);
+          reportStatus('');
+          reportError(result.error);
         }
       }
     } catch {
-      setTokenError(t('app.iosShortcutTokenError'));
+      if (!mountedRef.current) return;
+      pendingFocusAfterRetryRef.current = false;
+      const errMsg = t('app.iosShortcutTokenError');
+      setTokenError(errMsg);
+      reportStatus('');
+      reportError(errMsg);
     } finally {
-      setIsMintingToken(false);
+      isMintingRef.current = false;
+      if (mountedRef.current) {
+        setIsMintingToken(false);
+      }
     }
-  }, [capabilities, disabled, onMintShortcutToken, t]);
+  }, [capabilities, disabled, onMintShortcutToken, reportError, reportStatus, t]);
 
   useEffect(() => {
     if (autoMint && !disabled && !hasAutoMintedRef.current) {
@@ -113,23 +168,44 @@ export const IosShortcutGuide: React.FC<IosShortcutGuideProps> = ({
     }
   }, [autoMint, disabled, mintToken]);
 
-  const handleCopyText = useCallback(async (field: CopyField, value: string) => {
-    const ok = await copyToClipboard(value);
-    if (!ok) return;
-    setCopiedField(field);
-    if (copyTimerRef.current !== null) {
-      clearTimeout(copyTimerRef.current);
-    }
-    copyTimerRef.current = setTimeout(() => {
-      copyTimerRef.current = null;
-      setCopiedField((current) => (current === field ? null : current));
-    }, 2000);
-  }, []);
+  const handleMintTokenAction = useCallback(() => {
+    if (!tokenActionState.isInteractive) return;
+    void mintToken();
+  }, [mintToken, tokenActionState.isInteractive]);
 
   const resolvedEndpointUrl = resolveShortcutEndpointUrl(shortcutEndpointUrl);
+  const useExternalLiveRegions = Boolean(onStatusAnnouncement || onErrorAnnouncement);
+  const copyButtonClassName =
+    'ab-btn ab-btn-ghost text-[11px] h-8 px-2.5 shrink-0 inline-flex items-center gap-1';
+  const copiedIcon = (
+    <Check
+      className="w-3.5 h-3.5"
+      style={{ color: 'var(--status-success-text)' }}
+      aria-hidden="true"
+    />
+  );
 
   return (
     <div className="space-y-3 text-xs">
+      {!useExternalLiveRegions && (
+        <>
+          <LiveStatusRegion
+            politeness="polite"
+            visuallyHidden
+            active={Boolean(localStatusAnnouncement)}
+          >
+            {localStatusAnnouncement}
+          </LiveStatusRegion>
+          <LiveStatusRegion
+            politeness="assertive"
+            visuallyHidden
+            active={Boolean(localErrorAnnouncement)}
+          >
+            {localErrorAnnouncement}
+          </LiveStatusRegion>
+        </>
+      )}
+
       {showHeader && (
         <div>
           <h3 className="font-display font-bold text-xs" style={{ color: 'var(--text-primary)' }}>
@@ -146,8 +222,8 @@ export const IosShortcutGuide: React.FC<IosShortcutGuideProps> = ({
         <div
           className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 border"
           style={{
-            borderColor: 'var(--border-subtle, var(--border))',
-            backgroundColor: 'var(--surface-sunken, rgba(0,0,0,0.03))',
+            borderColor: 'var(--border)',
+            backgroundColor: 'var(--surface-alt)',
           }}
         >
           <div className="min-w-0">
@@ -158,27 +234,24 @@ export const IosShortcutGuide: React.FC<IosShortcutGuideProps> = ({
               {resolvedEndpointUrl}
             </code>
           </div>
-          <button
-            type="button"
-            data-ios-shortcut-copy="url"
-            onClick={() => void handleCopyText('url', resolvedEndpointUrl)}
-            className="ab-btn ab-btn-secondary text-[11px] h-8 px-2.5 shrink-0 inline-flex items-center gap-1"
-          >
-            {copiedField === 'url' ? (
-              <Check className="w-3.5 h-3.5 text-emerald-500" aria-hidden="true" />
-            ) : (
-              <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-            )}
-            <span>{t(copiedField === 'url' ? 'common.copied' : 'common.copy')}</span>
-          </button>
+          <AccessibleCopyButton
+            data-testid="ios-shortcut-copy-url"
+            statusTestId="ios-shortcut-copy-url-status"
+            text={resolvedEndpointUrl}
+            idleLabel={t('app.iosShortcutCopyUrl')}
+            copiedStatusMessage={t('app.iosShortcutUrlCopied')}
+            idleIcon={<Copy className="w-3.5 h-3.5" aria-hidden="true" />}
+            copiedIcon={copiedIcon}
+            className={copyButtonClassName}
+          />
         </div>
 
         {/* Header Name */}
         <div
           className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 border"
           style={{
-            borderColor: 'var(--border-subtle, var(--border))',
-            backgroundColor: 'var(--surface-sunken, rgba(0,0,0,0.03))',
+            borderColor: 'var(--border)',
+            backgroundColor: 'var(--surface-alt)',
           }}
         >
           <div className="min-w-0">
@@ -189,27 +262,20 @@ export const IosShortcutGuide: React.FC<IosShortcutGuideProps> = ({
               {SHORTCUT_TOKEN_HEADER_NAME}
             </code>
           </div>
-          <button
-            type="button"
-            data-ios-shortcut-copy="header"
-            onClick={() => void handleCopyText('header', SHORTCUT_TOKEN_HEADER_NAME)}
-            className="ab-btn ab-btn-secondary text-[11px] h-8 px-2.5 shrink-0 inline-flex items-center gap-1"
-          >
-            {copiedField === 'header' ? (
-              <Check className="w-3.5 h-3.5 text-emerald-500" aria-hidden="true" />
-            ) : (
-              <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-            )}
-            <span>{t(copiedField === 'header' ? 'common.copied' : 'common.copy')}</span>
-          </button>
+          <AccessibleCopyButton
+            text={SHORTCUT_TOKEN_HEADER_NAME}
+            idleIcon={<Copy className="w-3.5 h-3.5" aria-hidden="true" />}
+            copiedIcon={copiedIcon}
+            className={copyButtonClassName}
+          />
         </div>
 
         {/* Shortcut Token */}
         <div
           className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 border"
           style={{
-            borderColor: 'var(--border-subtle, var(--border))',
-            backgroundColor: 'var(--surface-sunken, rgba(0,0,0,0.03))',
+            borderColor: 'var(--border)',
+            backgroundColor: 'var(--surface-alt)',
           }}
         >
           <div className="min-w-0">
@@ -218,8 +284,10 @@ export const IosShortcutGuide: React.FC<IosShortcutGuideProps> = ({
             </div>
             <code
               data-ios-shortcut-token-value="true"
-              className="block text-[11px] font-mono truncate"
-              style={{ color: tokenError ? 'var(--text-danger, #dc2626)' : 'var(--text-primary)' }}
+              className={`block text-[11px] font-mono ${tokenError && !isMintingToken ? 'break-words leading-snug' : 'truncate'}`}
+              style={{
+                color: tokenError && !isMintingToken ? 'var(--status-danger-text)' : 'var(--text-primary)',
+              }}
             >
               {isMintingToken
                 ? t('app.iosShortcutTokenLoading')
@@ -232,39 +300,45 @@ export const IosShortcutGuide: React.FC<IosShortcutGuideProps> = ({
             {tokenError ? (
               !isUnavailable && (
                 <button
+                  ref={retryButtonRef}
                   type="button"
                   data-ios-shortcut-retry="true"
-                  onClick={() => void mintToken()}
-                  disabled={isMintingToken || disabled}
-                  className="ab-btn ab-btn-secondary text-[11px] h-8 px-2.5 shrink-0"
+                  data-testid="ios-shortcut-retry-token"
+                  onClick={handleMintTokenAction}
+                  disabled={tokenActionState.disabled}
+                  aria-disabled={tokenActionState['aria-disabled']}
+                  aria-busy={tokenActionState['aria-busy']}
+                  className={`ab-btn ab-btn-ghost text-[11px] h-8 px-2.5 shrink-0 ${tokenActionState.isBusyOnly ? 'opacity-60 cursor-wait' : ''}`}
                 >
                   {t('common.retry')}
                 </button>
               )
             ) : (
               <>
-                <button
-                  type="button"
-                  data-ios-shortcut-copy="token"
-                  onClick={() => void handleCopyText('token', shortcutToken)}
+                <AccessibleCopyButton
+                  buttonRef={tokenCopyButtonRef}
+                  data-testid="ios-shortcut-copy-token"
+                  statusTestId="ios-shortcut-copy-token-status"
+                  text={shortcutToken}
                   disabled={!shortcutToken || isMintingToken}
-                  className="ab-btn ab-btn-secondary text-[11px] h-8 px-2.5 shrink-0 inline-flex items-center gap-1"
-                >
-                  {copiedField === 'token' ? (
-                    <Check className="w-3.5 h-3.5 text-emerald-500" aria-hidden="true" />
-                  ) : (
-                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                  )}
-                  <span>{t(copiedField === 'token' ? 'common.copied' : 'common.copy')}</span>
-                </button>
+                  idleLabel={t('app.iosShortcutCopyToken')}
+                  copiedStatusMessage={t('app.iosShortcutTokenCopied')}
+                  idleIcon={<Copy className="w-3.5 h-3.5" aria-hidden="true" />}
+                  copiedIcon={copiedIcon}
+                  className={copyButtonClassName}
+                />
                 <button
+                  ref={refreshButtonRef}
                   type="button"
                   data-ios-shortcut-refresh="true"
-                  onClick={() => void mintToken()}
-                  disabled={isMintingToken || disabled}
+                  data-testid="ios-shortcut-refresh-token"
+                  onClick={handleMintTokenAction}
+                  disabled={tokenActionState.disabled}
+                  aria-disabled={tokenActionState['aria-disabled']}
+                  aria-busy={tokenActionState['aria-busy']}
                   aria-label={t('common.refresh')}
                   title={t('common.refresh')}
-                  className="w-8 h-8 rounded-lg flex items-center justify-center transition-colors hover:bg-black/5 dark:hover:bg-white/10"
+                  className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors hover:bg-black/5 dark:hover:bg-white/10 ${tokenActionState.isBusyOnly ? 'opacity-60 cursor-wait' : ''}`}
                   style={{ color: 'var(--text-secondary)' }}
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${isMintingToken ? 'animate-spin' : ''}`} aria-hidden="true" />
@@ -278,8 +352,8 @@ export const IosShortcutGuide: React.FC<IosShortcutGuideProps> = ({
         <div
           className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 border"
           style={{
-            borderColor: 'var(--border-subtle, var(--border))',
-            backgroundColor: 'var(--surface-sunken, rgba(0,0,0,0.03))',
+            borderColor: 'var(--border)',
+            backgroundColor: 'var(--surface-alt)',
           }}
         >
           <div className="min-w-0">
@@ -290,19 +364,12 @@ export const IosShortcutGuide: React.FC<IosShortcutGuideProps> = ({
               {SHORTCUT_UPLOAD_FIELD_NAME}
             </code>
           </div>
-          <button
-            type="button"
-            data-ios-shortcut-copy="field"
-            onClick={() => void handleCopyText('field', SHORTCUT_UPLOAD_FIELD_NAME)}
-            className="ab-btn ab-btn-secondary text-[11px] h-8 px-2.5 shrink-0 inline-flex items-center gap-1"
-          >
-            {copiedField === 'field' ? (
-              <Check className="w-3.5 h-3.5 text-emerald-500" aria-hidden="true" />
-            ) : (
-              <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-            )}
-            <span>{t(copiedField === 'field' ? 'common.copied' : 'common.copy')}</span>
-          </button>
+          <AccessibleCopyButton
+            text={SHORTCUT_UPLOAD_FIELD_NAME}
+            idleIcon={<Copy className="w-3.5 h-3.5" aria-hidden="true" />}
+            copiedIcon={copiedIcon}
+            className={copyButtonClassName}
+          />
         </div>
       </div>
 
@@ -316,8 +383,8 @@ export const IosShortcutGuide: React.FC<IosShortcutGuideProps> = ({
         data-ios-shortcut-advanced="true"
         className="rounded-lg border px-2.5 py-2"
         style={{
-          borderColor: 'var(--border-subtle, var(--border))',
-          backgroundColor: 'var(--surface-sunken, rgba(0,0,0,0.02))',
+          borderColor: 'var(--border)',
+          backgroundColor: 'var(--surface-alt)',
         }}
       >
         <summary
@@ -327,7 +394,7 @@ export const IosShortcutGuide: React.FC<IosShortcutGuideProps> = ({
           <span>{t('app.iosShortcutAdvancedTitle')}</span>
           <ChevronDown className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
         </summary>
-        <p className="text-[11px] leading-snug mt-2" style={{ color: 'var(--text-tertiary)' }}>
+        <p className="text-[11px] leading-snug mt-2" style={{ color: 'var(--text-secondary)' }}>
           {t('app.iosShortcutAdvancedDesc')}
         </p>
       </details>
@@ -396,7 +463,7 @@ export const IosShortcutToolsCard: React.FC<IosShortcutToolsCardProps> = ({
           id={panelId}
           data-ios-shortcut-guide="true"
           className="pt-3 border-t"
-          style={{ borderColor: 'var(--border-subtle, var(--border))' }}
+          style={{ borderColor: 'var(--border)' }}
         >
           <IosShortcutGuide
             capabilities={capabilities}
