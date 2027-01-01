@@ -22,8 +22,10 @@ const DEFAULT_POLL_INTERVAL_MS = 5000;
 const DEFAULT_FALLBACK_POLL_INTERVAL_MS = 60000;
 const DEFAULT_REFRESH_DEBOUNCE_MS = 50;
 const REQUEST_TIMEOUT_MS = 3000;
+const HOST_STAGE_TIMEOUT_MS = 30000;
 const DEFAULT_FEEDBACK_DURATION_MS = 6000;
-const TRAY_PROTOCOL_VERSION = 3;
+const TRAY_PROTOCOL_VERSION = 4;
+const MAX_DROP_INPUT_PATHS = 500;
 const MAX_VISIBLE_PEERS = 3;
 const MAX_VISIBLE_PEERS_FLAT = MAX_VISIBLE_PEERS;
 const MAX_VISIBLE_PEERS_SUBMENU = 12;
@@ -122,6 +124,7 @@ function parseHelperCapabilities(msg) {
     submenu: false,
     globalRevokeHotkey: false,
     statusBadge: false,
+    dragDrop: false,
   };
   if (msg && typeof msg === 'object') {
     if (msg.capabilities && typeof msg.capabilities === 'object') {
@@ -129,7 +132,8 @@ function parseHelperCapabilities(msg) {
       const hasGlobalHotkey =
         typeof msg.capabilities.globalRevokeHotkey === 'boolean';
       const hasStatusBadge = typeof msg.capabilities.statusBadge === 'boolean';
-      if (hasSubmenu || hasGlobalHotkey || hasStatusBadge) {
+      const hasDragDrop = typeof msg.capabilities.dragDrop === 'boolean';
+      if (hasSubmenu || hasGlobalHotkey || hasStatusBadge || hasDragDrop) {
         return {
           submenu: hasSubmenu
             ? msg.capabilities.submenu
@@ -138,6 +142,7 @@ function parseHelperCapabilities(msg) {
             ? msg.capabilities.globalRevokeHotkey
             : false,
           statusBadge: hasStatusBadge ? msg.capabilities.statusBadge : false,
+          dragDrop: hasDragDrop ? msg.capabilities.dragDrop : false,
         };
       }
     }
@@ -758,6 +763,7 @@ function createTrayController(options = {}) {
     sendToDevice = null,
     getHostName = null,
     shareClipboardText = null,
+    stageHostPaths = null,
     updateHostClipboardSync = null,
     updateRoomClipboard = null,
     revokeRemoteInput = null,
@@ -804,6 +810,7 @@ function createTrayController(options = {}) {
     submenu: false,
     globalRevokeHotkey: false,
     statusBadge: false,
+    dragDrop: false,
   };
 
   function warnOnce(message) {
@@ -1697,6 +1704,164 @@ function createTrayController(options = {}) {
     }
   }
 
+  async function handleDrop(msg) {
+    if (stopped || !msg || typeof msg !== 'object') return;
+    const port = getActivePort();
+    let token = null;
+
+    try {
+      if (msg.oversized === true) {
+        setFeedback('Dropped payload is too large');
+        return;
+      }
+
+      const rawPaths = Array.isArray(msg.paths) ? msg.paths : [];
+      const paths = rawPaths.filter(
+        (entry) => typeof entry === 'string' && entry.trim().length > 0,
+      );
+      if (paths.length > 0) {
+        if (paths.length > MAX_DROP_INPUT_PATHS) {
+          setFeedback(`Too many items dropped (max ${MAX_DROP_INPUT_PATHS})`);
+          return;
+        }
+        let stageRes;
+        if (typeof stageHostPaths === 'function') {
+          stageRes = await stageHostPaths(paths);
+        } else {
+          token = readTokenForPort(port);
+          if (!token) {
+            warnActionFailure('drop', 'missing_host_token');
+            setFeedback('Host auth token unavailable');
+            return;
+          }
+          stageRes = await requestLocalApi({
+            port,
+            method: 'POST',
+            pathname: '/api/host/stage',
+            token,
+            body: { paths },
+            timeoutMs: HOST_STAGE_TIMEOUT_MS,
+          });
+        }
+        if (!stageRes || !stageRes.ok) {
+          const rawErr =
+            typeof stageRes?.data?.error === 'string'
+              ? stageRes.data.error
+              : '';
+          warnActionFailure(
+            'drop',
+            'stage_failed',
+            rawErr || `status=${stageRes?.status || 0}`,
+          );
+          if (/symbolic links/i.test(rawErr)) {
+            setFeedback('Symlinks cannot be shared');
+          } else if (/hidden/i.test(rawErr)) {
+            setFeedback('Hidden files cannot be shared');
+          } else if (/overlaps.*vault/i.test(rawErr)) {
+            setFeedback('Item is already in AirBridge vault');
+          } else if (/traversal|absolute/i.test(rawErr)) {
+            setFeedback('Invalid file path dropped');
+          } else if (/too many paths/i.test(rawErr)) {
+            setFeedback(`Too many items dropped (max ${MAX_DROP_INPUT_PATHS})`);
+          } else if (/staging limit exceeded/i.test(rawErr)) {
+            setFeedback('Too many files in drop');
+          } else if (/no transferable files/i.test(rawErr)) {
+            setFeedback('No transferable files found');
+          } else if (/not found/i.test(rawErr)) {
+            setFeedback('Dropped file not found');
+          } else {
+            setFeedback('Failed to share dropped items');
+          }
+          return;
+        }
+
+        const stagedFiles = Array.isArray(stageRes.data?.files)
+          ? stageRes.data.files
+          : [];
+        const skippedFiles = Array.isArray(stageRes.data?.skippedFiles)
+          ? stageRes.data.skippedFiles
+          : [];
+        if (stagedFiles.length === 1) {
+          setFeedback(`Shared ${stagedFiles[0].name || 'file'}`);
+        } else if (stagedFiles.length > 1) {
+          setFeedback(`Shared ${stagedFiles.length} files`);
+        } else if (skippedFiles.length === 1) {
+          setFeedback(`Skipped existing ${skippedFiles[0].name || 'file'}`);
+        } else if (skippedFiles.length > 1) {
+          setFeedback(`Skipped ${skippedFiles.length} existing files`);
+        } else {
+          setFeedback('No transferable files found');
+        }
+        return;
+      }
+
+      const rawUrls = Array.isArray(msg.urls) ? msg.urls : [];
+      const urls = rawUrls
+        .filter((entry) => typeof entry === 'string')
+        .map((entry) => entry.trim())
+        .filter((entry) => entry.length > 0);
+      const fromUrls = urls.length > 0;
+      const rawText = typeof msg.text === 'string' ? msg.text : '';
+      const payloadText = fromUrls ? urls.join('\n') : rawText;
+
+      if (payloadText.trim().length > 0) {
+        if (hasInProcessSnapshot) {
+          await readInProcessSnapshot();
+        }
+        if (lastInfo?.roomSettings?.allowClipboard === false) {
+          setFeedback('Room clipboard sync is disabled');
+          return;
+        }
+        if (Buffer.byteLength(payloadText, 'utf8') > MAX_CLIPBOARD_TEXT_BYTES) {
+          setFeedback('Dropped text is too large');
+          return;
+        }
+        if (typeof shareClipboardText === 'function') {
+          await shareClipboardText(payloadText);
+          setFeedback(
+            fromUrls ? 'Shared link to clipboard' : 'Shared text to clipboard',
+          );
+          return;
+        }
+        token = readTokenForPort(port);
+        if (!token) {
+          warnActionFailure('drop', 'missing_host_token');
+          setFeedback('Host auth token unavailable');
+          return;
+        }
+        const clipRes = await requestLocalApi({
+          port,
+          method: 'POST',
+          pathname: '/api/clipboard',
+          token,
+          body: { text: payloadText },
+        });
+        if (!clipRes || !clipRes.ok) {
+          warnActionFailure(
+            'drop',
+            'clipboard_api_error',
+            `status=${clipRes?.status || 0}`,
+          );
+          setFeedback('Failed to share dropped text');
+          return;
+        }
+        setFeedback(
+          fromUrls ? 'Shared link to clipboard' : 'Shared text to clipboard',
+        );
+        return;
+      }
+
+      setFeedback('Nothing to share');
+    } catch (err) {
+      warnActionFailure(
+        'drop',
+        'unexpected_error',
+        sanitizeLogDetail(err, [token, lastInfo?.officeSecurity?.pin]),
+      );
+      setFeedback('Failed to share dropped items');
+    }
+  }
+
   function handleStdoutData(chunk) {
     stdoutBuffer += String(chunk || '');
     let newlineIdx = stdoutBuffer.indexOf('\n');
@@ -1730,6 +1895,10 @@ function createTrayController(options = {}) {
         stop();
       } else if (msg.type === 'action' && typeof msg.id === 'string') {
         void handleAction(msg.id);
+      } else if (msg.type === 'drop') {
+        if (helperCapabilities.dragDrop) {
+          void handleDrop(msg);
+        }
       }
     }
   }

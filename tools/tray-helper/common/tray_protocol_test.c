@@ -181,7 +181,7 @@ static void test_parse_command_end_to_end(void) {
 }
 
 static void test_v3_remote_input_active_and_v2_compat(void) {
-  assert(TRAY_PROTOCOL_VERSION == 3);
+  assert(TRAY_PROTOCOL_VERSION == 4);
 
   // v3 update with remoteInputActive=true and revoke_remote_input action
   {

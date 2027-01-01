@@ -630,6 +630,37 @@ func main() {
 						refresh:       tm.Refresh,
 					})
 				},
+				OnDrop: func(evt tray.DropEvent) {
+					tm := trayMgrPtr.Load()
+					handleTrayDrop(evt, trayDropDeps{
+						stagePaths: func(paths []string) (vault.StageResult, error) {
+							activeStore, release := api.AcquireStore()
+							defer release()
+							policy := state.NormalizeCollisionPolicy(st.RoomSettings().CollisionPolicy)
+							return activeStore.StageLocalPaths(paths, policy)
+						},
+						broadcastFilesUploaded: func(files []vault.StagedFile) {
+							hb.Broadcast(map[string]any{
+								"type":  "files_uploaded",
+								"files": files,
+							})
+						},
+						roomAllowClipboard: func() bool {
+							return st.RoomSettings().AllowClipboard
+						},
+						shareClipboardText: func(text string) {
+							clipWatcher.SetLastText(text)
+							item := st.NewTextClip(text, info.Hostname, "", 0)
+							st.AddClipboard(item)
+							historyWriter.MarkDirty()
+							hb.Broadcast(map[string]any{
+								"type":    "clipboard_sync",
+								"payload": item,
+							})
+						},
+						setFeedback: tm.SetFeedback,
+					})
+				},
 			})
 			trayMgrPtr.Store(trayMgr)
 			if trayMgr.Start(cleanupCtx) {
@@ -1062,4 +1093,124 @@ func handleTrayRingPeer(actionID string, deps trayActionDeps, setFeedback func(s
 		return
 	}
 	setFeedback(fmt.Sprintf("Ringing %s...", displayName))
+}
+
+type trayDropDeps struct {
+	stagePaths             func(paths []string) (vault.StageResult, error)
+	broadcastFilesUploaded func(files []vault.StagedFile)
+	roomAllowClipboard     func() bool
+	shareClipboardText     func(text string)
+	setFeedback            func(msg string)
+}
+
+func formatTrayStageError(err error) string {
+	switch {
+	case errors.Is(err, vault.ErrSymlinkForbidden):
+		return "Symlinks cannot be shared"
+	case errors.Is(err, vault.ErrHiddenPathForbidden):
+		return "Hidden files cannot be shared"
+	case errors.Is(err, vault.ErrPathTraversal), errors.Is(err, vault.ErrRelativePath):
+		return "Invalid file path dropped"
+	case errors.Is(err, vault.ErrVaultOverlap):
+		return "Item is already in AirBridge vault"
+	case errors.Is(err, vault.ErrTooManyStageInputs):
+		return fmt.Sprintf("Too many items dropped (max %d)", vault.MaxStageInputPaths)
+	case errors.Is(err, vault.ErrStageLimitExceeded):
+		return fmt.Sprintf("Too many files in drop (max %d)", vault.MaxStageFiles)
+	case errors.Is(err, vault.ErrNoTransferableFiles):
+		return "No transferable files found"
+	case errors.Is(err, vault.ErrNotFound):
+		return "Dropped file not found"
+	default:
+		return "Failed to share dropped items"
+	}
+}
+
+func handleTrayDrop(evt tray.DropEvent, deps trayDropDeps) {
+	setFeedback := func(msg string) {
+		if deps.setFeedback != nil {
+			deps.setFeedback(msg)
+		}
+	}
+
+	if evt.Oversized {
+		setFeedback("Dropped payload is too large")
+		return
+	}
+
+	cleanPaths := make([]string, 0, len(evt.Paths))
+	for _, p := range evt.Paths {
+		if strings.TrimSpace(p) != "" {
+			cleanPaths = append(cleanPaths, p)
+		}
+	}
+	if len(cleanPaths) > 0 {
+		if deps.stagePaths == nil {
+			setFeedback("File staging unavailable")
+			return
+		}
+		res, err := deps.stagePaths(cleanPaths)
+		if err != nil {
+			log.Printf("warning: tray drop staging failed: %v", err)
+			setFeedback(formatTrayStageError(err))
+			return
+		}
+		if len(res.Files) > 0 {
+			if deps.broadcastFilesUploaded != nil {
+				deps.broadcastFilesUploaded(res.Files)
+			}
+			if len(res.Files) == 1 {
+				setFeedback(fmt.Sprintf("Shared %s", res.Files[0].Name))
+			} else {
+				setFeedback(fmt.Sprintf("Shared %d files", len(res.Files)))
+			}
+			return
+		}
+		if len(res.SkippedFiles) > 0 {
+			if len(res.SkippedFiles) == 1 {
+				setFeedback(fmt.Sprintf("Skipped existing %s", res.SkippedFiles[0].Name))
+			} else {
+				setFeedback(fmt.Sprintf("Skipped %d existing files", len(res.SkippedFiles)))
+			}
+			return
+		}
+		setFeedback("No transferable files found")
+		return
+	}
+
+	cleanURLs := make([]string, 0, len(evt.URLs))
+	for _, rawURL := range evt.URLs {
+		if trimmed := strings.TrimSpace(rawURL); trimmed != "" {
+			cleanURLs = append(cleanURLs, trimmed)
+		}
+	}
+	fromURLs := len(cleanURLs) > 0
+	text := evt.Text
+	if fromURLs {
+		text = strings.Join(cleanURLs, "\n")
+	}
+
+	if strings.TrimSpace(text) != "" {
+		if deps.roomAllowClipboard != nil && !deps.roomAllowClipboard() {
+			setFeedback("Room clipboard sync is disabled")
+			return
+		}
+		if len(text) > state.MaxClipboardBytes {
+			setFeedback("Dropped text is too large")
+			return
+		}
+		if deps.shareClipboardText == nil {
+			setFeedback("Clipboard sharing unavailable")
+			return
+		}
+		deps.shareClipboardText(text)
+		if fromURLs {
+			setFeedback("Shared link to clipboard")
+		} else {
+			setFeedback("Shared text to clipboard")
+		}
+		return
+	}
+
+	setFeedback("Nothing to share")
 }

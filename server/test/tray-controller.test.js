@@ -428,13 +428,18 @@ describe('buildTrayMenuModel', () => {
     );
     assert.equal(MAX_VISIBLE_PEERS_FLAT, 3);
     assert.equal(MAX_VISIBLE_PEERS_SUBMENU, 12);
-    assert.equal(TRAY_PROTOCOL_VERSION, 3);
+    assert.equal(TRAY_PROTOCOL_VERSION, 4);
   });
 
-  it('negotiates helper capabilities from ready payloads safely including v3 and v2 fallback', () => {
+  it('negotiates helper capabilities from ready payloads safely including v4, v3, and v2 fallback', () => {
     assert.deepEqual(
       parseHelperCapabilities({ type: 'ready', backend: 'nsstatusbar' }),
-      { submenu: false, globalRevokeHotkey: false, statusBadge: false },
+      {
+        submenu: false,
+        globalRevokeHotkey: false,
+        statusBadge: false,
+        dragDrop: false,
+      },
     );
     assert.deepEqual(
       parseHelperCapabilities({
@@ -443,7 +448,12 @@ describe('buildTrayMenuModel', () => {
         protocolVersion: 2,
         capabilities: { submenu: true },
       }),
-      { submenu: true, globalRevokeHotkey: false, statusBadge: false },
+      {
+        submenu: true,
+        globalRevokeHotkey: false,
+        statusBadge: false,
+        dragDrop: false,
+      },
     );
     assert.deepEqual(
       parseHelperCapabilities({
@@ -452,7 +462,12 @@ describe('buildTrayMenuModel', () => {
         protocolVersion: 2,
         capabilities: { submenu: false },
       }),
-      { submenu: false, globalRevokeHotkey: false, statusBadge: false },
+      {
+        submenu: false,
+        globalRevokeHotkey: false,
+        statusBadge: false,
+        dragDrop: false,
+      },
     );
     assert.deepEqual(
       parseHelperCapabilities({
@@ -460,7 +475,12 @@ describe('buildTrayMenuModel', () => {
         backend: 'shell_notify_icon',
         protocolVersion: 2,
       }),
-      { submenu: true, globalRevokeHotkey: false, statusBadge: false },
+      {
+        submenu: true,
+        globalRevokeHotkey: false,
+        statusBadge: false,
+        dragDrop: false,
+      },
     );
     assert.deepEqual(
       parseHelperCapabilities({
@@ -473,7 +493,12 @@ describe('buildTrayMenuModel', () => {
           statusBadge: true,
         },
       }),
-      { submenu: true, globalRevokeHotkey: true, statusBadge: true },
+      {
+        submenu: true,
+        globalRevokeHotkey: true,
+        statusBadge: true,
+        dragDrop: false,
+      },
     );
     assert.deepEqual(
       parseHelperCapabilities({
@@ -486,7 +511,44 @@ describe('buildTrayMenuModel', () => {
           statusBadge: true,
         },
       }),
-      { submenu: true, globalRevokeHotkey: false, statusBadge: true },
+      {
+        submenu: true,
+        globalRevokeHotkey: false,
+        statusBadge: true,
+        dragDrop: false,
+      },
+    );
+    assert.deepEqual(
+      parseHelperCapabilities({
+        type: 'ready',
+        backend: 'nsstatusbar',
+        protocolVersion: 4,
+        capabilities: {
+          submenu: true,
+          globalRevokeHotkey: true,
+          statusBadge: true,
+          dragDrop: true,
+        },
+      }),
+      {
+        submenu: true,
+        globalRevokeHotkey: true,
+        statusBadge: true,
+        dragDrop: true,
+      },
+    );
+    assert.deepEqual(
+      parseHelperCapabilities({
+        type: 'ready',
+        backend: 'shell_notify_icon',
+        protocolVersion: 4,
+      }),
+      {
+        submenu: true,
+        globalRevokeHotkey: false,
+        statusBadge: false,
+        dragDrop: false,
+      },
     );
   });
 
@@ -585,6 +647,7 @@ describe('createTrayController v3 remote input revoke and runtime capability fal
         submenu: true,
         globalRevokeHotkey: true,
         statusBadge: true,
+        dragDrop: false,
       });
       const activeUpdate =
         fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
@@ -608,6 +671,7 @@ describe('createTrayController v3 remote input revoke and runtime capability fal
         submenu: true,
         globalRevokeHotkey: false,
         statusBadge: true,
+        dragDrop: false,
       });
       assert.equal(controller.isReady(), true);
 
@@ -1336,11 +1400,12 @@ int main(void) {
       assert.deepEqual(readyEvt, {
         type: 'ready',
         backend: 'appindicator',
-        protocolVersion: 3,
+        protocolVersion: 4,
         capabilities: {
           submenu: true,
           globalRevokeHotkey: false,
           statusBadge: false,
+          dragDrop: false,
         },
       });
       const actionEvt = JSON.parse(lines[1]);
@@ -1851,6 +1916,7 @@ describe('createTrayController event-driven in-process updates and coalescing', 
         submenu: false,
         globalRevokeHotkey: false,
         statusBadge: false,
+        dragDrop: false,
       });
       const initialCmd =
         fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
@@ -1866,6 +1932,7 @@ describe('createTrayController event-driven in-process updates and coalescing', 
         submenu: false,
         globalRevokeHotkey: false,
         statusBadge: false,
+        dragDrop: false,
       });
       const legacyCmd =
         fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
@@ -1886,6 +1953,7 @@ describe('createTrayController event-driven in-process updates and coalescing', 
         submenu: true,
         globalRevokeHotkey: false,
         statusBadge: false,
+        dragDrop: false,
       });
       let latest =
         fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
@@ -2479,5 +2547,204 @@ describe('flat peer controls, 63-byte action IDs, PIN redaction, and clipboard s
       },
     });
     assert.deepEqual(linuxOk, { status: 'ok', text: 'copied snippet' });
+  });
+
+  it('gates v4 drop events on dragDrop capability, stages files, shares URLs/text, and rejects unsafe drops without opening browser', async () => {
+    const fakeProc = createFakeTrayProcess();
+    const apiCalls = [];
+    const sharedClips = [];
+    let openBrowserCalls = 0;
+    const waitTick = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+    const controller = createTrayController({
+      getPort: () => 5050,
+      platform: 'darwin',
+      arch: 'arm64',
+      env: {},
+      argv: ['--hidden'],
+      helperPath: '/tmp/fake-airbridge-tray',
+      pollIntervalMs: 0,
+      refreshDebounceMs: 0,
+      feedbackDurationMs: 0,
+      getHostToken: () => 'host-secret-token',
+      getStateSnapshot: () => ({
+        port: 5050,
+        url: 'http://192.168.1.42:5050',
+        connectedCount: 1,
+        peers: [{ id: 'p1', name: 'iPhone', os: 'iOS' }],
+        roomSettings: { allowClipboard: true },
+        hostClipboardSync: { paused: false, excludePasswords: true },
+      }),
+      getAutostartStatus: () => ({ enabled: false }),
+      shareClipboardText: async (text) => {
+        sharedClips.push(text);
+      },
+      openUrlImpl: () => {
+        openBrowserCalls += 1;
+      },
+      requestLocalApi: async (req) => {
+        apiCalls.push(req);
+        if (req.pathname === '/api/host/stage') {
+          const first = req.body.paths[0];
+          if (first.includes('symlink')) {
+            return {
+              ok: false,
+              status: 403,
+              data: { error: 'Access denied: symbolic links are not allowed' },
+            };
+          }
+          if (first.includes('.secret')) {
+            return {
+              ok: false,
+              status: 403,
+              data: {
+                error:
+                  'Access denied: hidden dot-prefixed paths are not allowed',
+              },
+            };
+          }
+          return {
+            ok: true,
+            status: 200,
+            data: {
+              success: true,
+              files: req.body.paths.map((p) => ({
+                name: path.basename(p),
+                relativePath: path.basename(p),
+              })),
+            },
+          };
+        }
+        return { ok: true, status: 200, data: {} };
+      },
+      spawnImpl: () => fakeProc,
+      logger: { warn: () => {} },
+    });
+
+    try {
+      assert.equal(controller.start().started, true);
+
+      // Drop before dragDrop capability is negotiated must be ignored.
+      fakeProc.emitEvent({
+        type: 'ready',
+        backend: 'nsstatusbar',
+        protocolVersion: 3,
+        capabilities: { submenu: true },
+      });
+      fakeProc.emitEvent({ type: 'drop', paths: ['/tmp/ignored.txt'] });
+      await waitTick();
+      assert.equal(apiCalls.length, 0);
+
+      // Negotiate v4 with dragDrop: true.
+      fakeProc.emitEvent({
+        type: 'ready',
+        backend: 'nsstatusbar',
+        protocolVersion: 4,
+        capabilities: {
+          submenu: true,
+          globalRevokeHotkey: true,
+          statusBadge: true,
+          dragDrop: true,
+        },
+      });
+      await waitTick();
+
+      // 1. Single file drop -> POST /api/host/stage with host token.
+      fakeProc.emitEvent({
+        type: 'drop',
+        paths: ['/Users/alice/notes.pdf'],
+      });
+      await waitTick();
+      assert.equal(apiCalls.length, 1);
+      assert.equal(apiCalls[0].pathname, '/api/host/stage');
+      assert.equal(apiCalls[0].token, 'host-secret-token');
+      assert.deepEqual(apiCalls[0].body, {
+        paths: ['/Users/alice/notes.pdf'],
+      });
+      const latestAfterFile = fakeProc.receivedCommands.at(-1);
+      assert.match(
+        latestAfterFile.items.find((i) => i.id === 'status_header').label,
+        /Shared notes\.pdf/,
+      );
+
+      // 2. Web URL drop -> shareClipboardText.
+      fakeProc.emitEvent({
+        type: 'drop',
+        urls: ['https://example.com/docs'],
+      });
+      await waitTick();
+      assert.deepEqual(sharedClips, ['https://example.com/docs']);
+      const latestAfterUrl = fakeProc.receivedCommands.at(-1);
+      assert.match(
+        latestAfterUrl.items.find((i) => i.id === 'status_header').label,
+        /Shared link to clipboard/,
+      );
+
+      // 3. Plain text drop -> shareClipboardText.
+      fakeProc.emitEvent({
+        type: 'drop',
+        text: 'selected snippet',
+      });
+      await waitTick();
+      assert.deepEqual(sharedClips, [
+        'https://example.com/docs',
+        'selected snippet',
+      ]);
+      const latestAfterText = fakeProc.receivedCommands.at(-1);
+      assert.match(
+        latestAfterText.items.find((i) => i.id === 'status_header').label,
+        /Shared text to clipboard/,
+      );
+
+      // 4. Symlink rejection -> transient feedback.
+      fakeProc.emitEvent({
+        type: 'drop',
+        paths: ['/tmp/symlink.txt'],
+      });
+      await waitTick();
+      const latestAfterSymlink = fakeProc.receivedCommands.at(-1);
+      assert.match(
+        latestAfterSymlink.items.find((i) => i.id === 'status_header').label,
+        /Symlinks cannot be shared/,
+      );
+
+      // 5. Hidden file rejection -> transient feedback.
+      fakeProc.emitEvent({
+        type: 'drop',
+        paths: ['/tmp/.secret'],
+      });
+      await waitTick();
+      const latestAfterHidden = fakeProc.receivedCommands.at(-1);
+      assert.match(
+        latestAfterHidden.items.find((i) => i.id === 'status_header').label,
+        /Hidden files cannot be shared/,
+      );
+
+      // 6. Oversized payload flag and oversized text -> rejected safely.
+      fakeProc.emitEvent({ type: 'drop', oversized: true });
+      await waitTick();
+      const latestAfterOversizedFlag = fakeProc.receivedCommands.at(-1);
+      assert.match(
+        latestAfterOversizedFlag.items.find((i) => i.id === 'status_header')
+          .label,
+        /Dropped payload is too large/,
+      );
+
+      fakeProc.emitEvent({
+        type: 'drop',
+        text: 'x'.repeat(MAX_CLIPBOARD_TEXT_BYTES + 1),
+      });
+      await waitTick();
+      const latestAfterOversizedText = fakeProc.receivedCommands.at(-1);
+      assert.match(
+        latestAfterOversizedText.items.find((i) => i.id === 'status_header')
+          .label,
+        /Dropped text is too large/,
+      );
+      assert.equal(sharedClips.length, 2);
+      assert.equal(openBrowserCalls, 0);
+    } finally {
+      controller.stop();
+    }
   });
 });

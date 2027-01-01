@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,6 +25,7 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/persist"
 	"github.com/ursishant/airbridge/server-go/internal/state"
 	"github.com/ursishant/airbridge/server-go/internal/tray"
+	"github.com/ursishant/airbridge/server-go/internal/vault"
 	"github.com/ursishant/airbridge/server-go/internal/ws"
 )
 
@@ -852,5 +855,97 @@ func TestTrayExcludesHostClientsFromPeerListAndClipboardSend(t *testing.T) {
 	}
 	if threeMenu.Items[peersIdx+4].Type != "separator" {
 		t.Fatalf("expected no overflow row for 3 remote peers + 1 host tab, got %+v", threeMenu.Items[peersIdx+4])
+	}
+}
+
+func TestHandleTrayDropStagesFilesSharesClipboardAndRejectsUnsafePayloads(t *testing.T) {
+	vaultDir := t.TempDir()
+	srcDir := t.TempDir()
+	store, err := vault.Open(vaultDir)
+	if err != nil {
+		t.Fatalf("vault.Open: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	filePath := filepath.Join(srcDir, "slides.pdf")
+	if err := os.WriteFile(filePath, []byte("pdf-bytes"), 0o644); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	hiddenPath := filepath.Join(srcDir, ".env")
+	if err := os.WriteFile(hiddenPath, []byte("SECRET=1"), 0o644); err != nil {
+		t.Fatalf("write hidden: %v", err)
+	}
+	symlinkPath := filepath.Join(srcDir, "alias.pdf")
+	if err := os.Symlink(filePath, symlinkPath); err != nil {
+		t.Fatalf("create symlink: %v", err)
+	}
+
+	var feedback string
+	var broadcasted []vault.StagedFile
+	var sharedClips []string
+	deps := trayDropDeps{
+		stagePaths: func(paths []string) (vault.StageResult, error) {
+			return store.StageLocalPaths(paths, "auto_suffix")
+		},
+		broadcastFilesUploaded: func(files []vault.StagedFile) {
+			broadcasted = append(broadcasted, files...)
+		},
+		roomAllowClipboard: func() bool { return true },
+		shareClipboardText: func(text string) {
+			sharedClips = append(sharedClips, text)
+		},
+		setFeedback: func(msg string) { feedback = msg },
+	}
+
+	// 1. Valid file drop stages into vault and broadcasts files_uploaded.
+	handleTrayDrop(tray.DropEvent{Paths: []string{filePath}}, deps)
+	if len(broadcasted) != 1 || broadcasted[0].Name != "slides.pdf" {
+		t.Fatalf("expected slides.pdf broadcast, got %+v", broadcasted)
+	}
+	if feedback != "Shared slides.pdf" {
+		t.Fatalf("unexpected file drop feedback: %q", feedback)
+	}
+
+	// 2. Web URL drop shares to room clipboard.
+	handleTrayDrop(tray.DropEvent{URLs: []string{"https://airbridge.local/demo"}}, deps)
+	if len(sharedClips) != 1 || sharedClips[0] != "https://airbridge.local/demo" {
+		t.Fatalf("expected URL shared to clipboard, got %+v", sharedClips)
+	}
+	if feedback != "Shared link to clipboard" {
+		t.Fatalf("unexpected URL drop feedback: %q", feedback)
+	}
+
+	// 3. Plain text drop shares to room clipboard.
+	handleTrayDrop(tray.DropEvent{Text: "hello from macos"}, deps)
+	if len(sharedClips) != 2 || sharedClips[1] != "hello from macos" {
+		t.Fatalf("expected text shared to clipboard, got %+v", sharedClips)
+	}
+	if feedback != "Shared text to clipboard" {
+		t.Fatalf("unexpected text drop feedback: %q", feedback)
+	}
+
+	// 4. Symlink drop fails safely with transient feedback.
+	handleTrayDrop(tray.DropEvent{Paths: []string{symlinkPath}}, deps)
+	if feedback != "Symlinks cannot be shared" {
+		t.Fatalf("expected symlink rejection feedback, got %q", feedback)
+	}
+
+	// 5. Hidden file drop fails safely with transient feedback.
+	handleTrayDrop(tray.DropEvent{Paths: []string{hiddenPath}}, deps)
+	if feedback != "Hidden files cannot be shared" {
+		t.Fatalf("expected hidden file rejection feedback, got %q", feedback)
+	}
+
+	// 6. Oversized drop flag and oversized text fail safely with transient feedback.
+	handleTrayDrop(tray.DropEvent{Oversized: true}, deps)
+	if feedback != "Dropped payload is too large" {
+		t.Fatalf("expected oversized flag feedback, got %q", feedback)
+	}
+	handleTrayDrop(tray.DropEvent{Text: strings.Repeat("x", state.MaxClipboardBytes+1)}, deps)
+	if feedback != "Dropped text is too large" {
+		t.Fatalf("expected oversized text feedback, got %q", feedback)
+	}
+	if len(sharedClips) != 2 {
+		t.Fatalf("oversized text must not be shared to clipboard, got %d clips", len(sharedClips))
 	}
 }

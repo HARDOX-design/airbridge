@@ -1,4 +1,4 @@
-# AirBridge Native Tray Helper Protocol (v2)
+# AirBridge Native Tray Helper Protocol (v4)
 
 This document defines the shared NDJSON stdio contract between AirBridge desktop server engines (`server/lib/trayController.js` for Node.js and `server-go/internal/tray/tray.go` for Go) and the native `airbridge-tray` helper binaries (macOS, Windows, and Linux).
 
@@ -8,7 +8,7 @@ The machine-readable JSON Schema and canonical constants live in [`common/tray-c
 
 - Framing: newline-delimited JSON (`\n`-terminated UTF-8 objects), one message per line.
 - Server -> Helper (`stdin`): `update`, `quit`.
-- Helper -> Server (`stdout`): `ready`, `action`, `unavailable`.
+- Helper -> Server (`stdout`): `ready`, `capabilities`, `action`, `drop`, `unavailable`.
 
 ## 2. Capability Negotiation & Backward Compatibility
 
@@ -18,8 +18,13 @@ On startup, once the native tray icon is created, the helper emits a `ready` eve
 {
   "type": "ready",
   "backend": "nsstatusbar",
-  "protocolVersion": 2,
-  "capabilities": { "submenu": true }
+  "protocolVersion": 4,
+  "capabilities": {
+    "submenu": true,
+    "globalRevokeHotkey": true,
+    "statusBadge": true,
+    "dragDrop": true
+  }
 }
 ```
 
@@ -39,7 +44,7 @@ Server engines determine submenu support as follows:
 
 | Limit                             | Value | C Constant (`tray_protocol.h`) |
 | --------------------------------- | ----- | ------------------------------ |
-| Protocol version                  | `2`   | `TRAY_PROTOCOL_VERSION`        |
+| Protocol version                  | `4`   | `TRAY_PROTOCOL_VERSION`        |
 | Max top-level items               | `64`  | `MAX_MENU_ITEMS`               |
 | Max items per submenu             | `16`  | `MAX_SUBMENU_ITEMS`            |
 | Max total submenu child items     | `128` | `MAX_SUBMENU_TOTAL_ITEMS`      |
@@ -93,7 +98,20 @@ For peer IDs where `peer:ring:<id>` or `peer:menu:<id>` exceeds 63 UTF-8 bytes, 
   4. `Exclude Passwords` (`toggle_exclude_passwords`, `checkbox`)
   5. `Allow Room Clipboard` (`toggle_room_clipboard`, `checkbox`)
 
-## 6. Security & Privacy Guardrails
+## 6. Drag-and-Drop Events (v4)
+
+Helpers that advertise `"dragDrop": true` (macOS `nsstatusbar`) may emit bounded `drop` NDJSON events (maximum 56 KiB per line) when items are dropped onto the tray icon:
+
+```json
+{ "type": "drop", "paths": ["/Users/alice/report.pdf"] }
+{ "type": "drop", "urls": ["https://example.com"] }
+{ "type": "drop", "text": "Hello from macOS" }
+{ "type": "drop", "oversized": true }
+```
+
+Server engines gate `drop` handling on `capabilities.dragDrop === true`, enforce host staging safety checks and clipboard size limits, never force-open the browser window, and report results via transient tray feedback.
+
+## 7. Security & Privacy Guardrails
 
 - Room PIN values MUST NEVER appear in `tooltip`, top-level item labels, submenu titles, or submenu child labels.
 - Both engines must redact the active Room PIN from transient feedback messages and peer display names before emitting menu updates.

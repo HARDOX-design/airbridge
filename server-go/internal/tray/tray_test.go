@@ -909,3 +909,94 @@ func TestManagerRefreshDoesNotEscapeHTMLCharacters(t *testing.T) {
 		t.Fatal("timed out waiting for tray JSON payload")
 	}
 }
+
+func TestParseHelperCapabilitiesDragDropV4AndGatedDropDispatch(t *testing.T) {
+	// v4 helper advertising dragDrop: true
+	v4Caps := ParseHelperCapabilities(4, &Capabilities{
+		Submenu:            true,
+		GlobalRevokeHotkey: true,
+		StatusBadge:        true,
+		DragDrop:           true,
+	})
+	if !v4Caps.DragDrop || !v4Caps.Submenu || !v4Caps.GlobalRevokeHotkey || !v4Caps.StatusBadge {
+		t.Fatalf("expected full v4 capabilities, got %+v", v4Caps)
+	}
+
+	// v4 helper without explicit dragDrop capability must default DragDrop=false
+	v4NoCaps := ParseHelperCapabilities(4, nil)
+	if v4NoCaps.DragDrop {
+		t.Fatalf("expected DragDrop=false when capabilities object omitted, got %+v", v4NoCaps)
+	}
+	v3Caps := ParseHelperCapabilities(3, &Capabilities{Submenu: true, StatusBadge: true})
+	if v3Caps.DragDrop {
+		t.Fatalf("expected DragDrop=false for v3 helper, got %+v", v3Caps)
+	}
+
+	// Verify readLoop ignores drop events until helper negotiates dragDrop: true,
+	// then dispatches structured paths, URLs, text, and oversized drop events.
+	outR, outW := io.Pipe()
+	gotDrops := make(chan DropEvent, 4)
+	m := New(Config{
+		OnDrop: func(evt DropEvent) {
+			gotDrops <- evt
+		},
+	})
+	loopDone := make(chan struct{})
+	go func() {
+		defer close(loopDone)
+		m.readLoop(outR)
+	}()
+	defer func() {
+		_ = outW.Close()
+		<-loopDone
+		m.Stop()
+	}()
+
+	// Before dragDrop capability is negotiated, drop event must be ignored.
+	_, _ = io.WriteString(outW, "{\"type\":\"ready\",\"backend\":\"nsstatusbar\",\"protocolVersion\":3,\"capabilities\":{\"submenu\":true}}\n")
+	_, _ = io.WriteString(outW, "{\"type\":\"drop\",\"paths\":[\"/tmp/ignored.txt\"]}\n")
+	select {
+	case evt := <-gotDrops:
+		t.Fatalf("expected drop event to be ignored without dragDrop capability, got %+v", evt)
+	case <-time.After(60 * time.Millisecond):
+	}
+
+	// Negotiate v4 dragDrop: true and emit file, URL, and oversized drops.
+	_, _ = io.WriteString(outW, "{\"type\":\"ready\",\"backend\":\"nsstatusbar\",\"protocolVersion\":4,\"capabilities\":{\"submenu\":true,\"globalRevokeHotkey\":true,\"statusBadge\":true,\"dragDrop\":true}}\n")
+	_, _ = io.WriteString(outW, "{\"type\":\"drop\",\"paths\":[\"/tmp/a.txt\",\"/tmp/folder\"]}\n")
+	_, _ = io.WriteString(outW, "{\"type\":\"drop\",\"urls\":[\"https://example.com\"]}\n")
+	_, _ = io.WriteString(outW, "{\"type\":\"drop\",\"text\":\"hello world\"}\n")
+	_, _ = io.WriteString(outW, "{\"type\":\"drop\",\"oversized\":true}\n")
+
+	wantCount := 4
+	received := make([]DropEvent, 0, wantCount)
+	for len(received) < wantCount {
+		select {
+		case evt := <-gotDrops:
+			received = append(received, evt)
+		case <-time.After(time.Second):
+			t.Fatalf("timed out waiting for drop events, got %d/%d: %+v", len(received), wantCount, received)
+		}
+	}
+
+	if !m.Capabilities().DragDrop {
+		t.Fatalf("expected Manager.Capabilities().DragDrop == true")
+	}
+	var sawPaths, sawURLs, sawText, sawOversized bool
+	for _, evt := range received {
+		switch {
+		case len(evt.Paths) == 2 && evt.Paths[0] == "/tmp/a.txt" && evt.Paths[1] == "/tmp/folder":
+			sawPaths = true
+		case len(evt.URLs) == 1 && evt.URLs[0] == "https://example.com":
+			sawURLs = true
+		case evt.Text == "hello world":
+			sawText = true
+		case evt.Oversized:
+			sawOversized = true
+		}
+	}
+	if !sawPaths || !sawURLs || !sawText || !sawOversized {
+		t.Fatalf("missing expected drop events: paths=%v urls=%v text=%v oversized=%v (%+v)",
+			sawPaths, sawURLs, sawText, sawOversized, received)
+	}
+}
