@@ -307,10 +307,6 @@ func (s *Store) approveAllPendingLocked(l *Link, now int64) {
 	}
 }
 
-func (s *Store) CreateAccessRequestWithPolicy(token, clientIP, deviceLabel, action string, itemIndex *int, summary string, manifest *UploadManifest, forceApproval bool) (GuestAccessRequest, Link, error) {
-	return s.CreateAccessRequestWithPolicyAndPath(token, clientIP, deviceLabel, action, itemIndex, "", summary, manifest, forceApproval)
-}
-
 func (s *Store) CreateAccessRequestWithPolicyAndPath(token, clientIP, deviceLabel, action string, itemIndex *int, subPath string, summary string, manifest *UploadManifest, forceApproval bool) (GuestAccessRequest, Link, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -500,10 +496,6 @@ func (s *Store) PendingRequestsForOwner(linkID string) []OwnerAccessRequest {
 		return cmp.Compare(a.CreatedAt, b.CreatedAt)
 	})
 	return out
-}
-
-func (s *Store) VerifyApprovalToken(approvalToken, linkID, clientIP, action string, itemIndex *int) bool {
-	return s.VerifyApprovalTokenWithPath(approvalToken, linkID, clientIP, action, itemIndex, "")
 }
 
 func (s *Store) VerifyApprovalTokenWithPath(approvalToken, linkID, clientIP, action string, itemIndex *int, subPath string) bool {

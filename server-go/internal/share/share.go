@@ -883,38 +883,6 @@ func (s *Store) Delete(id string) (Link, bool) {
 	return cp, true
 }
 
-// BeginDownload increments the active download stream count for linkID.
-func (s *Store) BeginDownload(id string) (Link, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	l, ok := s.byID[id]
-	if !ok {
-		return Link{}, false
-	}
-	l.ActiveDownloads++
-	return l.clone(), true
-}
-
-// FinishDownload decrements the active download stream count for linkID and
-// increments CompletedDownloads when completed is true.
-func (s *Store) FinishDownload(id string, completed bool) (Link, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	l, ok := s.byID[id]
-	if !ok {
-		return Link{}, false
-	}
-	if l.ActiveDownloads > 0 {
-		l.ActiveDownloads--
-	}
-	if completed {
-		if l.DownloadCount > l.CompletedDownloads || l.DownloadCount == 0 {
-			l.CompletedDownloads++
-		}
-	}
-	return l.clone(), true
-}
-
 // FinishDownloadWithLease settles an active download started via ConsumeDownloadWithRange.
 // For ranged downloads, it commits or releases the in-flight range reservation and increments
 // CompletedDownloads only when committed intervals cover [0, fileSize-1].
@@ -1173,21 +1141,6 @@ func (s *Store) ValidateActiveWithLease(token, clientIP string) (Link, error) {
 	if err != nil {
 		return Link{}, err
 	}
-	return l.clone(), nil
-}
-
-// ConsumeDownload atomically validates and increments downloadCount.
-func (s *Store) ConsumeDownload(token string) (Link, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	l, err := s.validateActiveWithLeaseLocked(token, "")
-	if err != nil {
-		return Link{}, err
-	}
-	if l.Mode == "receive" {
-		return Link{}, ErrWrongMode
-	}
-	l.DownloadCount++
 	return l.clone(), nil
 }
 
