@@ -1750,4 +1750,60 @@ describe('i18n core locale resolution & typed catalogs', () => {
       'IncomingTransferModal.tsx must not hardcode visible "Ready" status text'
     );
   });
+
+  it('interpolates ShareFolderBrowser and ShareDownloadPage folder aria-labels cleanly and satisfies Label in Name across all 8 locales (WCAG SC 2.5.3 & 4.1.2)', async () => {
+    const loaded = Object.fromEntries(
+      await Promise.all(
+        SUPPORTED_LOCALES.map(async (locale) => [locale, await loadLocaleCatalog(locale)] as const)
+      )
+    ) as Record<SupportedLocale, TranslationCatalog>;
+
+    for (const locale of SUPPORTED_LOCALES) {
+      const catalog = loaded[locale];
+      for (const [key, value] of Object.entries(catalog)) {
+        assert.equal(
+          /\{\{[^}]+\}\}/.test(value),
+          false,
+          `${locale}.${key} must not use double-brace placeholders: "${value}"`
+        );
+      }
+
+      const browseAria = translate(locale, 'shareDownload.browseFolderAria', { name: 'Photos' });
+      const openAria = translate(locale, 'shareDownload.openFolderAria', { name: 'Photos' });
+      const hideAria = translate(locale, 'shareDownload.hideFolderAria', { name: 'Photos' });
+      const downloadZipAria = translate(locale, 'shareDownload.downloadZipItemAria', { name: 'Photos' });
+
+      for (const [labelKey, rendered] of [
+        ['shareDownload.browseFolderAria', browseAria],
+        ['shareDownload.openFolderAria', openAria],
+        ['shareDownload.hideFolderAria', hideAria],
+        ['shareDownload.downloadZipItemAria', downloadZipAria],
+      ] as const) {
+        assert.ok(rendered.includes('Photos'), `${locale}.${labelKey} must interpolate folder name: "${rendered}"`);
+        assert.equal(
+          /[{}]/.test(rendered),
+          false,
+          `${locale}.${labelKey} must not contain literal braces: "${rendered}"`
+        );
+      }
+
+      const visibleBrowse = translate(locale, 'shareDownload.browseFolder');
+      assert.ok(
+        browseAria.toLowerCase().includes(visibleBrowse.toLowerCase()),
+        `${locale}: shareDownload.browseFolderAria "${browseAria}" must contain visible "${visibleBrowse}"`
+      );
+
+      const visibleHide = translate(locale, 'shareDownload.hideFolder');
+      assert.ok(
+        hideAria.startsWith(visibleHide),
+        `${locale}: shareDownload.hideFolderAria "${hideAria}" must start with visible "${visibleHide}"`
+      );
+
+      const visibleDownloadZip = translate(locale, 'fileTransfer.downloadZip');
+      assert.ok(
+        downloadZipAria.startsWith(visibleDownloadZip),
+        `${locale}: shareDownload.downloadZipItemAria "${downloadZipAria}" must start with visible "${visibleDownloadZip}"`
+      );
+    }
+  });
 });

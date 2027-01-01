@@ -3949,6 +3949,158 @@ async function testUnlockInputPrimitivesErrorAssociation(browser, baseUrl) {
   }
 }
 
+async function testShareFolderBrowserLiveRegions(browser, baseUrl) {
+  console.log('Testing ShareFolderBrowser live regions and bundle folder labels (standalone)...');
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  try {
+    const page = await context.newPage();
+
+    let releaseRootEntries;
+    const rootEntriesGate = new Promise((resolve) => {
+      releaseRootEntries = resolve;
+    });
+
+    let releaseEmptyEntries;
+    const emptyEntriesGate = new Promise((resolve) => {
+      releaseEmptyEntries = resolve;
+    });
+
+    await page.route('**/api/share/tok-folder-live/meta', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          mode: 'send',
+          name: 'Shared Bundle',
+          isDirectory: false,
+          isBundle: true,
+          size: 8192,
+          fileCount: null,
+          items: [
+            { index: 0, name: 'Photos', isDirectory: true, size: 4096, fileCount: 2 },
+            { index: 1, name: 'readme.txt', isDirectory: false, size: 4096, fileCount: null },
+          ],
+          expiresAt: Date.now() + 3600000,
+          requirePin: false,
+          singleUse: false,
+          autoAccept: true,
+          downloadCount: 0,
+          uploadCount: 0,
+          verified: true,
+        }),
+      });
+    });
+
+    await page.route('**/api/share/tok-folder-live/events**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+        body: ': connected\n\n',
+      });
+    });
+
+    await page.route('**/api/share/tok-folder-live/entries**', async (route) => {
+      const url = new URL(route.request().url());
+      const subPath = url.searchParams.get('path') || '';
+      if (!subPath) {
+        await rootEntriesGate;
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            itemIndex: 0,
+            rootName: 'Photos',
+            path: '',
+            entries: [
+              { name: 'Empty', path: 'Empty', isDirectory: true, size: 0, fileCount: 0 },
+              { name: 'Broken', path: 'Broken', isDirectory: true, size: 0, fileCount: 1 },
+            ],
+          }),
+        });
+        return;
+      }
+      if (subPath === 'Empty') {
+        await emptyEntriesGate;
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            itemIndex: 0,
+            rootName: 'Photos',
+            path: 'Empty',
+            entries: [],
+          }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'Disk read error' }),
+      });
+    });
+
+    await page.goto(`${baseUrl}/colocated-live-regions.html?flow=share-download&token=tok-folder-live`, {
+      waitUntil: 'domcontentloaded',
+    });
+
+    const toggleBtn = page.locator('[data-testid="share-bundle-browse-0"]');
+    await toggleBtn.waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(await toggleBtn.getAttribute('aria-expanded'), 'false');
+    assert.equal(await toggleBtn.getAttribute('aria-label'), 'Browse folder Photos');
+
+    const bundleItem0 = page.locator('[data-testid="share-bundle-item-0"]');
+    const zipBtn = bundleItem0.locator('button:has-text("Download ZIP")');
+    const zipAriaLabel = await zipBtn.getAttribute('aria-label');
+    assert.ok(zipAriaLabel && zipAriaLabel.includes('Download ZIP'), `Expected Download ZIP in aria-label, got ${zipAriaLabel}`);
+    assert.ok(zipAriaLabel.includes('Photos'), `Expected folder name in aria-label, got ${zipAriaLabel}`);
+    assert.equal(/[{}]/.test(zipAriaLabel), false);
+
+    // Expand bundle folder
+    await toggleBtn.click();
+    assert.equal(await toggleBtn.getAttribute('aria-expanded'), 'true');
+    const hideAriaLabel = await toggleBtn.getAttribute('aria-label');
+    assert.ok(hideAriaLabel && hideAriaLabel.includes('Hide'), `Expected Hide in expanded aria-label, got ${hideAriaLabel}`);
+    assert.equal(/[{}]/.test(hideAriaLabel), false);
+
+    // All three live regions are mounted persistently before status transitions
+    const loadingRegion = page.locator('[data-testid="share-folder-loading-item-0"]');
+    const errorRegion = page.locator('[data-testid="share-folder-error-item-0"]');
+    const emptyRegion = page.locator('[data-testid="share-folder-empty-item-0"]');
+
+    await waitForActiveLiveRegion(loadingRegion, { timeout: 5000, expectedText: /Loading/i });
+    assert.equal(await loadingRegion.getAttribute('role'), 'status');
+    assert.equal(await loadingRegion.getAttribute('aria-live'), 'polite');
+    assert.equal(await errorRegion.getAttribute('role'), 'alert');
+    assert.equal(await errorRegion.getAttribute('aria-live'), 'assertive');
+    assert.equal(await emptyRegion.getAttribute('role'), 'status');
+    assert.equal(await emptyRegion.getAttribute('aria-live'), 'polite');
+
+    releaseRootEntries();
+
+    const emptyDirBtn = page.locator('[data-testid="share-folder-dir-Empty"]');
+    await emptyDirBtn.waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(await emptyDirBtn.getAttribute('aria-label'), 'Open folder Empty');
+
+    // Navigate to Empty subfolder -> loading polite live region, then empty polite live region
+    await emptyDirBtn.click();
+    await waitForActiveLiveRegion(loadingRegion, { timeout: 5000, expectedText: /Loading/i });
+    releaseEmptyEntries();
+    await waitForActiveLiveRegion(emptyRegion, { timeout: 5000, expectedText: /This folder is empty/i });
+
+    // Return to root and open Broken subfolder -> assertive alert live region
+    await page.locator('[data-testid="share-folder-crumb-root-item-0"]').click();
+    const brokenDirBtn = page.locator('[data-testid="share-folder-dir-Broken"]');
+    await brokenDirBtn.waitFor({ state: 'visible', timeout: 5000 });
+    await brokenDirBtn.click();
+    await waitForActiveLiveRegion(errorRegion, { timeout: 5000, expectedText: /Could not load folder contents/i });
+
+    console.log('  [PASS] ShareFolderBrowser: persistent polite loading/empty and assertive error live regions + clean bundle labels');
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   const server = await createServer({
     root: frontendRoot,
@@ -3999,6 +4151,7 @@ async function main() {
   try {
     await testNetworkTroubleshooterModal(browser, baseUrl);
     await testShareDownloadPage(browser, baseUrl);
+    await testShareFolderBrowserLiveRegions(browser, baseUrl);
     await testShareDownloadPendingAndReceive(browser, baseUrl);
     await testShareDownloadLightboxCoordination(browser, baseUrl);
     await testShareLinkModal(browser, baseUrl);
@@ -4024,7 +4177,7 @@ async function main() {
     await server.close();
   }
 
-  console.log('\nAll 22 colocated live region and LiveAnnouncerProvider flows passed.');
+  console.log('\nAll 23 colocated live region and LiveAnnouncerProvider flows passed.');
 }
 
 main().catch((err) => {
