@@ -364,7 +364,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
       const activeSaver = batchReceiveSaverRef.current;
       const isStructuredBatchReceive =
         curBatch.phase !== 'idle' &&
-        curBatch.role === 'incoming' &&
+        curBatch.role === 'receiving' &&
         Boolean(
           activeSaver &&
             (activeSaver.currentMode === 'directory' || activeSaver.currentMode === 'zip')
