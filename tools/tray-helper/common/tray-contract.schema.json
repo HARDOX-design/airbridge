@@ -1,10 +1,10 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://airbridge.local/schemas/tray-contract.v2.schema.json",
-  "title": "AirBridge Native Tray Helper NDJSON Contract (v2)",
+  "$id": "https://airbridge.local/schemas/tray-contract.v3.schema.json",
+  "title": "AirBridge Native Tray Helper NDJSON Contract (v3)",
   "description": "Shared wire contract for Node.js (server/lib/trayController.js), Go (server-go/internal/tray/tray.go), and native tray helpers (macOS, Windows, Linux).",
   "x-airbridge-contract": {
-    "protocolVersion": 2,
+    "protocolVersion": 3,
     "legacyProtocolVersion": 1,
     "limits": {
       "maxTopLevelItems": 64,
@@ -18,11 +18,14 @@
       "maxSubmenuDepth": 1
     },
     "capabilities": {
-      "submenu": "Helper supports one-level nested submenu items with child items arrays"
+      "submenu": "Helper supports one-level nested submenu items with child items arrays",
+      "globalRevokeHotkey": "Helper supports registering an OS-wide global hotkey to emit revoke_remote_input while remoteInputActive is true",
+      "statusBadge": "Helper supports rendering an active-control status badge or attention icon while remoteInputActive is true"
     },
     "itemTypes": ["item", "checkbox", "separator", "submenu"],
     "leafItemTypes": ["item", "checkbox", "separator"],
     "actionIds": {
+      "revokeRemoteInput": "revoke_remote_input",
       "openDashboard": "open_dashboard",
       "copyLanUrl": "copy_lan_url",
       "copyRoomPin": "copy_room_pin",
@@ -61,6 +64,7 @@
     { "$ref": "#/$defs/updateCommand" },
     { "$ref": "#/$defs/quitCommand" },
     { "$ref": "#/$defs/readyEvent" },
+    { "$ref": "#/$defs/capabilitiesEvent" },
     { "$ref": "#/$defs/actionEvent" },
     { "$ref": "#/$defs/unavailableEvent" }
   ],
@@ -146,6 +150,9 @@
           "type": "string",
           "maxLength": 255
         },
+        "remoteInputActive": {
+          "type": "boolean"
+        },
         "items": {
           "type": "array",
           "maxItems": 64,
@@ -183,7 +190,30 @@
         "capabilities": {
           "type": "object",
           "properties": {
-            "submenu": { "type": "boolean" }
+            "submenu": { "type": "boolean" },
+            "globalRevokeHotkey": { "type": "boolean" },
+            "statusBadge": { "type": "boolean" }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "capabilitiesEvent": {
+      "type": "object",
+      "required": ["type", "capabilities"],
+      "properties": {
+        "type": { "const": "capabilities" },
+        "protocolVersion": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "capabilities": {
+          "type": "object",
+          "properties": {
+            "submenu": { "type": "boolean" },
+            "globalRevokeHotkey": { "type": "boolean" },
+            "statusBadge": { "type": "boolean" }
           },
           "additionalProperties": true
         }

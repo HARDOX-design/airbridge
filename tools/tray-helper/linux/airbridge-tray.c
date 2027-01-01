@@ -6,12 +6,17 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <dlfcn.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "../common/tray_protocol.h"
+
+#define TRAY_DEFAULT_ICON_NAME "network-transmit-receive"
+#define TRAY_ACTIVE_ICON_NAME "dialog-warning"
 
 typedef int gboolean;
 typedef unsigned int guint;
@@ -39,6 +44,7 @@ static void (*fn_gtk_menu_popup)(void *menu, void *ps, void *pmi, void *func,
                                  gpointer data, guint button, guint activate_time) = NULL;
 
 static void *(*fn_gtk_status_icon_new_from_icon_name)(const char *icon_name) = NULL;
+static void (*fn_gtk_status_icon_set_from_icon_name)(void *icon, const char *icon_name) = NULL;
 static void (*fn_gtk_status_icon_set_tooltip_text)(void *icon, const char *text) = NULL;
 static void (*fn_gtk_status_icon_set_visible)(void *icon, gboolean visible) = NULL;
 
@@ -52,16 +58,262 @@ static void *(*fn_app_indicator_new)(const char *id, const char *icon_name, int 
 static void (*fn_app_indicator_set_status)(void *indicator, int status) = NULL;
 static void (*fn_app_indicator_set_menu)(void *indicator, void *menu) = NULL;
 static void (*fn_app_indicator_set_title)(void *indicator, const char *title) = NULL;
+static void (*fn_app_indicator_set_icon_full)(void *indicator, const char *icon_name, const char *icon_desc) = NULL;
+static void (*fn_app_indicator_set_icon)(void *indicator, const char *icon_name) = NULL;
+static void (*fn_app_indicator_set_attention_icon_full)(void *indicator, const char *icon_name, const char *icon_desc) = NULL;
+static void (*fn_app_indicator_set_attention_icon)(void *indicator, const char *icon_name) = NULL;
+
+// Optional runtime-loaded X11 symbols for global revoke hotkey on X11 sessions
+typedef unsigned long X11Window;
+typedef unsigned long X11KeySym;
+typedef unsigned char X11KeyCode;
+typedef int (*X11ErrorHandler)(void *, void *);
+
+typedef struct {
+  int type;
+  unsigned long serial;
+  int send_event;
+  void *display;
+  X11Window window;
+  X11Window root;
+  X11Window subwindow;
+  unsigned long time;
+  int x;
+  int y;
+  int x_root;
+  int y_root;
+  unsigned int state;
+  unsigned int keycode;
+  int same_screen;
+} X11KeyEvent;
+
+typedef union {
+  int type;
+  X11KeyEvent xkey;
+  long pad[24];
+} X11Event;
+
+#define X11_KEY_PRESS 2
+#define X11_SHIFT_MASK (1u << 0)
+#define X11_LOCK_MASK (1u << 1)
+#define X11_CONTROL_MASK (1u << 2)
+#define X11_MOD1_MASK (1u << 3)
+#define X11_MOD2_MASK (1u << 4)
+#define X11_GRAB_MODE_ASYNC 1
+#define X11_KEY_PRESS_MASK (1L << 0)
+
+static void *(*fn_XOpenDisplay)(const char *display_name) = NULL;
+static int (*fn_XCloseDisplay)(void *display) = NULL;
+static X11Window (*fn_XDefaultRootWindow)(void *display) = NULL;
+static X11KeySym (*fn_XStringToKeysym)(const char *string) = NULL;
+static X11KeyCode (*fn_XKeysymToKeycode)(void *display, X11KeySym keysym) = NULL;
+static int (*fn_XGrabKey)(void *display, int keycode, unsigned int modifiers,
+                          X11Window grab_window, int owner_events,
+                          int pointer_mode, int keyboard_mode) = NULL;
+static int (*fn_XUngrabKey)(void *display, int keycode, unsigned int modifiers,
+                            X11Window grab_window) = NULL;
+static int (*fn_XSync)(void *display, int discard) = NULL;
+static X11ErrorHandler (*fn_XSetErrorHandler)(X11ErrorHandler handler) = NULL;
+static int (*fn_XSelectInput)(void *display, X11Window w, long event_mask) = NULL;
+static int (*fn_XPending)(void *display) = NULL;
+static int (*fn_XNextEvent)(void *display, X11Event *event_return) = NULL;
+static int (*fn_XConnectionNumber)(void *display) = NULL;
 
 static void *g_indicator = NULL;
 static void *g_status_icon = NULL;
 static void *g_current_menu = NULL;
 static int g_rebuilding_menu = 0;
 
+static void *g_x11_display = NULL;
+static X11KeyCode g_x11_revoke_keycode = 0;
+static int g_x11_supported = 0;
+static int g_x11_wake_pipe[2] = {-1, -1};
+static volatile int g_x11_desired_active = 0;
+static volatile int g_x11_stop = 0;
+static volatile int g_x11_grab_error = 0;
+static int g_x11_fallback_reported = 0;
+
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static TrayState g_state;
 static char g_action_slots[MAX_MENU_ITEMS][MAX_ID_LEN];
 static char g_submenu_action_slots[MAX_SUBMENU_TOTAL_ITEMS][MAX_ID_LEN];
+
+static void signal_x11_hotkey_thread(int desired_active, int stop_thread) {
+  if (!g_x11_supported || g_x11_wake_pipe[1] < 0) {
+    return;
+  }
+  g_x11_desired_active = desired_active ? 1 : 0;
+  if (stop_thread) {
+    g_x11_stop = 1;
+  }
+  char b = 'w';
+  ssize_t ignored = write(g_x11_wake_pipe[1], &b, 1);
+  (void)ignored;
+}
+
+static int x11_grab_error_handler(void *display, void *err) {
+  (void)display;
+  (void)err;
+  g_x11_grab_error = 1;
+  return 0;
+}
+
+static void x11_ungrab_revoke_hotkey(void *dpy, X11Window root, X11KeyCode keycode) {
+  static const unsigned int lock_combos[4] = {
+      0u, X11_LOCK_MASK, X11_MOD2_MASK, X11_LOCK_MASK | X11_MOD2_MASK};
+  const unsigned int base_mods = X11_CONTROL_MASK | X11_MOD1_MASK | X11_SHIFT_MASK;
+  for (int i = 0; i < 4; i++) {
+    fn_XUngrabKey(dpy, (int)keycode, base_mods | lock_combos[i], root);
+  }
+  fn_XSync(dpy, 0);
+}
+
+static int x11_grab_revoke_hotkey(void *dpy, X11Window root, X11KeyCode keycode) {
+  static const unsigned int lock_combos[4] = {
+      0u, X11_LOCK_MASK, X11_MOD2_MASK, X11_LOCK_MASK | X11_MOD2_MASK};
+  const unsigned int base_mods = X11_CONTROL_MASK | X11_MOD1_MASK | X11_SHIFT_MASK;
+  g_x11_grab_error = 0;
+  X11ErrorHandler prev = fn_XSetErrorHandler(x11_grab_error_handler);
+  for (int i = 0; i < 4; i++) {
+    fn_XGrabKey(dpy, (int)keycode, base_mods | lock_combos[i], root, 0,
+                X11_GRAB_MODE_ASYNC, X11_GRAB_MODE_ASYNC);
+  }
+  fn_XSync(dpy, 0);
+  fn_XSetErrorHandler(prev);
+  if (g_x11_grab_error) {
+    x11_ungrab_revoke_hotkey(dpy, root, keycode);
+    return 0;
+  }
+  return 1;
+}
+
+static void *x11_hotkey_thread(void *arg) {
+  (void)arg;
+  void *dpy = g_x11_display;
+  X11Window root = fn_XDefaultRootWindow(dpy);
+  X11KeyCode keycode = g_x11_revoke_keycode;
+  int xfd = fn_XConnectionNumber(dpy);
+  int grabbed = 0;
+
+  fn_XSelectInput(dpy, root, X11_KEY_PRESS_MASK);
+  fn_XSync(dpy, 0);
+
+  while (!g_x11_stop) {
+    int want = g_x11_desired_active;
+    if (want && !grabbed) {
+      if (x11_grab_revoke_hotkey(dpy, root, keycode)) {
+        grabbed = 1;
+        if (g_x11_fallback_reported) {
+          g_x11_fallback_reported = 0;
+          emit_capabilities(1, 1);
+        }
+      } else if (!g_x11_fallback_reported) {
+        g_x11_fallback_reported = 1;
+        emit_capabilities(0, 1);
+      }
+    } else if (!want && grabbed) {
+      x11_ungrab_revoke_hotkey(dpy, root, keycode);
+      grabbed = 0;
+    }
+
+    while (fn_XPending(dpy) > 0) {
+      X11Event ev;
+      fn_XNextEvent(dpy, &ev);
+      if (ev.type == X11_KEY_PRESS && ev.xkey.keycode == (unsigned int)keycode) {
+        unsigned int mods = ev.xkey.state & (X11_CONTROL_MASK | X11_MOD1_MASK | X11_SHIFT_MASK);
+        if (mods == (X11_CONTROL_MASK | X11_MOD1_MASK | X11_SHIFT_MASK)) {
+          emit_action("revoke_remote_input");
+        }
+      }
+    }
+
+    struct pollfd fds[2];
+    fds[0].fd = xfd;
+    fds[0].events = POLLIN;
+    fds[0].revents = 0;
+    fds[1].fd = g_x11_wake_pipe[0];
+    fds[1].events = POLLIN;
+    fds[1].revents = 0;
+
+    int rc = poll(fds, 2, -1);
+    if (rc < 0) {
+      continue;
+    }
+    if (fds[1].revents & POLLIN) {
+      char drain[32];
+      ssize_t ignored = read(g_x11_wake_pipe[0], drain, sizeof(drain));
+      (void)ignored;
+    }
+  }
+
+  if (grabbed) {
+    x11_ungrab_revoke_hotkey(dpy, root, keycode);
+  }
+  fn_XCloseDisplay(dpy);
+  g_x11_display = NULL;
+  return NULL;
+}
+
+static int init_x11_global_hotkey(const char *display, const char *wayland) {
+  // Never advertise global hotkey on Wayland sessions where XGrabKey cannot
+  // intercept key events from native Wayland applications.
+  if (wayland && wayland[0]) {
+    return 0;
+  }
+  const char *session_type = getenv("XDG_SESSION_TYPE");
+  if (session_type && strcmp(session_type, "wayland") == 0) {
+    return 0;
+  }
+  if (!display || !display[0]) {
+    return 0;
+  }
+
+  void *x11 = dlopen("libX11.so.6", RTLD_LAZY);
+  if (!x11) {
+    return 0;
+  }
+
+  *(void **)(&fn_XOpenDisplay) = dlsym(x11, "XOpenDisplay");
+  *(void **)(&fn_XCloseDisplay) = dlsym(x11, "XCloseDisplay");
+  *(void **)(&fn_XDefaultRootWindow) = dlsym(x11, "XDefaultRootWindow");
+  *(void **)(&fn_XStringToKeysym) = dlsym(x11, "XStringToKeysym");
+  *(void **)(&fn_XKeysymToKeycode) = dlsym(x11, "XKeysymToKeycode");
+  *(void **)(&fn_XGrabKey) = dlsym(x11, "XGrabKey");
+  *(void **)(&fn_XUngrabKey) = dlsym(x11, "XUngrabKey");
+  *(void **)(&fn_XSync) = dlsym(x11, "XSync");
+  *(void **)(&fn_XSetErrorHandler) = dlsym(x11, "XSetErrorHandler");
+  *(void **)(&fn_XSelectInput) = dlsym(x11, "XSelectInput");
+  *(void **)(&fn_XPending) = dlsym(x11, "XPending");
+  *(void **)(&fn_XNextEvent) = dlsym(x11, "XNextEvent");
+  *(void **)(&fn_XConnectionNumber) = dlsym(x11, "XConnectionNumber");
+
+  if (!fn_XOpenDisplay || !fn_XCloseDisplay || !fn_XDefaultRootWindow ||
+      !fn_XStringToKeysym || !fn_XKeysymToKeycode || !fn_XGrabKey ||
+      !fn_XUngrabKey || !fn_XSync || !fn_XSetErrorHandler ||
+      !fn_XSelectInput || !fn_XPending || !fn_XNextEvent || !fn_XConnectionNumber) {
+    return 0;
+  }
+
+  void *dpy = fn_XOpenDisplay(display);
+  if (!dpy) {
+    return 0;
+  }
+  X11KeySym sym = fn_XStringToKeysym("R");
+  X11KeyCode keycode = sym ? fn_XKeysymToKeycode(dpy, sym) : 0;
+  if (!keycode) {
+    fn_XCloseDisplay(dpy);
+    return 0;
+  }
+  if (pipe(g_x11_wake_pipe) != 0) {
+    fn_XCloseDisplay(dpy);
+    return 0;
+  }
+
+  g_x11_display = dpy;
+  g_x11_revoke_keycode = keycode;
+  g_x11_supported = 1;
+  return 1;
+}
 
 static void on_menu_item_activate(void *widget, gpointer user_data) {
   (void)widget;
@@ -182,14 +434,34 @@ static gboolean apply_update_idle(gpointer data) {
   g_current_menu = next_menu;
 
   const char *tooltip = snapshot.tooltip[0] ? snapshot.tooltip : "AirBridge";
+  const int remote_input_active = snapshot.remote_input_active ? 1 : 0;
+  const char *icon_name = remote_input_active ? TRAY_ACTIVE_ICON_NAME : TRAY_DEFAULT_ICON_NAME;
+
   if (g_indicator) {
     fn_app_indicator_set_menu(g_indicator, g_current_menu);
     if (fn_app_indicator_set_title) {
       fn_app_indicator_set_title(g_indicator, tooltip);
     }
-  } else if (g_status_icon && fn_gtk_status_icon_set_tooltip_text) {
-    fn_gtk_status_icon_set_tooltip_text(g_status_icon, tooltip);
+    if (fn_app_indicator_set_icon_full) {
+      fn_app_indicator_set_icon_full(
+          g_indicator, icon_name, remote_input_active ? "Remote Control Active" : "AirBridge");
+    } else if (fn_app_indicator_set_icon) {
+      fn_app_indicator_set_icon(g_indicator, icon_name);
+    }
+    if (fn_app_indicator_set_status) {
+      // 2 = APP_INDICATOR_STATUS_ATTENTION, 1 = APP_INDICATOR_STATUS_ACTIVE
+      fn_app_indicator_set_status(g_indicator, remote_input_active ? 2 : 1);
+    }
+  } else if (g_status_icon) {
+    if (fn_gtk_status_icon_set_from_icon_name) {
+      fn_gtk_status_icon_set_from_icon_name(g_status_icon, icon_name);
+    }
+    if (fn_gtk_status_icon_set_tooltip_text) {
+      fn_gtk_status_icon_set_tooltip_text(g_status_icon, tooltip);
+    }
   }
+
+  signal_x11_hotkey_thread(remote_input_active, 0);
 
   if (old_menu && fn_gtk_widget_destroy) {
     fn_gtk_widget_destroy(old_menu);
@@ -199,6 +471,7 @@ static gboolean apply_update_idle(gpointer data) {
 
 static gboolean quit_idle(gpointer data) {
   (void)data;
+  signal_x11_hotkey_thread(0, 1);
   if (g_indicator && fn_app_indicator_set_status) {
     fn_app_indicator_set_status(g_indicator, 0); // APP_INDICATOR_STATUS_PASSIVE
   }
@@ -270,6 +543,7 @@ static int load_gtk_and_glib(void) {
   *(void **)(&fn_gtk_menu_popup) = dlsym(gtk, "gtk_menu_popup");
 
   *(void **)(&fn_gtk_status_icon_new_from_icon_name) = dlsym(gtk, "gtk_status_icon_new_from_icon_name");
+  *(void **)(&fn_gtk_status_icon_set_from_icon_name) = dlsym(gtk, "gtk_status_icon_set_from_icon_name");
   *(void **)(&fn_gtk_status_icon_set_tooltip_text) = dlsym(gtk, "gtk_status_icon_set_tooltip_text");
   *(void **)(&fn_gtk_status_icon_set_visible) = dlsym(gtk, "gtk_status_icon_set_visible");
 
@@ -296,6 +570,10 @@ static int load_appindicator(void) {
   *(void **)(&fn_app_indicator_set_status) = dlsym(ai, "app_indicator_set_status");
   *(void **)(&fn_app_indicator_set_menu) = dlsym(ai, "app_indicator_set_menu");
   *(void **)(&fn_app_indicator_set_title) = dlsym(ai, "app_indicator_set_title");
+  *(void **)(&fn_app_indicator_set_icon_full) = dlsym(ai, "app_indicator_set_icon_full");
+  *(void **)(&fn_app_indicator_set_icon) = dlsym(ai, "app_indicator_set_icon");
+  *(void **)(&fn_app_indicator_set_attention_icon_full) = dlsym(ai, "app_indicator_set_attention_icon_full");
+  *(void **)(&fn_app_indicator_set_attention_icon) = dlsym(ai, "app_indicator_set_attention_icon");
 
   return fn_app_indicator_new && fn_app_indicator_set_status && fn_app_indicator_set_menu;
 }
@@ -324,9 +602,15 @@ int main(int argc, char **argv) {
   const char *backend = NULL;
   if (load_appindicator()) {
     // Category 0 = APP_INDICATOR_CATEGORY_APPLICATION_STATUS, Status 1 = ACTIVE
-    g_indicator = fn_app_indicator_new("airbridge-tray", "network-transmit-receive", 0);
+    g_indicator = fn_app_indicator_new("airbridge-tray", TRAY_DEFAULT_ICON_NAME, 0);
     if (g_indicator) {
       fn_app_indicator_set_status(g_indicator, 1);
+      if (fn_app_indicator_set_attention_icon_full) {
+        fn_app_indicator_set_attention_icon_full(
+            g_indicator, TRAY_ACTIVE_ICON_NAME, "Remote Control Active");
+      } else if (fn_app_indicator_set_attention_icon) {
+        fn_app_indicator_set_attention_icon(g_indicator, TRAY_ACTIVE_ICON_NAME);
+      }
       if (fn_app_indicator_set_title) {
         fn_app_indicator_set_title(g_indicator, "AirBridge");
       }
@@ -338,7 +622,7 @@ int main(int argc, char **argv) {
   }
 
   if (!backend && fn_gtk_status_icon_new_from_icon_name) {
-    g_status_icon = fn_gtk_status_icon_new_from_icon_name("network-transmit-receive");
+    g_status_icon = fn_gtk_status_icon_new_from_icon_name(TRAY_DEFAULT_ICON_NAME);
     if (g_status_icon) {
       if (fn_gtk_status_icon_set_tooltip_text) {
         fn_gtk_status_icon_set_tooltip_text(g_status_icon, "AirBridge");
@@ -359,15 +643,40 @@ int main(int argc, char **argv) {
     return 0;
   }
 
-  emit_ready(backend);
+  pthread_t x11_thread;
+  int x11_started = 0;
+  if (init_x11_global_hotkey(display, wayland)) {
+    if (pthread_create(&x11_thread, NULL, x11_hotkey_thread, NULL) == 0) {
+      x11_started = 1;
+    } else {
+      g_x11_supported = 0;
+      if (g_x11_display && fn_XCloseDisplay) {
+        fn_XCloseDisplay(g_x11_display);
+        g_x11_display = NULL;
+      }
+      if (g_x11_wake_pipe[0] >= 0) close(g_x11_wake_pipe[0]);
+      if (g_x11_wake_pipe[1] >= 0) close(g_x11_wake_pipe[1]);
+      g_x11_wake_pipe[0] = -1;
+      g_x11_wake_pipe[1] = -1;
+    }
+  }
+
+  emit_ready_with_caps(backend, x11_started, 1);
 
   pthread_t reader;
   if (pthread_create(&reader, NULL, stdin_reader_thread, NULL) != 0) {
+    signal_x11_hotkey_thread(0, 1);
     emit_json_raw("{\"type\":\"unavailable\",\"reason\":\"Failed to start stdin reader\"}");
     return 0;
   }
 
   fn_gtk_main();
+  signal_x11_hotkey_thread(0, 1);
+  if (x11_started) {
+    pthread_join(x11_thread, NULL);
+    if (g_x11_wake_pipe[0] >= 0) close(g_x11_wake_pipe[0]);
+    if (g_x11_wake_pipe[1] >= 0) close(g_x11_wake_pipe[1]);
+  }
   pthread_detach(reader);
   return 0;
 }

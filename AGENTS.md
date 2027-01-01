@@ -2,8 +2,8 @@
 
 ## Supported Node.js Versions
 
-- **Node.js**: `>=20` (declared in `engines.node` across `package.json`, `server/package.json`, and `frontend/package.json`).
-- **CI Matrix**: GitHub Actions (`.github/workflows/ci.yml`) tests both **Node.js 20** and **Node.js 22** for the `server` and `frontend` jobs.
+- **Node.js**: `>=22` (declared in `engines.node` across `package.json`, `server/package.json`, `frontend/package.json`, and `tools/standalone/package.json`).
+- **CI Matrix**: GitHub Actions (`.github/workflows/ci.yml`) tests **Node.js 22** across Node.js jobs.
 
 ## Local Verification
 
@@ -54,7 +54,7 @@ npm run test:browser-suites
 - `npm run lint`: Runs `oxlint --deny-warnings` with strict React correctness rules (`react/rules-of-hooks`, `react/refs`, `react/immutability`, `react/purity`, `react-hooks/exhaustive-deps`, `react/set-state-in-effect` at `error` level); must exit 0 with 0 warnings and 0 errors.
 - `npm run build`: Runs `tsc -b && vite build` to verify the production bundle builds cleanly.
 - `npm audit --audit-level=high`: Audits frontend dependencies for high or critical vulnerabilities (`frontend` job in CI, matching the `server` audit check).
-- `npm test`: Runs all frontend TypeScript unit test suites (`node --test test/*.test.ts`); requires Node.js 22 for native `.test.ts` execution (run on the Node 22 matrix leg of the `frontend` CI job).
+- `npm test`: Runs all frontend TypeScript unit test suites (`node --test test/*.test.ts`); requires Node.js 22 for native `.test.ts` execution (run in the `frontend` CI job).
 - `npm run test:contrast`: Runs the Playwright light and dark accessibility contrast audit (`contrast` job in CI).
 - `npm run test:scrollable`: Runs the Playwright scrollable-region keyboard accessibility audit (`contrast` job in CI).
 - `npm run test:target-size`: Runs the Playwright touch/pointer target-size accessibility audit (`contrast` job in CI).
@@ -181,7 +181,7 @@ node ./tools/standalone/node_modules/postject/dist/cli.js --help >/dev/null
 ```
 
 - Runs in the `cli` CI job to verify the locked `esbuild` and `postject` toolchain installs cleanly under `--ignore-scripts`, passes `npm audit`, and resolves the platform `esbuild` binary without lifecycle scripts.
-- Keep `scripts/standalone-node-runtime.json` pinned to a single Node 20.x patch version with official SHA-256 digests for `darwin-arm64.tar.xz`, `darwin-x64.tar.xz`, `linux-x64.tar.xz`, and `win-x64.zip` (validated by `node --test scripts/release-scripts.test.mjs` in the `cli` CI job).
+- Keep `scripts/standalone-node-runtime.json` pinned to a single Node 22.x patch version with official SHA-256 digests for `darwin-arm64.tar.xz`, `darwin-x64.tar.xz`, `linux-arm64.tar.xz`, `linux-x64.tar.xz`, and `win-x64.zip` (validated by `node --test scripts/release-scripts.test.mjs` in the `cli` CI job).
 
 ### Shell Scripts
 
@@ -257,4 +257,4 @@ This runs `git config core.hooksPath .githooks`. On `git commit`, `.githooks/pre
 
 - Follow `.editorconfig` formatting rules (UTF-8, LF line endings, 2-space indentation, final newline).
 - Use clear, conventional commit messages without emojis.
-- Keep server tests compatible with both Node.js 20 and Node.js 22 (avoid bare directory arguments to `node --test`).
+- Avoid bare directory arguments to `node --test` in server tests to keep test discovery explicit and consistent.

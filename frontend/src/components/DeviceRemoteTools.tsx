@@ -31,6 +31,10 @@ import { RemoteInputCard } from './RemoteInputCard';
 import { RemoteMediaCard } from './RemoteMediaCard';
 import { INTERACTIVE_FOCUS_RING_CLASS, SwitchTrack } from './InteractiveSurface';
 import { getHostLabel } from '../utils/deviceOs';
+import {
+  buildDuplicateDeviceTagMap,
+  formatDisambiguatedDeviceName,
+} from '../utils/verificationCode';
 import { getFallbackLang, useTranslation } from '../i18n';
 import { useTabList } from '../hooks/useTabList';
 import type { PeerPreference } from '../utils/peerPreferences';
@@ -248,6 +252,13 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
       : '';
 
   const isLocalHostTarget = effectiveUrlTargetId === LOCAL_HOST_TARGET;
+  const getUrlTargetBaseLabel = (dev: ConnectedDevice) =>
+    (dev.roomAlias && dev.roomAlias.trim()) || dev.name;
+  const urlTargetDuplicateTags = buildDuplicateDeviceTagMap(
+    otherDevices,
+    (dev) => dev.id,
+    getUrlTargetBaseLabel
+  );
   const selectedPeer = !isLocalHostTarget
     ? otherDevices.find((d) => d.id === effectiveUrlTargetId) || null
     : null;
@@ -272,9 +283,12 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
         showToast(t('ws.urlErrorInvalidTarget'), 'error');
         return;
       }
-      const targetLabel =
-        (selectedPeer?.roomAlias && selectedPeer.roomAlias.trim()) ||
-        selectedPeer?.name;
+      const targetLabel = selectedPeer
+        ? formatDisambiguatedDeviceName(
+            getUrlTargetBaseLabel(selectedPeer),
+            urlTargetDuplicateTags.get(selectedPeer.id)
+          )
+        : undefined;
       const sent = onSendUrlToDevice(effectiveUrlTargetId, formattedUrl, targetLabel);
       if (sent) {
         setRemoteUrl('');
@@ -619,8 +633,10 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
                     className="ab-input text-xs h-9 px-3 sm:w-52 shrink-0 disabled:opacity-50"
                   >
                     {otherDevices.map((dev) => {
-                      const label =
-                        (dev.roomAlias && dev.roomAlias.trim()) || dev.name;
+                      const label = formatDisambiguatedDeviceName(
+                        getUrlTargetBaseLabel(dev),
+                        urlTargetDuplicateTags.get(dev.id)
+                      );
                       return (
                         <option key={dev.id} value={dev.id}>
                           {label} ({dev.os})

@@ -17,6 +17,7 @@ const {
   MAX_VISIBLE_PEERS_SUBMENU,
   MAX_ACTION_ID_BYTES,
   PEER_RING_ACTION_PREFIX,
+  ACTION_REVOKE_REMOTE_INPUT,
   ACTION_SEND_CLIPBOARD_TO_PEERS,
   ACTION_CLIPBOARD_SETTINGS_SUBMENU,
   isMobileOs,
@@ -427,13 +428,13 @@ describe('buildTrayMenuModel', () => {
     );
     assert.equal(MAX_VISIBLE_PEERS_FLAT, 3);
     assert.equal(MAX_VISIBLE_PEERS_SUBMENU, 12);
-    assert.equal(TRAY_PROTOCOL_VERSION, 2);
+    assert.equal(TRAY_PROTOCOL_VERSION, 3);
   });
 
-  it('negotiates helper capabilities from ready payloads safely', () => {
+  it('negotiates helper capabilities from ready payloads safely including v3 and v2 fallback', () => {
     assert.deepEqual(
       parseHelperCapabilities({ type: 'ready', backend: 'nsstatusbar' }),
-      { submenu: false },
+      { submenu: false, globalRevokeHotkey: false, statusBadge: false },
     );
     assert.deepEqual(
       parseHelperCapabilities({
@@ -442,7 +443,7 @@ describe('buildTrayMenuModel', () => {
         protocolVersion: 2,
         capabilities: { submenu: true },
       }),
-      { submenu: true },
+      { submenu: true, globalRevokeHotkey: false, statusBadge: false },
     );
     assert.deepEqual(
       parseHelperCapabilities({
@@ -451,7 +452,7 @@ describe('buildTrayMenuModel', () => {
         protocolVersion: 2,
         capabilities: { submenu: false },
       }),
-      { submenu: false },
+      { submenu: false, globalRevokeHotkey: false, statusBadge: false },
     );
     assert.deepEqual(
       parseHelperCapabilities({
@@ -459,8 +460,172 @@ describe('buildTrayMenuModel', () => {
         backend: 'shell_notify_icon',
         protocolVersion: 2,
       }),
-      { submenu: true },
+      { submenu: true, globalRevokeHotkey: false, statusBadge: false },
     );
+    assert.deepEqual(
+      parseHelperCapabilities({
+        type: 'ready',
+        backend: 'nsstatusbar',
+        protocolVersion: 3,
+        capabilities: {
+          submenu: true,
+          globalRevokeHotkey: true,
+          statusBadge: true,
+        },
+      }),
+      { submenu: true, globalRevokeHotkey: true, statusBadge: true },
+    );
+    assert.deepEqual(
+      parseHelperCapabilities({
+        type: 'ready',
+        backend: 'appindicator',
+        protocolVersion: 3,
+        capabilities: {
+          submenu: true,
+          globalRevokeHotkey: false,
+          statusBadge: true,
+        },
+      }),
+      { submenu: true, globalRevokeHotkey: false, statusBadge: true },
+    );
+  });
+
+  it('includes top-level Revoke Remote Control item, tooltip indicator, and remoteInputActive when enabled', () => {
+    const activeV2Model = buildTrayMenuModel({
+      info: {
+        port: 5050,
+        url: 'http://192.168.1.42:5050',
+        connectedCount: 1,
+        roomSettings: { allowClipboard: true, allowRemoteInput: true },
+      },
+      capabilities: {
+        submenu: false,
+        globalRevokeHotkey: false,
+        statusBadge: false,
+      },
+    });
+    assert.equal(activeV2Model.remoteInputActive, true);
+    assert.match(activeV2Model.tooltip, /Remote Control Active/);
+    const revokeItem = activeV2Model.items.find(
+      (i) => i.id === ACTION_REVOKE_REMOTE_INPUT,
+    );
+    assert.ok(revokeItem);
+    assert.equal(revokeItem.type, 'item');
+    assert.equal(revokeItem.label, 'Revoke Remote Control');
+    assert.equal(revokeItem.enabled, true);
+
+    const inactiveModel = buildTrayMenuModel({
+      info: {
+        port: 5050,
+        url: 'http://192.168.1.42:5050',
+        connectedCount: 1,
+        roomSettings: { allowClipboard: true, allowRemoteInput: false },
+      },
+      capabilities: {
+        submenu: true,
+        globalRevokeHotkey: true,
+        statusBadge: true,
+      },
+    });
+    assert.equal(inactiveModel.remoteInputActive, false);
+    assert.equal(
+      inactiveModel.tooltip.includes('Remote Control Active'),
+      false,
+    );
+    assert.equal(
+      inactiveModel.items.some((i) => i.id === ACTION_REVOKE_REMOTE_INPUT),
+      false,
+    );
+  });
+});
+
+describe('createTrayController v3 remote input revoke and runtime capability fallback', () => {
+  it('handles revoke_remote_input in-process, emits remoteInputActive, and supports runtime capability fallback', async () => {
+    const fakeProc = createFakeTrayProcess();
+    let allowRemoteInput = true;
+    let revokeCalls = 0;
+
+    const controller = createTrayController({
+      getPort: () => 5050,
+      platform: 'darwin',
+      env: {},
+      argv: [],
+      pollIntervalMs: 0,
+      helperPath: '/fake/airbridge-tray',
+      spawnImpl: () => fakeProc,
+      getStateSnapshot: () => ({
+        port: 5050,
+        url: 'http://192.168.1.50:5050',
+        connectedCount: 1,
+        roomSettings: { allowClipboard: true, allowRemoteInput },
+        officeSecurity: { enabled: false },
+      }),
+      revokeRemoteInput: async () => {
+        revokeCalls += 1;
+        allowRemoteInput = false;
+      },
+      logger: { warn: () => {} },
+    });
+
+    try {
+      assert.equal(controller.start().started, true);
+      fakeProc.emitEvent({
+        type: 'ready',
+        backend: 'nsstatusbar',
+        protocolVersion: 3,
+        capabilities: {
+          submenu: true,
+          globalRevokeHotkey: true,
+          statusBadge: true,
+        },
+      });
+      await controller.refresh();
+
+      assert.deepEqual(controller.getCapabilities(), {
+        submenu: true,
+        globalRevokeHotkey: true,
+        statusBadge: true,
+      });
+      const activeUpdate =
+        fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
+      assert.equal(activeUpdate.remoteInputActive, true);
+      assert.ok(
+        activeUpdate.items.some((i) => i.id === ACTION_REVOKE_REMOTE_INPUT),
+      );
+
+      // Simulate runtime hotkey registration fallback from helper
+      fakeProc.emitEvent({
+        type: 'capabilities',
+        protocolVersion: 3,
+        capabilities: {
+          submenu: true,
+          globalRevokeHotkey: false,
+          statusBadge: true,
+        },
+      });
+      await controller.refresh();
+      assert.deepEqual(controller.getCapabilities(), {
+        submenu: true,
+        globalRevokeHotkey: false,
+        statusBadge: true,
+      });
+      assert.equal(controller.isReady(), true);
+
+      // Simulate revoke_remote_input action (from global hotkey or tray menu)
+      await controller.handleAction(ACTION_REVOKE_REMOTE_INPUT);
+      assert.equal(revokeCalls, 1);
+      assert.equal(allowRemoteInput, false);
+
+      const revokedUpdate =
+        fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
+      assert.equal(revokedUpdate.remoteInputActive, undefined);
+      assert.equal(
+        revokedUpdate.items.some((i) => i.id === ACTION_REVOKE_REMOTE_INPUT),
+        false,
+      );
+    } finally {
+      controller.stop();
+    }
   });
 });
 
@@ -1171,8 +1336,12 @@ int main(void) {
       assert.deepEqual(readyEvt, {
         type: 'ready',
         backend: 'appindicator',
-        protocolVersion: 2,
-        capabilities: { submenu: true },
+        protocolVersion: 3,
+        capabilities: {
+          submenu: true,
+          globalRevokeHotkey: false,
+          statusBadge: false,
+        },
       });
       const actionEvt = JSON.parse(lines[1]);
       assert.deepEqual(actionEvt, { type: 'action', id: 'peer:ring:p1' });
@@ -1678,7 +1847,11 @@ describe('createTrayController event-driven in-process updates and coalescing', 
       await new Promise((resolve) => setTimeout(resolve, 25));
 
       // Before ready: flat menu fallback for legacy compatibility.
-      assert.deepEqual(controller.getCapabilities(), { submenu: false });
+      assert.deepEqual(controller.getCapabilities(), {
+        submenu: false,
+        globalRevokeHotkey: false,
+        statusBadge: false,
+      });
       const initialCmd =
         fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
       assert.equal(
@@ -1689,7 +1862,11 @@ describe('createTrayController event-driven in-process updates and coalescing', 
       // Legacy ready keeps flat menu.
       fakeProc.emitEvent({ type: 'ready', backend: 'nsstatusbar' });
       await new Promise((resolve) => setTimeout(resolve, 25));
-      assert.deepEqual(controller.getCapabilities(), { submenu: false });
+      assert.deepEqual(controller.getCapabilities(), {
+        submenu: false,
+        globalRevokeHotkey: false,
+        statusBadge: false,
+      });
       const legacyCmd =
         fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
       assert.equal(
@@ -1705,7 +1882,11 @@ describe('createTrayController event-driven in-process updates and coalescing', 
         capabilities: { submenu: true },
       });
       await new Promise((resolve) => setTimeout(resolve, 25));
-      assert.deepEqual(controller.getCapabilities(), { submenu: true });
+      assert.deepEqual(controller.getCapabilities(), {
+        submenu: true,
+        globalRevokeHotkey: false,
+        statusBadge: false,
+      });
       let latest =
         fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
       assert.ok(

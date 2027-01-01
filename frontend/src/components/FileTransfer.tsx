@@ -75,6 +75,7 @@ import {
   LazyActiveLinksDrawer,
   LazyConfirmModal,
   LazyFilePreviewModal,
+  LazyHttpsSwitchModal,
   LazyShareLinkModal,
   LazyTextSnippetModal,
   LazyVaultBulkActionBar,
@@ -90,6 +91,7 @@ import {
 
 const ConfirmModal = LazyConfirmModal.Component;
 const FilePreviewModal = LazyFilePreviewModal.Component;
+const HttpsSwitchModal = LazyHttpsSwitchModal.Component;
 const ShareLinkModal = LazyShareLinkModal.Component;
 const ActiveLinksDrawer = LazyActiveLinksDrawer.Component;
 const TextSnippetModal = LazyTextSnippetModal.Component;
@@ -986,6 +988,26 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       refreshActiveDir();
     },
     [moveTargets, refreshActiveDir, showToast, t]
+  );
+
+  const handleMoveModalPartial = useCallback(
+    (_targetDir: string, movedItems: VaultMoveTargetItem[]) => {
+      if (movedItems.length === 0) return;
+      const movedNames = new Set(movedItems.map((item) => item.name));
+      const movedRelPaths = new Set(movedItems.map((item) => item.relPath));
+      setSelectedFiles((prev) => {
+        const next = new Set(prev);
+        for (const name of movedNames) next.delete(name);
+        return next;
+      });
+      setMoveTargets((prev) => {
+        if (!prev) return prev;
+        const remaining = prev.filter((item) => !movedRelPaths.has(item.relPath));
+        return remaining.length > 0 ? remaining : null;
+      });
+      refreshActiveDir();
+    },
+    [refreshActiveDir]
   );
 
   const executeDelete = async (target: { name: string; relPath: string }): Promise<boolean> => {
@@ -2221,6 +2243,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             items={moveTargets}
             currentDir={currentDir}
             onMoved={handleMoveModalComplete}
+            onPartialMoved={handleMoveModalPartial}
             onClose={() => setMoveTargets(null)}
           />
         </Suspense>
@@ -2333,13 +2356,11 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             />
           }
         >
-          <ConfirmModal
+          <HttpsSwitchModal
             isOpen
-            title={t('fileTransfer.switchToHttpsConfirmTitle')}
-            message={t('fileTransfer.switchToHttpsConfirmMessage')}
-            confirmLabel={t('shareDownload.switchToHttps')}
-            isDestructive={false}
-            onConfirm={() => {
+            httpsSwitchUrl={idleHttpsSwitchUrl as string}
+            serverInfo={serverInfo}
+            onConfirmSwitch={() => {
               if (!idleHttpsSwitchUrl || getActiveTransferCount() > 0) return false;
               window.location.assign(idleHttpsSwitchUrl);
               return true;

@@ -38,7 +38,7 @@ import { LiveStatusRegion } from './LiveStatusRegion';
 import { LazyPeerRenamePopover } from '../utils/lazyRegistry';
 import { useTranslation } from '../i18n';
 import { useFocusTransition } from '../hooks/useFocusTransition';
-import { formatShortDeviceTag } from '../utils/verificationCode';
+import { buildDuplicateDeviceTagMap } from '../utils/verificationCode';
 import { useMenuButton } from '../hooks/useMenuButton';
 import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
 import { getFocusableElements } from '../utils/focusManagement';
@@ -305,15 +305,11 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   ) as DirectoryRowEntry[];
 
   const allVisibleEntries = [...pinnedInRoom, ...myFavorites, ...otherDevices];
-  const displayNameCounts = new Map<string, number>();
-  for (const entry of allVisibleEntries) {
-    const labelKey = resolvePeerLabel(entry, peerPreferences[entry.deviceId])
-      .displayName.trim()
-      .toLowerCase();
-    if (labelKey) {
-      displayNameCounts.set(labelKey, (displayNameCounts.get(labelKey) ?? 0) + 1);
-    }
-  }
+  const duplicateDeviceTags = buildDuplicateDeviceTagMap(
+    allVisibleEntries,
+    (entry) => entry.deviceId,
+    (entry) => resolvePeerLabel(entry, peerPreferences[entry.deviceId]).displayName
+  );
 
   const orderedDeviceIds = allVisibleEntries.map(
     (entry) => entry.deviceId
@@ -494,8 +490,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     const isRemotePeer = !myDeviceId || entry.deviceId !== myDeviceId;
     const resolved = resolvePeerLabel(entry, pref);
     const resolvedName = resolved.displayName;
-    const isDuplicateName = (displayNameCounts.get(resolvedName.trim().toLowerCase()) ?? 0) > 1;
-    const collisionTag = isDuplicateName ? formatShortDeviceTag(entry.deviceId) : '';
+    const collisionTag = duplicateDeviceTags.get(entry.deviceId) ?? '';
     const hasCustomAlias = resolved.isOverridden;
     const isTargeted = entry.isOnline && selectedTargetIds.includes(entry.deviceId);
     const isDropHover = entry.isOnline && hoveredTargetPeerId === entry.deviceId;

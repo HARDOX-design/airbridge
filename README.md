@@ -177,12 +177,12 @@ Try the preview rewrite of the AirBridge backend written in pure Go (`server-go/
 
 ---
 
-### Option 2: Run from Source (Node.js >= 20)
+### Option 2: Run from Source (Node.js >= 22)
 
 #### System Requirements
 - **Host Operating System**: Windows 10/11 (64-bit), macOS 12+ (Apple Silicon or Intel), or Linux (Ubuntu, Debian, Fedora, Arch).
 - **Linux Host Clipboard Tools (Optional)**: Install `wl-clipboard` (Wayland) or `xclip` (X11) for full Linux host text and image clipboard sync (`xsel` supports text only).
-- **Node.js**: v20.0 or newer (tested in CI on Node.js 20 and 22).
+- **Node.js**: v22.0 or newer (tested in CI on Node.js 22).
 - **Network**: All devices connected to the same local Wi-Fi router, office LAN switch, or mobile hotspot.
 
 ---
@@ -325,7 +325,7 @@ environment:
 AirBridge separates the standalone host server binary from the terminal transfer CLI so both can live on your `PATH` without conflict:
 
 - **Standalone host server (`airbridge-server`):** Installed to `~/.local/bin/airbridge-server` by `install.sh` (or `server-go/install.sh`). Run `airbridge-server`, `airbridge-server --hidden`, or `airbridge-server --no-tray` to start the local server (`airbridge-server --help` lists supported server options).
-- **Terminal transfer CLI (`airbridge`):** Provided by `bin/airbridge.js` (requires Node.js >= 20 from a cloned repository) for bidirectional transfers, live clipboard sync, and peer discovery against local or remote AirBridge hosts.
+- **Terminal transfer CLI (`airbridge`):** Provided by `bin/airbridge.js` (requires Node.js >= 22 from a cloned repository) for bidirectional transfers, live clipboard sync, and peer discovery against local or remote AirBridge hosts.
 
 #### Installing the `airbridge` CLI
 

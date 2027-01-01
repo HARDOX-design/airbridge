@@ -1,12 +1,16 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Copy, Download, RefreshCw, Share, Sparkles, X } from 'lucide-react';
 import { useTranslation } from '../i18n/index.ts';
+import { useFocusTransition } from '../hooks/useFocusTransition.ts';
+import { getAsyncActionControlState } from '../utils/aria.ts';
 import { getAuthHeaders } from '../utils/device.ts';
 import { serverUrl } from '../utils/serverUrl.ts';
 import {
   getPwaInstallBannerSubtitleKey,
   type PwaInstallBannerMode,
 } from '../utils/pwaInstall.ts';
+import { AccessibleCopyButton } from './AccessibleCopyButton.tsx';
+import { LiveStatusRegion } from './LiveStatusRegion.tsx';
 
 export interface PwaInstallBannerProps {
   mode: Exclude<PwaInstallBannerMode, 'hidden'>;
@@ -44,63 +48,92 @@ export const PwaInstallBanner: React.FC<PwaInstallBannerProps> = ({
   onMintShortcutToken = defaultMintShortcutToken,
 }) => {
   const { t } = useTranslation();
+  const { scheduleFocus } = useFocusTransition();
   const [isShortcutGuideOpen, setIsShortcutGuideOpen] = useState(false);
   const [shortcutToken, setShortcutToken] = useState<string>('');
   const [isMintingToken, setIsMintingToken] = useState(false);
   const [tokenError, setTokenError] = useState(false);
-  const [copiedField, setCopiedField] = useState<'url' | 'token' | null>(null);
+  const [tokenStatusAnnouncement, setTokenStatusAnnouncement] = useState('');
+  const [tokenErrorAnnouncement, setTokenErrorAnnouncement] = useState('');
+
+  const mountedRef = useRef(true);
+  const isMintingRef = useRef(false);
+  const pendingFocusAfterRetryRef = useRef(false);
+  const retryButtonRef = useRef<HTMLButtonElement | null>(null);
+  const tokenCopyButtonRef = useRef<HTMLButtonElement | null>(null);
+  const refreshButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!pendingFocusAfterRetryRef.current || tokenError || isMintingToken || !shortcutToken) {
+      return;
+    }
+    pendingFocusAfterRetryRef.current = false;
+    scheduleFocus(() => tokenCopyButtonRef.current, {
+      fallback: () => refreshButtonRef.current,
+    });
+  }, [isMintingToken, scheduleFocus, shortcutToken, tokenError]);
+
+  const tokenActionState = getAsyncActionControlState(false, isMintingToken);
 
   const mintToken = useCallback(async () => {
+    if (isMintingRef.current) return;
+    isMintingRef.current = true;
     setIsMintingToken(true);
-    setTokenError(false);
+    setTokenErrorAnnouncement('');
+    setTokenStatusAnnouncement(t('app.iosShortcutTokenLoading'));
     try {
       const result = await onMintShortcutToken();
+      if (!mountedRef.current) return;
       if (result?.token) {
+        pendingFocusAfterRetryRef.current =
+          typeof document !== 'undefined' &&
+          retryButtonRef.current !== null &&
+          document.activeElement === retryButtonRef.current;
         setShortcutToken(result.token);
+        setTokenError(false);
+        setTokenErrorAnnouncement('');
+        setTokenStatusAnnouncement(t('app.iosShortcutTokenReady'));
       } else {
+        pendingFocusAfterRetryRef.current = false;
         setTokenError(true);
+        setTokenStatusAnnouncement('');
+        setTokenErrorAnnouncement(t('app.iosShortcutTokenError'));
       }
     } catch {
+      if (!mountedRef.current) return;
+      pendingFocusAfterRetryRef.current = false;
       setTokenError(true);
+      setTokenStatusAnnouncement('');
+      setTokenErrorAnnouncement(t('app.iosShortcutTokenError'));
     } finally {
-      setIsMintingToken(false);
+      isMintingRef.current = false;
+      if (mountedRef.current) {
+        setIsMintingToken(false);
+      }
     }
-  }, [onMintShortcutToken]);
+  }, [onMintShortcutToken, t]);
 
   const handleToggleShortcutGuide = useCallback(() => {
     setIsShortcutGuideOpen((prev) => {
       const next = !prev;
-      if (next && !shortcutToken && !isMintingToken) {
+      if (next && !shortcutToken && !isMintingRef.current) {
         void mintToken();
       }
       return next;
     });
-  }, [shortcutToken, isMintingToken, mintToken]);
+  }, [shortcutToken, mintToken]);
 
-  const handleCopyText = useCallback(async (field: 'url' | 'token', value: string) => {
-    if (!value) return;
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(value);
-      } else {
-        const textarea = document.createElement('textarea');
-        textarea.value = value;
-        textarea.setAttribute('readonly', '');
-        textarea.style.position = 'fixed';
-        textarea.style.opacity = '0';
-        document.body.appendChild(textarea);
-        textarea.select();
-        document.execCommand('copy');
-        document.body.removeChild(textarea);
-      }
-      setCopiedField(field);
-      window.setTimeout(() => {
-        setCopiedField((current) => (current === field ? null : current));
-      }, 2000);
-    } catch {
-      // Ignore clipboard failures in restricted environments
-    }
-  }, []);
+  const handleMintTokenAction = useCallback(() => {
+    if (!tokenActionState.isInteractive) return;
+    void mintToken();
+  }, [mintToken, tokenActionState.isInteractive]);
 
   const resolvedEndpointUrl =
     shortcutEndpointUrl ||
@@ -151,7 +184,7 @@ export const PwaInstallBanner: React.FC<PwaInstallBannerProps> = ({
               aria-expanded={isShortcutGuideOpen}
               aria-controls="ios-shortcut-guide-panel"
               onClick={handleToggleShortcutGuide}
-              className="ab-btn ab-btn-secondary text-xs h-8 px-2.5 shrink-0 inline-flex items-center gap-1.5"
+              className="ab-btn ab-btn-ghost text-xs h-8 px-2.5 shrink-0 inline-flex items-center gap-1.5"
             >
               <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
               <span>{t('app.iosShortcutSetupAction')}</span>
@@ -170,12 +203,33 @@ export const PwaInstallBanner: React.FC<PwaInstallBannerProps> = ({
         </div>
       </div>
 
+      {mode === 'ios-safari' && (
+        <>
+          <LiveStatusRegion
+            politeness="polite"
+            visuallyHidden
+            active={Boolean(tokenStatusAnnouncement)}
+            data-testid="ios-shortcut-token-status"
+          >
+            {tokenStatusAnnouncement}
+          </LiveStatusRegion>
+          <LiveStatusRegion
+            politeness="assertive"
+            visuallyHidden
+            active={Boolean(tokenErrorAnnouncement)}
+            data-testid="ios-shortcut-token-error"
+          >
+            {tokenErrorAnnouncement}
+          </LiveStatusRegion>
+        </>
+      )}
+
       {mode === 'ios-safari' && isShortcutGuideOpen && (
         <div
           id="ios-shortcut-guide-panel"
           data-ios-shortcut-guide="true"
           className="pt-3 border-t space-y-2.5 text-xs"
-          style={{ borderColor: 'var(--border-subtle)' }}
+          style={{ borderColor: 'var(--border)' }}
         >
           <div>
             <h3 className="font-display font-bold text-xs" style={{ color: 'var(--text-primary)' }}>
@@ -187,7 +241,10 @@ export const PwaInstallBanner: React.FC<PwaInstallBannerProps> = ({
           </div>
 
           <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 border" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--surface-sunken, rgba(0,0,0,0.03))' }}>
+            <div
+              className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 border"
+              style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-alt)' }}
+            >
               <div className="min-w-0">
                 <div className="text-[10px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-tertiary)' }}>
                   {t('app.iosShortcutUrlLabel')}
@@ -196,26 +253,38 @@ export const PwaInstallBanner: React.FC<PwaInstallBannerProps> = ({
                   {resolvedEndpointUrl}
                 </code>
               </div>
-              <button
-                type="button"
-                onClick={() => void handleCopyText('url', resolvedEndpointUrl)}
-                className="ab-btn ab-btn-secondary text-[11px] h-8 px-2.5 shrink-0 inline-flex items-center gap-1"
-              >
-                {copiedField === 'url' ? (
-                  <Check className="w-3.5 h-3.5 text-emerald-500" aria-hidden="true" />
-                ) : (
-                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                )}
-                <span>{t(copiedField === 'url' ? 'common.copied' : 'common.copy')}</span>
-              </button>
+              <AccessibleCopyButton
+                data-testid="ios-shortcut-copy-url"
+                statusTestId="ios-shortcut-copy-url-status"
+                text={resolvedEndpointUrl}
+                idleLabel={t('app.iosShortcutCopyUrl')}
+                copiedStatusMessage={t('app.iosShortcutUrlCopied')}
+                idleIcon={<Copy className="w-3.5 h-3.5" aria-hidden="true" />}
+                copiedIcon={
+                  <Check
+                    className="w-3.5 h-3.5"
+                    style={{ color: 'var(--status-success-text)' }}
+                    aria-hidden="true"
+                  />
+                }
+                className="ab-btn ab-btn-ghost text-[11px] h-8 px-2.5 shrink-0 inline-flex items-center gap-1"
+              />
             </div>
 
-            <div className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 border" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--surface-sunken, rgba(0,0,0,0.03))' }}>
+            <div
+              className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 border"
+              style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-alt)' }}
+            >
               <div className="min-w-0">
                 <div className="text-[10px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-tertiary)' }}>
                   {t('app.iosShortcutTokenLabel')}
                 </div>
-                <code className="block text-[11px] font-mono truncate" style={{ color: tokenError ? 'var(--text-danger, #dc2626)' : 'var(--text-primary)' }}>
+                <code
+                  className={`block text-[11px] font-mono ${tokenError && !isMintingToken ? 'break-words leading-snug' : 'truncate'}`}
+                  style={{
+                    color: tokenError && !isMintingToken ? 'var(--status-danger-text)' : 'var(--text-primary)',
+                  }}
+                >
                   {isMintingToken
                     ? t('app.iosShortcutTokenLoading')
                     : tokenError
@@ -226,35 +295,48 @@ export const PwaInstallBanner: React.FC<PwaInstallBannerProps> = ({
               <div className="flex items-center gap-1 shrink-0">
                 {tokenError ? (
                   <button
+                    ref={retryButtonRef}
                     type="button"
-                    onClick={() => void mintToken()}
-                    disabled={isMintingToken}
-                    className="ab-btn ab-btn-secondary text-[11px] h-8 px-2.5 shrink-0"
+                    data-testid="ios-shortcut-retry-token"
+                    onClick={handleMintTokenAction}
+                    disabled={tokenActionState.disabled}
+                    aria-disabled={tokenActionState['aria-disabled']}
+                    aria-busy={tokenActionState['aria-busy']}
+                    className={`ab-btn ab-btn-ghost text-[11px] h-8 px-2.5 shrink-0 ${tokenActionState.isBusyOnly ? 'opacity-60 cursor-wait' : ''}`}
                   >
                     {t('common.retry')}
                   </button>
                 ) : (
                   <>
-                    <button
-                      type="button"
-                      onClick={() => void handleCopyText('token', shortcutToken)}
+                    <AccessibleCopyButton
+                      buttonRef={tokenCopyButtonRef}
+                      data-testid="ios-shortcut-copy-token"
+                      statusTestId="ios-shortcut-copy-token-status"
+                      text={shortcutToken}
                       disabled={!shortcutToken || isMintingToken}
-                      className="ab-btn ab-btn-secondary text-[11px] h-8 px-2.5 shrink-0 inline-flex items-center gap-1"
-                    >
-                      {copiedField === 'token' ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-500" aria-hidden="true" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                      )}
-                      <span>{t(copiedField === 'token' ? 'common.copied' : 'common.copy')}</span>
-                    </button>
+                      idleLabel={t('app.iosShortcutCopyToken')}
+                      copiedStatusMessage={t('app.iosShortcutTokenCopied')}
+                      idleIcon={<Copy className="w-3.5 h-3.5" aria-hidden="true" />}
+                      copiedIcon={
+                        <Check
+                          className="w-3.5 h-3.5"
+                          style={{ color: 'var(--status-success-text)' }}
+                          aria-hidden="true"
+                        />
+                      }
+                      className="ab-btn ab-btn-ghost text-[11px] h-8 px-2.5 shrink-0 inline-flex items-center gap-1"
+                    />
                     <button
+                      ref={refreshButtonRef}
                       type="button"
-                      onClick={() => void mintToken()}
-                      disabled={isMintingToken}
+                      data-testid="ios-shortcut-refresh-token"
+                      onClick={handleMintTokenAction}
+                      disabled={tokenActionState.disabled}
+                      aria-disabled={tokenActionState['aria-disabled']}
+                      aria-busy={tokenActionState['aria-busy']}
                       aria-label={t('common.refresh')}
                       title={t('common.refresh')}
-                      className="w-8 h-8 rounded-lg flex items-center justify-center transition-colors hover:bg-black/5 dark:hover:bg-white/10"
+                      className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors hover:bg-black/5 dark:hover:bg-white/10 ${tokenActionState.isBusyOnly ? 'opacity-60 cursor-wait' : ''}`}
                       style={{ color: 'var(--text-secondary)' }}
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${isMintingToken ? 'animate-spin' : ''}`} aria-hidden="true" />

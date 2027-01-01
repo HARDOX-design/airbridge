@@ -188,6 +188,50 @@ function createHarnessPlugin() {
   };
 }
 
+function parseCssColor(colorStr) {
+  const match = String(colorStr).match(
+    /rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/
+  );
+  if (!match) {
+    throw new Error(`Unable to parse computed CSS color: ${colorStr}`);
+  }
+  return {
+    r: Number(match[1]),
+    g: Number(match[2]),
+    b: Number(match[3]),
+    a: match[4] === undefined ? 1 : Number(match[4]),
+  };
+}
+
+function compositeOver(fg, bg) {
+  const alpha = fg.a + bg.a * (1 - fg.a);
+  if (alpha === 0) return { r: 0, g: 0, b: 0, a: 0 };
+  return {
+    r: (fg.r * fg.a + bg.r * bg.a * (1 - fg.a)) / alpha,
+    g: (fg.g * fg.a + bg.g * bg.a * (1 - fg.a)) / alpha,
+    b: (fg.b * fg.a + bg.b * bg.a * (1 - fg.a)) / alpha,
+    a: alpha,
+  };
+}
+
+function relativeLuminance(rgb) {
+  const toLinear = (channel) => {
+    const s = channel / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * toLinear(rgb.r) + 0.7152 * toLinear(rgb.g) + 0.0722 * toLinear(rgb.b);
+}
+
+function contrastRatio(fgColor, bgColor) {
+  const bg = parseCssColor(bgColor);
+  const fg = compositeOver(parseCssColor(fgColor), bg);
+  const l1 = relativeLuminance(fg);
+  const l2 = relativeLuminance(bg);
+  const lighter = Math.max(l1, l2);
+  const darker = Math.min(l1, l2);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
 async function run() {
   const viteServer = await createServer({
     root: frontendRoot,
@@ -282,14 +326,108 @@ async function run() {
 
     await page.goto(`${baseUrl}/camera-rapid-snap-harness.html`, { waitUntil: 'networkidle' });
 
-    // 1. Verify localized initial modal state
+    // 1. Verify localized initial modal state and WCAG 2.2 AA contrast across light & dark themes
     const dialog = page.getByRole('dialog');
     await dialog.waitFor({ state: 'visible' });
-    assert.ok(await dialog.getByText('Capture & Beam').isVisible(), 'Expected camera.capture on initial shutter');
-    assert.ok(
-      await dialog.getByText('Tap to open camera and take picture').isVisible(),
-      'Expected localized camera.tapHint'
-    );
+    const captureBtn = dialog.getByRole('button', { name: 'Capture & Beam' });
+    const subtitle = dialog.getByText('Capture photos directly from your camera into the shared vault.');
+    const tapHint = dialog.getByText('Tap to open camera and take picture');
+    assert.ok(await captureBtn.isVisible(), 'Expected camera.capture on initial shutter');
+    assert.ok(await tapHint.isVisible(), 'Expected localized camera.tapHint');
+
+    // Temporarily disable CSS transitions so computed colors settle deterministically across theme switches
+    await page.evaluate(() => {
+      const style = document.createElement('style');
+      style.id = 'test-disable-transitions';
+      style.textContent = '*, *::before, *::after { transition-duration: 0s !important; }';
+      document.head.appendChild(style);
+    });
+
+    const themeMatrix = [
+      { mode: 'light', surfaceStyle: null, label: 'light/default' },
+      { mode: 'light', surfaceStyle: 'soft', label: 'light/soft' },
+      { mode: 'light', surfaceStyle: 'crisp', label: 'light/crisp' },
+      { mode: 'dark', surfaceStyle: null, label: 'dark/default' },
+      { mode: 'dark', surfaceStyle: 'soft', label: 'dark/soft' },
+      { mode: 'dark', surfaceStyle: 'crisp', label: 'dark/crisp' },
+    ];
+
+    for (const theme of themeMatrix) {
+      await page.evaluate(({ mode, surfaceStyle }) => {
+        document.documentElement.classList.toggle('dark', mode === 'dark');
+        if (surfaceStyle) {
+          document.documentElement.setAttribute('data-surface-style', surfaceStyle);
+        } else {
+          document.documentElement.removeAttribute('data-surface-style');
+        }
+      }, theme);
+
+      await page.mouse.move(0, 0);
+      const restStyles = await page.evaluate(() => {
+        const panel = document.querySelector('[role="dialog"]');
+        const btn = Array.from(panel.querySelectorAll('button')).find((b) =>
+          b.textContent?.includes('Capture & Beam')
+        );
+        const paragraphs = Array.from(panel.querySelectorAll('p'));
+        const sub = paragraphs.find((p) =>
+          p.textContent?.includes('Capture photos directly from your camera')
+        );
+        const hint = paragraphs.find((p) =>
+          p.textContent?.includes('Tap to open camera and take picture')
+        );
+        const panelStyle = getComputedStyle(panel);
+        const btnStyle = getComputedStyle(btn);
+        const subStyle = getComputedStyle(sub);
+        const hintStyle = getComputedStyle(hint);
+        return {
+          modalBg: panelStyle.backgroundColor,
+          btnBg: btnStyle.backgroundColor,
+          btnText: btnStyle.color,
+          btnBorder: btnStyle.borderTopColor,
+          subText: subStyle.color,
+          hintText: hintStyle.color,
+        };
+      });
+
+      await captureBtn.hover();
+      const hoverBg = await captureBtn.evaluate((el) => getComputedStyle(el).backgroundColor);
+
+      const restTextContrast = contrastRatio(restStyles.btnText, restStyles.btnBg);
+      const hoverTextContrast = contrastRatio(restStyles.btnText, hoverBg);
+      const borderContrast = contrastRatio(restStyles.btnBorder, restStyles.modalBg);
+      const subtitleContrast = contrastRatio(restStyles.subText, restStyles.modalBg);
+      const tapHintContrast = contrastRatio(restStyles.hintText, restStyles.modalBg);
+
+      assert.ok(
+        restTextContrast >= 4.5,
+        `[${theme.label}] Capture button text contrast ${restTextContrast.toFixed(2)}:1 < 4.5:1`
+      );
+      assert.ok(
+        hoverTextContrast >= 4.5,
+        `[${theme.label}] Capture button hover text contrast ${hoverTextContrast.toFixed(2)}:1 < 4.5:1`
+      );
+      assert.ok(
+        borderContrast >= 3.0,
+        `[${theme.label}] Capture button border contrast ${borderContrast.toFixed(2)}:1 < 3.0:1`
+      );
+      assert.ok(
+        subtitleContrast >= 4.5,
+        `[${theme.label}] Modal subtitle contrast ${subtitleContrast.toFixed(2)}:1 < 4.5:1`
+      );
+      assert.ok(
+        tapHintContrast >= 4.5,
+        `[${theme.label}] Tap hint contrast ${tapHintContrast.toFixed(2)}:1 < 4.5:1`
+      );
+    }
+
+    // Reset to light/default theme and re-enable transitions
+    await page.evaluate(() => {
+      document.documentElement.classList.remove('dark');
+      document.documentElement.removeAttribute('data-surface-style');
+      document.getElementById('test-disable-transitions')?.remove();
+    });
+    await page.mouse.move(0, 0);
+    assert.ok(await subtitle.isVisible(), 'Expected modal subtitle to remain visible');
 
     // 2. Select photo, verify post-capture uses camera.send ("Send to Vault") and camera.retake
     const fileInput = dialog.locator('input[type="file"]');
@@ -304,6 +442,33 @@ async function run() {
       await dialog.getByRole('button', { name: 'Retake' }).isVisible(),
       'Expected localized Retake button'
     );
+
+    // 2b. Activate Clear Photo via keyboard and verify focus returns deterministically to Capture & Beam
+    const clearPhotoBtn = dialog.getByRole('button', { name: 'Clear captured photo' });
+    await clearPhotoBtn.focus();
+    await page.keyboard.press('Enter');
+    await captureBtn.waitFor({ state: 'visible' });
+    await page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    );
+    const activeAfterClear = await page.evaluate(() => ({
+      tag: document.activeElement?.tagName,
+      text: document.activeElement?.textContent?.trim(),
+      ariaLabel: document.activeElement?.getAttribute('aria-label'),
+    }));
+    assert.equal(
+      activeAfterClear.text,
+      'Capture & Beam',
+      `Expected focus to move to Capture & Beam after Clear Photo, got ${JSON.stringify(activeAfterClear)}`
+    );
+
+    if (captureScreenshots) {
+      await page.screenshot({ path: '/tmp/camera-snap-focus-restored.png' });
+    }
+
+    // Re-select photo to continue the Retake & Send pipeline checks
+    await fileInput.setInputFiles(samplePath);
+    await dialog.getByRole('button', { name: 'Send to Vault' }).waitFor({ state: 'visible' });
 
     // 3. Click Retake -> verify file input value is reset so re-selecting the same file succeeds
     await page.evaluate(() => {
