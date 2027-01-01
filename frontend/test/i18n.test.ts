@@ -35,6 +35,7 @@ import {
   formatShareRequestActionText,
   formatShareRequestAnnouncement,
 } from '../src/utils/shareApprovalQueue.ts';
+import { getPauseTransitionAnnouncement } from '../src/utils/transferPauseAnnouncement.ts';
 
 describe('i18n core locale resolution & typed catalogs', () => {
   it('ships all 8 core locales with matching metadata', () => {
@@ -1748,6 +1749,174 @@ describe('i18n core locale resolution & typed catalogs', () => {
     assert.ok(
       !/\n\s*Ready\s*\n/.test(modalSource),
       'IncomingTransferModal.tsx must not hardcode visible "Ready" status text'
+    );
+  });
+
+  it('localizes TransferTray pause transition announcements across all 8 locales without hardcoded English', async () => {
+    await Promise.all(SUPPORTED_LOCALES.map((locale) => loadLocaleCatalog(locale)));
+
+    const testDir = path.dirname(fileURLToPath(import.meta.url));
+    const label = 'project-archive.zip';
+    const activePrev = { 'job-1': { status: 'active' as const } };
+    const manualPausedPrev = {
+      'job-1': { status: 'paused' as const, pausedReason: 'manual' as const },
+    };
+
+    const enT = (key: TranslationKey, params?: Record<string, string | number>) =>
+      translate('en', key, params);
+
+    // Preserve exact English announcements and deduplication behavior
+    assert.equal(
+      getPauseTransitionAnnouncement(
+        activePrev,
+        [{ id: 'job-1', label, status: 'paused', pausedReason: 'manual' }],
+        enT
+      ),
+      'project-archive.zip paused'
+    );
+    assert.equal(
+      getPauseTransitionAnnouncement(
+        manualPausedPrev,
+        [{ id: 'job-1', label, status: 'paused', pausedReason: 'manual' }],
+        enT
+      ),
+      null
+    );
+    assert.equal(
+      getPauseTransitionAnnouncement(
+        manualPausedPrev,
+        [{ id: 'job-1', label, status: 'paused', pausedReason: 'offline' }],
+        enT
+      ),
+      'project-archive.zip paused (offline)'
+    );
+    assert.equal(
+      getPauseTransitionAnnouncement(
+        activePrev,
+        [{ id: 'job-1', label, status: 'paused', pausedReason: 'background' }],
+        enT
+      ),
+      'project-archive.zip paused (screen locked)'
+    );
+
+    // Verify localized pause announcements across all non-English locales
+    for (const locale of SUPPORTED_LOCALES) {
+      if (locale === 'en') continue;
+      const t = (key: TranslationKey, params?: Record<string, string | number>) =>
+        translate(locale, key, params);
+
+      const manual = getPauseTransitionAnnouncement(
+        activePrev,
+        [{ id: 'job-1', label, status: 'paused', pausedReason: 'manual' }],
+        t
+      );
+      const offline = getPauseTransitionAnnouncement(
+        manualPausedPrev,
+        [{ id: 'job-1', label, status: 'paused', pausedReason: 'offline' }],
+        t
+      );
+      const background = getPauseTransitionAnnouncement(
+        activePrev,
+        [{ id: 'job-1', label, status: 'paused', pausedReason: 'background' }],
+        t
+      );
+
+      assert.equal(manual, translate(locale, 'transferTray.announcePaused', { label }));
+      assert.equal(offline, translate(locale, 'transferTray.announcePausedOffline', { label }));
+      assert.equal(background, translate(locale, 'transferTray.announcePausedBackground', { label }));
+
+      assert.ok(manual?.includes(label), `${locale}: manual pause announcement must include label`);
+      assert.ok(offline?.includes(label), `${locale}: offline pause announcement must include label`);
+      assert.ok(background?.includes(label), `${locale}: background pause announcement must include label`);
+
+      assert.notEqual(manual, 'project-archive.zip paused', `${locale}: manual pause must be localized`);
+      assert.notEqual(offline, 'project-archive.zip paused (offline)', `${locale}: offline pause must be localized`);
+      assert.notEqual(
+        background,
+        'project-archive.zip paused (screen locked)',
+        `${locale}: background pause must be localized`
+      );
+    }
+
+    // Spot-check natural phrasing in representative locales (ja, ar, de, es)
+    for (const [locale, expected] of [
+      [
+        'ja',
+        {
+          manual: 'project-archive.zip を一時停止しました',
+          offline: 'project-archive.zip を一時停止しました（オフライン）',
+          background: 'project-archive.zip を一時停止しました（画面ロック）',
+        },
+      ],
+      [
+        'ar',
+        {
+          manual: 'تم إيقاف project-archive.zip مؤقتاً',
+          offline: 'تم إيقاف project-archive.zip مؤقتاً (دون اتصال)',
+          background: 'تم إيقاف project-archive.zip مؤقتاً (الشاشة مقفلة)',
+        },
+      ],
+      [
+        'de',
+        {
+          manual: 'project-archive.zip pausiert',
+          offline: 'project-archive.zip pausiert (offline)',
+          background: 'project-archive.zip pausiert (Bildschirm gesperrt)',
+        },
+      ],
+      [
+        'es',
+        {
+          manual: 'project-archive.zip en pausa',
+          offline: 'project-archive.zip en pausa (sin conexión)',
+          background: 'project-archive.zip en pausa (pantalla bloqueada)',
+        },
+      ],
+    ] as const) {
+      const t = (key: TranslationKey, params?: Record<string, string | number>) =>
+        translate(locale, key, params);
+      assert.equal(
+        getPauseTransitionAnnouncement(
+          activePrev,
+          [{ id: 'job-1', label, status: 'paused', pausedReason: 'manual' }],
+          t
+        ),
+        expected.manual
+      );
+      assert.equal(
+        getPauseTransitionAnnouncement(
+          manualPausedPrev,
+          [{ id: 'job-1', label, status: 'paused', pausedReason: 'offline' }],
+          t
+        ),
+        expected.offline
+      );
+      assert.equal(
+        getPauseTransitionAnnouncement(
+          activePrev,
+          [{ id: 'job-1', label, status: 'paused', pausedReason: 'background' }],
+          t
+        ),
+        expected.background
+      );
+    }
+
+    const traySource = fs.readFileSync(
+      path.resolve(testDir, '../src/components/TransferTray.tsx'),
+      'utf8'
+    );
+    assert.ok(traySource.includes('getPauseTransitionAnnouncement(prevPauseSnapshot, jobs, t)'));
+    assert.ok(
+      !traySource.includes('${job.label} paused'),
+      'TransferTray.tsx must not hardcode "${job.label} paused" announcement text'
+    );
+    assert.ok(
+      !traySource.includes('(screen locked)'),
+      'TransferTray.tsx must not hardcode "(screen locked)" announcement text'
+    );
+    assert.ok(
+      !traySource.includes("' (offline)'"),
+      'TransferTray.tsx must not hardcode " (offline)" announcement text'
     );
   });
 });
