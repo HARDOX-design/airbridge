@@ -294,4 +294,44 @@ describe('Node WebSocket remote input gating, rate limiting, and dispatch', () =
       await closeSocket(client.ws);
     }
   });
+
+  it('dispatches single-character modified key chords and rejects multi-character modified text with INVALID_ARGUMENT', async () => {
+    stateStore.getState().roomSettings.allowRemoteInput = true;
+    const client = await connectSocket(wsUrl);
+    try {
+      await client.waitForMessage((m) => m.type === 'init');
+
+      client.ws.send(
+        JSON.stringify({
+          type: 'input_keyboard',
+          text: 'c',
+          modifiers: ['meta'],
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 50));
+      assert.equal(dispatched.length, 1);
+      assert.deepEqual(dispatched[0], {
+        op: 'key',
+        key: 'c',
+        modifiers: ['meta'],
+      });
+
+      const errPromise = client.waitForNextMessage(
+        (m) => m.type === 'input_error',
+      );
+      client.ws.send(
+        JSON.stringify({
+          type: 'input_keyboard',
+          text: 'hello',
+          modifiers: ['ctrl'],
+        }),
+      );
+      const err = await errPromise;
+      assert.equal(err.code, 'INVALID_ARGUMENT');
+      assert.equal(err.reason, 'invalid_modified_text');
+      assert.equal(dispatched.length, 1);
+    } finally {
+      await closeSocket(client.ws);
+    }
+  });
 });

@@ -153,6 +153,12 @@ export const LazyConfirmModal = createLazyComponent(() =>
   }))
 );
 
+export const LazyHttpsSwitchModal = createLazyComponent(() =>
+  import('../components/HttpsSwitchModal.tsx').then((m) => ({
+    default: m.HttpsSwitchModal,
+  }))
+);
+
 export const LazyVaultGridCard = createLazyComponent(() =>
   import('../components/VaultGridCard.tsx').then((m) => ({
     default: m.VaultGridCard,

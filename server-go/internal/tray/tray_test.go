@@ -758,14 +758,103 @@ func TestManagerCapabilityNegotiationAndLegacyFallback(t *testing.T) {
 		t.Fatal("expected Submenu capability to remain false for legacy ready")
 	}
 
-	// 2. v2 ready with submenu capability switches to nested submenus.
+	// 2. v2 ready with submenu capability switches to nested submenus and leaves v3 capabilities false.
 	_, _ = io.WriteString(outW, "{\"type\":\"ready\",\"backend\":\"appindicator\",\"protocolVersion\":2,\"capabilities\":{\"submenu\":true}}\n")
 	v2Cmd := nextUpdate()
 	if !hasSubmenu(v2Cmd) {
 		t.Fatal("expected submenu items after v2 ready event")
 	}
-	if !m.Capabilities().Submenu {
-		t.Fatal("expected Submenu capability to be true after v2 ready")
+	if !m.Capabilities().Submenu || m.Capabilities().GlobalRevokeHotkey || m.Capabilities().StatusBadge {
+		t.Fatalf("unexpected v2 capabilities: %+v", m.Capabilities())
+	}
+	if !m.IsReady() {
+		t.Fatal("expected Manager.IsReady() == true after ready event")
+	}
+
+	// 3. v3 ready with globalRevokeHotkey and statusBadge capabilities.
+	_, _ = io.WriteString(outW, "{\"type\":\"ready\",\"backend\":\"nsstatusbar\",\"protocolVersion\":3,\"capabilities\":{\"submenu\":true,\"globalRevokeHotkey\":true,\"statusBadge\":true}}\n")
+	_ = nextUpdate()
+	if !m.Capabilities().Submenu || !m.Capabilities().GlobalRevokeHotkey || !m.Capabilities().StatusBadge {
+		t.Fatalf("expected all v3 capabilities true, got %+v", m.Capabilities())
+	}
+
+	// 4. Runtime fallback capabilities event disables globalRevokeHotkey without dropping tray readiness.
+	_, _ = io.WriteString(outW, "{\"type\":\"capabilities\",\"protocolVersion\":3,\"capabilities\":{\"submenu\":true,\"globalRevokeHotkey\":false,\"statusBadge\":true}}\n")
+	_ = nextUpdate()
+	if m.Capabilities().GlobalRevokeHotkey || !m.Capabilities().StatusBadge || !m.IsReady() {
+		t.Fatalf("expected runtime fallback to disable globalRevokeHotkey while staying ready, got caps=%+v ready=%v", m.Capabilities(), m.IsReady())
+	}
+}
+
+func TestBuildMenuRemoteInputActiveAndRevokeAction(t *testing.T) {
+	// v2 / flat helper still receives top-level Revoke Remote Control item and tooltip update.
+	v2Active := BuildMenu(Snapshot{
+		LANURL:           "http://192.168.1.10:5050",
+		ConnectedPeers:   1,
+		AllowRemoteInput: true,
+	})
+	if !v2Active.RemoteInputActive {
+		t.Fatal("expected RemoteInputActive=true when AllowRemoteInput is enabled")
+	}
+	if !strings.Contains(v2Active.Tooltip, "Remote Control Active") {
+		t.Fatalf("expected tooltip to indicate Remote Control Active, got %q", v2Active.Tooltip)
+	}
+	var foundRevoke bool
+	for _, it := range v2Active.Items {
+		if it.ID == ActionRevokeRemoteInput && it.Type == "item" && it.Enabled && it.Label == "Revoke Remote Control" {
+			foundRevoke = true
+			break
+		}
+	}
+	if !foundRevoke {
+		t.Fatalf("expected top-level Revoke Remote Control item in v2 fallback menu, got %+v", v2Active.Items)
+	}
+
+	// When AllowRemoteInput is false, RemoteInputActive is false and revoke item is omitted.
+	inactive := BuildMenuWithCapabilities(Snapshot{
+		LANURL:           "http://192.168.1.10:5050",
+		ConnectedPeers:   1,
+		AllowRemoteInput: false,
+	}, Capabilities{Submenu: true, GlobalRevokeHotkey: true, StatusBadge: true})
+	if inactive.RemoteInputActive {
+		t.Fatal("expected RemoteInputActive=false when AllowRemoteInput is disabled")
+	}
+	if strings.Contains(inactive.Tooltip, "Remote Control Active") {
+		t.Fatalf("did not expect Remote Control Active in tooltip when disabled, got %q", inactive.Tooltip)
+	}
+	for _, it := range inactive.Items {
+		if it.ID == ActionRevokeRemoteInput {
+			t.Fatal("did not expect revoke_remote_input item when AllowRemoteInput is disabled")
+		}
+	}
+
+	// Verify Manager dispatches revoke_remote_input action events to OnAction.
+	outR, outW := io.Pipe()
+	gotAction := make(chan string, 1)
+	m := New(Config{
+		OnAction: func(actionID string) {
+			gotAction <- actionID
+		},
+	})
+	loopDone := make(chan struct{})
+	go func() {
+		defer close(loopDone)
+		m.readLoop(outR)
+	}()
+	defer func() {
+		_ = outW.Close()
+		<-loopDone
+		m.Stop()
+	}()
+
+	_, _ = io.WriteString(outW, "{\"type\":\"action\",\"id\":\"revoke_remote_input\"}\n")
+	select {
+	case actionID := <-gotAction:
+		if actionID != ActionRevokeRemoteInput {
+			t.Fatalf("expected %q, got %q", ActionRevokeRemoteInput, actionID)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for revoke_remote_input action dispatch")
 	}
 }
 

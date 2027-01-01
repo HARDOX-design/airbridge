@@ -19,6 +19,7 @@ import {
 import { DeviceOsIcon } from './DeviceOsIcon';
 import {
   TICKET_EXPIRING_THRESHOLD_SECONDS,
+  buildPairingBaseUrl,
   formatTicketCountdown,
 } from '../utils/pairing';
 import { usePairingState } from '../hooks/usePairingState';
@@ -331,12 +332,17 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
               />
             </div>
 
-            {useHttps && serverInfo?.tlsFingerprint && (
+            {serverInfo?.tlsFingerprint && (
               <TlsFingerprintCard
                 fingerprint={serverInfo.tlsFingerprint}
                 label={t('pairing.tlsFingerprint')}
                 certDownloadHref={serverUrl('/api/office/tls-cert')}
                 profileDownloadHref={serverUrl('/api/office/tls-cert?format=mobileconfig')}
+                qrBaseUrl={buildPairingBaseUrl(serverInfo, {
+                  selectedIp: activeIp,
+                  protocol: 'http',
+                  addressMode: useMdns ? 'mdns' : 'ip',
+                })}
                 className="mt-2.5"
               />
             )}

@@ -68,6 +68,7 @@ type Server struct {
 	onHistoryChange        func()
 	onAutostartChange      func(enabled bool)
 	onTrayRefresh          func()
+	trayGlobalRevokeHotkey func() bool
 	configWriter           *persist.Writer
 	upd                    *updater.Updater
 	embedFS                fs.FS
@@ -112,40 +113,41 @@ type Server struct {
 }
 
 type Options struct {
-	State             *state.Store
-	Clips             *clipimg.Store
-	Hub               *hub.Hub
-	Uploads           *uploads.Manager
-	Preflight         *preflight.Manager
-	Security          *security.Manager
-	Shares            *share.Store
-	DirectPipe        *directpipe.Manager
-	OSClip            *osclip.Watcher
-	OnStateChange     func()
-	OnConfigChange    func()
-	OnHistoryChange   func()
-	OnAutostartChange func(enabled bool)
-	OnTrayRefresh     func()
-	ConfigWriter      *persist.Writer
-	Updater           *updater.Updater
-	EmbedFS           fs.FS
-	TLSCertPEM        []byte
-	TLSFingerprint    string
-	TLSValidTo        string
-	TLSStatus         string
-	TLSError          string
-	HTTPSPort         int
-	RateLimiter       *ratelimit.Limiter
-	Lifecycle         LifecycleController
-	AutostartOpts     *autostart.Options
-	DetectNet         func(netinfo.NetworkSettings) netinfo.Info
-	OpenFileManager   func(targetPath string, isDir bool) (string, error)
-	OpenBrowserURL    func(targetURL string) (string, error)
-	OpenFirewall      func() (bool, string, error)
-	ApplyFirewallRule func(ctx context.Context, httpPort, httpsPort int) (ApplyFirewallResult, error)
-	PickFolder        func(ctx context.Context, initialPath string) (string, bool, error)
-	UpdateStatus      func() updater.Status
-	RelaunchProcess   func(execPath string, args []string, env []string) error
+	State                  *state.Store
+	Clips                  *clipimg.Store
+	Hub                    *hub.Hub
+	Uploads                *uploads.Manager
+	Preflight              *preflight.Manager
+	Security               *security.Manager
+	Shares                 *share.Store
+	DirectPipe             *directpipe.Manager
+	OSClip                 *osclip.Watcher
+	OnStateChange          func()
+	OnConfigChange         func()
+	OnHistoryChange        func()
+	OnAutostartChange      func(enabled bool)
+	OnTrayRefresh          func()
+	TrayGlobalRevokeHotkey func() bool
+	ConfigWriter           *persist.Writer
+	Updater                *updater.Updater
+	EmbedFS                fs.FS
+	TLSCertPEM             []byte
+	TLSFingerprint         string
+	TLSValidTo             string
+	TLSStatus              string
+	TLSError               string
+	HTTPSPort              int
+	RateLimiter            *ratelimit.Limiter
+	Lifecycle              LifecycleController
+	AutostartOpts          *autostart.Options
+	DetectNet              func(netinfo.NetworkSettings) netinfo.Info
+	OpenFileManager        func(targetPath string, isDir bool) (string, error)
+	OpenBrowserURL         func(targetURL string) (string, error)
+	OpenFirewall           func() (bool, string, error)
+	ApplyFirewallRule      func(ctx context.Context, httpPort, httpsPort int) (ApplyFirewallResult, error)
+	PickFolder             func(ctx context.Context, initialPath string) (string, bool, error)
+	UpdateStatus           func() updater.Status
+	RelaunchProcess        func(execPath string, args []string, env []string) error
 }
 
 func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Options) *Server {
@@ -172,6 +174,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	var onHistoryChange func()
 	var onAutostartChange func(bool)
 	var onTrayRefresh func()
+	var trayGlobalRevokeHotkey func() bool
 	var configWriter *persist.Writer
 	var upd *updater.Updater
 	var embedFS fs.FS
@@ -207,6 +210,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		onHistoryChange = opts[0].OnHistoryChange
 		onAutostartChange = opts[0].OnAutostartChange
 		onTrayRefresh = opts[0].OnTrayRefresh
+		trayGlobalRevokeHotkey = opts[0].TrayGlobalRevokeHotkey
 		configWriter = opts[0].ConfigWriter
 		upd = opts[0].Updater
 		embedFS = opts[0].EmbedFS
@@ -251,56 +255,57 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	slot.refs.Store(1)
 
 	s := &Server{
-		cfg:               cfg,
-		storeSlot:         slot,
-		net:               info,
-		state:             st,
-		clips:             cs,
-		hub:               hb,
-		uploads:           up,
-		preflight:         pf,
-		sec:               sec,
-		shares:            sh,
-		direct:            dp,
-		osclip:            oc,
-		onStateChange:     onStateChange,
-		onConfigChange:    onConfigChange,
-		onHistoryChange:   onHistoryChange,
-		onAutostartChange: onAutostartChange,
-		onTrayRefresh:     onTrayRefresh,
-		configWriter:      configWriter,
-		upd:               upd,
-		embedFS:           embedFS,
-		rateLimiter:       rl,
-		lifecycle:         lc,
-		autostartOpts:     autoOpts,
-		detectNetFn:       detectNet,
-		openFileManager:   openFM,
-		openBrowserURL:    openURL,
-		openFirewall:      openFW,
-		applyFirewallRule: applyFW,
-		pickFolder:        pickFld,
-		updateStatusFn:    updateStatusFn,
-		relaunchFn:        relaunchFn,
-		httpPort:          cfg.Port,
-		httpsPort:         httpsPort,
-		tlsCertPEM:        tlsCertPEM,
-		tlsFingerprint:    tlsFingerprint,
-		tlsValidTo:        tlsValidTo,
-		tlsStatus:         tlsStatus,
-		tlsErrMsg:         tlsErrMsg,
-		thumbs:            thumbnails.New(thumbnails.Options{}),
-		pairingSSE:        newPairingSSEBroker(maxPairingSSEClientsTotal, maxPairingSSEClientsPerIP),
-		ephemeralTimers:   make(map[string]*time.Timer),
-		hostCmdExec:       oscommands.New(),
-		hostCmdCooldown:   make(map[string]time.Time),
-		hostCmdRateHits:   make(map[string][]time.Time),
-		hostCmdNow:        time.Now,
-		hostCmdCoolDur:    defaultRemoteHostCommandCooldown,
-		hostCmdRateWin:    defaultRemoteHostCommandRateWindow,
-		hostCmdRateMax:    defaultRemoteHostCommandRateMax,
-		mux:               http.NewServeMux(),
-		pubAbs:            pubAbs,
+		cfg:                    cfg,
+		storeSlot:              slot,
+		net:                    info,
+		state:                  st,
+		clips:                  cs,
+		hub:                    hb,
+		uploads:                up,
+		preflight:              pf,
+		sec:                    sec,
+		shares:                 sh,
+		direct:                 dp,
+		osclip:                 oc,
+		onStateChange:          onStateChange,
+		onConfigChange:         onConfigChange,
+		onHistoryChange:        onHistoryChange,
+		onAutostartChange:      onAutostartChange,
+		onTrayRefresh:          onTrayRefresh,
+		trayGlobalRevokeHotkey: trayGlobalRevokeHotkey,
+		configWriter:           configWriter,
+		upd:                    upd,
+		embedFS:                embedFS,
+		rateLimiter:            rl,
+		lifecycle:              lc,
+		autostartOpts:          autoOpts,
+		detectNetFn:            detectNet,
+		openFileManager:        openFM,
+		openBrowserURL:         openURL,
+		openFirewall:           openFW,
+		applyFirewallRule:      applyFW,
+		pickFolder:             pickFld,
+		updateStatusFn:         updateStatusFn,
+		relaunchFn:             relaunchFn,
+		httpPort:               cfg.Port,
+		httpsPort:              httpsPort,
+		tlsCertPEM:             tlsCertPEM,
+		tlsFingerprint:         tlsFingerprint,
+		tlsValidTo:             tlsValidTo,
+		tlsStatus:              tlsStatus,
+		tlsErrMsg:              tlsErrMsg,
+		thumbs:                 thumbnails.New(thumbnails.Options{}),
+		pairingSSE:             newPairingSSEBroker(maxPairingSSEClientsTotal, maxPairingSSEClientsPerIP),
+		ephemeralTimers:        make(map[string]*time.Timer),
+		hostCmdExec:            oscommands.New(),
+		hostCmdCooldown:        make(map[string]time.Time),
+		hostCmdRateHits:        make(map[string][]time.Time),
+		hostCmdNow:             time.Now,
+		hostCmdCoolDur:         defaultRemoteHostCommandCooldown,
+		hostCmdRateWin:         defaultRemoteHostCommandRateWindow,
+		hostCmdRateMax:         defaultRemoteHostCommandRateMax,
+		mux:                    http.NewServeMux(),
+		pubAbs:                 pubAbs,
 	}
 	if s.configWriter == nil && s.onConfigChange == nil && s.onStateChange == nil && s.cfg.DataDir != "" {
 		s.configWriter = persist.NewWriter(0, func() error {
@@ -492,6 +497,12 @@ func (s *Server) Handler() http.Handler {
 		}
 		if s.requiresAuthPath(r.URL.Path) {
 			authed, pending := s.sec.IsAuthorized(r, isLoopbackRequest(r), s.resolveClientDeviceID(r))
+			if !authed && security.IsShortcutTokenAllowedRoute(r) {
+				if _, ok := s.sec.VerifyShortcutToken(security.ExtractShortcutToken(r), clientIP(r)); ok {
+					authed = true
+					pending = false
+				}
+			}
 			if !authed {
 				status := http.StatusUnauthorized
 				msg := "Room PIN required"
@@ -514,6 +525,9 @@ func (s *Server) routes() {
 
 	s.mux.HandleFunc("GET /api/files", s.handleListFiles)
 	s.mux.HandleFunc("POST /api/upload", s.handleUpload)
+	s.mux.HandleFunc("POST /api/shortcut-token", s.handleShortcutToken)
+	s.mux.HandleFunc("POST /api/office/shortcut-token", s.handleShortcutToken)
+	s.mux.HandleFunc("POST /api/shortcut-share", s.handleShortcutShare)
 	s.mux.HandleFunc("GET /api/files/", s.handleServeFile("/api/files/"))
 	s.mux.HandleFunc("GET /api/files-ranged/", s.handleServeFile("/api/files-ranged/"))
 	s.mux.HandleFunc("GET /api/files-raw/", s.handleServeFile("/api/files-raw/"))
@@ -672,6 +686,7 @@ func (s *Server) serverInfoMap(isHost bool, emitHostToken bool) map[string]any {
 		if emitHostToken {
 			out["hostToken"] = s.sec.HostSecret()
 		}
+		out["globalRevokeHotkeyActive"] = s.globalRevokeHotkeyActive()
 		if off.Enabled {
 			out["approvedDevices"] = s.sec.ApprovedList()
 			out["pendingApprovalRequests"] = s.sec.PendingList()
@@ -682,6 +697,13 @@ func (s *Server) serverInfoMap(isHost bool, emitHostToken bool) map[string]any {
 		out["availableUploadBytes"] = sp.AvailableBytes
 	}
 	return out
+}
+
+func (s *Server) globalRevokeHotkeyActive() bool {
+	if s.trayGlobalRevokeHotkey != nil {
+		return s.trayGlobalRevokeHotkey()
+	}
+	return false
 }
 
 func (s *Server) hostClipboardCapabilities() osclip.Capabilities {
@@ -727,6 +749,7 @@ func (s *Server) serverCapabilities() map[string]any {
 		"remoteHostCommands":       true,
 		"remoteHostCommandPresets": s.supportedRemoteHostCommandPresets(),
 		"remoteInputControl":       s.hub.InputCapabilities(),
+		"iosShortcutShare":         true,
 	}
 }
 

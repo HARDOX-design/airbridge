@@ -2312,7 +2312,7 @@
       },
       source: {
         code: 'git clone https://github.com/ursishant/airbridge.git\ncd airbridge\nnpm start',
-        note: 'Requires Node.js >= 20. Optional macOS service: ./install-service.sh.',
+        note: 'Requires Node.js >= 22. Optional macOS service: ./install-service.sh.',
       },
       docker: {
         code: `docker run -d --name airbridge \\\n  --network host \\\n  -e PORT=${port} \\\n  -v "$HOME/Downloads/AirBridge:/app/uploads" \\\n  ghcr.io/ursishant/airbridge:latest`,

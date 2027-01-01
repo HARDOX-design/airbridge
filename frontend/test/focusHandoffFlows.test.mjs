@@ -612,6 +612,8 @@ function RemoteToolsRingHarness() {
 
 function ShareFolderBrowserHarness() {
   const { t } = useTranslation();
+  const [currentPath, setCurrentPath] = React.useState('');
+  const [expandedEncryptPath, setExpandedEncryptPath] = React.useState(null);
   return React.createElement(
     'main',
     { className: 'min-h-screen p-6 max-w-xl mx-auto space-y-4', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
@@ -632,6 +634,14 @@ function ShareFolderBrowserHarness() {
       mode: 'send',
       verified: true,
       accessToken: 'acc-focus',
+      currentPath,
+      onNavigatePath: (nextPath) => {
+        setCurrentPath(nextPath);
+        setExpandedEncryptPath(null);
+      },
+      expandedEncryptPath,
+      onExpandEncryptPath: (entryPath) => setExpandedEncryptPath(entryPath),
+      onDismissEncrypt: () => setExpandedEncryptPath(null),
       autoAccept: true,
       singleUse: false,
       maxDownloads: null,

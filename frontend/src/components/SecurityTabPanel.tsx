@@ -30,6 +30,8 @@ import { ToggleCard } from './ToggleCard';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { ScrollableRegion } from './ScrollableRegion';
 import { TlsFingerprintCard } from './TlsFingerprintCard';
+import { buildPairingBaseUrl } from '../utils/pairing';
+import { serverUrl } from '../utils/serverUrl';
 import { translateSecurityAuditEventType, useTranslation } from '../i18n';
 import type { SecurityAuditState, AuditLogViewState } from '../utils/securityAuditHelpers';
 import {
@@ -704,6 +706,9 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
           <TlsFingerprintCard
             fingerprint={serverInfo.tlsFingerprint}
             label={t('officeSecurity.tlsFingerprintLabel')}
+            certDownloadHref={serverUrl('/api/office/tls-cert')}
+            profileDownloadHref={serverUrl('/api/office/tls-cert?format=mobileconfig')}
+            qrBaseUrl={buildPairingBaseUrl(serverInfo, { protocol: 'http' })}
             onCopy={onCopyFingerprint}
             copied={copiedFingerprint}
             announceCopyStatus={false}

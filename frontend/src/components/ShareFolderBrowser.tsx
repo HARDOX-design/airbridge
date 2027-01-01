@@ -49,6 +49,11 @@ export interface ShareFolderBrowserProps {
   mode: ShareLinkMode;
   verified: boolean;
   accessToken: string;
+  currentPath: string;
+  onNavigatePath: (nextPath: string) => void;
+  expandedEncryptPath: string | null;
+  onExpandEncryptPath: (entryPath: string) => void;
+  onDismissEncrypt: () => void;
   autoAccept: boolean;
   singleUse: boolean;
   maxDownloads: number | null | undefined;
@@ -98,6 +103,11 @@ export const ShareFolderBrowser: React.FC<ShareFolderBrowserProps> = ({
   mode,
   verified,
   accessToken,
+  currentPath,
+  onNavigatePath,
+  expandedEncryptPath,
+  onExpandEncryptPath,
+  onDismissEncrypt,
   autoAccept,
   singleUse,
   maxDownloads,
@@ -125,10 +135,8 @@ export const ShareFolderBrowser: React.FC<ShareFolderBrowserProps> = ({
   t,
   compact = false,
 }) => {
-  const [currentPath, setCurrentPath] = useState('');
   const [reloadNonce, setReloadNonce] = useState(0);
   const [navigationSequence, setNavigationSequence] = useState(0);
-  const [expandedEncryptPath, setExpandedEncryptPath] = useState<string | null>(null);
   const [fetchResult, setFetchResult] = useState<{
     key: string;
     entries: ShareFolderEntry[];
@@ -148,8 +156,6 @@ export const ShareFolderBrowser: React.FC<ShareFolderBrowserProps> = ({
   const [prevScopeKey, setPrevScopeKey] = useState(scopeKey);
   if (scopeKey !== prevScopeKey) {
     setPrevScopeKey(scopeKey);
-    setCurrentPath('');
-    setExpandedEncryptPath(null);
     setFetchResult(null);
   }
 
@@ -229,9 +235,7 @@ export const ShareFolderBrowser: React.FC<ShareFolderBrowserProps> = ({
     if (nextPath !== currentPath) {
       setNavigationSequence((seq) => seq + 1);
     }
-    setCurrentPath(nextPath);
-    setExpandedEncryptPath(null);
-    onClearDecryptError();
+    onNavigatePath(nextPath);
   };
 
   const testIdSuffix = itemIndex !== null ? `item-${itemIndex}` : 'root';
@@ -501,8 +505,7 @@ export const ShareFolderBrowser: React.FC<ShareFolderBrowserProps> = ({
                             isSingleUseCompleted
                           }
                           onClick={() => {
-                            setExpandedEncryptPath(entry.path);
-                            onClearDecryptError();
+                            onExpandEncryptPath(entry.path);
                           }}
                           className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] shrink-0"
                           aria-label={t('shareDownload.unlockItemAria', { name: displayName })}
@@ -560,15 +563,18 @@ export const ShareFolderBrowser: React.FC<ShareFolderBrowserProps> = ({
                     formClassName="mt-2.5 flex flex-col gap-2"
                     formActions={
                       <>
-                        {isThisEntryDecrypting && (
-                          <button
-                            type="button"
-                            onClick={onCancelDecrypt}
-                            className="ab-btn ab-btn-ghost h-9 px-3 text-xs whitespace-nowrap shrink-0"
-                          >
-                            {t('common.cancel')}
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          disabled={
+                            !isThisEntryDecrypting &&
+                            (decryptStage !== 'idle' || isRequestingAccess)
+                          }
+                          onClick={isThisEntryDecrypting ? onCancelDecrypt : onDismissEncrypt}
+                          className="ab-btn ab-btn-ghost h-9 px-3 text-xs whitespace-nowrap shrink-0"
+                          data-testid={`share-folder-decrypt-cancel-${entry.path}`}
+                        >
+                          {t('common.cancel')}
+                        </button>
                         <button
                           type="submit"
                           disabled={

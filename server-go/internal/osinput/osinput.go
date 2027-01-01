@@ -233,6 +233,102 @@ func SanitizeKeyboardText(raw string) string {
 	return b.String()
 }
 
+var shiftedShortcutBaseKeys = map[byte]string{
+	'!': "1",
+	'@': "2",
+	'#': "3",
+	'$': "4",
+	'%': "5",
+	'^': "6",
+	'&': "7",
+	'*': "8",
+	'(': "9",
+	')': "0",
+	'_': "-",
+	'+': "=",
+	'{': "[",
+	'}': "]",
+	'|': "\\",
+	':': ";",
+	'"': "'",
+	'~': "`",
+	'<': ",",
+	'>': ".",
+	'?': "/",
+}
+
+// HasShortcutModifier reports whether mods includes ctrl, alt, or meta.
+func HasShortcutModifier(mods []string) bool {
+	for _, m := range mods {
+		if m == "ctrl" || m == "alt" || m == "meta" {
+			return true
+		}
+	}
+	return false
+}
+
+// ResolveShortcutTextKey maps a single printable ASCII character to its canonical
+// OS key name and reports whether an implicit Shift modifier is required.
+func ResolveShortcutTextKey(text string) (key string, impliedShift bool, ok bool) {
+	if len(text) != 1 {
+		return "", false, false
+	}
+	b := text[0]
+	switch {
+	case b == ' ':
+		return "space", false, true
+	case b >= 'a' && b <= 'z':
+		return text, false, true
+	case b >= 'A' && b <= 'Z':
+		return string(b + ('a' - 'A')), false, true
+	case b >= '0' && b <= '9':
+		return text, false, true
+	case b == '-' || b == '=' || b == '[' || b == ']' || b == '\\' ||
+		b == ';' || b == '\'' || b == '`' || b == ',' || b == '.' || b == '/':
+		return text, false, true
+	default:
+		if base, exists := shiftedShortcutBaseKeys[b]; exists {
+			return base, true, true
+		}
+		return "", false, false
+	}
+}
+
+func appendModifierIfMissing(mods []string, mod string) []string {
+	for _, m := range mods {
+		if m == mod {
+			return mods
+		}
+	}
+	out := make([]string, len(mods), len(mods)+1)
+	copy(out, mods)
+	return append(out, mod)
+}
+
+// ResolveModifiedTextChord resolves single-character printable ASCII text paired with
+// modifiers into a native key chord. Multi-character or non-ASCII text paired with
+// ctrl, alt, or meta returns an INVALID_ARGUMENT CommandError.
+func ResolveModifiedTextChord(text string, mods []string) (key string, chordMods []string, isChord bool, cmdErr *CommandError) {
+	if len(mods) == 0 {
+		return "", nil, false, nil
+	}
+	if resolvedKey, impliedShift, ok := ResolveShortcutTextKey(text); ok {
+		effectiveMods := mods
+		if impliedShift {
+			effectiveMods = appendModifierIfMissing(mods, "shift")
+		}
+		return resolvedKey, effectiveMods, true, nil
+	}
+	if HasShortcutModifier(mods) {
+		return "", nil, false, &CommandError{
+			Code:    "INVALID_ARGUMENT",
+			Reason:  "invalid_modified_text",
+			Message: "Modifiers ctrl, alt, and meta require a single printable ASCII character or special key",
+		}
+	}
+	return "", mods, false, nil
+}
+
 // NormalizePresenterAction validates allowlisted presenter commands and returns the mapped key.
 func NormalizePresenterAction(raw string) (action string, key string, ok bool) {
 	cleaned := strings.ToLower(strings.TrimSpace(raw))
@@ -428,6 +524,20 @@ func (c *Controller) KeyboardInput(text, rawKey string, rawModifiers []string) *
 			Reason:  "empty_keyboard_input",
 			Message: "Keyboard input requires non-empty text or a valid key",
 		}
+	}
+	chordKey, chordMods, isChord, cmdErr := ResolveModifiedTextChord(safeText, mods)
+	if cmdErr != nil {
+		return cmdErr
+	}
+	if isChord {
+		if err := c.backend.SendKey(KeyEvent{Key: chordKey, Modifiers: chordMods}); err != nil {
+			return &CommandError{
+				Code:    "EXECUTION_FAILED",
+				Reason:  "execution_failed",
+				Message: "Failed to dispatch key press on host",
+			}
+		}
+		return nil
 	}
 	if err := c.backend.SendKey(KeyEvent{Text: safeText, Modifiers: mods}); err != nil {
 		return &CommandError{
