@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { buildBatchRowsFromComposerItems, buildIncomingBatchRows } from '../src/utils/directBatch.ts';
+import {
+  buildBatchRowsFromComposerItems,
+  buildIncomingBatchRows,
+  findNextQueuedRow,
+} from '../src/utils/directBatch.ts';
 import {
   canReofferBatch,
   canRetryBatchRows,
@@ -8,6 +12,7 @@ import {
   INITIAL_DIRECT_BATCH_STATE,
   isBatchCancellablePhase,
   isBatchWaitingForAccept,
+  shouldScheduleNextBatchRowOnResume,
   type DirectBatchState,
 } from '../src/utils/directBatchMachine.ts';
 
@@ -399,5 +404,42 @@ describe('directBatchReducer', () => {
     assert.equal(retried.rows[0].status, 'queued');
     assert.equal(retried.rows[0].resumeOffset, 512);
     assert.equal(retried.rows[0].transferred, 512);
+  });
+
+  it('schedules next queued row when a sending batch is paused in the idle gap between files and resumed', () => {
+    let state = makeSenderOffer('batch_gap', 'sess_gap');
+    state = directBatchReducer(state, {
+      type: 'RECEIVE_ACCEPT',
+      batchId: 'batch_gap',
+      acceptedFileIds: ['f_1', 'f_2'],
+      receiverIsMobile: false,
+    });
+    state = directBatchReducer(state, { type: 'START_ROW_TRANSFER', fileId: 'f_1' });
+    state = directBatchReducer(state, { type: 'COMPLETE_ROW', fileId: 'f_1' });
+    assert.equal(state.phase, 'transferring');
+    assert.equal(state.rows[0].status, 'done');
+    assert.equal(state.rows[1].status, 'queued');
+
+    // Pause during the idle gap between f_1 completion and f_2 start (no activeBatchFileId)
+    const paused = directBatchReducer(state, {
+      type: 'PAUSE_BATCH',
+      reason: 'user',
+      fileId: undefined,
+      resumeOffset: 0,
+    });
+    assert.equal(paused.phase, 'paused');
+    assert.equal(shouldScheduleNextBatchRowOnResume(paused, ''), false);
+
+    // Resume batch -> phase returns to transferring and scheduler must invoke sendNextBatchRow
+    const resumed = directBatchReducer(paused, {
+      type: 'RESUME_BATCH',
+      fileId: undefined,
+      resumeOffset: 0,
+    });
+    assert.equal(resumed.phase, 'transferring');
+    assert.equal(shouldScheduleNextBatchRowOnResume(resumed, ''), true);
+    assert.equal(shouldScheduleNextBatchRowOnResume(resumed, 'f_2'), false);
+    const nextRow = findNextQueuedRow(resumed.rows);
+    assert.equal(nextRow?.fileId, 'f_2');
   });
 });

@@ -119,10 +119,6 @@ export const LazyStagingQueueCard = createLazyComponent(() =>
   import('../components/StagingQueueCard.tsx').then((m) => ({ default: m.StagingQueueCard }))
 );
 
-export const LazyFolderBrowser = createLazyComponent(() =>
-  import('../components/FolderBrowser.tsx').then((m) => ({ default: m.FolderBrowser }))
-);
-
 export const LazyVaultDecryptModal = createLazyComponent(() =>
   import('../components/VaultDecryptModal.tsx').then((m) => ({ default: m.VaultDecryptModal }))
 );

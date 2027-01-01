@@ -1,4 +1,5 @@
 import { sanitizeThumbnailDataUrl } from './directThumbnail.ts';
+import type { StagedTransferCheckpoint } from './directDropStaging.ts';
 
 export interface DirectPipeOffer {
   pipeId: string;
@@ -204,6 +205,161 @@ export type DirectDropAction =
       type: 'RESET';
     };
 
+export function isAlreadyReceivingPipeFromPeer(
+  state: DirectDropState,
+  offer: DirectPipeOffer
+): state is Exclude<DirectDropState, { phase: 'idle' }> {
+  if (
+    state.phase !== 'negotiating' &&
+    state.phase !== 'transferring_p2p' &&
+    state.phase !== 'transferring_pipe' &&
+    state.phase !== 'paused'
+  ) {
+    return false;
+  }
+  if (state.role !== 'receiving' || state.peerId !== offer.senderId) {
+    return false;
+  }
+  if (state.phase === 'transferring_pipe' || state.phase === 'paused') {
+    if (offer.pipeId && state.pipeId && offer.pipeId === state.pipeId) {
+      return true;
+    }
+    const stateBatchId = state.batchId || state.pipeOffer?.batchId || '';
+    const offerBatchId = offer.batchId || '';
+    if (stateBatchId || offerBatchId) {
+      if (!stateBatchId || stateBatchId !== offerBatchId) {
+        return false;
+      }
+      const stateFileId = state.pipeOffer?.fileId || '';
+      const offerFileId = offer.fileId || '';
+      if (stateFileId && offerFileId) {
+        return stateFileId === offerFileId;
+      }
+      return (
+        offer.filename === state.filename &&
+        offer.size === state.size &&
+        (offer.batchIndex || 0) === state.batchIndex
+      );
+    }
+    return offer.filename === state.filename && offer.size === state.size;
+  }
+  return true;
+}
+
+export interface VerifiedResumeOffsetParams {
+  role: DirectDropRole;
+  transport: 'p2p' | 'pipe';
+  expectedSize?: number;
+  stagedCheckpoint?: StagedTransferCheckpoint | null;
+  structuredSaverPartialBytes?: number;
+  peerOffset?: number;
+  verifiedCheckpointOffset?: number;
+  fallbackP2pOffset?: number;
+}
+
+/**
+ * Computes a safe resume byte offset backed by verified staged bytes.
+ *
+ * - Receivers only report nonzero offsets backed by a matching DirectDropStagingStore
+ *   checkpoint or active structured-saver partial write; unstaged native downloads
+ *   always fall back to 0 so the sender restarts cleanly from byte 0.
+ * - Senders honor explicit peer-reported offsets (including 0) and never synthesize a
+ *   nonzero Direct Pipe resume offset from unverified local upload progress.
+ */
+export function resolveVerifiedResumeOffset(params: VerifiedResumeOffsetParams): number {
+  const expectedSize =
+    typeof params.expectedSize === 'number' && Number.isFinite(params.expectedSize) && params.expectedSize > 0
+      ? Math.floor(params.expectedSize)
+      : 0;
+
+  if (params.role === 'receiving') {
+    let stagedBytes = 0;
+    const cp = params.stagedCheckpoint;
+    if (
+      cp &&
+      Number.isFinite(cp.receivedBytes) &&
+      cp.receivedBytes > 0 &&
+      (expectedSize === 0 || cp.size === expectedSize)
+    ) {
+      stagedBytes = Math.floor(cp.receivedBytes);
+    }
+    const saverBytes =
+      typeof params.structuredSaverPartialBytes === 'number' &&
+      Number.isFinite(params.structuredSaverPartialBytes) &&
+      params.structuredSaverPartialBytes > 0
+        ? Math.floor(params.structuredSaverPartialBytes)
+        : 0;
+    const verified = Math.max(stagedBytes, saverBytes);
+    if (verified <= 0) return 0;
+    if (expectedSize > 0 && verified >= expectedSize) return 0;
+    return verified;
+  }
+
+  // Sending role
+  if (
+    typeof params.peerOffset === 'number' &&
+    Number.isFinite(params.peerOffset) &&
+    params.peerOffset >= 0
+  ) {
+    const clamped = Math.floor(params.peerOffset);
+    if (expectedSize > 0 && clamped >= expectedSize) return 0;
+    return clamped;
+  }
+
+  if (
+    typeof params.verifiedCheckpointOffset === 'number' &&
+    Number.isFinite(params.verifiedCheckpointOffset) &&
+    params.verifiedCheckpointOffset > 0
+  ) {
+    const clamped = Math.floor(params.verifiedCheckpointOffset);
+    if (expectedSize > 0 && clamped >= expectedSize) return 0;
+    return clamped;
+  }
+
+  if (
+    params.transport === 'p2p' &&
+    typeof params.fallbackP2pOffset === 'number' &&
+    Number.isFinite(params.fallbackP2pOffset) &&
+    params.fallbackP2pOffset > 0
+  ) {
+    const clamped = Math.floor(params.fallbackP2pOffset);
+    if (expectedSize > 0 && clamped >= expectedSize) return 0;
+    return clamped;
+  }
+
+  return 0;
+}
+
+export type IncomingPipeAcceptMode = 'native' | 'staged' | 'reject_unverified_offset';
+
+/**
+ * Determines how `handleAcceptIncoming` should handle an accepted Direct Pipe offer.
+ * An offer with `startOffset > 0` must never use `startNativePipeDownload` (which would
+ * write a truncated tail slice); it may only route to `startStagedPipeDownload` when a
+ * matching staging checkpoint exists.
+ */
+export function resolveIncomingPipeAcceptMode(
+  offer: DirectPipeOffer,
+  checkpoint: StagedTransferCheckpoint | null
+): IncomingPipeAcceptMode {
+  const startOffset =
+    offer.startOffset && Number.isFinite(offer.startOffset) && offer.startOffset > 0
+      ? Math.floor(offer.startOffset)
+      : 0;
+  if (startOffset === 0) {
+    return 'native';
+  }
+  if (
+    checkpoint &&
+    Number.isFinite(checkpoint.receivedBytes) &&
+    Math.floor(checkpoint.receivedBytes) === startOffset &&
+    (offer.size <= 0 || checkpoint.size === offer.size)
+  ) {
+    return 'staged';
+  }
+  return 'reject_unverified_offset';
+}
+
 export function isActiveTransferPhase(phase: DirectDropPhase): boolean {
   return (
     phase === 'negotiating' ||
@@ -223,56 +379,6 @@ export function isPausedPhase(phase: DirectDropPhase): boolean {
 
 export function isTerminalPhase(phase: DirectDropPhase): boolean {
   return phase === 'completed' || phase === 'failed' || phase === 'canceled';
-}
-
-function matchesActivePipeOffer(
-  state: Extract<DirectDropState, { phase: 'transferring_pipe' }>,
-  offer: DirectPipeOffer
-): boolean {
-  if (offer.pipeId && state.pipeId && offer.pipeId === state.pipeId) {
-    return true;
-  }
-  const stateBatchId = state.batchId || state.pipeOffer?.batchId || '';
-  const offerBatchId = offer.batchId || '';
-  if (stateBatchId || offerBatchId) {
-    if (!stateBatchId || stateBatchId !== offerBatchId) {
-      return false;
-    }
-    const stateFileId = state.pipeOffer?.fileId || '';
-    const offerFileId = offer.fileId || '';
-    if (stateFileId && offerFileId) {
-      return stateFileId === offerFileId;
-    }
-    return (
-      offer.filename === state.filename &&
-      offer.size === state.size &&
-      (offer.batchIndex || 0) === state.batchIndex
-    );
-  }
-  return offer.filename === state.filename && offer.size === state.size;
-}
-
-export function isAlreadyReceivingPipeOffer(
-  state: DirectDropState,
-  offer: DirectPipeOffer
-): state is Extract<
-  DirectDropState,
-  { phase: 'negotiating' | 'transferring_p2p' | 'transferring_pipe' | 'paused' }
-> {
-  if (state.phase === 'idle' || state.role !== 'receiving' || state.peerId !== offer.senderId) {
-    return false;
-  }
-  if (
-    state.phase === 'negotiating' ||
-    state.phase === 'transferring_p2p' ||
-    state.phase === 'paused'
-  ) {
-    return true;
-  }
-  if (state.phase === 'transferring_pipe') {
-    return matchesActivePipeOffer(state, offer);
-  }
-  return false;
 }
 
 export type DirectPipeDoneResolution =
@@ -439,7 +545,7 @@ export function directDropReducer(state: DirectDropState, action: DirectDropActi
 
     case 'RECEIVE_PIPE_OFFER': {
       const { offer, downloadToken } = action;
-      const alreadyReceivingFromPeer = isAlreadyReceivingPipeOffer(state, offer);
+      const alreadyReceivingFromPeer = isAlreadyReceivingPipeFromPeer(state, offer);
       const startOffset =
         offer.startOffset && offer.startOffset > 0 ? Math.floor(offer.startOffset) : 0;
 

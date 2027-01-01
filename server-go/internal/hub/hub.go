@@ -438,6 +438,15 @@ func (h *Hub) sendMediaError(c *client, code, reason, message string) {
 	})
 }
 
+func (h *Hub) sendInputError(c *client, code, reason, message string) {
+	h.sendJSON(c, map[string]any{
+		"type":    "input_error",
+		"code":    code,
+		"reason":  reason,
+		"message": message,
+	})
+}
+
 func (h *Hub) sendClose(c *client, code uint16, reason string) {
 	if !c.enqueue(outboundMsg{kind: outboundClose, closeCode: code, reason: reason}) {
 		h.evictClient(c)
@@ -1320,6 +1329,59 @@ func decodeMediaEnvelope(raw []byte, env wsEnvelope) mediaEnvelope {
 	return out
 }
 
+type inputEnvelope struct {
+	DX        *float64 `json:"dx"`
+	DY        *float64 `json:"dy"`
+	ScrollX   *float64 `json:"scrollX"`
+	ScrollY   *float64 `json:"scrollY"`
+	Action    string   `json:"action"`
+	Button    string   `json:"button"`
+	Text      string   `json:"text"`
+	Key       string   `json:"key"`
+	Modifiers []string `json:"modifiers"`
+}
+
+func decodeInputEnvelope(raw []byte, env wsEnvelope) inputEnvelope {
+	var out inputEnvelope
+	_ = json.Unmarshal(raw, &out)
+
+	if len(env.Payload) == 0 {
+		return out
+	}
+
+	var sub inputEnvelope
+	_ = json.Unmarshal(env.Payload, &sub)
+
+	if out.DX == nil {
+		out.DX = sub.DX
+	}
+	if out.DY == nil {
+		out.DY = sub.DY
+	}
+	if out.ScrollX == nil {
+		out.ScrollX = sub.ScrollX
+	}
+	if out.ScrollY == nil {
+		out.ScrollY = sub.ScrollY
+	}
+	if out.Action == "" {
+		out.Action = sub.Action
+	}
+	if out.Button == "" {
+		out.Button = sub.Button
+	}
+	if out.Text == "" {
+		out.Text = sub.Text
+	}
+	if out.Key == "" {
+		out.Key = sub.Key
+	}
+	if len(out.Modifiers) == 0 {
+		out.Modifiers = sub.Modifiers
+	}
+	return out
+}
+
 func (h *Hub) handleMessage(c *client, raw []byte) {
 	var env wsEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {
@@ -1834,58 +1896,21 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 		}
 		if !allowed {
 			if !isPointerFrame || c.shouldEmitPointerRateLimitError(now) {
-				h.sendJSON(c, map[string]any{
-					"type":    "input_error",
-					"code":    "RATE_LIMITED",
-					"reason":  "rate_limited",
-					"message": "Too many remote input events. Please slow down slightly.",
-				})
+				h.sendInputError(c, "RATE_LIMITED", "rate_limited", "Too many remote input events. Please slow down slightly.")
 			}
 			return
 		}
 		rs := h.state.RoomSettings()
 		if !rs.AllowRemoteInput {
-			h.sendJSON(c, map[string]any{
-				"type":    "input_error",
-				"code":    "PERMISSION_DENIED",
-				"reason":  "disabled_by_host",
-				"message": "Remote input is disabled by the room host",
-			})
+			h.sendInputError(c, "PERMISSION_DENIED", "disabled_by_host", "Remote input is disabled by the room host")
 			return
 		}
 		ctrl := h.activeInputController()
 		var cmdErr *osinput.CommandError
+		p := decodeInputEnvelope(raw, env)
 		switch env.Type {
 		case "input_pointer_delta":
-			var top struct {
-				DX      *float64 `json:"dx"`
-				DY      *float64 `json:"dy"`
-				ScrollX *float64 `json:"scrollX"`
-				ScrollY *float64 `json:"scrollY"`
-			}
-			_ = json.Unmarshal(raw, &top)
-			if (top.DX == nil || top.DY == nil) && len(env.Payload) > 0 {
-				var sub struct {
-					DX      *float64 `json:"dx"`
-					DY      *float64 `json:"dy"`
-					ScrollX *float64 `json:"scrollX"`
-					ScrollY *float64 `json:"scrollY"`
-				}
-				_ = json.Unmarshal(env.Payload, &sub)
-				if top.DX == nil {
-					top.DX = sub.DX
-				}
-				if top.DY == nil {
-					top.DY = sub.DY
-				}
-				if top.ScrollX == nil {
-					top.ScrollX = sub.ScrollX
-				}
-				if top.ScrollY == nil {
-					top.ScrollY = sub.ScrollY
-				}
-			}
-			if top.DX == nil || top.DY == nil {
+			if p.DX == nil || p.DY == nil {
 				cmdErr = &osinput.CommandError{
 					Code:    "INVALID_ARGUMENT",
 					Reason:  "invalid_delta",
@@ -1893,101 +1918,34 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 				}
 			} else {
 				var sx, sy float64
-				if top.ScrollX != nil {
-					sx = *top.ScrollX
+				if p.ScrollX != nil {
+					sx = *p.ScrollX
 				}
-				if top.ScrollY != nil {
-					sy = *top.ScrollY
+				if p.ScrollY != nil {
+					sy = *p.ScrollY
 				}
-				cmdErr = ctrl.MovePointerDelta(*top.DX, *top.DY, sx, sy)
+				cmdErr = ctrl.MovePointerDelta(*p.DX, *p.DY, sx, sy)
 			}
 
 		case "input_mouse_action":
-			var top struct {
-				Action  string   `json:"action"`
-				Button  string   `json:"button"`
-				ScrollX *float64 `json:"scrollX"`
-				ScrollY *float64 `json:"scrollY"`
-			}
-			_ = json.Unmarshal(raw, &top)
-			if top.Action == "" && len(env.Payload) > 0 {
-				var sub struct {
-					Action  string   `json:"action"`
-					Button  string   `json:"button"`
-					ScrollX *float64 `json:"scrollX"`
-					ScrollY *float64 `json:"scrollY"`
-				}
-				_ = json.Unmarshal(env.Payload, &sub)
-				if top.Action == "" {
-					top.Action = sub.Action
-				}
-				if top.Button == "" {
-					top.Button = sub.Button
-				}
-				if top.ScrollX == nil {
-					top.ScrollX = sub.ScrollX
-				}
-				if top.ScrollY == nil {
-					top.ScrollY = sub.ScrollY
-				}
-			}
 			var sx, sy float64
-			if top.ScrollX != nil {
-				sx = *top.ScrollX
+			if p.ScrollX != nil {
+				sx = *p.ScrollX
 			}
-			if top.ScrollY != nil {
-				sy = *top.ScrollY
+			if p.ScrollY != nil {
+				sy = *p.ScrollY
 			}
-			cmdErr = ctrl.MouseAction(top.Action, top.Button, sx, sy)
+			cmdErr = ctrl.MouseAction(p.Action, p.Button, sx, sy)
 
 		case "input_keyboard":
-			var top struct {
-				Text      string   `json:"text"`
-				Key       string   `json:"key"`
-				Modifiers []string `json:"modifiers"`
-			}
-			_ = json.Unmarshal(raw, &top)
-			if top.Text == "" && top.Key == "" && len(env.Payload) > 0 {
-				var sub struct {
-					Text      string   `json:"text"`
-					Key       string   `json:"key"`
-					Modifiers []string `json:"modifiers"`
-				}
-				_ = json.Unmarshal(env.Payload, &sub)
-				if top.Text == "" {
-					top.Text = sub.Text
-				}
-				if top.Key == "" {
-					top.Key = sub.Key
-				}
-				if len(top.Modifiers) == 0 {
-					top.Modifiers = sub.Modifiers
-				}
-			}
-			cmdErr = ctrl.KeyboardInput(top.Text, top.Key, top.Modifiers)
+			cmdErr = ctrl.KeyboardInput(p.Text, p.Key, p.Modifiers)
 
 		case "presenter_command":
-			var top struct {
-				Action string `json:"action"`
-			}
-			_ = json.Unmarshal(raw, &top)
-			if top.Action == "" && len(env.Payload) > 0 {
-				var sub struct {
-					Action string `json:"action"`
-				}
-				_ = json.Unmarshal(env.Payload, &sub)
-				top.Action = sub.Action
-			}
-			cmdErr = ctrl.PresenterCommand(top.Action)
+			cmdErr = ctrl.PresenterCommand(p.Action)
 		}
 
 		if cmdErr != nil {
-			h.sendJSON(c, map[string]any{
-				"type":    "input_error",
-				"code":    cmdErr.Code,
-				"reason":  cmdErr.Reason,
-				"message": cmdErr.Message,
-			})
+			h.sendInputError(c, cmdErr.Code, cmdErr.Reason, cmdErr.Message)
 			return
 		}
 		h.notifyHostRemoteInputActivity(true, c.info.ID, c.info.Name, env.Type, false)

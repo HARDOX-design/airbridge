@@ -11,6 +11,53 @@ export function formatShortDeviceTag(deviceId: string | undefined | null): strin
 }
 
 /**
+ * Builds a map of `deviceId -> 4-char uppercase hex tag` for items whose display
+ * labels collide (case-insensitively). Unique display names are omitted so clean
+ * device lists stay uncluttered.
+ */
+export function buildDuplicateDeviceTagMap<T>(
+  items: readonly T[],
+  getId: (item: T) => string | undefined | null,
+  getLabel: (item: T) => string | undefined | null
+): Map<string, string> {
+  const idsByLabel = new Map<string, Set<string>>();
+  for (const item of items) {
+    const id = String(getId(item) ?? '').trim();
+    const labelKey = String(getLabel(item) ?? '').trim().toLowerCase();
+    if (!id || !labelKey) continue;
+    let ids = idsByLabel.get(labelKey);
+    if (!ids) {
+      ids = new Set<string>();
+      idsByLabel.set(labelKey, ids);
+    }
+    ids.add(id);
+  }
+
+  const tagMap = new Map<string, string>();
+  for (const ids of idsByLabel.values()) {
+    if (ids.size < 2) continue;
+    for (const id of ids) {
+      const tag = formatShortDeviceTag(id);
+      if (tag) {
+        tagMap.set(id, tag);
+      }
+    }
+  }
+  return tagMap;
+}
+
+/**
+ * Appends a `#XXXX` collision tag to a display name when present.
+ */
+export function formatDisambiguatedDeviceName(
+  name: string,
+  collisionTag?: string | null
+): string {
+  const tag = String(collisionTag ?? '').trim();
+  return tag ? `${name} #${tag}` : name;
+}
+
+/**
  * Computes a deterministic 6-digit Short Authentication String (SAS) formatted as "123 456"
  * from shared session fields so both devices display the exact same code to compare.
  */

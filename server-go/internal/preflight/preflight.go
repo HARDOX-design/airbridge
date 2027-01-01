@@ -1297,16 +1297,60 @@ func selectAvailableSlotLocked(rec *sessionRecord, cleanOrig string, hintSize in
 	return largest
 }
 
-// ReserveUploadSlot atomically validates and reserves an approved manifest slot before writing a file.
-// If declaredPartBytes >= 0 (e.g. from a part Content-Length header), it is checked immediately.
-func (m *Manager) ReserveUploadSlot(sessionID, rawRelPath, fallbackPolicy string, declaredPartBytes int64) (*UploadReservation, *Error) {
+func normalizeApprovedPath(rawRelPath string) (string, *Error) {
 	cleanOrig, ok := NormalizeManifestRelativePath(rawRelPath)
 	if !ok {
-		return nil, &Error{
+		return "", &Error{
 			Status:  http.StatusForbidden,
 			Code:    ErrCodeFileNotApproved,
 			Message: "File path is not approved by the preflight manifest",
 		}
+	}
+	return cleanOrig, nil
+}
+
+func requireAvailableSlotLocked(rec *sessionRecord, cleanOrig string, hintSize int64) (*manifestSlot, *Error) {
+	slot := selectAvailableSlotLocked(rec, cleanOrig, hintSize)
+	if slot == nil {
+		return nil, &Error{
+			Status:  http.StatusForbidden,
+			Code:    ErrCodeFileNotApproved,
+			Message: fmt.Sprintf("File %q is not in the remaining approved preflight manifest", cleanOrig),
+		}
+	}
+	return slot, nil
+}
+
+func validateSlotBudgetLocked(rec *sessionRecord, slot *manifestSlot, cleanOrig string, baseWritten, declaredPartBytes int64) *Error {
+	if declaredPartBytes <= 0 {
+		return nil
+	}
+	if declaredPartBytes > slot.declaredSize-baseWritten || declaredPartBytes > rec.remainingTotalBytesLocked() {
+		return &Error{
+			Status:  http.StatusRequestEntityTooLarge,
+			Code:    ErrCodeSizeExceeded,
+			Message: fmt.Sprintf("File %q exceeds approved preflight size limit (%d bytes)", cleanOrig, slot.declaredSize),
+		}
+	}
+	return nil
+}
+
+func (m *Manager) buildUploadReservationLocked(rec *sessionRecord, slot *manifestSlot, cleanOrig, fallbackPolicy string) *UploadReservation {
+	return &UploadReservation{
+		mgr:          m,
+		SessionID:    rec.sessionID,
+		SlotID:       slot.id,
+		Target:       resolveTargetLocked(rec, cleanOrig, fallbackPolicy),
+		MaxFileBytes: slot.declaredSize,
+	}
+}
+
+// ReserveUploadSlot atomically validates and reserves an approved manifest slot before writing a file.
+// If declaredPartBytes >= 0 (e.g. from a part Content-Length header), it is checked immediately.
+func (m *Manager) ReserveUploadSlot(sessionID, rawRelPath, fallbackPolicy string, declaredPartBytes int64) (*UploadReservation, *Error) {
+	cleanOrig, err := normalizeApprovedPath(rawRelPath)
+	if err != nil {
+		return nil, err
 	}
 
 	m.mu.Lock()
@@ -1317,23 +1361,13 @@ func (m *Manager) ReserveUploadSlot(sessionID, rawRelPath, fallbackPolicy string
 		return nil, err
 	}
 
-	slot := selectAvailableSlotLocked(rec, cleanOrig, declaredPartBytes)
-	if slot == nil {
-		return nil, &Error{
-			Status:  http.StatusForbidden,
-			Code:    ErrCodeFileNotApproved,
-			Message: fmt.Sprintf("File %q is not in the remaining approved preflight manifest", cleanOrig),
-		}
+	slot, err := requireAvailableSlotLocked(rec, cleanOrig, declaredPartBytes)
+	if err != nil {
+		return nil, err
 	}
 
-	if declaredPartBytes >= 0 {
-		if declaredPartBytes > slot.declaredSize || declaredPartBytes > rec.remainingTotalBytesLocked() {
-			return nil, &Error{
-				Status:  http.StatusRequestEntityTooLarge,
-				Code:    ErrCodeSizeExceeded,
-				Message: fmt.Sprintf("File %q exceeds approved preflight size limit (%d bytes)", cleanOrig, slot.declaredSize),
-			}
-		}
+	if err := validateSlotBudgetLocked(rec, slot, cleanOrig, 0, declaredPartBytes); err != nil {
+		return nil, err
 	}
 
 	slot.status = slotReserved
@@ -1341,13 +1375,7 @@ func (m *Manager) ReserveUploadSlot(sessionID, rawRelPath, fallbackPolicy string
 	slot.boundFileID = ""
 	slot.chunkBytes = nil
 
-	return &UploadReservation{
-		mgr:          m,
-		SessionID:    rec.sessionID,
-		SlotID:       slot.id,
-		Target:       resolveTargetLocked(rec, cleanOrig, fallbackPolicy),
-		MaxFileBytes: slot.declaredSize,
-	}, nil
+	return m.buildUploadReservationLocked(rec, slot, cleanOrig, fallbackPolicy), nil
 }
 
 // ReserveParallelUploadSlot binds fileID to a single reserved manifest slot on the first chunk
@@ -1361,13 +1389,9 @@ func (m *Manager) ReserveParallelUploadSlot(sessionID, fileID, rawRelPath, fallb
 			Message: "Missing fileId for parallel upload",
 		}
 	}
-	cleanOrig, ok := NormalizeManifestRelativePath(rawRelPath)
-	if !ok {
-		return nil, &Error{
-			Status:  http.StatusForbidden,
-			Code:    ErrCodeFileNotApproved,
-			Message: "File path is not approved by the preflight manifest",
-		}
+	cleanOrig, err := normalizeApprovedPath(rawRelPath)
+	if err != nil {
+		return nil, err
 	}
 
 	m.mu.Lock()
@@ -1398,41 +1422,19 @@ func (m *Manager) ReserveParallelUploadSlot(sessionID, fileID, rawRelPath, fallb
 				Message: fmt.Sprintf("Parallel upload fileId does not match approved file %q", cleanOrig),
 			}
 		}
-		if declaredPartBytes > 0 {
-			if existing.writtenBytes+declaredPartBytes > existing.declaredSize || declaredPartBytes > rec.remainingTotalBytesLocked() {
-				return nil, &Error{
-					Status:  http.StatusRequestEntityTooLarge,
-					Code:    ErrCodeSizeExceeded,
-					Message: fmt.Sprintf("File %q exceeds approved preflight size limit (%d bytes)", cleanOrig, existing.declaredSize),
-				}
-			}
+		if err := validateSlotBudgetLocked(rec, existing, cleanOrig, existing.writtenBytes, declaredPartBytes); err != nil {
+			return nil, err
 		}
-		return &UploadReservation{
-			mgr:          m,
-			SessionID:    rec.sessionID,
-			SlotID:       existing.id,
-			Target:       resolveTargetLocked(rec, cleanOrig, fallbackPolicy),
-			MaxFileBytes: existing.declaredSize,
-		}, nil
+		return m.buildUploadReservationLocked(rec, existing, cleanOrig, fallbackPolicy), nil
 	}
 
-	slot := selectAvailableSlotLocked(rec, cleanOrig, -1)
-	if slot == nil {
-		return nil, &Error{
-			Status:  http.StatusForbidden,
-			Code:    ErrCodeFileNotApproved,
-			Message: fmt.Sprintf("File %q is not in the remaining approved preflight manifest", cleanOrig),
-		}
+	slot, err := requireAvailableSlotLocked(rec, cleanOrig, -1)
+	if err != nil {
+		return nil, err
 	}
 
-	if declaredPartBytes > 0 {
-		if declaredPartBytes > slot.declaredSize || declaredPartBytes > rec.remainingTotalBytesLocked() {
-			return nil, &Error{
-				Status:  http.StatusRequestEntityTooLarge,
-				Code:    ErrCodeSizeExceeded,
-				Message: fmt.Sprintf("File %q exceeds approved preflight size limit (%d bytes)", cleanOrig, slot.declaredSize),
-			}
-		}
+	if err := validateSlotBudgetLocked(rec, slot, cleanOrig, 0, declaredPartBytes); err != nil {
+		return nil, err
 	}
 
 	slot.status = slotReserved
@@ -1442,13 +1444,7 @@ func (m *Manager) ReserveParallelUploadSlot(sessionID, fileID, rawRelPath, fallb
 	rec.parallelSlots[cleanFileID] = slot
 	m.parallelSessionByFileID[cleanFileID] = rec.sessionID
 
-	return &UploadReservation{
-		mgr:          m,
-		SessionID:    rec.sessionID,
-		SlotID:       slot.id,
-		Target:       resolveTargetLocked(rec, cleanOrig, fallbackPolicy),
-		MaxFileBytes: slot.declaredSize,
-	}, nil
+	return m.buildUploadReservationLocked(rec, slot, cleanOrig, fallbackPolicy), nil
 }
 
 type budgetReader struct {

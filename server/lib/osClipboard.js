@@ -10,6 +10,7 @@ const {
   MAX_CLIPBOARD_IMAGE_BYTES,
   detectImageFormat,
 } = require('./clipboardImages');
+const { whichSync } = require('./whichSync');
 
 const DEFAULT_MAX_BUFFER = 512 * 1024;
 const MAX_CLIPBOARD_TEXT_BYTES = 256 * 1024;
@@ -26,31 +27,13 @@ const LINUX_IMAGE_MIME_SET = new Set(
 let cachedDefaultLinuxTools = null;
 
 function findExecutableInPath(binName, env = process.env) {
-  if (typeof binName !== 'string' || !binName) return '';
-  if (path.isAbsolute(binName)) {
-    try {
-      const stat = fs.statSync(binName);
-      if (stat.isFile()) {
-        fs.accessSync(binName, fs.constants.X_OK);
-        return binName;
-      }
-    } catch {}
-    return '';
-  }
-  const rawPath = env && typeof env.PATH === 'string' ? env.PATH : '';
-  if (!rawPath) return '';
-  for (const dir of rawPath.split(path.delimiter)) {
-    if (!dir) continue;
-    const candidate = path.join(dir, binName);
-    try {
-      const stat = fs.statSync(candidate);
-      if (stat.isFile()) {
-        fs.accessSync(candidate, fs.constants.X_OK);
-        return candidate;
-      }
-    } catch {}
-  }
-  return '';
+  return (
+    whichSync(binName, {
+      env,
+      checkIsFile: true,
+      usePathext: false,
+    }) || ''
+  );
 }
 
 function probeLinuxClipboardTools({ env = process.env, lookPath = null } = {}) {
