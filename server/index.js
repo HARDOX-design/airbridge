@@ -1125,7 +1125,7 @@ function validateOpenUrlPayload(rawUrl) {
 wss.on('headers', (headers, req) => {
   if (req && req._issuedDeviceToken) {
     headers.push(
-      `Set-Cookie: ${DEVICE_TOKEN_COOKIE}=${encodeURIComponent(req._issuedDeviceToken)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000`,
+      `Set-Cookie: ${DEVICE_TOKEN_COOKIE}=${encodeURIComponent(req._issuedDeviceToken)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000`,
     );
   }
 });
@@ -1218,8 +1218,22 @@ function broadcast(message, excludeWs = null) {
         clientWs.isAuthenticated = true;
       }
 
-      if (clientWs.isHost || (isSecEnabled && clientWs.isAuthenticated)) {
+      if (clientWs.isHost) {
         clientWs.send(JSON.stringify(message));
+      } else if (isSecEnabled && clientWs.isAuthenticated) {
+        const redactedOfficeSecurity = {
+          ...(message.officeSecurity &&
+          typeof message.officeSecurity === 'object'
+            ? message.officeSecurity
+            : {}),
+        };
+        delete redactedOfficeSecurity.pin;
+        clientWs.send(
+          JSON.stringify({
+            ...message,
+            officeSecurity: redactedOfficeSecurity,
+          }),
+        );
       } else if (!isSecEnabled) {
         // Never leak a retained Room PIN to non-host clients when Office Security is disabled
         const redactedOfficeSecurity = {
@@ -4959,9 +4973,19 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
       }
 
       const publicUrl = getPublicUrl();
-      const primaryUrl = `http://${net.primaryIp}:${PORT}`;
-      const mdnsUrl = localHostname ? `http://${localHostname}:${PORT}` : null;
-      const localUrl = `http://localhost:${PORT}`;
+      const advertisedHttpsPort =
+        HTTPS_ENABLED && REQUESTED_HTTPS_PORT ? REQUESTED_HTTPS_PORT : null;
+      const primaryUrl = advertisedHttpsPort
+        ? `https://${net.primaryIp}:${advertisedHttpsPort}`
+        : `http://${net.primaryIp}:${PORT}`;
+      const mdnsUrl = localHostname
+        ? advertisedHttpsPort
+          ? `https://${localHostname}:${advertisedHttpsPort}`
+          : `http://${localHostname}:${PORT}`
+        : null;
+      const localUrl = advertisedHttpsPort
+        ? `https://localhost:${advertisedHttpsPort}`
+        : `http://localhost:${PORT}`;
       const defaultUrl =
         publicUrl ||
         (net.primaryIp && net.primaryIp !== '127.0.0.1'

@@ -238,9 +238,7 @@ export function usePairingState({
       return;
     }
 
-    const streamUrl = serverUrl(
-      `/api/office/pairing-events?hostToken=${encodeURIComponent(hostToken)}`
-    );
+    const streamUrl = serverUrl('/api/office/pairing-events');
     const eventSource = new EventSource(streamUrl);
 
     const handleCredentialConsumed = (event: MessageEvent) => {

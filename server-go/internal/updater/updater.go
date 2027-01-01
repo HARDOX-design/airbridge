@@ -153,6 +153,11 @@ func ResolveReleaseNotesURL(raw, version, repo string) string {
 	return baseURL
 }
 
+type parsedSemver struct {
+	core       [3]int
+	prerelease string
+}
+
 func CompareSemver(a, b string) int {
 	pa, oka := parseSemver(a)
 	pb, okb := parseSemver(b)
@@ -160,20 +165,68 @@ func CompareSemver(a, b string) int {
 		return 0
 	}
 	for i := 0; i < 3; i++ {
-		if pa[i] != pb[i] {
-			if pa[i] > pb[i] {
+		if pa.core[i] != pb.core[i] {
+			if pa.core[i] > pb.core[i] {
 				return 1
 			}
 			return -1
 		}
 	}
-	return 0
+	if pa.prerelease == pb.prerelease {
+		return 0
+	}
+	if pa.prerelease == "" {
+		return 1
+	}
+	if pb.prerelease == "" {
+		return -1
+	}
+	return comparePrerelease(pa.prerelease, pb.prerelease)
 }
 
-func parseSemver(raw string) ([3]int, bool) {
-	var out [3]int
+func comparePrerelease(a, b string) int {
+	as := strings.Split(a, ".")
+	bs := strings.Split(b, ".")
+	n := len(as)
+	if len(bs) < n {
+		n = len(bs)
+	}
+	for i := 0; i < n; i++ {
+		ai, aErr := strconv.Atoi(as[i])
+		bi, bErr := strconv.Atoi(bs[i])
+		if aErr == nil && bErr == nil {
+			if ai != bi {
+				if ai > bi {
+					return 1
+				}
+				return -1
+			}
+			continue
+		}
+		if as[i] != bs[i] {
+			if as[i] > bs[i] {
+				return 1
+			}
+			return -1
+		}
+	}
+	if len(as) == len(bs) {
+		return 0
+	}
+	if len(as) > len(bs) {
+		return 1
+	}
+	return -1
+}
+
+func parseSemver(raw string) (parsedSemver, bool) {
+	var out parsedSemver
 	clean := strings.TrimPrefix(strings.TrimSpace(raw), "v")
-	if idx := strings.IndexAny(clean, "-+"); idx != -1 {
+	if idx := strings.Index(clean, "+"); idx != -1 {
+		clean = clean[:idx]
+	}
+	if idx := strings.Index(clean, "-"); idx != -1 {
+		out.prerelease = clean[idx+1:]
 		clean = clean[:idx]
 	}
 	parts := strings.Split(clean, ".")
@@ -185,7 +238,7 @@ func parseSemver(raw string) ([3]int, bool) {
 		if err != nil || v < 0 {
 			return out, false
 		}
-		out[i] = v
+		out.core[i] = v
 	}
 	return out, true
 }
@@ -317,19 +370,63 @@ func (u *Updater) CheckAndUpdate() Status {
 	u.mu.Unlock()
 
 	latestURL := fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", u.repo)
+	if parsed, ok := parseSemver(u.currentVer); ok && parsed.prerelease != "" {
+		latestURL = fmt.Sprintf("https://api.github.com/repos/%s/releases?per_page=20", u.repo)
+	}
 	metaBytes, err := u.fetchBounded(latestURL, MaxMetadataBytes, MetadataTimeout)
 	if err != nil {
 		return u.fail(err, previousStatus)
 	}
 	var release struct {
-		TagName string `json:"tag_name"`
-		HTMLURL string `json:"html_url"`
-		Assets  []struct {
+		TagName    string `json:"tag_name"`
+		HTMLURL    string `json:"html_url"`
+		Prerelease bool   `json:"prerelease"`
+		Assets     []struct {
 			Name               string `json:"name"`
 			BrowserDownloadURL string `json:"browser_download_url"`
 		} `json:"assets"`
 	}
-	if err := json.Unmarshal(metaBytes, &release); err != nil {
+	if parsed, ok := parseSemver(u.currentVer); ok && parsed.prerelease != "" {
+		var releases []struct {
+			TagName    string `json:"tag_name"`
+			HTMLURL    string `json:"html_url"`
+			Prerelease bool   `json:"prerelease"`
+			Draft      bool   `json:"draft"`
+			Assets     []struct {
+				Name               string `json:"name"`
+				BrowserDownloadURL string `json:"browser_download_url"`
+			} `json:"assets"`
+		}
+		if err := json.Unmarshal(metaBytes, &releases); err != nil {
+			return u.fail(err, previousStatus)
+		}
+		found := false
+		for _, candidate := range releases {
+			if candidate.Draft || !candidate.Prerelease {
+				continue
+			}
+			ver := strings.TrimPrefix(strings.TrimSpace(candidate.TagName), "v")
+			if strings.HasPrefix(candidate.TagName, "go-beta-") {
+				ver = strings.TrimPrefix(candidate.TagName, "go-beta-")
+				if n, convErr := strconv.Atoi(ver); convErr == nil {
+					ver = fmt.Sprintf("2.0.0-beta.%d", n)
+				}
+			}
+			if _, ok := parseSemver(ver); !ok {
+				continue
+			}
+			if !found || CompareSemver(ver, strings.TrimPrefix(release.TagName, "v")) > 0 {
+				release.TagName = ver
+				release.HTMLURL = candidate.HTMLURL
+				release.Prerelease = true
+				release.Assets = candidate.Assets
+				found = true
+			}
+		}
+		if !found {
+			return u.fail(errors.New("no matching prerelease found"), previousStatus)
+		}
+	} else if err := json.Unmarshal(metaBytes, &release); err != nil {
 		return u.fail(err, previousStatus)
 	}
 	latestVer := strings.TrimPrefix(strings.TrimSpace(release.TagName), "v")

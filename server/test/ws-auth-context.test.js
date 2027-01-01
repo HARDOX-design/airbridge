@@ -135,7 +135,8 @@ describe('WebSocket wsAuthContext single-pass authentication', () => {
       resetCounts();
 
       const hostConn = await connectAndWaitFirstMessage(
-        `ws://127.0.0.1:${port}/ws?id=host_dev_1&name=MyHost&hostToken=${encodeURIComponent(BOOT_HOST_SECRET)}`,
+        `ws://127.0.0.1:${port}/ws?id=host_dev_1&name=MyHost`,
+        { headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET } },
       );
       sockets.push(hostConn.ws);
 
@@ -152,8 +153,8 @@ describe('WebSocket wsAuthContext single-pass authentication', () => {
       );
       assert.equal(
         counts.verifyPinTimingSafe,
-        1,
-        'verifyPinTimingSafe should be called once for hostToken',
+        0,
+        'host token auth should not use the PIN comparator',
       );
       assert.equal(
         counts.isDeviceIdBoundToOtherIp,
@@ -179,7 +180,7 @@ describe('WebSocket wsAuthContext single-pass authentication', () => {
       assert.equal(pinPeer.msg.deviceInfo.name, 'PinPeer');
       assert.equal(pinPeer.msg.isHost, false);
       assert.equal(pinPeer.msg.hostToken, undefined);
-      assert.equal(pinPeer.msg.officeSecurity.pin, '7391');
+      assert.equal(pinPeer.msg.officeSecurity.pin, undefined);
       assert.equal(
         counts.verifySessionToken,
         1,

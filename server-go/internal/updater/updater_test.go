@@ -51,6 +51,12 @@ func TestCompareSemverAndParseSHA256SumsAndAllowedURL(t *testing.T) {
 	if CompareSemver("1.1.9", "1.2.0") != -1 {
 		t.Fatalf("expected 1.1.9 < 1.2.0")
 	}
+	if CompareSemver("2.0.0-beta.3", "2.0.0-beta.2") != 1 {
+		t.Fatalf("expected 2.0.0-beta.3 > 2.0.0-beta.2")
+	}
+	if CompareSemver("2.0.0", "2.0.0-beta.2") != 1 {
+		t.Fatalf("expected stable 2.0.0 > 2.0.0-beta.2")
+	}
 
 	hash := strings.Repeat("a", 64)
 	sums := ParseSHA256Sums(hash + "  *AirBridge-v1.3.0-windows-x64.zip\ninvalid line\n")

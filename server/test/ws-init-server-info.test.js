@@ -274,7 +274,7 @@ describe('Enriched WebSocket init and async battery telemetry', () => {
       assert.equal(peerInit.serverInfo.pendingApprovalRequests, undefined);
       assert.equal(peerInit.serverInfo.primaryIp, info.primaryIp);
       assert.equal(peerInit.serverInfo.port, port);
-      assert.equal(peerInit.officeSecurity.pin, '4826');
+      assert.equal(peerInit.officeSecurity.pin, undefined);
       assert.ok(
         typeof peerInit.deviceToken === 'string' &&
           peerInit.deviceToken.length > 10,

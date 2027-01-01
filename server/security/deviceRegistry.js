@@ -28,6 +28,10 @@ const LOCKOUTS_FILE = shouldPersistLockouts
 
 const DEFAULT_PIN_LOCKOUT_SCOPE = 'office';
 const MAX_PIN_LOCKOUT_ENTRIES = 5000;
+const GLOBAL_OFFICE_PIN_FAILURE_LIMIT = 20;
+const GLOBAL_OFFICE_PIN_LOCK_MS = 15 * 60 * 1000;
+let globalOfficePinFailures = 0;
+let globalOfficePinLockedUntil = 0;
 const STALE_UNLOCKED_PIN_ATTEMPT_TTL_MS = 60 * 60 * 1000;
 
 // Progressive lockout map for PIN attempts: `${scope}:${ip}` -> { failedAttempts: number, lockedUntil: number, lastAttemptAt: number }
@@ -460,6 +464,16 @@ function unregisterActiveDeviceIp(deviceId, ip) {
 function recordFailedPinAttempt(ip, scope = DEFAULT_PIN_LOCKOUT_SCOPE) {
   const now = Date.now();
   const normalizedScope = normalizePinScope(scope);
+  if (normalizedScope === DEFAULT_PIN_LOCKOUT_SCOPE) {
+    globalOfficePinFailures += 1;
+    if (globalOfficePinFailures >= GLOBAL_OFFICE_PIN_FAILURE_LIMIT) {
+      globalOfficePinLockedUntil = now + GLOBAL_OFFICE_PIN_LOCK_MS;
+      recordSecurityEvent('ip_locked', {
+        ip,
+        detail: `Room PIN locked for 15m after ${globalOfficePinFailures} failed attempts across clients`,
+      });
+    }
+  }
   const key = getPinLockoutKey(ip, normalizedScope);
   if (!pinLockouts.has(key) && pinLockouts.size >= MAX_PIN_LOCKOUT_ENTRIES) {
     prunePinLockouts(now);
@@ -497,6 +511,10 @@ function recordFailedPinAttempt(ip, scope = DEFAULT_PIN_LOCKOUT_SCOPE) {
 }
 
 function resetPinAttempts(ip, scope = DEFAULT_PIN_LOCKOUT_SCOPE) {
+  if (normalizePinScope(scope) === DEFAULT_PIN_LOCKOUT_SCOPE) {
+    globalOfficePinFailures = 0;
+    globalOfficePinLockedUntil = 0;
+  }
   const key = getPinLockoutKey(ip, scope);
   const existing = pinLockouts.get(key);
   if (!existing) return;
@@ -505,10 +523,20 @@ function resetPinAttempts(ip, scope = DEFAULT_PIN_LOCKOUT_SCOPE) {
 }
 
 function getPinLockoutInfo(ip, scope = DEFAULT_PIN_LOCKOUT_SCOPE) {
+  const now = Date.now();
+  if (
+    normalizePinScope(scope) === DEFAULT_PIN_LOCKOUT_SCOPE &&
+    globalOfficePinLockedUntil > now
+  ) {
+    return {
+      locked: true,
+      waitSeconds: Math.ceil((globalOfficePinLockedUntil - now) / 1000),
+      remainingAttempts: 0,
+    };
+  }
   const key = getPinLockoutKey(ip, scope);
   const record = pinLockouts.get(key);
   if (!record) return { locked: false, remainingAttempts: 5 };
-  const now = Date.now();
   if (record.lockedUntil > now) {
     const waitSeconds = Math.ceil((record.lockedUntil - now) / 1000);
     return { locked: true, waitSeconds, remainingAttempts: 0 };

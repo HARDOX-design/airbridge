@@ -1321,8 +1321,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     const pinPart = (!sessionToken && !hostToken && officePinRef.current)
       ? `&pin=${encodeURIComponent(officePinRef.current)}`
       : '';
-    const hostTokenPart = hostToken ? `&hostToken=${encodeURIComponent(hostToken)}` : '';
-    const wsUrl = `${endpoint}?id=${encodeURIComponent(myDeviceIdRef.current)}&name=${encodeURIComponent(deviceNameRef.current)}${pinPart}${hostTokenPart}`;
+    const wsUrl = `${endpoint}?id=${encodeURIComponent(myDeviceIdRef.current)}&name=${encodeURIComponent(deviceNameRef.current)}${pinPart}`;
 
     try {
       const ws = new WebSocket(wsUrl);

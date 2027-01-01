@@ -172,7 +172,7 @@ function isSafeDeviceKey(deviceId) {
 }
 
 function generateRoomPin() {
-  return crypto.randomInt(1000, 10000).toString();
+  return crypto.randomInt(100000, 1000000).toString();
 }
 
 /**
@@ -380,7 +380,9 @@ class StateStore {
       clipboardHistory: [],
       knownDevices: [],
       officeSecurity: {
-        enabled: false,
+        enabled: !(
+          process.env.NODE_TEST_CONTEXT || process.env.NODE_ENV === 'test'
+        ),
         pin: generateRoomPin(),
         requireApproval: false, // When true, host must explicitly approve each non-host peer
       },
