@@ -164,6 +164,7 @@ static void test_parse_command_end_to_end(void) {
   assert(strcmp(cmd_type, "update") == 0);
   assert(strcmp(state.tooltip, "AirBridge \xE2\x80\x94 1 peer") == 0);
   assert(state.item_count == 2);
+  assert(state.remote_input_active == 0);
   assert(strcmp(state.items[0].id, "peer:ring:dev_1") == 0);
   assert(strcmp(state.items[0].label, "Ring Alice & Bob <Pixel> \xF0\x9F\x93\xB1") == 0);
   assert(state.items[0].enabled == 1);
@@ -174,7 +175,55 @@ static void test_parse_command_end_to_end(void) {
   // Reference emit helpers to prevent -Wunused-function warnings under -Werror.
   (void)emit_json_raw;
   (void)emit_ready;
+  (void)emit_ready_with_caps;
+  (void)emit_capabilities;
   (void)emit_action;
+}
+
+static void test_v3_remote_input_active_and_v2_compat(void) {
+  assert(TRAY_PROTOCOL_VERSION == 3);
+
+  // v3 update with remoteInputActive=true and revoke_remote_input action
+  {
+    const char *line =
+        "{\"type\":\"update\",\"tooltip\":\"AirBridge - Remote Control Active\","
+        "\"remoteInputActive\":true,"
+        "\"items\":[{\"type\":\"item\",\"id\":\"revoke_remote_input\","
+        "\"label\":\"Revoke Remote Control\",\"enabled\":true}]}";
+    TrayState state;
+    char cmd_type[32];
+    int ok = parse_command(line, &state, cmd_type, sizeof(cmd_type));
+    assert(ok == 1);
+    assert(strcmp(cmd_type, "update") == 0);
+    assert(state.remote_input_active == 1);
+    assert(state.item_count == 1);
+    assert(strcmp(state.items[0].id, "revoke_remote_input") == 0);
+    assert(strcmp(state.items[0].label, "Revoke Remote Control") == 0);
+    assert(state.items[0].enabled == 1);
+  }
+
+  // v3 update with remoteInputActive=false
+  {
+    const char *line =
+        "{\"type\":\"update\",\"tooltip\":\"AirBridge\",\"remoteInputActive\":false,\"items\":[]}";
+    TrayState state;
+    char cmd_type[32];
+    int ok = parse_command(line, &state, cmd_type, sizeof(cmd_type));
+    assert(ok == 1);
+    assert(state.remote_input_active == 0);
+  }
+
+  // v2 update omitting remoteInputActive defaults to 0
+  {
+    const char *line =
+        "{\"type\":\"update\",\"tooltip\":\"AirBridge\",\"items\":[]}";
+    TrayState state;
+    state.remote_input_active = 1;
+    char cmd_type[32];
+    int ok = parse_command(line, &state, cmd_type, sizeof(cmd_type));
+    assert(ok == 1);
+    assert(state.remote_input_active == 0);
+  }
 }
 
 int main(void) {
@@ -184,6 +233,7 @@ int main(void) {
   test_malformed_and_lone_surrogates();
   test_boundary_no_utf8_split();
   test_parse_command_end_to_end();
+  test_v3_remote_input_active_and_v2_compat();
   printf("tray_protocol_test: all tests passed\n");
   return 0;
 }

@@ -26,6 +26,41 @@ export const MAX_SCROLL_DELTA = 40;
 export const MAX_KEYBOARD_TEXT_BYTES = 256;
 export const POINTER_COALESCE_INTERVAL_MS = 16;
 
+export interface RevokeShortcutKeyEvent {
+  key: string;
+  code?: string;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+}
+
+/**
+ * Returns the conflict-free revoke shortcut label for the host platform:
+ * Cmd+Option+Shift+R on macOS and Ctrl+Alt+Shift+R on Windows/Linux.
+ */
+export function getRemoteInputRevokeShortcutLabel(isMac: boolean): string {
+  return isMac ? 'Cmd+Option+Shift+R' : 'Ctrl+Alt+Shift+R';
+}
+
+/**
+ * Matches the conflict-free emergency revoke chord:
+ * - macOS: Cmd+Option+Shift+R
+ * - Windows/Linux: Ctrl+Alt+Shift+R
+ * Checks both `code === 'KeyR'` (handles macOS Option-key remapping such as '‰')
+ * and `key.toLowerCase() === 'r'`. Never matches Ctrl+Shift+Escape.
+ */
+export function isRemoteInputRevokeShortcut(
+  e: RevokeShortcutKeyEvent,
+  isMac: boolean
+): boolean {
+  if (!e.shiftKey || !e.altKey) return false;
+  const primaryModifier = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+  if (!primaryModifier) return false;
+  if (e.code === 'KeyR') return true;
+  return typeof e.key === 'string' && e.key.toLowerCase() === 'r';
+}
+
 export type RemoteInputMode = 'touchpad' | 'keyboard' | 'presenter';
 
 export type MouseActionType =

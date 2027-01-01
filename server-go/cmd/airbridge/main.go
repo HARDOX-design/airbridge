@@ -386,6 +386,12 @@ func main() {
 		TLSError:      tlsErrMsg,
 		RateLimiter:   rl,
 		DetectNet:     netinfo.DetectWithSettings,
+		TrayGlobalRevokeHotkey: func() bool {
+			if tm := trayMgrPtr.Load(); tm != nil {
+				return tm.IsReady() && tm.Capabilities().GlobalRevokeHotkey
+			}
+			return false
+		},
 	}
 	if tlsBundle != nil {
 		opts.TLSCertPEM = tlsBundle.CACertPEM
@@ -530,6 +536,7 @@ func main() {
 						HostClipboardPaused: hc.Paused,
 						ExcludePasswords:    hc.ExcludePasswords,
 						AllowClipboard:      rs.AllowClipboard,
+						AllowRemoteInput:    rs.AllowRemoteInput,
 						AutostartEnabled:    autostartEnabled.Load(),
 						Restarting:          trayRestarting.Load() || lc.IsRebinding(),
 					}
@@ -581,6 +588,21 @@ func main() {
 								"roomSettings": updated,
 							})
 							clipWatcher.NotifyStateChanged()
+						},
+						revokeRemoteInput: func() {
+							rs := st.RoomSettings()
+							if !rs.AllowRemoteInput {
+								hb.NotifyInputSettingsChanged(false)
+								return
+							}
+							rs.AllowRemoteInput = false
+							updated := st.SetRoomSettings(rs)
+							configWriter.MarkDirty()
+							hb.NotifyInputSettingsChanged(false)
+							hb.Broadcast(map[string]any{
+								"type":         "room_settings_updated",
+								"roomSettings": updated,
+							})
 						},
 						toggleAutostart: func() error {
 							var status autostart.Status
@@ -832,6 +854,7 @@ type trayActionDeps struct {
 	toggleHostClip     func()
 	toggleExcludePwd   func()
 	toggleRoomClip     func()
+	revokeRemoteInput  func()
 	toggleAutostart    func() error
 	isRebinding        func() bool
 	isStopping         func() bool
@@ -890,6 +913,12 @@ func handleTrayAction(actionID string, deps trayActionDeps) {
 			return
 		}
 		clearFeedback()
+	case tray.ActionRevokeRemoteInput:
+		if deps.revokeRemoteInput != nil {
+			deps.revokeRemoteInput()
+			setFeedback("Remote control revoked")
+			refresh()
+		}
 	case tray.ActionSendClipboardToPeers:
 		if deps.roomAllowClipboard != nil && !deps.roomAllowClipboard() {
 			setFeedback("Room clipboard sync is disabled")

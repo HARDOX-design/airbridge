@@ -21,13 +21,22 @@
 #define TRAY_ICON_UID 1001
 #define CMD_BASE_ID 2000
 #define CMD_SUBMENU_BASE_ID 3000
+#define HOTKEY_REVOKE_REMOTE_INPUT_ID 1
+#ifndef MOD_NOREPEAT
+#define MOD_NOREPEAT 0x4000
+#endif
+#define HOTKEY_REVOKE_MODS (MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT)
+#define HOTKEY_REVOKE_VK 'R'
 
 static HWND g_hwnd = NULL;
 static NOTIFYICONDATAW g_nid;
 static HICON g_icon = NULL;
+static HICON g_active_icon = NULL;
 static CRITICAL_SECTION g_lock;
 static TrayState g_state;
 static int g_icon_added = 0;
+static int g_hotkey_registered = 0;
+static int g_hotkey_fallback_reported = 0;
 
 static void utf8_to_wide(const char *src, wchar_t *dst, int dst_chars) {
   if (!dst || dst_chars <= 0) return;
@@ -37,7 +46,7 @@ static void utf8_to_wide(const char *src, wchar_t *dst, int dst_chars) {
   dst[dst_chars - 1] = L'\0';
 }
 
-static HICON create_airbridge_icon(void) {
+static HICON create_airbridge_icon(int active_badge) {
   const int size = 16;
   BITMAPV5HEADER bi;
   memset(&bi, 0, sizeof(bi));
@@ -74,6 +83,16 @@ static HICON create_airbridge_icon(void) {
       } else if (y <= 10 && d2 >= 52 && d2 <= 74) {
         color = 0xFF1D4ED8; // outer arc
       }
+      if (active_badge) {
+        int bdx = x - 12;
+        int bdy = y - 3;
+        int bd2 = bdx * bdx + bdy * bdy;
+        if (bd2 <= 5) {
+          color = 0xFFEF4444; // active remote-control red badge
+        } else if (bd2 <= 9) {
+          color = 0xFFFFFFFF; // crisp contrast ring around badge
+        }
+      }
       pixels[y * size + x] = color;
     }
   }
@@ -88,6 +107,26 @@ static HICON create_airbridge_icon(void) {
   DeleteObject(color_bmp);
   DeleteObject(mask_bmp);
   return icon ? icon : LoadIconW(NULL, IDI_APPLICATION);
+}
+
+static void sync_global_revoke_hotkey(HWND hwnd, int remote_input_active) {
+  if (remote_input_active) {
+    if (!g_hotkey_registered) {
+      if (RegisterHotKey(hwnd, HOTKEY_REVOKE_REMOTE_INPUT_ID, HOTKEY_REVOKE_MODS, HOTKEY_REVOKE_VK)) {
+        g_hotkey_registered = 1;
+        if (g_hotkey_fallback_reported) {
+          g_hotkey_fallback_reported = 0;
+          emit_capabilities(1, 1);
+        }
+      } else if (!g_hotkey_fallback_reported) {
+        g_hotkey_fallback_reported = 1;
+        emit_capabilities(0, 1);
+      }
+    }
+  } else if (g_hotkey_registered) {
+    UnregisterHotKey(hwnd, HOTKEY_REVOKE_REMOTE_INPUT_ID);
+    g_hotkey_registered = 0;
+  }
 }
 
 static const char *resolve_snapshot_action(const TrayState *snapshot, UINT cmd) {
@@ -221,12 +260,22 @@ static LRESULT CALLBACK tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM
       }
       return 0;
 
+    case WM_HOTKEY:
+      if (wparam == HOTKEY_REVOKE_REMOTE_INPUT_ID) {
+        emit_action("revoke_remote_input");
+      }
+      return 0;
+
     case WM_TRAY_UPDATE: {
+      int remote_input_active = 0;
       EnterCriticalSection(&g_lock);
       utf8_to_wide(g_state.tooltip[0] ? g_state.tooltip : "AirBridge", g_nid.szTip, 128);
+      remote_input_active = g_state.remote_input_active ? 1 : 0;
       LeaveCriticalSection(&g_lock);
+      sync_global_revoke_hotkey(hwnd, remote_input_active);
       if (g_icon_added) {
-        g_nid.uFlags = NIF_TIP;
+        g_nid.hIcon = (remote_input_active && g_active_icon) ? g_active_icon : g_icon;
+        g_nid.uFlags = NIF_TIP | NIF_ICON;
         Shell_NotifyIconW(NIM_MODIFY, &g_nid);
       }
       return 0;
@@ -237,6 +286,7 @@ static LRESULT CALLBACK tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM
       return 0;
 
     case WM_DESTROY:
+      sync_global_revoke_hotkey(hwnd, 0);
       if (g_icon_added) {
         Shell_NotifyIconW(NIM_DELETE, &g_nid);
         g_icon_added = 0;
@@ -309,7 +359,8 @@ int main(void) {
     return 0;
   }
 
-  g_icon = create_airbridge_icon();
+  g_icon = create_airbridge_icon(0);
+  g_active_icon = create_airbridge_icon(1);
   memset(&g_nid, 0, sizeof(g_nid));
   g_nid.cbSize = sizeof(NOTIFYICONDATAW);
   g_nid.hWnd = g_hwnd;
@@ -322,11 +373,13 @@ int main(void) {
   if (!Shell_NotifyIconW(NIM_ADD, &g_nid)) {
     emit_json_raw("{\"type\":\"unavailable\",\"reason\":\"Shell_NotifyIconW failed\"}");
     DestroyWindow(g_hwnd);
+    if (g_icon) DestroyIcon(g_icon);
+    if (g_active_icon) DestroyIcon(g_active_icon);
     return 0;
   }
   g_icon_added = 1;
 
-  emit_ready("shell_notify_icon");
+  emit_ready_with_caps("shell_notify_icon", 1, 1);
 
   HANDLE thread = CreateThread(NULL, 0, stdin_reader_thread, NULL, 0, NULL);
   MSG msg;
@@ -341,6 +394,9 @@ int main(void) {
   }
   if (g_icon) {
     DestroyIcon(g_icon);
+  }
+  if (g_active_icon) {
+    DestroyIcon(g_active_icon);
   }
   DeleteCriticalSection(&g_lock);
   return 0;

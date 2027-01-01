@@ -247,6 +247,7 @@ function createServerInfoBuilder(options) {
     getHostClipboardSyncPolicy,
     getRemoteHostCommandCapabilities: getRemoteHostCommandCapabilitiesOpt,
     getRemoteInputCapabilities: getRemoteInputCapabilitiesOpt,
+    getGlobalRevokeHotkeyActive: getGlobalRevokeHotkeyActiveOpt,
   } = options;
 
   const resolveHostClipboardStatus = () =>
@@ -382,6 +383,14 @@ function createServerInfoBuilder(options) {
       isMac,
       isLinux,
       isHost,
+      ...(isHost
+        ? {
+            globalRevokeHotkeyActive:
+              typeof getGlobalRevokeHotkeyActiveOpt === 'function'
+                ? Boolean(getGlobalRevokeHotkeyActiveOpt())
+                : false,
+          }
+        : {}),
       deviceId: assignedDeviceId,
       deviceToken:
         isAllowedOrigin && deviceTokenToReturn
