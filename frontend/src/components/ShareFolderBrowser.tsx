@@ -65,6 +65,7 @@ export interface ShareFolderBrowserProps {
   decryptingItemIndex: number | null;
   decryptingSubPath: string | null;
   unlockedEntries: Record<string, string>;
+  lastUnlockedEntry?: { key: string; seq: number } | null;
   onCancelDecrypt: () => void;
   onPreviewEntry: (entry: ShareFolderEntry) => void;
   onDownloadEntry: (entry: ShareFolderEntry) => void;
@@ -114,6 +115,7 @@ export const ShareFolderBrowser: React.FC<ShareFolderBrowserProps> = ({
   decryptingItemIndex,
   decryptingSubPath,
   unlockedEntries,
+  lastUnlockedEntry = null,
   onCancelDecrypt,
   onPreviewEntry,
   onDownloadEntry,
@@ -139,6 +141,19 @@ export const ShareFolderBrowser: React.FC<ShareFolderBrowserProps> = ({
     setCurrentPath('');
     setExpandedEncryptPath(null);
     setFetchResult(null);
+  }
+
+  const lastUnlockedSeq = lastUnlockedEntry?.seq ?? 0;
+  const [prevLastUnlockedSeq, setPrevLastUnlockedSeq] = useState(lastUnlockedSeq);
+  if (lastUnlockedSeq !== prevLastUnlockedSeq) {
+    setPrevLastUnlockedSeq(lastUnlockedSeq);
+    if (
+      lastUnlockedEntry &&
+      expandedEncryptPath !== null &&
+      lastUnlockedEntry.key === `${itemIndex ?? 'root'}:${expandedEncryptPath}`
+    ) {
+      setExpandedEncryptPath(null);
+    }
   }
 
   const requestKey = `${scopeKey}:${currentPath}:${accessToken}:${reloadNonce}`;
@@ -530,6 +545,12 @@ export const ShareFolderBrowser: React.FC<ShareFolderBrowserProps> = ({
                     downloadingStageLabel={t('shareDownload.downloadingEncrypted')}
                     surfaceBackground={compact ? 'var(--surface)' : 'var(--surface-alt)'}
                     formClassName="mt-2.5 flex flex-col gap-2"
+                    onDismiss={() => {
+                      setExpandedEncryptPath(null);
+                      onClearDecryptError();
+                    }}
+                    dismissDisabled={isRequestingAccess}
+                    dismissTestId={`share-folder-decrypt-cancel-${entry.path}`}
                     formActions={
                       <>
                         {isThisEntryDecrypting && (
@@ -537,6 +558,7 @@ export const ShareFolderBrowser: React.FC<ShareFolderBrowserProps> = ({
                             type="button"
                             onClick={onCancelDecrypt}
                             className="ab-btn ab-btn-ghost h-9 px-3 text-xs whitespace-nowrap shrink-0"
+                            data-testid={`share-folder-decrypt-cancel-${entry.path}`}
                           >
                             {t('common.cancel')}
                           </button>

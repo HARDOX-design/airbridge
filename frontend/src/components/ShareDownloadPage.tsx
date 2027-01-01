@@ -198,6 +198,10 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const { t, locale } = useTranslation();
   const previewTitleId = useId();
   const sharePinErrorId = useId();
+  const approvalOverlayTitleId = useId();
+  const approvalOverlayDescId = useId();
+  const shareContentContainerRef = useRef<HTMLDivElement | null>(null);
+  const approvalReturnFocusRef = useRef<HTMLElement | null>(null);
 
   const [meta, setMeta] = useState<ShareMeta | null>(null);
   const [loading, setLoading] = useState(true);
@@ -221,6 +225,10 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const [expandedBundleFolderIndex, setExpandedBundleFolderIndex] = useState<number | null>(null);
   const [unlockedBundleItems, setUnlockedBundleItems] = useState<Record<number, string>>({});
   const [unlockedFolderEntries, setUnlockedFolderEntries] = useState<Record<string, string>>({});
+  const [lastUnlockedFolderEntry, setLastUnlockedFolderEntry] = useState<{
+    key: string;
+    seq: number;
+  } | null>(null);
   const [isPreflighting, setIsPreflighting] = useState(false);
   const [downloadError, setDownloadError] = useState('');
 
@@ -249,6 +257,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   );
 
   const handleEncryptedUnauthorized = useCallback((message: string) => {
+    pendingDecryptPassphraseRef.current = '';
+    setPendingApproval(null);
+    setApprovedDecrypt(null);
     setVerified(false);
     setPinError(message);
     setPinErrorIsFallback(false);
@@ -271,6 +282,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       if (subPath) {
         const unlockKey = `${itemIndex ?? 'root'}:${subPath}`;
         setUnlockedFolderEntries((prev) => ({ ...prev, [unlockKey]: decryptedName }));
+        setLastUnlockedFolderEntry((prev) => ({ key: unlockKey, seq: (prev?.seq ?? 0) + 1 }));
       } else if (itemIndex !== null) {
         setUnlockedBundleItems((prev) => ({ ...prev, [itemIndex]: decryptedName }));
         setExpandedEncryptItemIndex((prev) => (prev === itemIndex ? null : prev));
@@ -389,6 +401,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     setExpandedBundleFolderIndex(null);
     setUnlockedBundleItems({});
     setUnlockedFolderEntries({});
+    setLastUnlockedFolderEntry(null);
     setDownloadError('');
     setPinError('');
     setPinErrorIsFallback(false);
@@ -728,6 +741,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
               : prev
           );
           if (nextRequirePin) {
+            pendingDecryptPassphraseRef.current = '';
+            setPendingApproval(null);
+            setApprovedDecrypt(null);
             setPreviewTarget(null);
             setExpandedBundleFolderIndex(null);
             setVerified(false);
@@ -1392,6 +1408,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     fileNames?: string[];
     totalSize?: number;
   }) => {
+    if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+      approvalReturnFocusRef.current = document.activeElement;
+    }
     setIsRequestingAccess(true);
     setApprovalFeedback('');
     setApprovalFeedbackIsFallback(false);
@@ -1525,6 +1544,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   };
 
   const handleFolderUnauthorized = useCallback(() => {
+    pendingDecryptPassphraseRef.current = '';
+    setPendingApproval(null);
+    setApprovedDecrypt(null);
     setPreviewTarget(null);
     setExpandedBundleFolderIndex(null);
     setMeta((prev) => (prev ? { ...prev, requirePin: true } : prev));
@@ -1696,6 +1718,13 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   };
 
   const isReceiveMode = meta?.mode === 'receive';
+  const isApprovalOverlayOpen = Boolean(
+    meta && !errorState && (!meta.requirePin || verified) && (pendingApproval || approvedDecrypt)
+  );
+  const handleCancelPendingApproval = useCallback(() => {
+    pendingDecryptPassphraseRef.current = '';
+    setPendingApproval(null);
+  }, []);
   const pendingApprovalAnnouncement = pendingApproval
     ? `${t('shareDownload.waitingApproval')}. ${
         pendingApproval.action === 'upload'
@@ -2058,7 +2087,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
             </div>
 
             <div
-              className="px-6 py-5"
+              ref={shareContentContainerRef}
+              tabIndex={-1}
+              className="px-6 py-5 focus:outline-none"
               style={{
                 background: 'var(--surface-alt)',
                 borderTop: '1px solid var(--border)',
@@ -2117,67 +2148,6 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                     {pinError}
                   </LiveStatusRegion>
                 </form>
-              ) : pendingApproval ? (
-                <div className="py-4 flex flex-col items-center text-center gap-3">
-                  <div
-                    data-testid="share-pending-approval-status"
-                    className="flex flex-col items-center text-center gap-3"
-                  >
-                    <Loader2 className="w-7 h-7 animate-spin text-blue-500" aria-hidden="true" />
-                    <div className="space-y-1">
-                      <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                        {t('shareDownload.waitingApproval')}
-                      </p>
-                      <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                        {pendingApproval.action === 'upload'
-                          ? t('shareDownload.uploadingLabel', { target: pendingApproval.label })
-                          : t('shareDownload.downloadingLabel', { target: pendingApproval.label })}
-                      </p>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      pendingDecryptPassphraseRef.current = '';
-                      setPendingApproval(null);
-                    }}
-                    className="ab-btn ab-btn-ghost h-8 px-3.5 text-xs mt-1"
-                  >
-                    {t('common.cancel')}
-                  </button>
-                </div>
-              ) : approvedDecrypt ? (
-                <div className="py-3 flex flex-col items-center text-center gap-3.5">
-                  <div
-                    role="status"
-                    aria-live="polite"
-                    data-testid="share-approved-decrypt-status"
-                    className="flex flex-col items-center text-center gap-2.5"
-                  >
-                    <CheckCircle2
-                      className="w-7 h-7"
-                      style={{ color: 'var(--status-success-text)' }}
-                      aria-hidden="true"
-                    />
-                    <div className="space-y-1">
-                      <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                        {t('shareDownload.approvalReadyTitle')}
-                      </p>
-                      <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                        {t('shareDownload.approvalReadyDesc', { target: approvedDecrypt.label })}
-                      </p>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    data-testid="share-approved-decrypt-btn"
-                    onClick={() => void handleConfirmApprovedDecrypt()}
-                    className="ab-btn ab-btn-success w-full h-11 text-sm"
-                  >
-                    <LockOpen className="w-4 h-4" aria-hidden="true" />
-                    <span>{t('shareDownload.saveDecryptedFile')}</span>
-                  </button>
-                </div>
               ) : isReceiveMode ? (
                 <div className="flex flex-col gap-3.5">
                   <input
@@ -2965,6 +2935,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                       decryptingItemIndex={decryptingItemIndex}
                       decryptingSubPath={decryptingSubPath}
                       unlockedEntries={unlockedFolderEntries}
+                      lastUnlockedEntry={lastUnlockedFolderEntry}
                       onCancelDecrypt={cancelDecrypt}
                       onPreviewEntry={(entry) =>
                         openPreviewTarget({
@@ -3215,6 +3186,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                                 decryptingItemIndex={decryptingItemIndex}
                                 decryptingSubPath={decryptingSubPath}
                                 unlockedEntries={unlockedFolderEntries}
+                                lastUnlockedEntry={lastUnlockedFolderEntry}
                                 onCancelDecrypt={cancelDecrypt}
                                 onPreviewEntry={(entry) =>
                                   openPreviewTarget({
@@ -3270,6 +3242,13 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                                 downloadingStageLabel={t('shareDownload.downloadingEncrypted')}
                                 surfaceBackground="var(--surface-alt)"
                                 formClassName="mt-2.5 flex flex-col gap-2"
+                                onDismiss={() => {
+                                  setExpandedEncryptItemIndex(null);
+                                  setDecryptError('');
+                                  setApprovalFeedback('');
+                                }}
+                                dismissDisabled={isRequestingAccess}
+                                dismissTestId={`share-bundle-decrypt-cancel-${item.index}`}
                                 formActions={
                                   <>
                                     {isThisItemDecrypting && (
@@ -3430,6 +3409,110 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       </p>
 
       <LazyMotion features={loadMotionFeatures} strict>
+        <AccessibleModal
+          isOpen={isApprovalOverlayOpen}
+          onClose={pendingApproval ? handleCancelPendingApproval : undefined}
+          dismissible={Boolean(pendingApproval)}
+          role="dialog"
+          ariaLabelledBy={approvalOverlayTitleId}
+          ariaDescribedBy={approvalOverlayDescId}
+          focusTransitionKey={
+            approvedDecrypt
+              ? `approved:${approvedDecrypt.approvalToken}`
+              : pendingApproval
+                ? `pending:${pendingApproval.requestId}`
+                : 'closed'
+          }
+          fallbackReturnFocusTarget={() =>
+            approvalReturnFocusRef.current &&
+            approvalReturnFocusRef.current.isConnected &&
+            !approvalReturnFocusRef.current.hasAttribute('disabled')
+              ? approvalReturnFocusRef.current
+              : shareContentContainerRef.current
+          }
+          wrapperClassName="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 overflow-x-hidden overflow-y-auto"
+          className="w-full max-w-sm p-6"
+        >
+          <div data-testid="share-approval-overlay">
+            {pendingApproval ? (
+              <div className="py-2 flex flex-col items-center text-center gap-3">
+                <div
+                  data-testid="share-pending-approval-status"
+                  className="flex flex-col items-center text-center gap-3"
+                >
+                  <Loader2 className="w-7 h-7 animate-spin text-blue-500" aria-hidden="true" />
+                  <div className="space-y-1">
+                    <p
+                      id={approvalOverlayTitleId}
+                      className="text-sm font-semibold"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      {t('shareDownload.waitingApproval')}
+                    </p>
+                    <p
+                      id={approvalOverlayDescId}
+                      className="text-xs break-words"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      {pendingApproval.action === 'upload'
+                        ? t('shareDownload.uploadingLabel', { target: pendingApproval.label })
+                        : t('shareDownload.downloadingLabel', { target: pendingApproval.label })}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCancelPendingApproval}
+                  className="ab-btn ab-btn-ghost h-9 px-4 text-xs mt-1"
+                  data-testid="share-pending-approval-cancel"
+                >
+                  {t('common.cancel')}
+                </button>
+              </div>
+            ) : approvedDecrypt ? (
+              <div className="py-1 flex flex-col items-center text-center gap-3.5">
+                <div
+                  role="status"
+                  aria-live="polite"
+                  data-testid="share-approved-decrypt-status"
+                  className="flex flex-col items-center text-center gap-2.5"
+                >
+                  <CheckCircle2
+                    className="w-7 h-7"
+                    style={{ color: 'var(--status-success-text)' }}
+                    aria-hidden="true"
+                  />
+                  <div className="space-y-1">
+                    <p
+                      id={approvalOverlayTitleId}
+                      className="text-sm font-semibold"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      {t('shareDownload.approvalReadyTitle')}
+                    </p>
+                    <p
+                      id={approvalOverlayDescId}
+                      className="text-xs break-words"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      {t('shareDownload.approvalReadyDesc', { target: approvedDecrypt.label })}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  data-testid="share-approved-decrypt-btn"
+                  onClick={() => void handleConfirmApprovedDecrypt()}
+                  className="ab-btn ab-btn-success w-full h-11 text-sm"
+                >
+                  <LockOpen className="w-4 h-4" aria-hidden="true" />
+                  <span>{t('shareDownload.saveDecryptedFile')}</span>
+                </button>
+              </div>
+            ) : null}
+          </div>
+        </AccessibleModal>
+
         <AccessibleModal
           isOpen={Boolean(activePreviewTarget)}
           onClose={() => setPreviewTarget(null)}
