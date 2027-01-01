@@ -1115,6 +1115,248 @@ async function testOfficeLockModalCustomDeviceName(browser, baseUrl, screenshotD
   }
 }
 
+async function testOfficeLockModalPairingCodeMode(browser, baseUrl, screenshotDir) {
+  const context = await createJoinContext(browser, 'dark', { width: 1024, height: 768 });
+  try {
+    const page = await context.newPage();
+    const redeemCalls = [];
+    const wsSentMessages = [];
+    let redeemBehavior = 'invalid';
+
+    const mockServerInfo = {
+      primaryIp: '192.168.1.42',
+      allIps: [{ address: '192.168.1.42', interface: 'en0', isWifi: true }],
+      port: 3000,
+      isHost: false,
+      officeSecurity: {
+        enabled: true,
+        authenticated: false,
+        requiresAuth: true,
+        requireApproval: false,
+        isPendingApproval: false,
+        isApproved: false,
+      },
+      approvedDevices: [],
+      pendingApprovalRequests: [],
+    };
+
+    await page.routeWebSocket(/\/ws/, (ws) => {
+      ws.onMessage((msg) => {
+        try {
+          wsSentMessages.push(JSON.parse(String(msg)));
+        } catch {}
+      });
+      setTimeout(() => {
+        try {
+          ws.send(JSON.stringify({ type: 'auth_required', officeSecurity: true }));
+        } catch {}
+      }, 50);
+    });
+
+    await page.route('**/api/info', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(mockServerInfo),
+      })
+    );
+
+    await page.route('**/api/room-settings', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          roomName: 'AirBridge Room',
+          maxParticipants: 0,
+          allowUploads: true,
+          allowChat: true,
+          allowClipboard: true,
+        }),
+      })
+    );
+
+    await page.route('**/api/share-links', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ links: [] }) })
+    );
+
+    await page.route('**/api/update/status', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ updateAvailable: false }) })
+    );
+
+    await page.route('**/api/files', (route) =>
+      route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: 'Locked' }) })
+    );
+
+    await page.route('**/api/office/verify-pin', (route) =>
+      route.fulfill({
+        status: 401,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'Invalid Room PIN', errorCode: 'OFFICE_PIN_INCORRECT' }),
+      })
+    );
+
+    await page.route('**/api/office/redeem-code', async (route) => {
+      const headers = route.request().headers();
+      redeemCalls.push({
+        body: route.request().postDataJSON(),
+        deviceIdHeader: headers['x-airbridge-device-id'] || '',
+      });
+
+      if (redeemBehavior === 'invalid') {
+        await route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            error: 'Pairing code is invalid, expired, or already used',
+            errorCode: 'OFFICE_PAIRING_CODE_INVALID',
+          }),
+        });
+        return;
+      }
+
+      if (redeemBehavior === 'rate_limited') {
+        await route.fulfill({
+          status: 429,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            error: 'Too many attempts. Please wait 45 seconds.',
+            errorCode: 'OFFICE_PIN_LOCKED',
+            waitSeconds: 45,
+          }),
+        });
+        return;
+      }
+
+      if (redeemBehavior === 'pending') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            success: true,
+            pendingApproval: true,
+            deviceId: 'dev_code_pending_1',
+            token: 'sess_code_pending_1',
+            deviceToken: 'dtok_code_pending_1',
+            message: 'Code verified. Waiting for host approval...',
+          }),
+        });
+        return;
+      }
+
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          pendingApproval: false,
+          deviceId: 'dev_code_unlocked_1',
+          token: 'sess_code_unlocked_1',
+          deviceToken: 'dtok_code_unlocked_1',
+        }),
+      });
+    });
+
+    await page.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=Office Room Protected', { timeout: 20000 });
+
+    // 1. Trigger a stale Room PIN error and enter a custom device name
+    const nameInput = page.locator('#office-device-name');
+    await nameInput.fill('Guest Pixel 9');
+    await page.fill('input[aria-label="4-digit Office Room PIN"]', '9999');
+    await page.getByRole('button', { name: 'Unlock Workspace' }).click();
+    await page.waitForSelector('#office-pin-error', { timeout: 5000 });
+
+    // 2. Switch to 6-Digit Code tab -> clears stale error, keeps device name, renders 6 segmented inputs
+    const codeTab = page.getByRole('tab', { name: '6-Digit Code' });
+    const pinTab = page.getByRole('tab', { name: 'Room PIN' });
+    await codeTab.click();
+    assert.equal(await codeTab.getAttribute('aria-selected'), 'true');
+    assert.equal(await pinTab.getAttribute('aria-selected'), 'false');
+    assert.equal(await page.locator('#office-pin-error').count(), 0, 'Expected tab switch to clear stale PIN error');
+    assert.equal(await nameInput.inputValue(), 'Guest Pixel 9', 'Expected tab switch to preserve typed device name');
+    assert.equal(await page.locator('.digit-input').count(), 6, 'Expected 6 segmented digit inputs in code mode');
+
+    // Submit button must stay disabled until all 6 digits are entered
+    const submitBtn = page.getByRole('button', { name: 'Unlock Workspace' });
+    assert.equal(await submitBtn.isDisabled(), true, 'Expected submit disabled when 6-digit code is empty');
+
+    // 3. Typing 6 digits must NOT auto-submit
+    await page.locator('.digit-input').first().focus();
+    await page.keyboard.type('654321');
+    await page.waitForTimeout(250);
+    assert.equal(redeemCalls.length, 0, 'Expected typing 6 digits not to auto-submit');
+    assert.equal(await submitBtn.isDisabled(), false, 'Expected submit enabled after 6 digits entered');
+
+    if (screenshotDir) {
+      fs.mkdirSync(screenshotDir, { recursive: true });
+      await page.screenshot({
+        path: path.join(screenshotDir, 'office-lock-dark-code.png'),
+      });
+    }
+
+    // 4. Invalid/expired code clears all 6 digits and displays localized errorCode feedback
+    redeemBehavior = 'invalid';
+    await submitBtn.click();
+    await page.waitForSelector('#office-pin-error', { timeout: 5000 });
+    const invalidErrorText = await page.locator('#office-pin-error').textContent();
+    assert.match(invalidErrorText || '', /invalid|expired/i);
+    const digitsAfterInvalid = await page.locator('.digit-input').evaluateAll((els) => els.map((el) => el.value));
+    assert.deepEqual(digitsAfterInvalid, ['', '', '', '', '', ''], 'Expected invalid code to clear all 6 digits');
+
+    // 5. HTTP 429 rate-limited response clears all 6 digits and shows localized waitSeconds error
+    redeemBehavior = 'rate_limited';
+    await page.locator('.digit-input').first().focus();
+    await page.keyboard.type('112233');
+    await submitBtn.click();
+    await page.waitForSelector('#office-pin-error:has-text("45")', { timeout: 5000 });
+    const digitsAfter429 = await page.locator('.digit-input').evaluateAll((els) => els.map((el) => el.value));
+    assert.deepEqual(digitsAfter429, ['', '', '', '', '', ''], 'Expected HTTP 429 to clear all 6 digits');
+
+    // 6. Pending approval enters waiting state and back button restores 6-Digit Code mode
+    redeemBehavior = 'pending';
+    await page.locator('.digit-input').first().focus();
+    await page.keyboard.type('246810');
+    await submitBtn.click();
+    await page.waitForSelector('text=Waiting for Host Approval', { timeout: 5000 });
+    const backBtn = page.getByRole('button', { name: 'Enter a different code' });
+    assert.equal(await backBtn.count(), 1, 'Expected code-mode back button in waiting state');
+    await backBtn.click();
+    await page.waitForSelector('.digit-input', { timeout: 5000 });
+    assert.equal(await page.getByRole('tab', { name: '6-Digit Code' }).getAttribute('aria-selected'), 'true', 'Expected returning from waiting state to restore 6-Digit Code mode');
+    assert.equal(await page.locator('#office-device-name').inputValue(), 'Guest Pixel 9');
+
+    // 7. Immediate unlock stores tokens, authenticates WebSocket, and closes OfficeLockModal
+    redeemBehavior = 'unlock';
+    await page.locator('.digit-input').first().focus();
+    await page.keyboard.type('987654');
+    await page.getByRole('button', { name: 'Unlock Workspace' }).click();
+    await page.waitForSelector('text=Office Room Protected', { state: 'detached', timeout: 5000 });
+
+    const lastCall = redeemCalls[redeemCalls.length - 1];
+    assert.equal(lastCall.body.code, '987654');
+    assert.equal(lastCall.body.deviceName, 'Guest Pixel 9');
+    assert.ok(lastCall.deviceIdHeader.length > 0, 'Expected x-airbridge-device-id header on redeem-code request');
+
+    const storedAuth = await page.evaluate(() => ({
+      deviceId: localStorage.getItem('airbridge_device_id'),
+      sessionToken: sessionStorage.getItem('airbridge_session_token'),
+      deviceToken: sessionStorage.getItem('airbridge_device_token'),
+    }));
+    assert.equal(storedAuth.deviceId, 'dev_code_unlocked_1');
+    assert.equal(storedAuth.sessionToken, 'sess_code_unlocked_1');
+    assert.equal(storedAuth.deviceToken, 'dtok_code_unlocked_1');
+
+    const authMsg = wsSentMessages.find((m) => m.type === 'authenticate');
+    assert.ok(authMsg, 'Expected WebSocket authenticate message after 6-digit code unlock');
+    assert.equal(authMsg.token, 'sess_code_unlocked_1');
+    assert.equal(authMsg.deviceId, 'dev_code_unlocked_1');
+
+    console.log('  [PASS] OfficeLockModal 6-digit pairing code mode supports tab switching, explicit submit, error handling, waiting return, and immediate unlock');
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   const server = await createServer({
     root: frontendRoot,
@@ -1151,6 +1393,7 @@ async function main() {
     await testOfficeLockModalFallbackDeniedAndExpired(browser, baseUrl);
     await testCustomDeviceNameSubmission(browser, baseUrl);
     await testOfficeLockModalCustomDeviceName(browser, baseUrl, screenshotDir);
+    await testOfficeLockModalPairingCodeMode(browser, baseUrl, screenshotDir);
     console.log('\nAll /join reflow, contrast, target-size, explicit-submit, SSE recovery, and OfficeLockModal tests passed.');
   } finally {
     await browser.close();

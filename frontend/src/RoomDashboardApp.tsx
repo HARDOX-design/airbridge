@@ -409,6 +409,7 @@ const RoomDashboardContent: React.FC = () => {
     isAuthenticated,
     officeSecurityEnabled,
     verifyAndSetOfficePin,
+    redeemOfficePairingCode,
     configureOfficeSecurity,
     handleApproveDevice,
     clipboardItems,
@@ -2977,6 +2978,7 @@ const RoomDashboardContent: React.FC = () => {
             isOpen={isOfficeLocked}
             isConnected={isConnected}
             onVerifyPin={verifyAndSetOfficePin}
+            onRedeemPairingCode={redeemOfficePairingCode}
             showToast={showToast}
             serverInfo={serverInfo}
           />
