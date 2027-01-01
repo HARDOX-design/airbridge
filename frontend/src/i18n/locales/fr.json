@@ -1870,5 +1870,18 @@
   "app.iosShortcutUrlCopied": "URL d’envoi copiée dans le presse-papiers",
   "app.iosShortcutCopyToken": "Copier le jeton",
   "app.iosShortcutTokenCopied": "Jeton du raccourci copié dans le presse-papiers",
-  "app.iosShortcutTokenReady": "Jeton du raccourci prêt"
+  "app.iosShortcutTokenReady": "Jeton du raccourci prêt",
+  "incomingTransfer.quickActions": "Actions rapides",
+  "incomingTransfer.quickActionsTabsAria": "Mode de renommage par lot",
+  "incomingTransfer.batchModeCounter": "Compteur",
+  "incomingTransfer.batchModeRandom": "Aléatoire",
+  "incomingTransfer.counterPrefix": "Préfixe (facultatif)",
+  "incomingTransfer.counterPrefixPlaceholder": "ex. photo_",
+  "incomingTransfer.counterPrefixInvalid": "Le préfixe ne peut pas commencer par un point ni contenir de caractères non valides.",
+  "incomingTransfer.counterZeroPad": "Compléter par des zéros",
+  "incomingTransfer.counterSortAlphabetically": "Trier par ordre alphabétique",
+  "incomingTransfer.randomRenameDescription": "Attribue un nom aléatoire unique à chaque fichier tout en conservant les dossiers et extensions.",
+  "incomingTransfer.applyBatchRename": "Appliquer le renommage",
+  "incomingTransfer.resetAllRenames": "Tout réinitialiser",
+  "incomingTransfer.applyToAllConflicts": "Appliquer à tous les conflits"
 }

@@ -277,6 +277,44 @@ async function testIncomingTransferModalEscapeAndFocus(browser, baseUrl) {
       'Enter in inline rename input must still commit rename'
     );
 
+    // 5b. Quick Actions popover: Escape closes popover without declining and restores focus to Quick actions button
+    const quickActionsBtn = page.getByRole('button', { name: 'Quick actions' });
+    await quickActionsBtn.click();
+    const quickActionsPopover = page.getByRole('dialog', { name: 'Quick actions' });
+    await quickActionsPopover.waitFor({ state: 'visible' });
+    const prefixInput = quickActionsPopover.getByLabel('Prefix (optional)');
+    await prefixInput.focus();
+    await prefixInput.fill('draft_');
+
+    await page.keyboard.press('Escape');
+
+    await quickActionsPopover.waitFor({ state: 'detached' });
+    assert.equal(await page.locator('[role="dialog"]').count(), 1, 'Modal must stay open after Escape in Quick Actions popover');
+    const callsAfterPopoverEsc = await page.evaluate(() => window.__respondCalls);
+    assert.equal(callsAfterPopoverEsc.length, 0, 'onRespond must not be called on Escape in Quick Actions popover');
+    assert.equal(
+      await page.evaluate(() => document.activeElement?.textContent?.trim()),
+      'Quick actions',
+      'Focus must return to Quick actions button after Escape from popover input'
+    );
+
+    // Re-open Quick Actions, focus Random tab, and press Escape
+    await quickActionsBtn.click();
+    await quickActionsPopover.waitFor({ state: 'visible' });
+    await quickActionsPopover.getByRole('tab', { name: 'Random' }).focus();
+    await page.keyboard.press('Escape');
+    await quickActionsPopover.waitFor({ state: 'detached' });
+    assert.equal(
+      await page.evaluate(() => document.activeElement?.textContent?.trim()),
+      'Quick actions',
+      'Focus must return to Quick actions button after Escape from popover tab'
+    );
+    assert.equal(
+      (await page.evaluate(() => window.__respondCalls)).length,
+      0,
+      'onRespond must not be called on Escape from popover tab'
+    );
+
     // 6. Modal-level Escape with no inline input active declines and closes the modal
     await page.keyboard.press('Escape');
     await page.waitForSelector('[data-testid="modal-closed"]', { timeout: 5000 });

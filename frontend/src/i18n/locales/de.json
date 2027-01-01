@@ -1870,5 +1870,18 @@
   "app.iosShortcutUrlCopied": "Upload-URL in die Zwischenablage kopiert",
   "app.iosShortcutCopyToken": "Token kopieren",
   "app.iosShortcutTokenCopied": "Shortcut-Token in die Zwischenablage kopiert",
-  "app.iosShortcutTokenReady": "Shortcut-Token bereit"
+  "app.iosShortcutTokenReady": "Shortcut-Token bereit",
+  "incomingTransfer.quickActions": "Schnellaktionen",
+  "incomingTransfer.quickActionsTabsAria": "Modus für Stapelumbenennung",
+  "incomingTransfer.batchModeCounter": "Zähler",
+  "incomingTransfer.batchModeRandom": "Zufällig",
+  "incomingTransfer.counterPrefix": "Präfix (optional)",
+  "incomingTransfer.counterPrefixPlaceholder": "z. B. foto_",
+  "incomingTransfer.counterPrefixInvalid": "Das Präfix darf nicht mit einem Punkt beginnen und keine Pfad- oder ungültigen Zeichen enthalten.",
+  "incomingTransfer.counterZeroPad": "Zahlen mit Nullen auffüllen",
+  "incomingTransfer.counterSortAlphabetically": "Alphabetisch sortieren",
+  "incomingTransfer.randomRenameDescription": "Weist jeder Datei einen eindeutigen Zufallsnamen zu und behält Ordner und Endungen bei.",
+  "incomingTransfer.applyBatchRename": "Umbenennung anwenden",
+  "incomingTransfer.resetAllRenames": "Alle zurücksetzen",
+  "incomingTransfer.applyToAllConflicts": "Auf alle Konflikte anwenden"
 }

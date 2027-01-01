@@ -1870,5 +1870,18 @@
   "app.iosShortcutUrlCopied": "アップロードURLをクリップボードにコピーしました",
   "app.iosShortcutCopyToken": "トークンをコピー",
   "app.iosShortcutTokenCopied": "ショートカットトークンをクリップボードにコピーしました",
-  "app.iosShortcutTokenReady": "ショートカットトークンの準備ができました"
+  "app.iosShortcutTokenReady": "ショートカットトークンの準備ができました",
+  "incomingTransfer.quickActions": "クイックアクション",
+  "incomingTransfer.quickActionsTabsAria": "一括名前変更モード",
+  "incomingTransfer.batchModeCounter": "連番",
+  "incomingTransfer.batchModeRandom": "ランダム",
+  "incomingTransfer.counterPrefix": "プレフィックス（任意）",
+  "incomingTransfer.counterPrefixPlaceholder": "例: photo_",
+  "incomingTransfer.counterPrefixInvalid": "プレフィックスはドットで始めたり、パス区切りや無効な文字を含めたりできません。",
+  "incomingTransfer.counterZeroPad": "ゼロ埋めする",
+  "incomingTransfer.counterSortAlphabetically": "アルファベット順に並べ替え",
+  "incomingTransfer.randomRenameDescription": "フォルダ構成と拡張子を保持したまま、各ファイルに一意のランダム名を割り当てます。",
+  "incomingTransfer.applyBatchRename": "名前変更を適用",
+  "incomingTransfer.resetAllRenames": "すべてリセット",
+  "incomingTransfer.applyToAllConflicts": "すべての競合に適用"
 }

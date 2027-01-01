@@ -1870,5 +1870,18 @@
   "app.iosShortcutUrlCopied": "URL de subida copiada al portapapeles",
   "app.iosShortcutCopyToken": "Copiar token",
   "app.iosShortcutTokenCopied": "Token del atajo copiado al portapapeles",
-  "app.iosShortcutTokenReady": "Token del atajo listo"
+  "app.iosShortcutTokenReady": "Token del atajo listo",
+  "incomingTransfer.quickActions": "Acciones rápidas",
+  "incomingTransfer.quickActionsTabsAria": "Modo de renombrado por lotes",
+  "incomingTransfer.batchModeCounter": "Contador",
+  "incomingTransfer.batchModeRandom": "Aleatorio",
+  "incomingTransfer.counterPrefix": "Prefijo (opcional)",
+  "incomingTransfer.counterPrefixPlaceholder": "p. ej. foto_",
+  "incomingTransfer.counterPrefixInvalid": "El prefijo no puede empezar con un punto ni contener barras ni caracteres no válidos.",
+  "incomingTransfer.counterZeroPad": "Rellenar números con ceros",
+  "incomingTransfer.counterSortAlphabetically": "Ordenar alfabéticamente",
+  "incomingTransfer.randomRenameDescription": "Asigna un nombre aleatorio único a cada archivo conservando carpetas y extensiones.",
+  "incomingTransfer.applyBatchRename": "Aplicar renombrado",
+  "incomingTransfer.resetAllRenames": "Restablecer todo",
+  "incomingTransfer.applyToAllConflicts": "Aplicar a todos los conflictos"
 }
