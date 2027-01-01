@@ -39,43 +39,12 @@ import { isMobileDevice } from '../utils/downloadCapabilities';
 import { formatByteCount, formatDurationMs, formatSecondsCompact } from '../utils/formatDuration';
 import { useTranslation, type TranslationKey } from '../i18n';
 import { createAutoClearTimerController, type AutoClearTimerController } from '../utils/autoClearTransfers';
+import {
+  buildPauseSnapshot,
+  getPauseTransitionAnnouncement,
+  type PauseSnapshot,
+} from '../utils/transferPauseAnnouncement';
 import { LiveStatusRegion } from './LiveStatusRegion';
-
-type PauseSnapshot = Record<
-  string,
-  { status: TransferJob['status']; pausedReason?: TransferJob['pausedReason'] }
->;
-
-function buildPauseSnapshot(jobs: TransferJob[]): PauseSnapshot {
-  const snapshot: PauseSnapshot = {};
-  for (const job of jobs) {
-    snapshot[job.id] = { status: job.status, pausedReason: job.pausedReason };
-  }
-  return snapshot;
-}
-
-function getPauseTransitionAnnouncement(prev: PauseSnapshot, jobs: TransferJob[]): string | null {
-  const announcements: string[] = [];
-  for (const job of jobs) {
-    if (job.status !== 'paused') continue;
-    const previous = prev[job.id];
-    const enteredPaused = !previous || previous.status !== 'paused';
-    const enteredReasonPause =
-      previous?.status === 'paused' &&
-      previous.pausedReason !== job.pausedReason &&
-      (job.pausedReason === 'offline' || job.pausedReason === 'background');
-    if (enteredPaused || enteredReasonPause) {
-      const reasonSuffix =
-        job.pausedReason === 'offline'
-          ? ' (offline)'
-          : job.pausedReason === 'background'
-            ? ' (screen locked)'
-            : '';
-      announcements.push(`${job.label} paused${reasonSuffix}`);
-    }
-  }
-  return announcements.length > 0 ? announcements.join('. ') : null;
-}
 
 function getPausedSavedBytes(
   job: Pick<TransferJob, 'kind' | 'hasCheckpoint' | 'loadedBytes' | 'totalBytes' | 'percent'>
@@ -214,7 +183,7 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
     });
 
   if (pauseSnapshotChanged) {
-    const nextAnnouncement = getPauseTransitionAnnouncement(prevPauseSnapshot, jobs);
+    const nextAnnouncement = getPauseTransitionAnnouncement(prevPauseSnapshot, jobs, t);
     setPrevPauseSnapshot(buildPauseSnapshot(jobs));
     if (nextAnnouncement) {
       setPauseAnnouncement(nextAnnouncement);
