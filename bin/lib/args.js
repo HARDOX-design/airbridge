@@ -11,6 +11,9 @@ const MAX_CONCURRENCY = 64;
 const DEFAULT_DISCOVER_TIMEOUT_MS = 2000;
 const MIN_DISCOVER_TIMEOUT_MS = 50;
 const MAX_DISCOVER_TIMEOUT_MS = 60000;
+const DEFAULT_DIRECT_TIMEOUT_MS = 10000;
+const MIN_DIRECT_TIMEOUT_MS = 100;
+const MAX_DIRECT_TIMEOUT_MS = 55000;
 const QR_EXPIRE_PRESETS = Object.freeze(['15m', '1h', '24h', '3d', '7d']);
 const VALID_QR_EXPIRE_PRESETS = new Set(QR_EXPIRE_PRESETS);
 const MAX_QR_DOWNLOADS = 1000;
@@ -653,6 +656,33 @@ const CLI_SPEC = Object.freeze({
       commands: Object.freeze(['send']),
       description:
         'Restrict upload to comma-separated device ID(s) (repeatable)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--vault']),
+      valueType: 'boolean',
+      repeatable: false,
+      group: 'Upload & QR Share',
+      commands: Object.freeze(['send']),
+      description:
+        'Skip automatic Direct Pipe negotiation and upload directly to Vault',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--direct-only']),
+      valueType: 'boolean',
+      repeatable: false,
+      group: 'Upload & QR Share',
+      commands: Object.freeze(['send']),
+      description:
+        'Require Direct Pipe zero-disk streaming for a single --to peer (disable Vault fallback)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--direct-timeout']),
+      valueType: 'number',
+      valueHint: '<ms>',
+      repeatable: false,
+      group: 'Upload & QR Share',
+      commands: Object.freeze(['send']),
+      description: `Direct Pipe negotiation timeout in milliseconds before Vault fallback or failure (default: ${DEFAULT_DIRECT_TIMEOUT_MS})`,
     }),
     Object.freeze({
       flags: Object.freeze(['--name']),
@@ -1606,6 +1636,35 @@ function validateParsedCommand(parsed, { invokedCommand, explicitFlags }) {
     ) {
       parsed.qrSingleUse = true;
     }
+
+    if (parsed.vault && parsed.directOnly) {
+      throw new Error('Cannot combine --vault with --direct-only.');
+    }
+
+    if (parsed.directOnly) {
+      if (parsed.qr) {
+        throw new Error('Cannot combine --direct-only with --qr.');
+      }
+      if (parsed.wait) {
+        throw new Error('Cannot combine --direct-only with --wait.');
+      }
+      if (parsed.ephemeral) {
+        throw new Error('Cannot combine --direct-only with --ephemeral.');
+      }
+      if (parsed.resume) {
+        throw new Error('Cannot combine --direct-only with --resume.');
+      }
+      if (!Array.isArray(parsed.recipients) || parsed.recipients.length === 0) {
+        throw new Error(
+          '--direct-only requires a single --to <deviceId> recipient.',
+        );
+      }
+      if (parsed.recipients.length > 1) {
+        throw new Error(
+          'Cannot combine --direct-only with multiple --to recipients.',
+        );
+      }
+    }
   }
 
   if (parsed.decrypt && parsed.keepEncrypted) {
@@ -1806,6 +1865,26 @@ function parseTimeoutMs(value, flagName) {
   return num;
 }
 
+function parseDirectTimeoutMs(value, flagName) {
+  const trimmed = String(value).trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(
+      `Invalid timeout for ${flagName}: ${value} (expected integer ${MIN_DIRECT_TIMEOUT_MS}-${MAX_DIRECT_TIMEOUT_MS} ms)`,
+    );
+  }
+  const num = Number(trimmed);
+  if (
+    !Number.isInteger(num) ||
+    num < MIN_DIRECT_TIMEOUT_MS ||
+    num > MAX_DIRECT_TIMEOUT_MS
+  ) {
+    throw new Error(
+      `Invalid timeout for ${flagName}: ${value} (expected integer ${MIN_DIRECT_TIMEOUT_MS}-${MAX_DIRECT_TIMEOUT_MS} ms)`,
+    );
+  }
+  return num;
+}
+
 function readEnvString(env, key) {
   if (!env || env[key] === undefined || env[key] === null) return null;
   const trimmed = String(env[key]).trim();
@@ -1969,6 +2048,14 @@ const VALUE_OPTION_HANDLERS = new Map([
   ['--to', { apply: applyRecipientOption }],
   ['--target', { apply: applyRecipientOption }],
   ['--device', { apply: applyRecipientOption }],
+  [
+    '--direct-timeout',
+    {
+      apply(value, { parsed, flagName }) {
+        parsed.directTimeoutMs = parseDirectTimeoutMs(value, flagName);
+      },
+    },
+  ],
   [
     '--host',
     {
@@ -2414,6 +2501,9 @@ function parseArgs(argv, env = process.env) {
     waitTimeoutMs: null,
     ephemeral: false,
     recipients: [],
+    vault: false,
+    directOnly: false,
+    directTimeoutMs: null,
     host: envHost || DEFAULT_HOST,
     port: defaultPort,
     portExplicit: envPort !== null || hasLegacyPort,
@@ -2609,6 +2699,18 @@ function parseArgs(argv, env = process.env) {
 
     if (arg === '--ephemeral') {
       parsed.ephemeral = true;
+      explicitFlags.push(arg);
+      continue;
+    }
+
+    if (arg === '--vault') {
+      parsed.vault = true;
+      explicitFlags.push(arg);
+      continue;
+    }
+
+    if (arg === '--direct-only') {
+      parsed.directOnly = true;
       explicitFlags.push(arg);
       continue;
     }

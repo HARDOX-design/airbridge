@@ -70,6 +70,9 @@ function hasSendOnlyFlags(parsed) {
     parsed.wait ||
     parsed.waitTimeoutMs !== null ||
     parsed.ephemeral ||
+    parsed.vault ||
+    parsed.directOnly ||
+    parsed.directTimeoutMs !== null ||
     (Array.isArray(parsed.recipients) && parsed.recipients.length > 0) ||
     (Array.isArray(parsed.exclude) && parsed.exclude.length > 0) ||
     (Array.isArray(parsed.excludeFiles) && parsed.excludeFiles.length > 0) ||
@@ -1823,6 +1826,8 @@ async function runCli(argv, io = {}) {
             decrypted,
             sender,
             senderDeviceId,
+            transport,
+            pipeId,
           }) => {
             const relLocal = path
               .relative(outDir, localPath)
@@ -1836,6 +1841,8 @@ async function runCli(argv, io = {}) {
                   size,
                   renamed,
                   ...(decrypted ? { decrypted: true } : {}),
+                  ...(transport ? { transport } : {}),
+                  ...(pipeId ? { pipeId } : {}),
                   sender,
                   senderDeviceId,
                 })}\n`,
@@ -1847,8 +1854,9 @@ async function runCli(argv, io = {}) {
                   : remotePath;
               const statusSuffix = decrypted ? ', decrypted' : '';
               const fromPart = sender ? ` from ${sender}` : '';
+              const transportSuffix = transport === 'direct' ? ' [direct]' : '';
               stdout.write(
-                `Received ${namePart} (${formatBytes(size)}${statusSuffix})${fromPart}\n`,
+                `Received ${namePart} (${formatBytes(size)}${statusSuffix})${fromPart}${transportSuffix}\n`,
               );
             }
             if (parsed.notify) {
@@ -2418,14 +2426,124 @@ async function runCli(argv, io = {}) {
       });
 
       let response = null;
+      let transport = 'vault';
+      let fallbackReason = null;
       let skippedHidden = [];
       let skippedSymlinks = [];
       let skippedSymlinkDetails = [];
       let excludedCount = 0;
 
+      const isSingleRecipient =
+        Array.isArray(parsed.recipients) && parsed.recipients.length === 1;
+      const shouldTryDirectPipe =
+        parsed.directOnly ||
+        (isSingleRecipient &&
+          !parsed.vault &&
+          !parsed.qr &&
+          !parsed.wait &&
+          !parsed.ephemeral &&
+          !parsed.resume);
+
       try {
         await runWithTransferAbortSignal(io.signal, async (signal) => {
-          if (isStdinMode) {
+          if (shouldTryDirectPipe) {
+            const {
+              sendPathsDirectPipe,
+              sendStdinDirectPipe,
+              isDirectPipeFallbackError,
+            } = require('./lib/directPipe');
+            const directTimeoutMs =
+              parsed.directTimeoutMs !== null
+                ? parsed.directTimeoutMs
+                : typeof io.directTimeoutMs === 'number'
+                  ? io.directTimeoutMs
+                  : undefined;
+
+            try {
+              if (isStdinMode) {
+                response = await sendStdinDirectPipe({
+                  baseUrl: target.baseUrl,
+                  stdin,
+                  filename: parsed.name,
+                  targetId: parsed.recipients[0],
+                  sender: parsed.sender || undefined,
+                  pin: target.pin,
+                  directTimeoutMs,
+                  throttleBytesPerSec: parsed.throttleBytesPerSec,
+                  encrypt: parsed.encrypt,
+                  passphrase: encryptPassphrase,
+                  ...(io.abencChunkSize !== undefined
+                    ? { abencChunkSize: io.abencChunkSize }
+                    : {}),
+                  progress,
+                  fetchImpl: effectiveFetchImpl,
+                  signal,
+                });
+              } else {
+                response = await sendPathsDirectPipe({
+                  baseUrl: target.baseUrl,
+                  inputPaths: parsed.paths,
+                  cwd,
+                  excludePatterns,
+                  git: parsed.git,
+                  ...(io.gitBin !== undefined ? { gitBin: io.gitBin } : {}),
+                  env,
+                  followSymlinks: parsed.followSymlinks,
+                  targetId: parsed.recipients[0],
+                  sender: parsed.sender || undefined,
+                  pin: target.pin,
+                  directTimeoutMs,
+                  throttleBytesPerSec: parsed.throttleBytesPerSec,
+                  encrypt: parsed.encrypt,
+                  passphrase: encryptPassphrase,
+                  ...(io.abencChunkSize !== undefined
+                    ? { abencChunkSize: io.abencChunkSize }
+                    : {}),
+                  progress,
+                  fetchImpl: effectiveFetchImpl,
+                  signal,
+                });
+              }
+              transport = 'direct';
+              skippedHidden = Array.isArray(response && response.skippedHidden)
+                ? response.skippedHidden
+                : [];
+              skippedSymlinks = Array.isArray(
+                response && response.skippedSymlinks,
+              )
+                ? response.skippedSymlinks
+                : [];
+              skippedSymlinkDetails = Array.isArray(
+                response && response.skippedSymlinkDetails,
+              )
+                ? response.skippedSymlinkDetails
+                : skippedSymlinks.map((symlinkPath) => ({
+                    path: symlinkPath,
+                    reason: parsed.followSymlinks ? 'broken' : 'not_followed',
+                  }));
+              excludedCount = Number.isFinite(
+                response && response.excludedCount,
+              )
+                ? response.excludedCount
+                : 0;
+            } catch (directErr) {
+              if (!parsed.directOnly && isDirectPipeFallbackError(directErr)) {
+                fallbackReason = directErr.fallbackReason || 'unavailable';
+                response = null;
+                progress.finish();
+                if (!parsed.json) {
+                  stderr.write(
+                    `Direct pipe unavailable (${directErr.message}); falling back to Vault.\n`,
+                  );
+                }
+              } else {
+                throw directErr;
+              }
+            }
+          }
+
+          if (!response && isStdinMode) {
+            transport = 'vault';
             response = await uploadStdin({
               baseUrl: target.baseUrl,
               stdin,
@@ -2447,7 +2565,8 @@ async function runCli(argv, io = {}) {
                 ? { abencChunkSize: io.abencChunkSize }
                 : {}),
             });
-          } else {
+          } else if (!response) {
+            transport = 'vault';
             const resolvedPaths = parsed.paths.map((rawPath) =>
               path.resolve(cwd, rawPath),
             );
@@ -2654,10 +2773,19 @@ async function runCli(argv, io = {}) {
         if (serverState.started) {
           stdout.write(`Started local AirBridge server at ${target.baseUrl}\n`);
         }
-        const verb = response && response.staged ? 'Staged' : 'Uploaded';
-        stdout.write(
-          `${verb} ${uploaded.length} file(s) (${formatBytes(totalBytes)}) to ${target.baseUrl}:\n`,
-        );
+        if (transport === 'direct') {
+          stderr.write(
+            `Transport: direct (zero-disk stream to ${parsed.recipients[0]})\n`,
+          );
+          stdout.write(
+            `Streamed ${uploaded.length} file(s) (${formatBytes(totalBytes)}) directly to ${parsed.recipients[0]} via ${target.baseUrl}:\n`,
+          );
+        } else {
+          const verb = response && response.staged ? 'Staged' : 'Uploaded';
+          stdout.write(
+            `${verb} ${uploaded.length} file(s) (${formatBytes(totalBytes)}) to ${target.baseUrl}:\n`,
+          );
+        }
         for (const file of uploaded) {
           const suffix = file.resumed ? ', resumed' : '';
           stdout.write(
@@ -2791,6 +2919,8 @@ async function runCli(argv, io = {}) {
           `${JSON.stringify(
             {
               ...response,
+              transport,
+              ...(fallbackReason ? { fallbackReason } : {}),
               skippedHidden,
               skippedSymlinks,
               skippedSymlinkDetails,

@@ -328,6 +328,104 @@ function watchFiles(options) {
       });
     };
 
+    const handleDirectPipeOffer = (msg) => {
+      if (stopping || settled || (signal && signal.aborted)) return;
+      const offer =
+        msg && msg.offer && typeof msg.offer === 'object' ? msg.offer : null;
+      if (!offer) return;
+
+      const pipeId =
+        typeof offer.pipeId === 'string' ? offer.pipeId.trim() : '';
+      if (!pipeId) return;
+
+      const rawPath =
+        typeof offer.relativePath === 'string' && offer.relativePath.trim()
+          ? offer.relativePath.trim()
+          : typeof offer.filename === 'string' && offer.filename.trim()
+            ? offer.filename.trim()
+            : '';
+      if (!rawPath) return;
+
+      const downloadToken =
+        typeof msg.downloadToken === 'string' ? msg.downloadToken.trim() : '';
+      const sender =
+        typeof offer.senderName === 'string' && offer.senderName.trim()
+          ? offer.senderName.trim()
+          : null;
+      const senderDeviceId =
+        typeof offer.senderId === 'string' && offer.senderId.trim()
+          ? offer.senderId.trim()
+          : null;
+
+      const transferPromise = (async () => {
+        if (stopping || settled || (signal && signal.aborted)) {
+          return;
+        }
+        try {
+          const safeRel = normalizeSafeRelativePath(rawPath);
+          const { destPath } = resolveSafeOutputPath(resolvedOutDir, safeRel);
+          const tokenQuery = downloadToken
+            ? `?tok=${encodeURIComponent(downloadToken)}`
+            : '';
+          const directUrl = `${baseUrl}/api/direct-pipe/${encodeURIComponent(pipeId)}/download${tokenQuery}`;
+          const res = await downloadAndMaybeDecryptFile({
+            url: directUrl,
+            destPath,
+            remotePath: safeRel,
+            outDir: resolvedOutDir,
+            overwrite,
+            rename,
+            resume: false,
+            verify,
+            pin,
+            decrypt,
+            keepEncrypted,
+            getPassphrase,
+            createdDirs,
+            inFlightDirs,
+            fetchImpl,
+            signal,
+            maxRetries: 0,
+          });
+          downloadsCompleted += 1;
+          if (typeof onFileReceived === 'function') {
+            onFileReceived({
+              remotePath: safeRel,
+              localPath: res.localPath,
+              size: res.size,
+              renamed: res.decrypted
+                ? Boolean(res.renamed)
+                : res.localPath !== destPath,
+              ...(res.decrypted ? { decrypted: true } : {}),
+              sender,
+              senderDeviceId,
+              transport: 'direct',
+              pipeId,
+            });
+          }
+        } catch (err) {
+          if ((stopping || (signal && signal.aborted)) && isAbortError(err)) {
+            return;
+          }
+          if (typeof onFileError === 'function') {
+            onFileError({
+              remotePath: rawPath,
+              error: err instanceof Error ? err : new Error(String(err)),
+              sender,
+              senderDeviceId,
+              transport: 'direct',
+              pipeId,
+            });
+          }
+        }
+      })();
+
+      inFlightBatches.add(transferPromise);
+      transferPromise.finally(() => {
+        inFlightBatches.delete(transferPromise);
+      });
+    };
+
     const scheduleReconnect = (reason) => {
       if (stopping || settled) return;
       clearReconnectTimer();
@@ -403,6 +501,11 @@ function watchFiles(options) {
 
             if (msg.type === 'files_uploaded') {
               handleFilesUploaded(msg);
+              return;
+            }
+
+            if (msg.type === 'direct_pipe_offer') {
+              handleDirectPipeOffer(msg);
               return;
             }
 
