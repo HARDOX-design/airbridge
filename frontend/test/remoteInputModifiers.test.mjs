@@ -92,7 +92,7 @@ async function run() {
     root: frontendRoot,
     configFile: path.join(frontendRoot, 'vite.config.ts'),
     logLevel: 'error',
-    server: { port: 0, host: '127.0.0.1' },
+    server: { port: 0, host: '127.0.0.1', strictPort: false },
     plugins: [
       {
         name: 'remote-input-modifiers-harness',
@@ -193,10 +193,18 @@ async function run() {
     await page.evaluate(() =>
       window.__setHarnessProps({ capabilities: { platform: 'win32', backend: 'sendinput' } })
     );
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="remote-input-mod-meta"]')?.textContent?.trim() === 'Win',
+      { timeout: 5000 }
+    );
     assert.equal((await metaBtn.textContent())?.trim(), 'Win');
 
     await page.evaluate(() =>
       window.__setHarnessProps({ capabilities: { platform: 'linux', backend: 'xdotool' } })
+    );
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="remote-input-mod-meta"]')?.textContent?.trim() === 'Super',
+      { timeout: 5000 }
     );
     assert.equal((await metaBtn.textContent())?.trim(), 'Super');
 
@@ -204,11 +212,19 @@ async function run() {
     await ctrlBtn.click();
     assert.equal(await ctrlBtn.getAttribute('aria-pressed'), 'true');
     await page.evaluate(() => window.__setHarnessProps({ isConnected: false }));
+    await page.waitForFunction(
+      () => Boolean(document.querySelector('[data-testid="remote-input-mod-ctrl"]')?.hasAttribute('disabled')),
+      { timeout: 5000 }
+    );
     for (const mod of ['ctrl', 'alt', 'shift', 'meta']) {
       const btn = page.getByTestId(`remote-input-mod-${mod}`);
       assert.equal(await btn.isDisabled(), true, `expected ${mod} pill to be disabled when disconnected`);
     }
     await page.evaluate(() => window.__setHarnessProps({ isConnected: true }));
+    await page.waitForFunction(
+      () => !document.querySelector('[data-testid="remote-input-mod-ctrl"]')?.hasAttribute('disabled'),
+      { timeout: 5000 }
+    );
     assert.equal(await ctrlBtn.getAttribute('aria-pressed'), 'false');
 
     // 6. canKeyboard: false disables all modifier pills and clears active state
@@ -217,12 +233,20 @@ async function run() {
     await page.evaluate(() =>
       window.__setHarnessProps({ capabilities: { keyboard: false } })
     );
+    await page.waitForFunction(
+      () => Boolean(document.querySelector('[data-testid="remote-input-mod-shift"]')?.hasAttribute('disabled')),
+      { timeout: 5000 }
+    );
     for (const mod of ['ctrl', 'alt', 'shift', 'meta']) {
       const btn = page.getByTestId(`remote-input-mod-${mod}`);
       assert.equal(await btn.isDisabled(), true, `expected ${mod} pill to be disabled when canKeyboard is false`);
     }
     await page.evaluate(() =>
       window.__setHarnessProps({ capabilities: { keyboard: true } })
+    );
+    await page.waitForFunction(
+      () => !document.querySelector('[data-testid="remote-input-mod-shift"]')?.hasAttribute('disabled'),
+      { timeout: 5000 }
     );
     assert.equal(await shiftBtn.getAttribute('aria-pressed'), 'false');
 

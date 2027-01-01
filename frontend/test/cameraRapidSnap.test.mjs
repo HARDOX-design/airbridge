@@ -285,6 +285,7 @@ async function run() {
     // 1. Verify localized initial modal state
     const dialog = page.getByRole('dialog');
     await dialog.waitFor({ state: 'visible' });
+    await dialog.getByText('Capture & Beam').waitFor({ state: 'visible', timeout: 10000 });
     assert.ok(await dialog.getByText('Capture & Beam').isVisible(), 'Expected camera.capture on initial shutter');
     assert.ok(
       await dialog.getByText('Tap to open camera and take picture').isVisible(),
