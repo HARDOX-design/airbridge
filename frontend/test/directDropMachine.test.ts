@@ -587,4 +587,132 @@ describe('directDropReducer', () => {
     assert.equal(resumedPipe.phase, 'transferring_pipe');
     assert.equal(resumedPipe.startOffset, 524288);
   });
+
+  it('auto-accepts matching resumed RECEIVE_PIPE_OFFER during transferring_pipe without re-prompting untrusted peer', () => {
+    const initialOffer = makePipeOffer('dp_init_1');
+    const incoming = directDropReducer(INITIAL_DIRECT_DROP_STATE, {
+      type: 'RECEIVE_PIPE_OFFER',
+      transferId: 'tx_pipe_recv',
+      offer: initialOffer,
+      downloadToken: 'tok_init',
+      autoAccept: false,
+      trusted: false,
+    });
+    assert.equal(incoming.phase, 'incoming');
+
+    const accepted = directDropReducer(incoming, {
+      type: 'ACCEPT_INCOMING',
+      transferId: 'tx_pipe_recv',
+      autoAccepted: false,
+    });
+    assert.equal(accepted.phase, 'transferring_pipe');
+    assert.equal(accepted.sessionId, 'dp_init_1');
+
+    const paused = directDropReducer(accepted, {
+      type: 'PAUSE',
+      transferId: 'tx_pipe_recv',
+      reason: 'user',
+      resumeOffset: 1024 * 1024,
+    });
+    assert.equal(paused.phase, 'paused');
+
+    const resumed = directDropReducer(paused, {
+      type: 'RESUME',
+      transferId: 'tx_pipe_recv',
+      resumeOffset: 1024 * 1024,
+    });
+    assert.equal(resumed.phase, 'transferring_pipe');
+
+    // Resumed offer from same untrusted peer with new pipeId and matching file identity
+    const resumedOffer: DirectPipeOffer = {
+      ...initialOffer,
+      pipeId: 'dp_resume_2',
+      startOffset: 1024 * 1024,
+    };
+    const afterResumeOffer = directDropReducer(resumed, {
+      type: 'RECEIVE_PIPE_OFFER',
+      transferId: 'tx_should_not_replace',
+      offer: resumedOffer,
+      downloadToken: 'tok_resume',
+      autoAccept: false,
+      trusted: false,
+    });
+    assert.equal(afterResumeOffer.phase, 'transferring_pipe');
+    assert.equal(afterResumeOffer.transferId, 'tx_pipe_recv');
+    assert.equal(afterResumeOffer.sessionId, 'dp_init_1');
+    assert.equal(afterResumeOffer.pipeId, 'dp_resume_2');
+    assert.equal(afterResumeOffer.startOffset, 1024 * 1024);
+
+    // Unrelated new file from the same untrusted peer during transferring_pipe must NOT auto-accept
+    const unrelatedOffer: DirectPipeOffer = {
+      ...initialOffer,
+      pipeId: 'dp_unrelated_3',
+      filename: 'surprise.exe',
+      size: 4096,
+      startOffset: undefined,
+    };
+    const afterUnrelated = directDropReducer(afterResumeOffer, {
+      type: 'RECEIVE_PIPE_OFFER',
+      transferId: 'tx_unrelated',
+      offer: unrelatedOffer,
+      downloadToken: 'tok_unrelated',
+      autoAccept: false,
+      trusted: false,
+    });
+    assert.equal(afterUnrelated.phase, 'incoming');
+    assert.equal(afterUnrelated.transferId, 'tx_unrelated');
+  });
+
+  it('matches batch fileId during transferring_pipe and rejects mismatched batch fileId from untrusted peer', () => {
+    const batchOffer1: DirectPipeOffer = {
+      ...makePipeOffer('dp_b_1'),
+      batchId: 'batch_42',
+      fileId: 'file_1',
+      batchIndex: 1,
+      batchTotal: 2,
+    };
+    const receiving = directDropReducer(INITIAL_DIRECT_DROP_STATE, {
+      type: 'RECEIVE_PIPE_OFFER',
+      transferId: 'tx_batch_recv',
+      offer: batchOffer1,
+      downloadToken: 'tok_b1',
+      autoAccept: true,
+      trusted: false,
+    });
+    assert.equal(receiving.phase, 'transferring_pipe');
+
+    const resumedBatchOffer: DirectPipeOffer = {
+      ...batchOffer1,
+      pipeId: 'dp_b_2',
+      startOffset: 8192,
+    };
+    const matched = directDropReducer(receiving, {
+      type: 'RECEIVE_PIPE_OFFER',
+      transferId: 'tx_ignored',
+      offer: resumedBatchOffer,
+      downloadToken: 'tok_b2',
+      autoAccept: false,
+      trusted: false,
+    });
+    assert.equal(matched.phase, 'transferring_pipe');
+    assert.equal(matched.transferId, 'tx_batch_recv');
+    assert.equal(matched.pipeId, 'dp_b_2');
+
+    const differentFileOffer: DirectPipeOffer = {
+      ...batchOffer1,
+      pipeId: 'dp_b_3',
+      fileId: 'file_2',
+      filename: 'other.bin',
+    };
+    const rejected = directDropReducer(matched, {
+      type: 'RECEIVE_PIPE_OFFER',
+      transferId: 'tx_other_file',
+      offer: differentFileOffer,
+      downloadToken: 'tok_b3',
+      autoAccept: false,
+      trusted: false,
+    });
+    assert.equal(rejected.phase, 'incoming');
+    assert.equal(rejected.transferId, 'tx_other_file');
+  });
 });

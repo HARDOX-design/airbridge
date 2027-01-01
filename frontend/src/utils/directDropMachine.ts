@@ -225,6 +225,56 @@ export function isTerminalPhase(phase: DirectDropPhase): boolean {
   return phase === 'completed' || phase === 'failed' || phase === 'canceled';
 }
 
+function matchesActivePipeOffer(
+  state: Extract<DirectDropState, { phase: 'transferring_pipe' }>,
+  offer: DirectPipeOffer
+): boolean {
+  if (offer.pipeId && state.pipeId && offer.pipeId === state.pipeId) {
+    return true;
+  }
+  const stateBatchId = state.batchId || state.pipeOffer?.batchId || '';
+  const offerBatchId = offer.batchId || '';
+  if (stateBatchId || offerBatchId) {
+    if (!stateBatchId || stateBatchId !== offerBatchId) {
+      return false;
+    }
+    const stateFileId = state.pipeOffer?.fileId || '';
+    const offerFileId = offer.fileId || '';
+    if (stateFileId && offerFileId) {
+      return stateFileId === offerFileId;
+    }
+    return (
+      offer.filename === state.filename &&
+      offer.size === state.size &&
+      (offer.batchIndex || 0) === state.batchIndex
+    );
+  }
+  return offer.filename === state.filename && offer.size === state.size;
+}
+
+export function isAlreadyReceivingPipeOffer(
+  state: DirectDropState,
+  offer: DirectPipeOffer
+): state is Extract<
+  DirectDropState,
+  { phase: 'negotiating' | 'transferring_p2p' | 'transferring_pipe' | 'paused' }
+> {
+  if (state.phase === 'idle' || state.role !== 'receiving' || state.peerId !== offer.senderId) {
+    return false;
+  }
+  if (
+    state.phase === 'negotiating' ||
+    state.phase === 'transferring_p2p' ||
+    state.phase === 'paused'
+  ) {
+    return true;
+  }
+  if (state.phase === 'transferring_pipe') {
+    return matchesActivePipeOffer(state, offer);
+  }
+  return false;
+}
+
 export type DirectPipeDoneResolution =
   | { kind: 'ignore' }
   | {
@@ -389,12 +439,7 @@ export function directDropReducer(state: DirectDropState, action: DirectDropActi
 
     case 'RECEIVE_PIPE_OFFER': {
       const { offer, downloadToken } = action;
-      const alreadyReceivingFromPeer =
-        (state.phase === 'negotiating' ||
-          state.phase === 'transferring_p2p' ||
-          state.phase === 'paused') &&
-        state.role === 'receiving' &&
-        state.peerId === offer.senderId;
+      const alreadyReceivingFromPeer = isAlreadyReceivingPipeOffer(state, offer);
       const startOffset =
         offer.startOffset && offer.startOffset > 0 ? Math.floor(offer.startOffset) : 0;
 
