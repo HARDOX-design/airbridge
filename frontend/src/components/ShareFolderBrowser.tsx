@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ChevronRight,
@@ -23,7 +23,9 @@ import { canPreviewSharedItem, type ShareLinkMode } from '../utils/shareLinkSync
 import { isEncryptedPayloadFilename, stripEncryptedExtension } from '../utils/e2ee';
 import type { DownloadProgress } from '../utils/e2ee';
 import type { DecryptStage } from '../hooks/useEncryptedFileDecrypt';
+import { useFocusTransition } from '../hooks/useFocusTransition';
 import { EncryptedDecryptPanel } from './EncryptedDecryptPanel';
+import { LiveStatusRegion } from './LiveStatusRegion';
 
 export interface ShareFolderEntry {
   name: string;
@@ -134,11 +136,21 @@ export const ShareFolderBrowser: React.FC<ShareFolderBrowserProps> = ({
   compact = false,
 }) => {
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [navigationSequence, setNavigationSequence] = useState(0);
   const [fetchResult, setFetchResult] = useState<{
     key: string;
     entries: ShareFolderEntry[];
     error: string | null;
   } | null>(null);
+  const browserContainerRef = useRef<HTMLDivElement | null>(null);
+  const activeBreadcrumbRef = useRef<HTMLButtonElement | null>(null);
+
+  useFocusTransition({
+    transitionKey: navigationSequence,
+    enabled: navigationSequence > 0,
+    resolveTarget: () => activeBreadcrumbRef.current,
+    fallbackTarget: () => browserContainerRef.current,
+  });
 
   const scopeKey = `${token}:${itemIndex ?? 'root'}`;
   const [prevScopeKey, setPrevScopeKey] = useState(scopeKey);
@@ -220,6 +232,9 @@ export const ShareFolderBrowser: React.FC<ShareFolderBrowserProps> = ({
   );
 
   const navigateToPath = (nextPath: string) => {
+    if (nextPath !== currentPath) {
+      setNavigationSequence((seq) => seq + 1);
+    }
     onNavigatePath(nextPath);
   };
 
@@ -227,7 +242,9 @@ export const ShareFolderBrowser: React.FC<ShareFolderBrowserProps> = ({
 
   return (
     <div
-      className={`rounded-xl overflow-hidden ${compact ? 'mt-2.5' : ''}`}
+      ref={browserContainerRef}
+      tabIndex={-1}
+      className={`rounded-xl overflow-hidden focus:outline-none ${compact ? 'mt-2.5' : ''}`}
       style={{
         background: compact ? 'var(--surface-alt)' : 'var(--surface)',
         border: '1px solid var(--border)',
@@ -246,6 +263,7 @@ export const ShareFolderBrowser: React.FC<ShareFolderBrowserProps> = ({
         <ol className="flex items-center gap-1 min-w-0">
           <li className="flex items-center gap-1 shrink-0">
             <button
+              ref={segments.length === 0 ? activeBreadcrumbRef : undefined}
               type="button"
               onClick={() => navigateToPath('')}
               aria-current={segments.length === 0 ? 'location' : undefined}
@@ -272,6 +290,7 @@ export const ShareFolderBrowser: React.FC<ShareFolderBrowserProps> = ({
                   aria-hidden="true"
                 />
                 <button
+                  ref={isLast ? activeBreadcrumbRef : undefined}
                   type="button"
                   onClick={() => navigateToPath(targetPath)}
                   aria-current={isLast ? 'location' : undefined}
@@ -314,39 +333,48 @@ export const ShareFolderBrowser: React.FC<ShareFolderBrowserProps> = ({
         </div>
       )}
 
-      {loading ? (
-        <div
-          className="px-3 py-6 flex items-center justify-center gap-2 text-xs"
-          style={{ color: 'var(--text-secondary)' }}
-          data-testid={`share-folder-loading-${testIdSuffix}`}
+      <LiveStatusRegion
+        politeness="polite"
+        active={loading}
+        className="px-3 py-6 flex items-center justify-center gap-2 text-xs"
+        style={{ color: 'var(--text-secondary)' }}
+        data-testid={`share-folder-loading-${testIdSuffix}`}
+      >
+        <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+        <span>{t('common.loading')}</span>
+      </LiveStatusRegion>
+
+      <LiveStatusRegion
+        politeness="assertive"
+        active={!loading && Boolean(loadError)}
+        className="px-3 py-4 flex items-center justify-between gap-2 text-xs"
+        data-testid={`share-folder-error-${testIdSuffix}`}
+      >
+        <span style={{ color: 'var(--status-danger-text)' }}>{loadError}</span>
+        <button
+          type="button"
+          onClick={() => {
+            setNavigationSequence((seq) => seq + 1);
+            setReloadNonce((n) => n + 1);
+          }}
+          className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] shrink-0"
         >
-          <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-          <span>{t('common.loading')}</span>
-        </div>
-      ) : loadError ? (
-        <div
-          className="px-3 py-4 flex items-center justify-between gap-2 text-xs"
-          data-testid={`share-folder-error-${testIdSuffix}`}
-        >
-          <span style={{ color: 'var(--status-danger-text)' }}>{loadError}</span>
-          <button
-            type="button"
-            onClick={() => setReloadNonce((n) => n + 1)}
-            className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] shrink-0"
-          >
-            <RefreshCw className="w-3 h-3" aria-hidden="true" />
-            <span>{t('common.retry')}</span>
-          </button>
-        </div>
-      ) : entries.length === 0 ? (
-        <div
-          className="px-3 py-6 text-center text-xs"
-          style={{ color: 'var(--text-secondary)' }}
-          data-testid={`share-folder-empty-${testIdSuffix}`}
-        >
-          {t('shareDownload.emptyFolder')}
-        </div>
-      ) : (
+          <RefreshCw className="w-3 h-3" aria-hidden="true" />
+          <span>{t('common.retry')}</span>
+        </button>
+      </LiveStatusRegion>
+
+      <LiveStatusRegion
+        politeness="polite"
+        active={!loading && !loadError && entries.length === 0}
+        className="px-3 py-6 text-center text-xs"
+        style={{ color: 'var(--text-secondary)' }}
+        data-testid={`share-folder-empty-${testIdSuffix}`}
+      >
+        {t('shareDownload.emptyFolder')}
+      </LiveStatusRegion>
+
+      {!loading && !loadError && entries.length > 0 && (
         <div className="divide-y max-h-72 overflow-y-auto" style={{ borderColor: 'var(--border)' }}>
           {entries.map((entry) => {
             if (entry.isDirectory) {

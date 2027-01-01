@@ -26,8 +26,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { LazyMotion, domAnimation } from 'framer-motion';
 import '/src/index.css';
-import { I18nProvider } from '/src/i18n/index.ts';
+import { I18nProvider, useTranslation } from '/src/i18n/index.ts';
 import { RoomDirectoryCard } from '/src/components/RoomDirectoryCard.tsx';
+import { ShareFolderBrowser } from '/src/components/ShareFolderBrowser.tsx';
 import { SystemAboutTabPanel } from '/src/components/SystemAboutTabPanel.tsx';
 import { NetworkTabPanel } from '/src/components/NetworkTabPanel.tsx';
 import { PeerChat } from '/src/components/PeerChat.tsx';
@@ -609,6 +610,67 @@ function RemoteToolsRingHarness() {
   );
 }
 
+function ShareFolderBrowserHarness() {
+  const { t } = useTranslation();
+  const [currentPath, setCurrentPath] = React.useState('');
+  const [expandedEncryptPath, setExpandedEncryptPath] = React.useState(null);
+  return React.createElement(
+    'main',
+    { className: 'min-h-screen p-6 max-w-xl mx-auto space-y-4', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+    React.createElement(
+      'button',
+      {
+        type: 'button',
+        'data-testid': 'mount-sentinel',
+        autoFocus: true,
+        className: 'ab-btn ab-btn-ghost px-3 py-1.5 text-xs',
+      },
+      'Mount Sentinel'
+    ),
+    React.createElement(ShareFolderBrowser, {
+      token: 'tok-focus',
+      itemIndex: null,
+      rootName: 'Photos',
+      mode: 'send',
+      verified: true,
+      accessToken: 'acc-focus',
+      currentPath,
+      onNavigatePath: (nextPath) => {
+        setCurrentPath(nextPath);
+        setExpandedEncryptPath(null);
+      },
+      expandedEncryptPath,
+      onExpandEncryptPath: (entryPath) => setExpandedEncryptPath(entryPath),
+      onDismissEncrypt: () => setExpandedEncryptPath(null),
+      autoAccept: true,
+      singleUse: false,
+      maxDownloads: null,
+      isRequestingAccess: false,
+      isPreflighting: false,
+      isSingleUseCompleted: false,
+      webCryptoReady: true,
+      httpsSwitchUrl: null,
+      httpsManualGuidance: '',
+      passphrase: '',
+      onPassphraseChange: () => {},
+      decryptStage: 'idle',
+      decryptProgress: null,
+      decryptError: '',
+      onClearDecryptError: () => {},
+      decryptingItemIndex: null,
+      decryptingSubPath: null,
+      unlockedEntries: {},
+      onCancelDecrypt: () => {},
+      onPreviewEntry: () => {},
+      onDownloadEntry: () => {},
+      onDecryptEntry: () => {},
+      onUnauthorized: () => {},
+      onLinkInactive: () => {},
+      t,
+    })
+  );
+}
+
 const params = new URLSearchParams(window.location.search);
 const view = params.get('view') || 'directory';
 
@@ -623,6 +685,7 @@ function App() {
   else if (view === 'send-url') content = React.createElement(SendUrlHarness);
   else if (view === 'security-modal') content = React.createElement(SecurityModalBusyHarness);
   else if (view === 'remote-tools') content = React.createElement(RemoteToolsRingHarness);
+  else if (view === 'share-folder-browser') content = React.createElement(ShareFolderBrowserHarness);
 
   return React.createElement(
     I18nProvider,
@@ -1666,6 +1729,103 @@ async function testHostLiveClipboardSyncBusyFocus(browser, baseUrl, screenshotDi
   console.log('  [PASS] RoomDashboardApp: Host Live Clipboard Sync switch keeps focus while PATCH is in flight (desktop & mobile)');
 }
 
+async function testShareFolderBrowserFocusHandoff(browser, baseUrl, screenshotDir) {
+  const context = await browser.newContext({ viewport: { width: 1024, height: 768 }, reducedMotion: 'reduce' });
+  try {
+    const page = await context.newPage();
+
+    let releaseSubfolder;
+    const subfolderGate = new Promise((resolve) => {
+      releaseSubfolder = resolve;
+    });
+
+    await page.route('**/api/share/tok-focus/entries**', async (route) => {
+      const url = new URL(route.request().url());
+      const subPath = url.searchParams.get('path') || '';
+      if (!subPath) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            itemIndex: null,
+            rootName: 'Photos',
+            path: '',
+            entries: [
+              { name: 'Summer', path: 'Summer', isDirectory: true, size: 4096, fileCount: 1 },
+              { name: 'cover.jpg', path: 'cover.jpg', isDirectory: false, size: 1024, fileCount: null },
+            ],
+          }),
+        });
+        return;
+      }
+      await subfolderGate;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          itemIndex: null,
+          rootName: 'Photos',
+          path: 'Summer',
+          entries: [
+            { name: 'beach.jpg', path: 'Summer/beach.jpg', isDirectory: false, size: 2048, fileCount: null },
+          ],
+        }),
+      });
+    });
+
+    await page.goto(`${baseUrl}/__focus-handoff-harness?view=share-folder-browser`, { waitUntil: 'networkidle' });
+    const summerDirBtn = page.locator('[data-testid="share-folder-dir-Summer"]');
+    await summerDirBtn.waitFor({ state: 'visible', timeout: 10000 });
+    await waitForRafs(page, 3);
+
+    // Initial mount must not steal focus from the mount sentinel
+    let active = await getActiveSummary(page);
+    assert.equal(active?.testId, 'mount-sentinel', 'ShareFolderBrowser initial mount must not steal focus');
+
+    // Keyboard activation of subfolder moves focus to active breadcrumb button while loading
+    await summerDirBtn.focus();
+    await page.keyboard.press('Enter');
+    await waitForRafs(page, 4);
+
+    active = await getActiveSummary(page);
+    assert.equal(active?.isBody, false, 'Subfolder navigation must not drop focus to document.body');
+    assert.equal(active?.testId, 'share-folder-crumb-0', 'Subfolder navigation must focus active breadcrumb button');
+    assert.equal(
+      await page.locator('[data-testid="share-folder-crumb-0"]').getAttribute('aria-current'),
+      'location'
+    );
+
+    // Release subfolder fetch and verify focus remains on active breadcrumb after entries render
+    releaseSubfolder();
+    await page.locator('[data-testid="share-folder-file-Summer/beach.jpg"]').waitFor({ state: 'visible', timeout: 5000 });
+    await waitForRafs(page, 3);
+
+    active = await getActiveSummary(page);
+    assert.equal(active?.isBody, false);
+    assert.equal(active?.testId, 'share-folder-crumb-0');
+
+    if (screenshotDir) {
+      fs.mkdirSync(screenshotDir, { recursive: true });
+      await page.screenshot({ path: path.join(screenshotDir, 'focus-handoff-share-folder-browser.png') });
+    }
+
+    // Navigating back to root moves focus to the root breadcrumb (aria-current="location")
+    const rootCrumb = page.locator('[data-testid="share-folder-crumb-root-root"]');
+    await rootCrumb.focus();
+    await page.keyboard.press('Enter');
+    await page.locator('[data-testid="share-folder-dir-Summer"]').waitFor({ state: 'visible', timeout: 5000 });
+    await waitForRafs(page, 4);
+
+    active = await getActiveSummary(page);
+    assert.equal(active?.isBody, false);
+    assert.equal(active?.testId, 'share-folder-crumb-root-root');
+    assert.equal(await rootCrumb.getAttribute('aria-current'), 'location');
+  } finally {
+    await context.close();
+  }
+  console.log('  [PASS] ShareFolderBrowser: subfolder navigation transfers focus to active breadcrumb without mount focus steal');
+}
+
 async function main() {
   const server = await createServer({
     root: frontendRoot,
@@ -1730,6 +1890,7 @@ async function main() {
     await testSecurityModalClipboardPrivacyBusyFocus(browser, baseUrl, screenshotDir);
     await testDeviceRemoteToolsRingBusyFocus(browser, baseUrl, screenshotDir);
     await testHostLiveClipboardSyncBusyFocus(browser, baseUrl, screenshotDir);
+    await testShareFolderBrowserFocusHandoff(browser, baseUrl, screenshotDir);
     console.log('\nAll focus handoff and menu button flow tests passed.');
   } finally {
     await browser.close();

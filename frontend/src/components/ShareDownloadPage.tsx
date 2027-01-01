@@ -3145,7 +3145,11 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                                   <button
                                     type="button"
                                     aria-expanded={isFolderExpanded}
-                                    aria-label={t('shareDownload.browseFolderAria', { name: item.name })}
+                                    aria-label={
+                                      isFolderExpanded
+                                        ? t('shareDownload.hideFolderAria', { name: item.name })
+                                        : t('shareDownload.browseFolderAria', { name: item.name })
+                                    }
                                     onClick={() => {
                                       if (expandedBundleFolderIndex === item.index) {
                                         if (expandedFolderEncryptTarget?.itemIndex === item.index) {
@@ -3218,7 +3222,11 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                                     disabled={isRequestingAccess || isPreflighting || isSingleUseCompleted}
                                     onClick={() => handleDownloadAction(item.index)}
                                     className="ab-btn ab-btn-ghost h-7 px-2.5 text-[11px] shrink-0"
-                                    aria-label={t('shareDownload.downloadItemAria', { name: item.name })}
+                                    aria-label={
+                                      item.isDirectory
+                                        ? t('shareDownload.downloadZipItemAria', { name: item.name })
+                                        : t('shareDownload.downloadItemAria', { name: item.name })
+                                    }
                                   >
                                     <Download className="w-3 h-3" aria-hidden="true" />
                                     <span>
